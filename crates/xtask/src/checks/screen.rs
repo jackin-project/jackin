@@ -1108,6 +1108,7 @@ enum TypeBinding<'a> {
     FileModule(FileModule),
     Import(ImportPath<'a>),
     Unresolved,
+    UnresolvedImport,
 }
 
 impl TypeBinding<'_> {
@@ -1203,7 +1204,9 @@ impl<'a> TypeScope<'a> {
         }
         let attributed = has_outer_attribute(tokens, index);
         let macro_attributed = attributed
-            && has_macro_attribute(tokens, index, |attribute| !inert_lint_attribute(attribute));
+            && has_macro_attribute(tokens, index, |attribute| {
+                !inert_lint_attribute(attribute) && !cfg_always_active(attribute)
+            });
         for mut path in paths {
             let absolute = path.absolute;
             let segments = path.segments.as_slice();
@@ -1251,7 +1254,7 @@ impl<'a> TypeScope<'a> {
                         absolute,
                     })
                 }
-                _ => TypeBinding::Unresolved,
+                _ => TypeBinding::UnresolvedImport,
             };
             if glob_visible(tokens, index) && !macro_attributed {
                 self.public_bindings.insert(name);
@@ -2999,6 +3002,10 @@ impl<'a> TypeScopes<'a> {
         let mut current = scope;
         let mut absolute = import.absolute;
         let mut first = true;
+        budget = budget
+            .checked_sub(import.segments.len())
+            .ok_or(AliasResolutionError::WorkLimit)?;
+        work.charge(import.segments.len())?;
         let mut path: VecDeque<_> = import.segments.iter().copied().collect();
         let mut visited = BTreeSet::new();
         while let Some(name) = path.pop_front() {
@@ -3017,24 +3024,29 @@ impl<'a> TypeScopes<'a> {
                     return Ok(false);
                 };
                 current = root;
+                if path.is_empty() {
+                    return Ok(true);
+                }
                 first = false;
                 continue;
             }
             if first && name == "self" {
                 current = self.scopes[current].module;
+                if path.is_empty() {
+                    return Ok(true);
+                }
                 first = false;
                 continue;
             }
             if first && name == "super" {
-                let before = path.len();
-                let Some(parent) = self.super_module(current, &mut path, work)? else {
+                let Some(parent) = self.super_module(current, &mut VecDeque::new(), work)? else {
                     return Ok(false);
                 };
-                budget = budget
-                    .checked_sub(before - path.len())
-                    .ok_or(AliasResolutionError::WorkLimit)?;
                 current = parent;
-                first = false;
+                if path.is_empty() {
+                    return Ok(true);
+                }
+                first = path.front() == Some(&"super");
                 continue;
             }
             let Some((owner, binding)) =
@@ -3246,6 +3258,11 @@ impl<'a> TypeScopes<'a> {
         binding: &TypeBinding<'a>,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        if matches!(binding, TypeBinding::UnresolvedImport)
+            && self.roots.get(name).copied().unwrap_or(false)
+        {
+            return Ok(false);
+        }
         let TypeBinding::Import(import) = binding else {
             return Ok(true);
         };
