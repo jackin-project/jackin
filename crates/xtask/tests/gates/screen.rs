@@ -167,7 +167,7 @@ fn enum_glob_named_variant_preserves_nominal_provenance() -> TestResult {
 #[test]
 fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
     expect(
-        "use ratatui::buffer::Buffer;\n\
+        "#[macro_use(matches)] extern crate core; use ratatui::buffer::Buffer;\n\
          trait Inspect { fn checked(&self); fn shadowed(&self); fn opaque(&self); fn nested(&self); }\n\
          impl Inspect for Buffer { fn checked(&self) {\n\
          let _ = matches!({ let Self { content, .. } = self; () }, ());\n\
