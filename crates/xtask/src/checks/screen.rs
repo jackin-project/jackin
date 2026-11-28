@@ -1138,6 +1138,23 @@ enum GlobVisit {
     Exit(usize, bool),
 }
 
+enum GlobTarget<'s, 'a> {
+    Module(usize),
+    Enum(usize, &'a str, &'s BTreeSet<&'a str>),
+}
+
+enum GlobLookup<'s, 'a> {
+    Found(usize, &'s TypeBinding<'a>),
+    Absent,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobIdentity<'a> {
+    Binding(usize, &'a str),
+    Variant(usize, &'a str),
+}
+
 #[derive(Default)]
 struct GlobPaths<'a> {
     known: Vec<GlobPath<'a>>,
@@ -1169,6 +1186,7 @@ struct TypeScope<'a> {
     self_receiver: Option<ImplReceiver>,
     guard_origin: Option<usize>,
     bindings: BTreeMap<&'a str, TypeBinding<'a>>,
+    import_candidates: BTreeMap<&'a str, Vec<ImportPath<'a>>>,
     renamed: Vec<(&'a str, u32, usize)>,
     imports: Vec<PathLeaf<'a>>,
     glob_import: bool,
@@ -1179,6 +1197,7 @@ struct TypeScope<'a> {
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
+    meta_forwarders: BTreeMap<&'a str, Vec<(usize, bool)>>,
     matches_textual: bool,
     textual_macros: TextualMacros<'a>,
     matches_to_parent: bool,
@@ -1187,6 +1206,24 @@ struct TypeScope<'a> {
 }
 
 impl<'a> TypeScope<'a> {
+    fn record_meta_forwarder(
+        &mut self,
+        file: &ScreenFile<'_>,
+        name: &'a str,
+        index: usize,
+        open: usize,
+        end: usize,
+    ) {
+        let known = !has_macro_attribute(&file.tokens, index - 1, |attribute| {
+            !inert_lint_attribute(attribute)
+        }) && file.group_ends[open].is_some()
+            && meta_forwarder(file, open..end);
+        self.meta_forwarders
+            .entry(name)
+            .or_default()
+            .push((index, known));
+    }
+
     fn bind(&mut self, name: &'a str, binding: TypeBinding<'a>) {
         use std::collections::btree_map::Entry;
 
@@ -1267,6 +1304,13 @@ impl<'a> TypeScope<'a> {
                     if matches!(segments, [_, .., "self"]) {
                         path.segments.pop();
                     }
+                    self.import_candidates
+                        .entry(name)
+                        .or_default()
+                        .push(ImportPath {
+                            segments: path.segments.clone(),
+                            absolute,
+                        });
                     TypeBinding::Import(ImportPath {
                         segments: path.segments,
                         absolute,
@@ -1717,6 +1761,27 @@ fn matches_pattern(file: &ScreenFile<'_>, arguments: Range<usize>) -> Option<Ran
     (start < end).then_some(start..end)
 }
 
+fn matches_scrutinee(file: &ScreenFile<'_>, arguments: Range<usize>) -> Option<Range<usize>> {
+    let tokens = &file.tokens;
+    let close = arguments.end - 1;
+    let start = arguments.start + 1;
+    let mut index = start;
+    let mut top_level = std::iter::from_fn(|| {
+        let current = index;
+        let token = tokens.get(current).filter(|_| current < close)?;
+        index = if matches!(token.kind, Tok::Punct('(' | '[' | '{')) {
+            file.group_ends[current]
+                .filter(|&end| end <= close)
+                .unwrap_or(close)
+        } else {
+            matches_angle_end(file, current, close).unwrap_or(current + 1)
+        };
+        Some(current)
+    });
+    let end = matches_scrutinee_end(tokens, &mut top_level)?;
+    (start < end).then_some(start..end)
+}
+
 fn matches_scrutinee_end(
     tokens: &[Token],
     top_level: &mut impl Iterator<Item = usize>,
@@ -1989,6 +2054,118 @@ fn macro_arm_group_end(file: &ScreenFile<'_>, open: usize, limit: usize) -> Opti
     file.group_ends[open].filter(|&end| end <= limit)
 }
 
+fn meta_forwarder(file: &ScreenFile<'_>, definition: Range<usize>) -> bool {
+    let tokens = &file.tokens;
+    let matcher = definition.start + 1;
+    let Some(arrow) = macro_arm_group_end(file, matcher, definition.end - 1) else {
+        return false;
+    };
+    let parts = &tokens[matcher + 1..arrow - 1];
+    let [dollar, name, colon, meta] = parts else {
+        return false;
+    };
+    let Some(name) = name.ident() else {
+        return false;
+    };
+    if !dollar.is_punct('$')
+        || !colon.is_punct(':')
+        || !meta.is_ident("meta")
+        || !tokens.get(arrow).is_some_and(|token| token.is_punct('='))
+        || !tokens
+            .get(arrow + 1)
+            .is_some_and(|token| token.is_punct('>'))
+    {
+        return false;
+    }
+    let open = arrow + 2;
+    let Some(end) = macro_arm_group_end(file, open, definition.end - 1) else {
+        return false;
+    };
+    let after = end
+        + usize::from(
+            tokens
+                .get(end)
+                .is_some_and(|token| token.is_punct(';') || token.is_punct(',')),
+        );
+    if after != definition.end - 1 {
+        return false;
+    }
+    let mut index = open + 1;
+    while index < end - 1 {
+        if tokens[index].is_punct('#')
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| token.is_punct('['))
+            && tokens
+                .get(index + 2)
+                .is_some_and(|token| token.is_punct('$'))
+            && tokens
+                .get(index + 3)
+                .is_some_and(|token| token.is_ident(name))
+            && tokens
+                .get(index + 4)
+                .is_some_and(|token| token.is_punct(']'))
+            && tokens
+                .get(index + 5)
+                .is_some_and(|token| token.is_keyword("fn"))
+        {
+            return true;
+        }
+        if let Some(group) = opaque_group_open(tokens, index) {
+            index = file.group_ends[group].unwrap_or(end).min(end);
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
+fn literal_drawing_meta(file: &ScreenFile<'_>, index: usize, limit: usize) -> bool {
+    let tokens = &file.tokens;
+    let open = index + 2;
+    let Some(end) = macro_arm_group_end(file, open, limit) else {
+        return false;
+    };
+    if !tokens
+        .get(open + 1)
+        .is_some_and(|token| token.is_keyword("allow") || token.is_keyword("expect"))
+        || !tokens
+            .get(open + 2)
+            .is_some_and(|token| token.is_punct('('))
+    {
+        return false;
+    }
+    let Some(close) = macro_arm_group_end(file, open + 2, end - 1) else {
+        return false;
+    };
+    if close != end - 1 {
+        return false;
+    }
+    let mut at = open + 3;
+    let mut start = true;
+    while at < close - 1 {
+        if start
+            && at + 4 < close
+            && tokens[at].is_ident("clippy")
+            && is_path_separator(tokens, at + 1)
+            && DRAWING_LINTS
+                .iter()
+                .any(|lint| tokens[at + 3].is_ident(lint))
+            && (at + 4 == close - 1 || tokens[at + 4].is_punct(','))
+        {
+            return true;
+        }
+        if let Some(end) = macro_arm_group_end(file, at, close - 1) {
+            at = end;
+            start = false;
+        } else {
+            start = tokens[at].is_punct(',');
+            at += 1;
+        }
+    }
+    false
+}
+
 fn macro_lint_transcribers(
     file: &ScreenFile<'_>,
     start: usize,
@@ -2127,6 +2304,33 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                         "C1: macro-generated drawing lint level cannot be proven safe",
                     ),
                 ));
+            }
+            if transcriber
+                && !is_path_separator(tokens, index.wrapping_sub(2))
+                && let Some(name) = tokens[index].ident()
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|token| token.is_punct('!'))
+                && let Some(position) = types.sources[source].enclosing[index]
+            {
+                let scope = match position {
+                    ScopePosition::Rust(scope)
+                    | ScopePosition::Opaque(scope)
+                    | ScopePosition::MatchesPattern(scope, _) => scope,
+                };
+                if types.meta_forwarder_visible(scope, index, name) != Some(false)
+                    && literal_drawing_meta(file, index, range.end)
+                {
+                    violations.push((
+                        index,
+                        Violation::at_line(
+                            CiStep::Screen,
+                            file.path,
+                            tokens[index].line,
+                            "C1: forwarded drawing lint metadata is uncertain",
+                        ),
+                    ));
+                }
             }
             index += 1;
         }
@@ -2693,10 +2897,32 @@ impl<'a> TypeScopes<'a> {
         let Some(pattern) = matches_pattern(file, arguments.clone()) else {
             return;
         };
-        if !file.tokens[pattern.end].is_keyword("if") {
-            return;
+        if let Some(scrutinee) = matches_scrutinee(file, arguments.clone()) {
+            self.collect_matches_expression(source, scrutinee, origin, kind, paths, enclosing);
         }
-        let limit = arguments.end - 1;
+        if file.tokens[pattern.end].is_keyword("if") {
+            self.collect_matches_expression(
+                source,
+                pattern.end + 1..arguments.end - 1,
+                origin,
+                kind,
+                paths,
+                enclosing,
+            );
+        }
+    }
+
+    fn collect_matches_expression(
+        &mut self,
+        source: usize,
+        expression: Range<usize>,
+        origin: usize,
+        kind: MatchesMacro,
+        paths: &ModulePaths<'a>,
+        enclosing: &mut [Option<ScopePosition>],
+    ) {
+        let file = &self.files[source];
+        let limit = expression.end;
         let root = self.scopes.len();
         self.scopes.push(TypeScope {
             source,
@@ -2706,13 +2932,13 @@ impl<'a> TypeScopes<'a> {
             self_receiver: self.scopes[origin].self_receiver,
             guard_origin: Some(origin),
             textual_macros: TextualMacros {
-                parent: Some((origin, arguments.start)),
+                parent: Some((origin, expression.start)),
                 ..TextualMacros::default()
             },
             ..TypeScope::default()
         });
         let mut stack = vec![root];
-        let mut index = pattern.end + 1;
+        let mut index = expression.start;
         while index < limit {
             let scope = *stack.last().unwrap_or(&root);
             let token = &file.tokens[index];
@@ -2727,6 +2953,13 @@ impl<'a> TypeScopes<'a> {
                         .first_names
                         .entry(name)
                         .or_insert(index);
+                    self.scopes[scope].record_meta_forwarder(
+                        file,
+                        name,
+                        index,
+                        open,
+                        file.group_ends[open].unwrap_or(limit),
+                    );
                 }
                 index = file.group_ends[open].unwrap_or(limit).min(limit);
                 continue;
@@ -2779,6 +3012,7 @@ impl<'a> TypeScopes<'a> {
                         .first_names
                         .entry(name)
                         .or_insert(index);
+                    scope_state.record_meta_forwarder(file, name, index, open, end);
                 }
                 scope_state.matches_textual |= token.is_punct('!')
                     && tokens[index - 1].is_ident("macro_rules")
@@ -3014,20 +3248,20 @@ impl<'a> TypeScopes<'a> {
         &self,
         scope: usize,
         import: &ImportPath<'a>,
+        budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
-        let mut budget = 4096usize;
         let mut current = scope;
         let mut absolute = import.absolute;
         let mut first = true;
-        budget = budget
+        *budget = budget
             .checked_sub(import.segments.len())
             .ok_or(AliasResolutionError::WorkLimit)?;
         work.charge(import.segments.len())?;
         let mut path: VecDeque<_> = import.segments.iter().copied().collect();
         let mut visited = BTreeSet::new();
         while let Some(name) = path.pop_front() {
-            budget = budget
+            *budget = budget
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
@@ -3068,7 +3302,7 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             let Some((owner, binding)) =
-                self.glob_module_binding(current, name, first, &mut budget, work)?
+                self.glob_module_binding(current, name, first, budget, work)?
             else {
                 return Ok(false);
             };
@@ -3077,7 +3311,7 @@ impl<'a> TypeScopes<'a> {
                     if !visited.insert((owner, name)) {
                         return Ok(false);
                     }
-                    budget = budget
+                    *budget = budget
                         .checked_sub(next.segments.len())
                         .ok_or(AliasResolutionError::WorkLimit)?;
                     work.charge(next.segments.len())?;
@@ -3126,13 +3360,13 @@ impl<'a> TypeScopes<'a> {
         path: &ImportPath<'a>,
         budget: &mut usize,
         work: &mut AliasWork,
-    ) -> Result<Option<usize>, AliasResolutionError> {
+    ) -> Result<Option<GlobTarget<'_, 'a>>, AliasResolutionError> {
         if path.absolute || path.segments.is_empty() {
             return Ok(None);
         }
         let mut current = scope;
         let mut first = true;
-        for name in &path.segments {
+        for (index, name) in path.segments.iter().enumerate() {
             *budget = budget
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
@@ -3167,12 +3401,28 @@ impl<'a> TypeScopes<'a> {
                     {
                         current = child.source;
                     }
+                    TypeBinding::NominalEnum(variants) if index + 1 == path.segments.len() => {
+                        return Ok(Some(GlobTarget::Enum(owner, name, variants)));
+                    }
                     _ => return Ok(None),
                 }
             }
             first = false;
         }
-        Ok(Some(current))
+        Ok(Some(GlobTarget::Module(current)))
+    }
+
+    fn enum_glob_contains(
+        variants: &BTreeSet<&str>,
+        name: &str,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        *budget = budget
+            .checked_sub(name.len() + 1)
+            .ok_or(AliasResolutionError::WorkLimit)?;
+        work.charge_name(name)?;
+        Ok(variants.contains(name))
     }
 
     fn glob_binding(
@@ -3181,12 +3431,13 @@ impl<'a> TypeScopes<'a> {
         name: &str,
         export: bool,
         work: &mut AliasWork,
-    ) -> Result<Option<(usize, &TypeBinding<'a>)>, AliasResolutionError> {
+    ) -> Result<GlobLookup<'_, 'a>, AliasResolutionError> {
         let mut budget = 4096usize;
         let mut pending = vec![GlobVisit::Enter(scope, export)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut found = None;
+        let mut identity: Option<GlobIdentity<'_>> = None;
         while let Some(visit) = pending.pop() {
             budget = budget
                 .checked_sub(name.len() + 1)
@@ -3204,28 +3455,31 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             if !active.insert((current, export)) {
-                return Ok(None);
+                return Ok(GlobLookup::Unknown);
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
             if current != scope && entry.uncertain_visibility.contains(name) {
-                return Ok(None);
+                return Ok(GlobLookup::Unknown);
             }
             if current != scope
                 && let Some(binding) = entry.bindings.get(name)
             {
                 if entry.public_bindings.contains(name)
-                    && found.is_some_and(|(owner, _)| owner != current)
+                    && identity
+                        .as_ref()
+                        .is_some_and(|candidate| *candidate != GlobIdentity::Binding(current, name))
                 {
-                    return Ok(None);
+                    return Ok(GlobLookup::Unknown);
                 }
                 if entry.public_bindings.contains(name) {
                     found = Some((current, binding));
+                    identity = Some(GlobIdentity::Binding(current, name));
                 }
                 continue;
             }
             if entry.glob_paths.unknown {
-                return Ok(None);
+                return Ok(GlobLookup::Unknown);
             }
             for glob in &entry.glob_paths.known {
                 budget = budget
@@ -3236,15 +3490,29 @@ impl<'a> TypeScopes<'a> {
                     continue;
                 }
                 if export && glob.public.is_none() {
-                    return Ok(None);
+                    return Ok(GlobLookup::Unknown);
                 }
                 let Some(target) = self.glob_module(current, &glob.path, &mut budget, work)? else {
-                    return Ok(None);
+                    return Ok(GlobLookup::Unknown);
                 };
-                pending.push(GlobVisit::Enter(target, true));
+                match target {
+                    GlobTarget::Module(target) => pending.push(GlobVisit::Enter(target, true)),
+                    GlobTarget::Enum(owner, enum_name, variants)
+                        if Self::enum_glob_contains(variants, name, &mut budget, work)?
+                            && identity.as_ref().is_none_or(|candidate| {
+                                *candidate == GlobIdentity::Variant(owner, enum_name)
+                            }) =>
+                    {
+                        identity = Some(GlobIdentity::Variant(owner, enum_name));
+                        found = Some((owner, &TypeBinding::Nominal));
+                    }
+                    GlobTarget::Enum(..) => return Ok(GlobLookup::Unknown),
+                }
             }
         }
-        Ok(found)
+        Ok(found.map_or(GlobLookup::Absent, |(owner, binding)| {
+            GlobLookup::Found(owner, binding)
+        }))
     }
 
     fn lexical_binding(
@@ -3260,7 +3528,11 @@ impl<'a> TypeScopes<'a> {
                 return Ok(Some((scope, binding)));
             }
             if current.glob_import {
-                return self.glob_binding(scope, name, false, work);
+                match self.glob_binding(scope, name, false, work)? {
+                    GlobLookup::Found(owner, binding) => return Ok(Some((owner, binding))),
+                    GlobLookup::Unknown => return Ok(None),
+                    GlobLookup::Absent => {}
+                }
             }
             let Some(parent) = current.parent else {
                 return Ok(None);
@@ -3276,23 +3548,29 @@ impl<'a> TypeScopes<'a> {
         binding: &TypeBinding<'a>,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
-        if matches!(binding, TypeBinding::UnresolvedImport)
-            && self.roots.get(name).copied().unwrap_or(false)
+        if !matches!(
+            binding,
+            TypeBinding::Import(_) | TypeBinding::UnresolvedImport
+        ) || !self.roots.get(name).copied().unwrap_or(false)
         {
-            return Ok(false);
-        }
-        let TypeBinding::Import(import) = binding else {
-            return Ok(true);
-        };
-        if !self.roots.get(name).copied().unwrap_or(false) {
             return Ok(true);
         }
-        match self.explicit_type_shadow(scope, import, work) {
-            Err(AliasResolutionError::WorkLimit) if matches!(work, AliasWork::Unlimited) => {
-                Ok(false)
+        let mut budget = 4096usize;
+        if let Some(candidates) = self.scopes[scope].import_candidates.get(name) {
+            for import in candidates {
+                match self.explicit_type_shadow(scope, import, &mut budget, work) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(AliasResolutionError::WorkLimit)
+                        if matches!(work, AliasWork::Unlimited) =>
+                    {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            result => result,
         }
+        Ok(false)
     }
 
     fn external_root_visible(
@@ -3340,12 +3618,12 @@ impl<'a> TypeScopes<'a> {
                     Err(AliasResolutionError::WorkLimit)
                         if matches!(work, AliasWork::Unlimited) =>
                     {
-                        None
+                        GlobLookup::Unknown
                     }
                     result => result?,
                 };
-                if binding.is_some_and(|(_, binding)| {
-                    matches!(
+                if let GlobLookup::Found(_, binding) = binding
+                    && matches!(
                         binding,
                         TypeBinding::Alias(_)
                             | TypeBinding::RatatuiBuffer
@@ -3354,7 +3632,7 @@ impl<'a> TypeScopes<'a> {
                             | TypeBinding::InlineModule(_)
                             | TypeBinding::FileModule(_)
                     )
-                }) {
+                {
                     return Ok(false);
                 }
             }
@@ -3544,7 +3822,7 @@ impl<'a> TypeScopes<'a> {
                     work.charge_name(name)?;
                     if let Some(binding) = self.scopes[current].bindings.get(name) {
                         ((current, name), binding)
-                    } else if let Some((owner, binding)) =
+                    } else if let GlobLookup::Found(owner, binding) =
                         self.glob_binding(current, name, true, work)?
                     {
                         ((owner, name), binding)
@@ -4025,6 +4303,40 @@ impl<'a> TypeScopes<'a> {
                 return Ok(name == "include");
             };
             scope = parent;
+        }
+    }
+
+    fn meta_forwarder_visible(
+        &self,
+        mut scope: usize,
+        mut cutoff: usize,
+        name: &str,
+    ) -> Option<bool> {
+        let mut budget = 4096usize;
+        loop {
+            budget = budget.checked_sub(name.len().saturating_add(1))?;
+            let current = &self.scopes[scope];
+            let event = current.meta_forwarders.get(name).and_then(|events| {
+                events
+                    .partition_point(|(at, _)| *at < cutoff)
+                    .checked_sub(1)
+                    .map(|index| events[index])
+            });
+            if current
+                .textual_macros
+                .unknown_at
+                .is_some_and(|at| at < cutoff)
+            {
+                return Some(false);
+            }
+            if let Some((_, known)) = event {
+                return Some(known);
+            }
+            let Some((parent, entered)) = current.textual_macros.parent else {
+                return Some(false);
+            };
+            scope = parent;
+            cutoff = entered;
         }
     }
 
