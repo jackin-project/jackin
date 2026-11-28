@@ -1061,14 +1061,22 @@ impl AliasWork {
     }
 }
 
+struct EnumVariants<'a> {
+    named: BTreeSet<&'a str>,
+    occupied: BTreeSet<&'a str>,
+    complete: bool,
+}
+
 fn enum_named_variants<'a>(
     file: &'a ScreenFile<'_>,
     declaration: usize,
-) -> Option<BTreeSet<&'a str>> {
+) -> Option<EnumVariants<'a>> {
     let tokens = &file.tokens;
     let body = enum_body_after_name(tokens, &file.group_ends, &file.header_bodies, declaration)?;
     let end = file.group_ends[body]? - 1;
     let mut names = BTreeSet::new();
+    let mut occupied = BTreeSet::new();
+    let mut complete = true;
     let mut index = body + 1;
     while index < end {
         while index < end && tokens[index].is_punct('#') {
@@ -1076,11 +1084,20 @@ fn enum_named_variants<'a>(
             index = file.group_ends[open]?;
         }
         let name = tokens.get(index)?.ident()?;
+        let disabled = macro_item_disabled(tokens, index);
+        let proven = nominal_attributes_preserve_binding(tokens, index);
+        if !disabled {
+            occupied.insert(name);
+            complete &= proven;
+            complete &= tokens
+                .get(index + 1)
+                .is_some_and(|token| matches!(token.kind, Tok::Punct(',' | '=' | '(' | '{' | '}')));
+        }
         if tokens
             .get(index + 1)
             .is_some_and(|token| token.is_punct('{'))
-            && nominal_attributes_preserve_binding(tokens, index)
-            && !macro_item_disabled(tokens, index)
+            && proven
+            && !disabled
         {
             names.insert(name);
         }
@@ -1096,14 +1113,18 @@ fn enum_named_variants<'a>(
         }
         index += usize::from(index < end);
     }
-    Some(names)
+    Some(EnumVariants {
+        named: names,
+        occupied,
+        complete,
+    })
 }
 
 enum TypeBinding<'a> {
     Alias(TypeAlias),
     RatatuiBuffer,
     Nominal,
-    NominalEnum(BTreeSet<&'a str>),
+    NominalEnum(EnumVariants<'a>),
     InlineModule(usize),
     FileModule(FileModule),
     Import(ImportPath<'a>),
@@ -1128,6 +1149,14 @@ struct ImportPath<'a> {
     absolute: bool,
 }
 
+type ExplicitState<'a> = (
+    usize,
+    bool,
+    bool,
+    VecDeque<&'a str>,
+    BTreeSet<(usize, &'a str)>,
+);
+
 struct GlobPath<'a> {
     path: ImportPath<'a>,
     public: Option<bool>,
@@ -1140,11 +1169,17 @@ enum GlobVisit {
 
 enum GlobTarget<'s, 'a> {
     Module(usize),
-    Enum(usize, &'a str, &'s BTreeSet<&'a str>),
+    Enum(usize, &'a str, &'s EnumVariants<'a>),
 }
 
 enum GlobLookup<'s, 'a> {
     Found(usize, &'s TypeBinding<'a>),
+    Absent,
+    Unknown,
+}
+
+enum VariantLookup {
+    Named,
     Absent,
     Unknown,
 }
@@ -2108,6 +2143,7 @@ fn meta_forwarder(file: &ScreenFile<'_>, definition: Range<usize>) -> bool {
             && tokens
                 .get(index + 5)
                 .is_some_and(|token| token.is_keyword("fn"))
+            && !macro_item_disabled(tokens, index + 5)
         {
             return true;
         }
@@ -2259,7 +2295,9 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     .is_some_and(|token| token.ident().is_some())
                 && let Some(end) = macro_arm_group_end(file, index + 3, range.end)
             {
-                pending.extend(macro_lint_transcribers(file, index + 4, end));
+                if !macro_item_disabled(tokens, index) {
+                    pending.extend(macro_lint_transcribers(file, index + 4, end));
+                }
                 index = end;
                 continue;
             }
@@ -3251,29 +3289,41 @@ impl<'a> TypeScopes<'a> {
         budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
-        let mut current = scope;
-        let mut absolute = import.absolute;
-        let mut first = true;
         *budget = budget
             .checked_sub(import.segments.len())
             .ok_or(AliasResolutionError::WorkLimit)?;
         work.charge(import.segments.len())?;
-        let mut path: VecDeque<_> = import.segments.iter().copied().collect();
-        let mut visited = BTreeSet::new();
+        let initial: VecDeque<_> = import.segments.iter().copied().collect();
+        let mut pending = vec![(scope, import.absolute, true, initial, BTreeSet::new())];
+        while let Some(state) = pending.pop() {
+            if self.explicit_type_branch(state, &mut pending, budget, work)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn explicit_type_branch(
+        &self,
+        (mut current, mut absolute, mut first, mut path, mut visited): ExplicitState<'a>,
+        pending: &mut Vec<ExplicitState<'a>>,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
         while let Some(name) = path.pop_front() {
             *budget = budget
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
             if absolute {
-                return Ok(false);
+                break;
             }
             if first && name == "crate" {
                 let source = self.scopes[current].source;
                 let Some(root) = self.crate_root.filter(|root| {
                     source == *root || self.sources[source].connected && work.permits_file_modules()
                 }) else {
-                    return Ok(false);
+                    break;
                 };
                 current = root;
                 if path.is_empty() {
@@ -3292,7 +3342,7 @@ impl<'a> TypeScopes<'a> {
             }
             if first && name == "super" {
                 let Some(parent) = self.super_module(current, &mut VecDeque::new(), work)? else {
-                    return Ok(false);
+                    break;
                 };
                 current = parent;
                 if path.is_empty() {
@@ -3304,12 +3354,12 @@ impl<'a> TypeScopes<'a> {
             let Some((owner, binding)) =
                 self.glob_module_binding(current, name, first, budget, work)?
             else {
-                return Ok(false);
+                break;
             };
             match binding {
                 TypeBinding::Import(next) => {
                     if !visited.insert((owner, name)) {
-                        return Ok(false);
+                        break;
                     }
                     *budget = budget
                         .checked_sub(next.segments.len())
@@ -3321,6 +3371,28 @@ impl<'a> TypeScopes<'a> {
                     current = owner;
                     absolute = next.absolute;
                     first = true;
+                }
+                TypeBinding::UnresolvedImport => {
+                    if !visited.insert((owner, name)) {
+                        break;
+                    }
+                    let Some(candidates) = self.scopes[owner].import_candidates.get(name) else {
+                        break;
+                    };
+                    for candidate in candidates {
+                        let cost = path
+                            .len()
+                            .saturating_add(visited.len())
+                            .saturating_add(candidate.segments.len())
+                            .saturating_add(1);
+                        *budget = budget
+                            .checked_sub(cost)
+                            .ok_or(AliasResolutionError::WorkLimit)?;
+                        work.charge(cost)?;
+                        let next_path = candidate.segments.iter().chain(&path).copied().collect();
+                        pending.push((owner, candidate.absolute, true, next_path, visited.clone()));
+                    }
+                    break;
                 }
                 TypeBinding::InlineModule(child) => {
                     if path.is_empty() {
@@ -3348,7 +3420,7 @@ impl<'a> TypeScopes<'a> {
                 {
                     return Ok(true);
                 }
-                _ => return Ok(false),
+                _ => break,
             }
         }
         Ok(false)
@@ -3413,16 +3485,22 @@ impl<'a> TypeScopes<'a> {
     }
 
     fn enum_glob_contains(
-        variants: &BTreeSet<&str>,
+        variants: &EnumVariants<'_>,
         name: &str,
         budget: &mut usize,
         work: &mut AliasWork,
-    ) -> Result<bool, AliasResolutionError> {
+    ) -> Result<VariantLookup, AliasResolutionError> {
         *budget = budget
             .checked_sub(name.len() + 1)
             .ok_or(AliasResolutionError::WorkLimit)?;
         work.charge_name(name)?;
-        Ok(variants.contains(name))
+        Ok(if variants.named.contains(name) {
+            VariantLookup::Named
+        } else if variants.complete && !variants.occupied.contains(name) {
+            VariantLookup::Absent
+        } else {
+            VariantLookup::Unknown
+        })
     }
 
     fn glob_binding(
@@ -3495,18 +3573,24 @@ impl<'a> TypeScopes<'a> {
                 let Some(target) = self.glob_module(current, &glob.path, &mut budget, work)? else {
                     return Ok(GlobLookup::Unknown);
                 };
-                match target {
-                    GlobTarget::Module(target) => pending.push(GlobVisit::Enter(target, true)),
-                    GlobTarget::Enum(owner, enum_name, variants)
-                        if Self::enum_glob_contains(variants, name, &mut budget, work)?
-                            && identity.as_ref().is_none_or(|candidate| {
-                                *candidate == GlobIdentity::Variant(owner, enum_name)
-                            }) =>
+                let variant = match &target {
+                    GlobTarget::Enum(_, _, variants) => {
+                        Some(Self::enum_glob_contains(variants, name, &mut budget, work)?)
+                    }
+                    GlobTarget::Module(_) => None,
+                };
+                match (target, variant) {
+                    (GlobTarget::Module(target), _) => pending.push(GlobVisit::Enter(target, true)),
+                    (GlobTarget::Enum(..), Some(VariantLookup::Absent)) => {}
+                    (GlobTarget::Enum(owner, enum_name, _), Some(VariantLookup::Named))
+                        if identity.as_ref().is_none_or(|candidate| {
+                            *candidate == GlobIdentity::Variant(owner, enum_name)
+                        }) =>
                     {
                         identity = Some(GlobIdentity::Variant(owner, enum_name));
                         found = Some((owner, &TypeBinding::Nominal));
                     }
-                    GlobTarget::Enum(..) => return Ok(GlobLookup::Unknown),
+                    _ => return Ok(GlobLookup::Unknown),
                 }
             }
         }
@@ -3846,7 +3930,9 @@ impl<'a> TypeScopes<'a> {
                 _ if path.is_empty() => return Ok(Some(binding)),
                 TypeBinding::NominalEnum(variants)
                     if path.len() == 1
-                        && path.front().is_some_and(|name| variants.contains(name)) =>
+                        && path
+                            .front()
+                            .is_some_and(|name| variants.named.contains(name)) =>
                 {
                     return Ok(Some(&TypeBinding::Nominal));
                 }

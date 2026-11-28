@@ -145,7 +145,11 @@ fn empty_local_glob_preserves_outer_type_provenance() -> TestResult {
          fn enum_view(value: Outer) { use crate::Misc::*; let Outer { content, .. } = value; }\n\
          enum Conditional { #[cfg(windows)] Other }\n\
          fn uncertain(value: Outer) { use crate::Conditional::*; let Outer { content, .. } = value; }\n",
-        &[("C1", 2, "renames"), ("C1", 4, "destructures"), ("C1", 6, "destructures")],
+        &[
+            ("C1", 2, "renames"),
+            ("C1", 4, "destructures"),
+            ("C1", 6, "destructures"),
+        ],
     )
 }
 
