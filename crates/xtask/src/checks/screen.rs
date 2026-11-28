@@ -3070,6 +3070,50 @@ impl<'a> TypeScopes<'a> {
         all: &[(usize, DeferredMacroImport<'_>)],
         decisions: &mut [bool],
     ) {
+        self.confirm_macro_root_imports(all, decisions);
+        let mut blockers = BTreeSet::new();
+        for (index, (scope, deferred)) in all.iter().enumerate() {
+            if !decisions[index] && ["std", "core"].contains(&deferred.name) {
+                blockers.insert((*scope, deferred.name));
+            }
+        }
+        for (index, (scope, deferred)) in all.iter().enumerate() {
+            if deferred.leaf.absolute || ["std", "core"].contains(&deferred.name) {
+                continue;
+            }
+            decisions[index] =
+                self.macro_root_unblocked(*scope, deferred.leaf.segments[0], &blockers)
+                    && self.deferred_macro_visible(*scope, &deferred.leaf);
+        }
+    }
+
+    fn macro_root_unblocked(
+        &self,
+        mut scope: usize,
+        name: &str,
+        blockers: &BTreeSet<(usize, &str)>,
+    ) -> bool {
+        let mut budget = 4096usize;
+        loop {
+            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
+                return false;
+            };
+            budget = remaining;
+            if blockers.contains(&(scope, name)) {
+                return false;
+            }
+            let Some(parent) = self.scopes[scope].parent else {
+                return true;
+            };
+            scope = parent;
+        }
+    }
+
+    fn confirm_macro_root_imports(
+        &self,
+        all: &[(usize, DeferredMacroImport<'_>)],
+        decisions: &mut [bool],
+    ) {
         let mut budget = 4096usize;
         let mut blockers = BTreeMap::<(usize, &str), Vec<usize>>::new();
         for (index, (scope, deferred)) in all.iter().enumerate() {
@@ -3083,7 +3127,7 @@ impl<'a> TypeScopes<'a> {
         let mut dependencies = vec![0usize; all.len()];
         let mut dependents = vec![Vec::new(); all.len()];
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if deferred.leaf.absolute {
+            if deferred.leaf.absolute || !["std", "core"].contains(&deferred.name) {
                 continue;
             }
             let mut current = Some(*scope);
@@ -3111,7 +3155,12 @@ impl<'a> TypeScopes<'a> {
             }
         }
         let mut queue: VecDeque<_> = (0..all.len())
-            .filter(|&index| !all[index].1.leaf.absolute && dependencies[index] == 0)
+            .filter(|&index| {
+                let deferred = &all[index].1;
+                !deferred.leaf.absolute
+                    && ["std", "core"].contains(&deferred.name)
+                    && dependencies[index] == 0
+            })
             .collect();
         while let Some(index) = queue.pop_front() {
             let (scope, deferred) = &all[index];
