@@ -113,13 +113,17 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
          mod value_scope { use super::values::*; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod named_value { use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod alternate { pub mod widgets { pub struct Block; } }\n\
-         mod local_alias { use super::alternate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
+         mod local_alias { use super::alternate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod attributed_value { #[cfg(all())] use super::values::helper as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod widgets { pub struct Block; }\n\
+         mod root_alias { use crate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
         &[
             ("C1", 3, "Buffer"),
             ("C1", 4, "Buffer"),
             ("C1", 11, "Buffer"),
             ("C1", 13, "widgets"),
             ("C1", 14, "widgets"),
+            ("C1", 17, "widgets"),
         ],
     )
 }
