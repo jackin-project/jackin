@@ -3013,22 +3013,13 @@ impl<'a> TypeScopes<'a> {
                 all.push((scope, deferred));
             }
         }
-        let mut blockers = BTreeSet::new();
-        for (scope, deferred) in &all {
-            if ["std", "core"].contains(&deferred.name)
-                && !(deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf))
-            {
-                blockers.insert((*scope, deferred.name));
-            }
-        }
-        let decisions: Vec<_> = all
+        let mut decisions: Vec<_> = all
             .iter()
             .map(|(scope, deferred)| {
-                (deferred.leaf.absolute
-                    || !self.deferred_root_blocked(*scope, deferred.leaf.segments[0], &blockers))
-                    && self.deferred_macro_visible(*scope, &deferred.leaf)
+                deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf)
             })
             .collect();
+        self.confirm_relative_macro_imports(&all, &mut decisions);
         for ((scope, deferred), visible) in all.into_iter().zip(decisions) {
             if visible {
                 confirmed.push((scope, deferred));
@@ -3074,26 +3065,88 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
-    fn deferred_root_blocked(
+    fn confirm_relative_macro_imports(
         &self,
-        mut scope: usize,
-        name: &str,
-        blockers: &BTreeSet<(usize, &str)>,
-    ) -> bool {
+        all: &[(usize, DeferredMacroImport<'_>)],
+        decisions: &mut [bool],
+    ) {
         let mut budget = 4096usize;
-        loop {
-            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
-                return true;
-            };
-            budget = remaining;
-            if blockers.contains(&(scope, name)) {
-                return true;
+        let mut blockers = BTreeMap::<(usize, &str), Vec<usize>>::new();
+        for (index, (scope, deferred)) in all.iter().enumerate() {
+            if !decisions[index] && ["std", "core"].contains(&deferred.name) {
+                blockers
+                    .entry((*scope, deferred.name))
+                    .or_default()
+                    .push(index);
             }
-            let Some(parent) = self.scopes[scope].parent else {
+        }
+        let mut dependencies = vec![0usize; all.len()];
+        let mut dependents = vec![Vec::new(); all.len()];
+        for (index, (scope, deferred)) in all.iter().enumerate() {
+            if deferred.leaf.absolute {
+                continue;
+            }
+            let mut current = Some(*scope);
+            while let Some(at) = current {
+                let Some(remaining) =
+                    budget.checked_sub(deferred.leaf.segments[0].len().saturating_add(1))
+                else {
+                    return;
+                };
+                budget = remaining;
+                let Some(entries) = blockers.get(&(at, deferred.leaf.segments[0])) else {
+                    current = self.scopes[at].parent;
+                    continue;
+                };
+                if !Self::record_macro_dependencies(
+                    index,
+                    entries,
+                    &mut dependencies,
+                    &mut dependents,
+                    &mut budget,
+                ) {
+                    return;
+                }
+                current = self.scopes[at].parent;
+            }
+        }
+        let mut queue: VecDeque<_> = (0..all.len())
+            .filter(|&index| !all[index].1.leaf.absolute && dependencies[index] == 0)
+            .collect();
+        while let Some(index) = queue.pop_front() {
+            let (scope, deferred) = &all[index];
+            if !self.deferred_macro_visible(*scope, &deferred.leaf) {
+                continue;
+            }
+            decisions[index] = true;
+            for &dependent in &dependents[index] {
+                dependencies[dependent] -= 1;
+                if dependencies[dependent] == 0 {
+                    queue.push_back(dependent);
+                }
+            }
+        }
+    }
+
+    fn record_macro_dependencies(
+        index: usize,
+        entries: &[usize],
+        dependencies: &mut [usize],
+        dependents: &mut [Vec<usize>],
+        budget: &mut usize,
+    ) -> bool {
+        for &blocker in entries {
+            if blocker == index {
+                continue;
+            }
+            let Some(remaining) = budget.checked_sub(1) else {
                 return false;
             };
-            scope = parent;
+            *budget = remaining;
+            dependencies[index] += 1;
+            dependents[blocker].push(index);
         }
+        true
     }
 
     fn deferred_macro_visible(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
