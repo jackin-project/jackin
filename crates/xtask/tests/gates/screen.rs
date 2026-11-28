@@ -1008,6 +1008,34 @@ fn standard_macro_alias_preserves_same_named_type() -> TestResult {
 }
 
 #[test]
+fn deferred_macro_roots_are_order_independent() -> TestResult {
+    expect(
+        "mod first {\n\
+         mod core { pub mod include { pub mod matches { pub use ratatui::buffer::Buffer; } } }\n\
+         use std::matches as Local;\n\
+         use core::include as std;\n\
+         fn view(value: Local::Buffer) { let Local::Buffer { content, .. } = value; }\n\
+         }\n\
+         mod second {\n\
+         mod core { pub mod include { pub mod matches { pub use ratatui::buffer::Buffer; } } }\n\
+         use core::include as std;\n\
+         use std::matches as Local;\n\
+         fn view(value: Local::Buffer) { let Local::Buffer { content, .. } = value; }\n\
+         }\n\
+         mod exports { mod core { pub mod include { pub use ratatui::buffer::Buffer; } } pub use core::include as std; }\n\
+         mod consumer { use super::exports::*; fn view(value: std::Buffer) { let std::Buffer { content, .. } = value; } }\n",
+        &[("C1", 5, "destructures"), ("C1", 11, "destructures"), ("C1", 14, "destructures")],
+    )
+}
+
+#[test]
+fn shared_literal_module_path_reports_context_uncertainty() -> TestResult {
+    let workspace = tui("#[path = \"shared.rs\"] mod first;\n#[path = \"shared.rs\"] mod second;\n")?;
+    workspace.write("crates/jackin-tui/src/shared.rs", "pub struct Item;\n")?;
+    expect_workspace(ScreenCheck::with_allowed(&["shared.rs"]), &workspace, &[("C1", 2, "context")])
+}
+
+#[test]
 fn alias_patterns_align_elided_lifetimes() -> TestResult {
     expect(
         "use ratatui::buffer::Buffer;\n\
