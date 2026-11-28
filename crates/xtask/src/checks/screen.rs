@@ -1188,10 +1188,28 @@ struct TypeScope<'a> {
 
 impl<'a> TypeScope<'a> {
     fn bind(&mut self, name: &'a str, binding: TypeBinding<'a>) {
-        self.bindings
-            .entry(name)
-            .and_modify(|existing| *existing = TypeBinding::Unresolved)
-            .or_insert(binding);
+        use std::collections::btree_map::Entry;
+
+        match self.bindings.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(binding);
+            }
+            Entry::Occupied(mut entry) => match (entry.get(), &binding) {
+                (TypeBinding::Import(_), TypeBinding::UnresolvedImport) => {}
+                (TypeBinding::UnresolvedImport, TypeBinding::Import(_)) => {
+                    entry.insert(binding);
+                }
+                (
+                    TypeBinding::Import(_) | TypeBinding::UnresolvedImport,
+                    TypeBinding::Import(_) | TypeBinding::UnresolvedImport,
+                ) => {
+                    entry.insert(TypeBinding::UnresolvedImport);
+                }
+                _ => {
+                    entry.insert(TypeBinding::Unresolved);
+                }
+            },
+        }
     }
 
     fn import(&mut self, tokens: &'a [Token], index: usize) -> usize {
@@ -3035,7 +3053,7 @@ impl<'a> TypeScopes<'a> {
                 if path.is_empty() {
                     return Ok(true);
                 }
-                first = false;
+                first = path.front() == Some(&"super");
                 continue;
             }
             if first && name == "super" {
