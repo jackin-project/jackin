@@ -170,6 +170,12 @@ pub enum InitialRead<'a> {
 
 pub type StoredSnapshot = (ConnectedAccount, Option<i64>, Option<Value>);
 
+#[derive(Clone, Debug, Default)]
+pub struct ViewFilter {
+    pub provider: Option<UsageProvider>,
+    pub account: Option<Uuid>,
+}
+
 impl AccountRegistry {
     pub fn proxy_configured(&self) -> Result<bool, ConnectionError> {
         Ok(self
@@ -733,15 +739,42 @@ impl AccountRegistry {
             "SELECT {COLUMNS},fetched_at,snapshot FROM accounts ORDER BY position,id"
         ))?;
         Ok(stmt
-            .query_map([], |r| {
-                let raw: Option<String> = r.get(6)?;
-                let snapshot = raw
-                    .map(|s| serde_json::from_str(&s).map_err(|e| bad(6, e)))
-                    .transpose()?;
-                Ok((account(r)?, r.get(5)?, snapshot))
+            .query_map([], stored_snapshot)?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn scoped_snapshots(
+        &self,
+        filter: &ViewFilter,
+    ) -> Result<Vec<(usize, StoredSnapshot)>, ConnectionError> {
+        let mut stmt = self.db.prepare(&format!(
+            "WITH ranked AS (
+                 SELECT rowid AS account_rowid, row_number() OVER (ORDER BY position,id) - 1 AS ordinal
+                 FROM accounts
+             )
+             SELECT {COLUMNS},fetched_at,snapshot,ordinal
+             FROM accounts JOIN ranked ON accounts.rowid=ranked.account_rowid
+             WHERE (?1 IS NULL OR provider=?1) AND (?2 IS NULL OR id=?2)
+             ORDER BY position,id"
+        ))?;
+        let provider = filter.provider.map(UsageProvider::as_str);
+        let id = filter.account.map(|id| id.to_string());
+        Ok(stmt
+            .query_map(params![provider, id], |row| {
+                let ordinal = row.get::<_, i64>(7)?;
+                let ordinal = usize::try_from(ordinal).map_err(|error| bad(7, error))?;
+                Ok((ordinal, stored_snapshot(row)?))
             })?
             .collect::<Result<_, _>>()?)
     }
+}
+
+fn stored_snapshot(row: &Row<'_>) -> rusqlite::Result<StoredSnapshot> {
+    let raw: Option<String> = row.get(6)?;
+    let snapshot = raw
+        .map(|value| serde_json::from_str(&value).map_err(|error| bad(6, error)))
+        .transpose()?;
+    Ok((account(row)?, row.get(5)?, snapshot))
 }
 
 fn write_snapshot(

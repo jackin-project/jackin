@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::support::Harness;
+use super::support::{Harness, failed};
 use jackin::ExitClass;
 use jackin_core::{Clock, SecretBytes};
-use jackin_testkit::{TestResult, World, guard};
+use jackin_testkit::{TestResult, World, guard, truncate_usage_snapshot};
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, FailureKind,
     UsageProvider,
@@ -166,6 +166,112 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
                 .await?;
             assert_eq!(result.exit, ExitClass::Usage);
             assert!(result.stdout.is_empty());
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn scoped_cached_usage_ignores_unselected_snapshots() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?
+            .join(jackin_usage::accounts::DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::new(WriteOnly))?;
+        let secret = SecretBytes::new(vec![]);
+        let now = world.clock.now().0;
+        let add = |db: &mut AccountRegistry, provider, label, used| {
+            db.add_with_snapshot(
+                &jackin_core::CriticalWrite::begin(),
+                provider,
+                label,
+                &CandidateIdentity::OAuth(None),
+                &secret,
+                (
+                    now,
+                    &json!({"resources":{"session":{"kind":"consumption","unit":"percent","used":used,"limit":100}}}),
+                ),
+            )
+        };
+        let truncated = add(&mut db, UsageProvider::Claude, "First", 11)?;
+        let gap = add(&mut db, UsageProvider::Claude, "Remove me", 12)?;
+        let sibling = add(&mut db, UsageProvider::Claude, "Sibling", 27)?;
+        let other = add(&mut db, UsageProvider::Grok, "Other", 46)?;
+        db.remove(gap)?;
+        let mut settings = db.dashboard_settings()?;
+        settings.conceal_names = true;
+        db.set_dashboard_settings(&settings)?;
+        drop(db);
+        truncate_usage_snapshot(&path, truncated)?;
+
+        let truncated = truncated.to_string();
+        let sibling = sibling.to_string();
+        let other = other.to_string();
+        for command in ["details", "snapshot"] {
+            for (filter, id, concealed, label, used) in [
+                (
+                    &["--provider", "grok"][..],
+                    other.as_str(),
+                    "Account 3",
+                    "Other",
+                    46,
+                ),
+                (&["--account", &sibling], &sibling, "Account 2", "Sibling", 27),
+                (
+                    &["--provider", "claude", "--account", &sibling],
+                    &sibling,
+                    "Account 2",
+                    "Sibling",
+                    27,
+                ),
+            ] {
+                let mut args = vec!["usage", command];
+                args.extend_from_slice(filter);
+                let text = cli.run(&args).await?;
+                text.ok()?;
+                assert!(text.stdout.contains("1 account · 1 provider"), "{}", text.stdout);
+                assert!(text.stdout.contains(concealed), "{}", text.stdout);
+                assert!(!text.stdout.contains(label), "{}", text.stdout);
+                assert!(text.stdout.contains(&format!("{used}% used")), "{}", text.stdout);
+                if command == "details" {
+                    assert!(text.stdout.contains(id), "{}", text.stdout);
+                }
+
+                args.push("--json");
+                let json = cli.run(&args).await?;
+                json.ok()?;
+                let data = json.value()?;
+                let rows = data["accounts"].as_array().ok_or("accounts")?;
+                assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                assert_eq!(row["account"]["id"], id);
+                assert_eq!(
+                    row["account"]["label"],
+                    if command == "details" { concealed } else { label }
+                );
+                assert_eq!(row["usage"]["resources"]["session"]["used"], used);
+            }
+
+            for format in [&[][..], &["--json"]] {
+                let mut args = vec!["usage", command];
+                args.extend_from_slice(format);
+                failed(&cli.run(&args).await?, ExitClass::Failure, &[])?;
+                let mut corrupt = args.clone();
+                corrupt.extend_from_slice(&["--account", &truncated]);
+                failed(&cli.run(&corrupt).await?, ExitClass::Failure, &[])?;
+                args.extend_from_slice(&["--provider", "grok", "--account", &sibling]);
+                failed(
+                    &cli.run(&args).await?,
+                    ExitClass::Usage,
+                    &["no matching usage account"],
+                )?;
+            }
         }
         Ok(())
     })

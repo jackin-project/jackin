@@ -198,6 +198,19 @@ pub fn seed_usage_rows(
     Ok(accounts)
 }
 
+pub fn truncate_usage_snapshot(path: &Path, id: Uuid) -> Result<(), Box<dyn std::error::Error>> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let changed = db.execute(
+        "UPDATE accounts SET snapshot='{' WHERE id=?1 AND snapshot IS NOT NULL",
+        [id.to_string()],
+    )?;
+    if changed != 1 {
+        return Err("expected one fixture snapshot".into());
+    }
+    Ok(())
+}
+
 pub fn pin_usage_view_clock(clock: &FakeClock) {
     let behind = USAGE_VIEW_NOW.saturating_sub(clock.now().0);
     clock.advance(Duration::from_secs(u64::try_from(behind).unwrap_or(0)));

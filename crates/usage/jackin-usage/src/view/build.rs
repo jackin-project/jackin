@@ -13,6 +13,7 @@ use super::model::{
     PositiveAmount, ProviderGroup, Reading, ResetCredit, ResetStatus, Role, TodayTokens, Unit,
     UsageView, Used, UsedFraction,
 };
+pub use crate::accounts::ViewFilter;
 use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, FailureKind, RefreshFailure, UsageProvider,
 };
@@ -56,12 +57,6 @@ const TABLE: &[(&str, &str, Role)] = &[
     ("payAsYouGo", "Extra usage cap", Role::Addon),
 ];
 
-#[derive(Clone, Debug, Default)]
-pub struct ViewFilter {
-    pub provider: Option<UsageProvider>,
-    pub account: Option<Uuid>,
-}
-
 struct Source {
     index: usize,
     identity: Option<String>,
@@ -81,28 +76,22 @@ pub fn build(
     let settings = db.dashboard_settings()?;
     let identities = db.identities()?;
     let mut sources = Vec::new();
-    for (index, (account, fetched_at, payload)) in db.snapshots()?.into_iter().enumerate() {
-        let wanted = filter
-            .provider
-            .is_none_or(|provider| provider == account.provider)
-            && filter.account.is_none_or(|id| id == account.id);
-        if wanted {
-            let failure = db.failure(account.id)?;
-            let feed = if db.is_statusline(account.id)? {
-                Feed::StatusLine
-            } else {
-                Feed::Provider
-            };
-            sources.push(Source {
-                index,
-                identity: identities.get(&account.id).cloned(),
-                account,
-                fetched_at,
-                payload,
-                failure,
-                feed,
-            });
-        }
+    for (index, (account, fetched_at, payload)) in db.scoped_snapshots(filter)? {
+        let failure = db.failure(account.id)?;
+        let feed = if db.is_statusline(account.id)? {
+            Feed::StatusLine
+        } else {
+            Feed::Provider
+        };
+        sources.push(Source {
+            index,
+            identity: identities.get(&account.id).cloned(),
+            account,
+            fetched_at,
+            payload,
+            failure,
+            feed,
+        });
     }
     Ok(assemble(&settings, &sources, now, utc_offset_secs))
 }

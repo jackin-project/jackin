@@ -9,7 +9,7 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{RefreshOutcome, database, failure, providers, selected};
+use super::{RefreshOutcome, database, failure, providers};
 use crate::app::App;
 use crate::cli::UsageFilter;
 use crate::error::CommandError;
@@ -99,7 +99,11 @@ fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), Command
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    let filtered = provider.is_some() || filter.account.is_some();
+    let scope = ViewFilter {
+        provider,
+        account: filter.account,
+    };
+    let filtered = scope.provider.is_some() || scope.account.is_some();
     let Some(db) = db else {
         return if filtered {
             Err(CommandError::Argument("no matching usage account".into()))
@@ -109,10 +113,7 @@ fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), Command
     };
     let view = view::build(
         &db,
-        &ViewFilter {
-            provider,
-            account: filter.account,
-        },
+        &scope,
         app.deps.host.clock.now(),
         app.deps.host.clock.utc_offset_secs(),
     )
@@ -126,10 +127,10 @@ fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), Command
     }
     print(app, &view, kind)?;
     let read = db
-        .snapshots()
+        .scoped_snapshots(&scope)
         .map_err(failure)?
         .iter()
-        .any(|(account, _, payload)| payload.is_some() && selected(account, filter, provider));
+        .any(|(_, (_, _, payload))| payload.is_some());
     if read {
         Ok(())
     } else {
@@ -167,32 +168,30 @@ pub(super) fn emit(
     first_error: Option<CommandError>,
 ) -> Result<(), CommandError> {
     let mut rows = Vec::new();
+    let scope = ViewFilter {
+        provider,
+        account: filter.account,
+    };
     if let Some(db) = db {
         let now = app.deps.host.clock.now().0;
-        for (account, fetched_at, payload) in db.snapshots().map_err(failure)? {
-            if selected(&account, filter, provider) {
-                let mut row = jackin_usage::export::snapshot_account(
-                    &account,
-                    fetched_at,
-                    payload.as_ref(),
-                    now,
-                );
-                if let Some(failure) = db.failure(account.id).map_err(failure)? {
-                    row["stale"] = true.into();
-                    row["failure"] = json!({
-                        "message": failure.message,
-                        "retry_at": failure.retry_at
-                    });
-                } else if let Some((_, message)) =
-                    refresh_errors.iter().find(|(id, _)| *id == account.id)
-                {
-                    row["failure"] = json!({"message": message});
-                }
-                rows.push(row);
+        for (_, (account, fetched_at, payload)) in db.scoped_snapshots(&scope).map_err(failure)? {
+            let mut row =
+                jackin_usage::export::snapshot_account(&account, fetched_at, payload.as_ref(), now);
+            if let Some(failure) = db.failure(account.id).map_err(failure)? {
+                row["stale"] = true.into();
+                row["failure"] = json!({
+                    "message": failure.message,
+                    "retry_at": failure.retry_at
+                });
+            } else if let Some((_, message)) =
+                refresh_errors.iter().find(|(id, _)| *id == account.id)
+            {
+                row["failure"] = json!({"message": message});
             }
+            rows.push(row);
         }
     }
-    if rows.is_empty() && (provider.is_some() || filter.account.is_some()) {
+    if rows.is_empty() && (scope.provider.is_some() || scope.account.is_some()) {
         return Err(CommandError::Argument("no matching usage account".into()));
     }
     app.io
