@@ -1456,8 +1456,12 @@ impl<'a> TypeScope<'a> {
             }
             _ => return,
         };
-        let attributed =
-            has_macro_attribute(tokens, index, |attribute| !inert_lint_attribute(attribute));
+        let attributed = match &binding {
+            TypeBinding::Nominal | TypeBinding::NominalEnum(_) => {
+                !nominal_attributes_preserve_binding(tokens, index)
+            }
+            _ => has_macro_attribute(tokens, index, |attribute| !inert_lint_attribute(attribute)),
+        };
         if glob_visible(tokens, index) && !attributed {
             self.public_bindings.insert(name);
         } else if glob_visibility(tokens, index).is_none() || attributed {
@@ -1700,7 +1704,7 @@ fn opaque_group_open(tokens: &[Token], index: usize) -> Option<usize> {
 enum ScopePosition {
     Rust(usize),
     Opaque(usize),
-    MatchesPattern(usize, MatchesMacro),
+    MatchesPattern(usize, usize, MatchesMacro),
 }
 
 #[derive(Clone, Copy)]
@@ -2378,7 +2382,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 let scope = match position {
                     ScopePosition::Rust(scope)
                     | ScopePosition::Opaque(scope)
-                    | ScopePosition::MatchesPattern(scope, _) => scope,
+                    | ScopePosition::MatchesPattern(scope, _, _) => scope,
                 };
                 if types
                     .matches_absolute_root_visible(
@@ -2419,7 +2423,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 let scope = match position {
                     ScopePosition::Rust(scope)
                     | ScopePosition::Opaque(scope)
-                    | ScopePosition::MatchesPattern(scope, _) => scope,
+                    | ScopePosition::MatchesPattern(scope, _, _) => scope,
                 };
                 if types.meta_forwarder_visible(scope, index, name) != Some(false)
                     && literal_drawing_meta(file, index, range.end)
@@ -2980,11 +2984,23 @@ impl<'a> TypeScopes<'a> {
                 .bindings
                 .insert(name, TypeBinding::RatatuiBuffer);
         }
-        let guard_start = graph.scopes.len();
-        for (source, arguments, origin, kind) in std::mem::take(&mut graph.guard_pending) {
+        let mut pending = VecDeque::from(std::mem::take(&mut graph.guard_pending));
+        while let Some((source, arguments, origin, kind)) = pending.pop_front() {
             let work = &mut AliasWork::Unlimited;
             let visible = match kind {
-                MatchesMacro::Prelude => graph.matches_prelude_visible(origin, work),
+                MatchesMacro::Prelude => {
+                    graph
+                        .matches_prelude_visible(origin, work)
+                        .and_then(|visible| {
+                            Ok(visible
+                                && graph.textual_name_visible(
+                                    origin,
+                                    arguments.start.saturating_sub(2),
+                                    "matches",
+                                    work,
+                                )?)
+                        })
+                }
                 MatchesMacro::Absolute(root) => {
                     graph.matches_absolute_root_visible(origin, root, work)
                 }
@@ -2996,11 +3012,20 @@ impl<'a> TypeScopes<'a> {
             .unwrap_or(false);
             if visible {
                 let mut enclosing = std::mem::take(&mut graph.sources[source].enclosing);
+                mark_matches_pattern(
+                    &graph.files[source],
+                    arguments.clone(),
+                    ScopePosition::MatchesPattern(origin, origin, kind),
+                    graph.scopes[origin].self_receiver.is_some(),
+                    &mut enclosing,
+                );
+                let guard_start = graph.scopes.len();
                 graph.collect_matches_guard(source, arguments, origin, kind, paths, &mut enclosing);
                 graph.sources[source].enclosing = enclosing;
+                graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
+                pending.extend(std::mem::take(&mut graph.guard_pending));
             }
         }
-        graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
         graph
     }
 
@@ -3366,6 +3391,11 @@ impl<'a> TypeScopes<'a> {
             let scope = *stack.last().unwrap_or(&root);
             let token = &file.tokens[index];
             if let Some(open) = opaque_group_open(&file.tokens, index) {
+                if let Some(kind) = matches_macro(&file.tokens, index)
+                    && let Some(end) = file.group_ends[open]
+                {
+                    self.guard_pending.push((source, open..end, scope, kind));
+                }
                 if token.is_punct('!')
                     && file.tokens[index - 1].is_keyword("macro_rules")
                     && !macro_item_disabled(&file.tokens, index - 1)
@@ -3391,7 +3421,7 @@ impl<'a> TypeScopes<'a> {
                 index = end;
                 continue;
             }
-            enclosing[index] = Some(ScopePosition::MatchesPattern(scope, kind));
+            enclosing[index] = Some(ScopePosition::MatchesPattern(scope, origin, kind));
             if token.is_punct('{') {
                 stack.push(self.enter_scope(source, index, scope, paths, SelfReceiver::Inherit));
             } else if token.is_punct('}') && stack.len() > 1 {
@@ -3454,7 +3484,7 @@ impl<'a> TypeScopes<'a> {
                     mark_matches_pattern(
                         file,
                         open..end,
-                        ScopePosition::MatchesPattern(scope, kind),
+                        ScopePosition::MatchesPattern(scope, scope, kind),
                         scope_state.self_receiver.is_some(),
                         &mut enclosing,
                     );
@@ -4173,7 +4203,7 @@ impl<'a> TypeScopes<'a> {
             Some(
                 ScopePosition::Rust(scope)
                 | ScopePosition::Opaque(scope)
-                | ScopePosition::MatchesPattern(scope, _),
+                | ScopePosition::MatchesPattern(scope, _, _),
             ) => Some(scope),
             None => None,
         });
@@ -4394,7 +4424,7 @@ impl<'a> TypeScopes<'a> {
         let scope = match position {
             ScopePosition::Rust(scope)
             | ScopePosition::Opaque(scope)
-            | ScopePosition::MatchesPattern(scope, _) => scope,
+            | ScopePosition::MatchesPattern(scope, _, _) => scope,
         };
         let (start, absolute) = path_start(tokens, end, work)?;
         self.resolve(
@@ -4745,38 +4775,23 @@ impl<'a> TypeScopes<'a> {
     ) -> Result<Option<usize>, AliasResolutionError> {
         Ok(match self.sources[source].enclosing[index] {
             Some(ScopePosition::Rust(scope)) => Some(scope),
-            Some(ScopePosition::MatchesPattern(scope, MatchesMacro::Absolute(root)))
-                if self.matches_absolute_root_visible(
-                    self.scopes[scope].guard_origin.unwrap_or(scope),
-                    root,
-                    work,
-                )? =>
+            Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Absolute(root)))
+                if self.matches_absolute_root_visible(origin, root, work)? =>
             {
                 Some(scope)
             }
-            Some(ScopePosition::MatchesPattern(scope, MatchesMacro::Prelude))
-                if self.matches_prelude_visible(
-                    self.scopes[scope].guard_origin.unwrap_or(scope),
-                    work,
-                )? =>
+            Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Prelude))
+                if self.matches_prelude_visible(origin, work)? =>
             {
                 Some(scope)
             }
-            Some(ScopePosition::MatchesPattern(scope, MatchesMacro::Relative(root)))
-                if self.matches_standard_root_visible(
-                    self.scopes[scope].guard_origin.unwrap_or(scope),
-                    root,
-                    work,
-                )? =>
+            Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Relative(root)))
+                if self.matches_standard_root_visible(origin, root, work)? =>
             {
                 Some(scope)
             }
-            Some(ScopePosition::MatchesPattern(scope, MatchesMacro::Named(name)))
-                if self.matches_named_visible(
-                    self.scopes[scope].guard_origin.unwrap_or(scope),
-                    name,
-                    work,
-                )? =>
+            Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Named(name)))
+                if self.matches_named_visible(origin, name, work)? =>
             {
                 Some(scope)
             }
