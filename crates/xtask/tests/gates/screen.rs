@@ -102,7 +102,7 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
          mod bridge { #[allow(unused_imports)] pub use super::source::*; }\n\
          use bridge::Buffer as Cells;\n\
          fn drawing(value: bridge::Buffer) { let bridge::Buffer { content, .. } = value; }\n\
-         mod nominal { pub struct Buffer { pub value: u8 } }\n\
+         mod nominal { #[repr(C)] pub struct Buffer { pub value: u8 } }\n\
          mod local { use super::nominal::*; fn view(value: Buffer) { let Buffer { value } = value; } }\n\
          mod explicit { use super::source::*; struct Buffer { value: u8 } fn view(value: Buffer) { let Buffer { value } = value; } }\n\
          mod first { pub use super::source::*; }\n\
@@ -168,14 +168,15 @@ fn enum_glob_named_variant_preserves_nominal_provenance() -> TestResult {
 fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
     expect(
         "use ratatui::buffer::Buffer;\n\
-         trait Inspect { fn checked(&self); fn shadowed(&self); fn opaque(&self); }\n\
+         trait Inspect { fn checked(&self); fn shadowed(&self); fn opaque(&self); fn nested(&self); }\n\
          impl Inspect for Buffer { fn checked(&self) {\n\
          let _ = matches!({ let Self { content, .. } = self; () }, ());\n\
          }\n\
          fn shadowed(&self) { macro_rules! matches { ($($t:tt)*) => { true } } let _ = matches!({ let Self { content, .. } = self; () }, ()); }\n\
-         fn opaque(&self) { let _ = matches!({ ::core::stringify!(let Self { content, .. } = self); () }, ()); }\n\
+         fn opaque(&self) { let _ = matches!({ ::core::stringify!(matches!(self, Self { content, .. })); () }, ()); }\n\
+         fn nested(&self) { let _ = matches!({ matches!(self, Self { content, .. }) }, true); }\n\
          }\n",
-        &[("C1", 4, "destructures")],
+        &[("C1", 4, "destructures"), ("C1", 8, "destructures")],
     )
 }
 
