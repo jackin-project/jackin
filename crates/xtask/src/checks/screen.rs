@@ -2989,6 +2989,107 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
+    fn explicit_type_shadow(
+        &self,
+        scope: usize,
+        import: &ImportPath<'a>,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let mut budget = 4096usize;
+        let mut current = scope;
+        let mut absolute = import.absolute;
+        let mut first = true;
+        let mut path: VecDeque<_> = import.segments.iter().copied().collect();
+        let mut visited = BTreeSet::new();
+        while let Some(name) = path.pop_front() {
+            budget = budget
+                .checked_sub(name.len() + 1)
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            if absolute {
+                return Ok(false);
+            }
+            if first && name == "crate" {
+                let source = self.scopes[current].source;
+                let Some(root) = self.crate_root.filter(|root| {
+                    source == *root || self.sources[source].connected && work.permits_file_modules()
+                }) else {
+                    return Ok(false);
+                };
+                current = root;
+                first = false;
+                continue;
+            }
+            if first && name == "self" {
+                current = self.scopes[current].module;
+                first = false;
+                continue;
+            }
+            if first && name == "super" {
+                let before = path.len();
+                let Some(parent) = self.super_module(current, &mut path, work)? else {
+                    return Ok(false);
+                };
+                budget = budget
+                    .checked_sub(before - path.len())
+                    .ok_or(AliasResolutionError::WorkLimit)?;
+                current = parent;
+                first = false;
+                continue;
+            }
+            let Some((owner, binding)) =
+                self.glob_module_binding(current, name, first, &mut budget, work)?
+            else {
+                return Ok(false);
+            };
+            match binding {
+                TypeBinding::Import(next) => {
+                    if !visited.insert((owner, name)) {
+                        return Ok(false);
+                    }
+                    budget = budget
+                        .checked_sub(next.segments.len())
+                        .ok_or(AliasResolutionError::WorkLimit)?;
+                    work.charge(next.segments.len())?;
+                    for segment in next.segments.iter().rev() {
+                        path.push_front(segment);
+                    }
+                    current = owner;
+                    absolute = next.absolute;
+                    first = true;
+                }
+                TypeBinding::InlineModule(child) => {
+                    if path.is_empty() {
+                        return Ok(true);
+                    }
+                    current = *child;
+                    first = false;
+                }
+                TypeBinding::FileModule(child)
+                    if work.permits_file_modules()
+                        && self.scopes[child.source].module_parent == Some(owner)
+                        && self.scopes[child.source].directory == Some(child.directory) =>
+                {
+                    if path.is_empty() {
+                        return Ok(true);
+                    }
+                    current = child.source;
+                    first = false;
+                }
+                TypeBinding::Alias(_)
+                | TypeBinding::Nominal
+                | TypeBinding::NominalEnum(_)
+                | TypeBinding::RatatuiBuffer
+                    if path.is_empty() =>
+                {
+                    return Ok(true);
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
     fn glob_module(
         &self,
         scope: usize,
@@ -3138,6 +3239,27 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
+    fn binding_shadows_external(
+        &self,
+        scope: usize,
+        name: &str,
+        binding: &TypeBinding<'a>,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let TypeBinding::Import(import) = binding else {
+            return Ok(true);
+        };
+        if !self.roots.get(name).copied().unwrap_or(false) {
+            return Ok(true);
+        }
+        match self.explicit_type_shadow(scope, import, work) {
+            Err(AliasResolutionError::WorkLimit) if matches!(work, AliasWork::Unlimited) => {
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+
     fn external_root_visible(
         &self,
         scope: usize,
@@ -3201,9 +3323,12 @@ impl<'a> TypeScopes<'a> {
                     return Ok(false);
                 }
             }
-            if current.bindings.contains_key(name)
-                || current.glob_import && !ignore_globs && name != "ratatui"
+            if let Some(binding) = current.bindings.get(name)
+                && self.binding_shadows_external(scope, name, binding, work)?
             {
+                return Ok(false);
+            }
+            if current.glob_import && !ignore_globs && name != "ratatui" {
                 return Ok(false);
             }
             let Some(parent) = current.parent else {
