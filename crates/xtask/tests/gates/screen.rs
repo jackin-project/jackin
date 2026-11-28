@@ -978,6 +978,27 @@ fn out_of_line_buffer_reexports_preserve_provenance() -> TestResult {
 }
 
 #[test]
+fn literal_module_path_preserves_buffer_provenance() -> TestResult {
+    let workspace = tui("#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n")?;
+    workspace.write("crates/jackin-tui/src/manual.rs", "pub use ratatui::buffer::Buffer;\n")?;
+    expect_workspace(ScreenCheck::with_allowed(&["manual.rs"]), &workspace, &[("C1", 3, "destructures")])
+}
+
+#[test]
+fn standard_macro_alias_preserves_same_named_type() -> TestResult {
+    expect(
+        "mod nominal { pub struct Buffer { pub value: u8 } }\n\
+         mod local { use super::nominal::Buffer; use std::matches as Buffer; fn view(value: Buffer) { let Buffer { value } = value; } }\n\
+         mod actual { use ratatui::buffer::Buffer; use std::matches as Buffer;\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for Buffer { fn inspect(&self) {\n\
+         let _ = Buffer!(self, Self { content, .. });\n\
+         } } }\n",
+        &[("C1", 6, "destructures")],
+    )
+}
+
+#[test]
 fn alias_patterns_align_elided_lifetimes() -> TestResult {
     expect(
         "use ratatui::buffer::Buffer;\n\
