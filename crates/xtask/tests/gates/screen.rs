@@ -118,7 +118,8 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
          mod widgets { pub struct Block; }\n\
          mod root_alias { use crate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod conditional_values { #[cfg(unix)] use super::values::helper as ratatui; #[cfg(not(unix))] use super::values::other as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
-         mod parent { pub mod widgets { pub struct Block; } mod child { use self::super as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } } }\n",
+         mod parent { pub mod widgets { pub struct Block; } mod child { use self::super as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } } }\n\
+         mod mixed_namespace { use super::alternate as ratatui; use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n",
         &[
             ("C1", 3, "Buffer"),
             ("C1", 4, "Buffer"),
@@ -128,6 +129,56 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
             ("C1", 17, "widgets"),
             ("C1", 20, "widgets"),
         ],
+    )
+}
+
+#[test]
+fn empty_local_glob_preserves_outer_type_provenance() -> TestResult {
+    expect(
+        "use ratatui::buffer::Buffer;\n\
+         type Outer = Buffer;\n\
+         mod empty {}\n\
+         fn view(value: Outer) { use crate::empty::*; let Outer { content, .. } = value; }\n",
+        &[("C1", 2, "renames"), ("C1", 4, "destructures")],
+    )
+}
+
+#[test]
+fn enum_glob_named_variant_preserves_nominal_provenance() -> TestResult {
+    expect(
+        "enum Packet { Buffer { value: u8 }, Other }\n\
+         use Packet::*;\n\
+         fn local(value: Packet) { if let Buffer { value } = value {} }\n\
+         fn actual(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content, .. } = value; }\n",
+        &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
+fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
+    expect(
+        "use ratatui::buffer::Buffer;\n\
+         trait Inspect { fn checked(&self); fn shadowed(&self); fn opaque(&self); }\n\
+         impl Inspect for Buffer { fn checked(&self) {\n\
+         let _ = matches!({ let Self { content, .. } = self; () }, ());\n\
+         }\n\
+         fn shadowed(&self) { macro_rules! matches { ($($t:tt)*) => { true } } let _ = matches!({ let Self { content, .. } = self; () }, ()); }\n\
+         fn opaque(&self) { let _ = matches!({ ::core::stringify!(let Self { content, .. } = self); () }, ()); }\n\
+         }\n",
+        &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
+fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
+    expect(
+        "macro_rules! attribute { ($m:meta) => { #[$m] fn marker() {} }; }\n\
+         macro_rules! wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
+         macro_rules! harmless { () => { attribute!(deny(clippy::disallowed_fields)); }; }\n\
+         macro_rules! unrelated { () => { attribute!(allow(unused)); }; }\n\
+         macro_rules! matcher { (allow(clippy::disallowed_fields)) => { () }; }\n\
+         macro_rules! inert { () => { ::core::stringify!(attribute!(allow(clippy::disallowed_fields))); }; }\n",
+        &[("C1", 2, "uncertain")],
     )
 }
 
