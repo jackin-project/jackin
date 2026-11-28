@@ -279,6 +279,19 @@ fn context_violations(
                 )
             }));
         }
+        if let Some(limits) = types.nested_macro_limits.get(&source) {
+            violations.extend(limits.iter().map(|&token| {
+                (
+                    token,
+                    Violation::at_line(
+                        CiStep::Screen,
+                        files[source].path,
+                        files[source].tokens[token].line,
+                        "C1: nested standard macro provenance exceeded its work limit",
+                    ),
+                )
+            }));
+        }
         occurrences.extend(
             violations
                 .into_iter()
@@ -1232,6 +1245,7 @@ struct FileModule {
 struct TextualMacros<'a> {
     first_names: BTreeMap<&'a str, usize>,
     unknown_at: Option<usize>,
+    standard_matches: Vec<(usize, StandardMacroRoot)>,
     parent: Option<(usize, usize)>,
 }
 
@@ -1638,6 +1652,12 @@ fn extern_macro_use_attribute(attribute: &[Token]) -> bool {
         }
         _ => macro_use_attribute(attribute),
     }
+}
+
+fn standard_matches_macro_use(attribute: &[Token]) -> bool {
+    matches!(attribute, [name, open, matches, close]
+        if name.is_keyword("macro_use") && open.is_punct('(')
+            && matches.is_ident("matches") && close.is_punct(')'))
 }
 
 fn inert_lint_attribute(attribute: &[Token]) -> bool {
@@ -2911,6 +2931,7 @@ struct TypeScopes<'a> {
     crate_root: Option<usize>,
     guard_pending: Vec<(usize, Range<usize>, usize, MatchesMacro)>,
     module_conflicts: BTreeMap<usize, BTreeSet<usize>>,
+    nested_macro_limits: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl<'a> TypeScopes<'a> {
@@ -2944,6 +2965,7 @@ impl<'a> TypeScopes<'a> {
             crate_root,
             guard_pending: Vec::new(),
             module_conflicts: BTreeMap::new(),
+            nested_macro_limits: BTreeMap::new(),
         };
         if let Some(root) = graph.crate_root {
             graph.sources[root].connected = true;
@@ -2986,19 +3008,25 @@ impl<'a> TypeScopes<'a> {
         }
         let mut pending = VecDeque::from(std::mem::take(&mut graph.guard_pending));
         while let Some((source, arguments, origin, kind)) = pending.pop_front() {
-            let work = &mut AliasWork::Unlimited;
-            let visible = match kind {
+            let nested = graph.scopes[origin].guard_origin.is_some();
+            let work = &mut if nested {
+                AliasWork::Limited(4096)
+            } else {
+                AliasWork::Unlimited
+            };
+            let result = match kind {
                 MatchesMacro::Prelude => {
                     graph
                         .matches_prelude_visible(origin, work)
                         .and_then(|visible| {
                             Ok(visible
-                                && graph.textual_name_visible(
-                                    origin,
-                                    arguments.start.saturating_sub(2),
-                                    "matches",
-                                    work,
-                                )?)
+                                && (!nested
+                                    || graph.textual_name_visible(
+                                        origin,
+                                        arguments.start.saturating_sub(2),
+                                        "matches",
+                                        work,
+                                    )?))
                         })
                 }
                 MatchesMacro::Absolute(root) => {
@@ -3008,8 +3036,19 @@ impl<'a> TypeScopes<'a> {
                     graph.matches_standard_root_visible(origin, root, work)
                 }
                 MatchesMacro::Named(name) => graph.matches_named_visible(origin, name, work),
-            }
-            .unwrap_or(false);
+            };
+            let visible = match result {
+                Ok(visible) => visible,
+                Err(AliasResolutionError::WorkLimit) if nested => {
+                    graph
+                        .nested_macro_limits
+                        .entry(source)
+                        .or_default()
+                        .insert(arguments.start.saturating_sub(1));
+                    false
+                }
+                Err(_) => false,
+            };
             if visible {
                 let mut enclosing = std::mem::take(&mut graph.sources[source].enclosing);
                 mark_matches_pattern(
@@ -3534,10 +3573,7 @@ impl<'a> TypeScopes<'a> {
                     && has_macro_attribute(tokens, index, extern_macro_use_attribute)
                     && !macro_item_disabled(tokens, index)
                 {
-                    self.scopes[scope]
-                        .textual_macros
-                        .unknown_at
-                        .get_or_insert(index);
+                    self.record_extern_macro_use(tokens, index, scope);
                 }
                 let file_module = self.file_module(source, scope, index, paths);
                 self.scopes[scope].bind_item(file, index, file_module);
@@ -3547,6 +3583,30 @@ impl<'a> TypeScopes<'a> {
         self.sources[source].enclosing = enclosing;
         self.sources[source].use_enclosing = use_enclosing;
         self.sources[source].inner_scopes = inner_start..self.scopes.len();
+    }
+
+    fn record_extern_macro_use(&mut self, tokens: &[Token], index: usize, scope: usize) {
+        let root = tokens
+            .get(index + 2)
+            .and_then(Token::ident)
+            .and_then(StandardMacroRoot::from_name);
+        if let Some(root) = root
+            && tokens.get(index + 1).is_some_and(|t| t.is_keyword("crate"))
+            && has_macro_attribute(tokens, index, standard_matches_macro_use)
+            && !has_macro_attribute(tokens, index, |a| {
+                !inert_lint_attribute(a) && !standard_matches_macro_use(a)
+            })
+        {
+            self.scopes[scope]
+                .textual_macros
+                .standard_matches
+                .push((index, root));
+        } else {
+            self.scopes[scope]
+                .textual_macros
+                .unknown_at
+                .get_or_insert(index);
+        }
     }
 
     fn file_module(
@@ -4919,6 +4979,9 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope].textual_macros;
+            if name == "matches" && !self.standard_matches_visible(scope, cutoff, work)? {
+                return Ok(false);
+            }
             if current
                 .first_names
                 .get(name)
@@ -4933,6 +4996,21 @@ impl<'a> TypeScopes<'a> {
             scope = parent;
             cutoff = entered;
         }
+    }
+
+    fn standard_matches_visible(
+        &self,
+        scope: usize,
+        cutoff: usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        for &(position, root) in &self.scopes[scope].textual_macros.standard_matches {
+            work.charge(1)?;
+            if position < cutoff && !self.matches_absolute_root_visible(scope, root, work)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn matches_prelude_visible(
