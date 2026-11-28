@@ -294,16 +294,20 @@ impl Inputs {
                     Ok(kind) => kind,
                     Err(error) => return Err(error_chain(&error)),
                 };
-                if let LocalKind::File(file) = &kind
-                    && crate::effects::is_credential_store(core_provider(provider), file)
-                {
-                    return Ok(Box::new(outcome(source, &Ok(SourceFound::File))));
+                let core = core_provider(provider);
+                if core == jackin_core::Provider::Opencode {
+                    self.check_local(provider, path, &kind).await?;
+                    let found = match kind {
+                        LocalKind::File(_) => SourceFound::File,
+                        LocalKind::Folder(_) => SourceFound::Folder,
+                    };
+                    return Ok(Box::new(outcome(source, &Ok(found))));
                 }
-                let login = core_provider(provider) == jackin_core::Provider::Codex;
+                let login = core == jackin_core::Provider::Codex;
                 let checked = self.sources.check(kind.source(login), &self.cancel).await;
                 if checked.is_ok()
                     && matches!(kind, LocalKind::Folder(_))
-                    && let Err(error) = self.check_local(provider, path).await
+                    && let Err(error) = self.check_local(provider, path, &kind).await
                 {
                     return Err(error);
                 }

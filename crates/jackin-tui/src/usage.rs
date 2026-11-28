@@ -33,7 +33,14 @@ fn category(kind: WindowKind) -> WindowCategory {
 }
 
 fn window(found: &LimitWindow) -> QuotaWindow {
-    let used_pct = found.used.map(jackin_usage::Percent::rounded);
+    let used_pct = found.used.map(|used| {
+        let rounded = used.rounded();
+        if used.get() < 100.0 {
+            rounded.min(99)
+        } else {
+            rounded
+        }
+    });
     let spend = if matches!(found.remaining, Some(Remaining::Amount { .. })) {
         Some(found.remaining_text())
     } else if found.spent.is_some() {

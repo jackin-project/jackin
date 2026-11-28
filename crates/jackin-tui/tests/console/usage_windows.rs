@@ -103,6 +103,16 @@ fn windows(lab: &mut Lab, id: &str) -> Vec<(&'static str, Option<u8>, WindowCate
         .unwrap_or_default()
 }
 
+fn assert_window_percentage_shown(screen: &str, label: &str, used: u8) {
+    let percentage = format!("{used}%");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains(label) && line.contains(&percentage)),
+        "{label} should show {percentage}\n{screen}"
+    );
+}
+
 async fn rejected_and_unsupported(lab: &Lab) -> TestResult {
     let home = lab.rig.home.as_path().join("other");
     tokio::fs::create_dir_all(&home).await?;
@@ -148,22 +158,28 @@ async fn refresh_maps_windows_rounds_half_away_from_zero_and_takes_a_new_reading
                 ("weekly", Some(0), WindowCategory::LongRange)
             ]
         );
-        serve(&lab, &body(Some(99.6), 12.4)).await?;
-        lab.step("r").await?;
-        assert_eq!(
-            windows(&mut lab, "work"),
-            [
-                ("five_hour", Some(100), WindowCategory::Session),
-                ("weekly", Some(12), WindowCategory::LongRange)
-            ]
-        );
-        let work = lab.world().accounts.get("work").cloned().ok_or("work")?;
-        assert_eq!(work.usage.windows[0].status, QuotaStatus::Exhausted);
-        assert_eq!(work.usage.windows[0].reset_secs, Some(1_767_232_800));
-        assert_eq!(work.usage.freshness.phase, Freshness::Current);
-        assert!(work.issue.is_none());
-        let screen = lab.console.screen();
-        assert!(screen.contains("100%"), "{screen}");
+        lab.inspect_execution_account("Codex", "work").await?;
+        for (reported, used, status) in [
+            (99.6, 99, QuotaStatus::Warning),
+            (100.0, 100, QuotaStatus::Exhausted),
+        ] {
+            serve(&lab, &body(Some(reported), 12.4)).await?;
+            lab.step("r").await?;
+            assert_eq!(
+                windows(&mut lab, "work"),
+                [
+                    ("five_hour", Some(used), WindowCategory::Session),
+                    ("weekly", Some(12), WindowCategory::LongRange)
+                ]
+            );
+            let work = lab.world().accounts.get("work").cloned().ok_or("work")?;
+            let five_hour = &work.usage.windows[0];
+            assert_eq!(five_hour.status, status);
+            assert_eq!(five_hour.reset_secs, Some(1_767_232_800));
+            assert_eq!(work.usage.freshness.phase, Freshness::Current);
+            assert!(work.issue.is_none());
+            assert_window_percentage_shown(&lab.console.screen_at(120, 40), &five_hour.label, used);
+        }
         Ok(())
     })
     .await
@@ -174,9 +190,10 @@ async fn a_window_with_only_a_remaining_percent_takes_its_used_percent_from_it()
     guard(async {
         let mut lab = Lab::open().await?;
         use_codex(&mut lab).await?;
+        lab.inspect_execution_account("Codex", "work").await?;
         for (left, used, status) in [
             (70.0, 30, QuotaStatus::Available),
-            (0.5, 100, QuotaStatus::Exhausted),
+            (0.5, 99, QuotaStatus::Warning),
             (0.0, 100, QuotaStatus::Exhausted),
         ] {
             serve(
@@ -186,13 +203,17 @@ async fn a_window_with_only_a_remaining_percent_takes_its_used_percent_from_it()
                 ),
             )
             .await?;
-            refresh(&mut lab).await?;
+            lab.step("r").await?;
             assert_eq!(
                 windows(&mut lab, "work"),
                 [("spend", Some(used), WindowCategory::Other)]
             );
             let work = lab.world().accounts.get("work").cloned().ok_or("work")?;
-            assert_eq!(work.usage.windows[0].status, status);
+            let spend = &work.usage.windows[0];
+            assert_eq!(spend.status, status);
+            assert_eq!(spend.reset_secs, Some(1_767_312_000));
+            assert_eq!(work.usage.freshness.phase, Freshness::Current);
+            assert_window_percentage_shown(&lab.console.screen_at(120, 40), &spend.label, used);
         }
         Ok(())
     })

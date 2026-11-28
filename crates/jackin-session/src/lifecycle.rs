@@ -106,6 +106,14 @@ pub enum LifecycleError {
     Cancelled,
     #[error("cancelled while {sandbox} was changing to {wanted}; the request was already sent")]
     PowerCancelled { sandbox: SandboxName, wanted: Phase },
+    #[error(
+        "cancelled while waiting for {sandbox} to reach {wanted} on gateway {gateway}. The outcome is unconfirmed and the gateway may still complete the change. Run jackin inspect --gateway {gateway} {sandbox} before retrying."
+    )]
+    PowerCancellationUnconfirmed {
+        sandbox: SandboxName,
+        gateway: GatewayName,
+        wanted: Phase,
+    },
 }
 
 const INSPECT_SCHEMA: u32 = 1;
@@ -506,7 +514,15 @@ impl Session {
         if cancel.is_cancelled() {
             return Err(LifecycleError::Cancelled);
         }
-        let mut view = self.deps.gateway.set_power(sandbox, action).await?;
+        let mut view = tokio::select! {
+            biased;
+            result = self.deps.gateway.set_power(sandbox, action) => result?,
+            () = cancel.cancelled() => return Err(LifecycleError::PowerCancellationUnconfirmed {
+                sandbox: sandbox.clone(),
+                gateway: self.gateway_name().clone(),
+                wanted,
+            }),
+        };
         let limit = self.deps.limits.ready;
         let mut waited = Duration::ZERO;
         while view.phase != wanted {

@@ -15,9 +15,10 @@ use jackin_console::domain::workspace::{MountSource, Workspace, WorkspaceId};
 use jackin_console::panes::{FailNext, LinkFault};
 use jackin_console::world::{GlobalConfig, Msg, SaveFailure, SaveSuccess, SaveWarning, Snapshot};
 use jackin_core::{
-    AccountName, Agent as CoreAgent, Config, ConfigEdit, ConfigError, EnvName, FileKind, HostPath,
-    ModelName, PathError, PlainEnvValue, RepoPath, RoleManifest, RoleName, RoleSource, RoleUrl,
-    WorkspaceName, read_credential_file,
+    AccountCredentialFileProblem, AccountName, Agent as CoreAgent, Config, ConfigEdit, ConfigError,
+    EnvName, FileKind, HostPath, ModelName, PathError, PlainEnvValue, RepoPath, RoleManifest,
+    RoleName, RoleSource, RoleUrl, WorkspaceName, read_credential_file,
+    validate_account_credential_file,
 };
 use jackin_core::{
     EnvSpec, FileLock, ManifestError, Poll, PollError, PollPlan, Sha256, SupervisorReading,
@@ -152,15 +153,6 @@ impl LocalKind {
     }
 }
 
-pub(crate) fn is_credential_store(provider: jackin_core::Provider, path: &HostPath) -> bool {
-    provider.credential_store().is_some_and(|store| {
-        path.as_path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name == store)
-    })
-}
-
 impl Inputs {
     async fn saved_snapshot(&self) -> Option<Snapshot> {
         let config = self.config.load().await.ok()?;
@@ -242,24 +234,30 @@ impl Inputs {
         provider: jackin_core::Provider,
         folder: &HostPath,
         text: &str,
-    ) -> Result<HostPath, PersistError> {
-        let unusable = || {
-            PersistError::from(Rejection::NotAFolder {
-                folder: text.to_owned(),
-            })
+    ) -> Result<HostPath, Refused> {
+        let unusable = || Rejection::NotAFolder {
+            folder: text.to_owned(),
         };
         if let Some(store) = provider.credential_store() {
-            let file = HostPath::resolve(Path::new(store), folder)?;
-            return match self.host.fs.stat_following(&file).await {
-                Ok(Some(FileKind::File)) => Ok(file),
-                _ => Err(unusable()),
+            let file = HostPath::resolve(Path::new(store), folder).map_err(PersistError::from)?;
+            return match validate_account_credential_file(self.host.fs.as_ref(), provider, &file)
+                .await
+            {
+                Ok(()) => Ok(file),
+                Err(AccountCredentialFileProblem::Unusable) => Err(Refused::Rejected(unusable())),
+                Err(problem) => Err(Refused::Text(problem.to_string())),
             };
         }
-        let name = provider.login_file().ok_or_else(unusable)?;
-        let file = HostPath::resolve(Path::new(name), folder)?;
-        match read_credential_file(self.host.fs.as_ref(), &file).await? {
+        let name = provider
+            .login_file()
+            .ok_or_else(|| Refused::Rejected(unusable()))?;
+        let file = HostPath::resolve(Path::new(name), folder).map_err(PersistError::from)?;
+        match read_credential_file(self.host.fs.as_ref(), &file)
+            .await
+            .map_err(PersistError::from)?
+        {
             Ok(_) => Ok(file),
-            Err(_) => Err(unusable()),
+            Err(_) => Err(Refused::Rejected(unusable())),
         }
     }
 
@@ -391,7 +389,8 @@ impl Inputs {
     ) -> Result<Resolved, Refused> {
         let mut resolved = Resolved::default();
         for (provider, path) in persist::folders(registry, base) {
-            let folder = self.local_source(provider, &path).await?;
+            let kind = self.local_kind(&path).await.map_err(PersistError::from)?;
+            let folder = self.local_source(provider, &path, &kind).await?;
             resolved.folders.insert((provider, path), folder);
         }
         Ok(resolved)
@@ -401,8 +400,9 @@ impl Inputs {
         &self,
         console_provider: Provider,
         path: &str,
+        kind: &LocalKind,
     ) -> Result<(), String> {
-        self.local_source(console_provider, path)
+        self.local_source(console_provider, path, kind)
             .await
             .map(drop)
             .map_err(|refused| text(&refused))
@@ -412,10 +412,15 @@ impl Inputs {
         &self,
         console_provider: Provider,
         path: &str,
+        kind: &LocalKind,
     ) -> Result<Folder, Refused> {
-        let kind = self.local_kind(path).await.map_err(PersistError::from)?;
-        if let LocalKind::File(file) = &kind {
-            if !is_credential_store(crate::project::core_provider(console_provider), file) {
+        let provider = crate::project::core_provider(console_provider);
+        if let LocalKind::File(file) = kind {
+            if provider == jackin_core::Provider::Opencode {
+                validate_account_credential_file(self.host.fs.as_ref(), provider, file)
+                    .await
+                    .map_err(|problem| Refused::Text(problem.to_string()))?;
+            } else {
                 self.sources
                     .check(kind.source(false), &self.cancel)
                     .await
@@ -424,7 +429,6 @@ impl Inputs {
             return Ok(Folder::Login { file: file.clone() });
         }
         let folder = self.folder(path).await?;
-        let provider = crate::project::core_provider(console_provider);
         if provider == jackin_core::Provider::Codex {
             let found = read_chatgpt_login(self.host.fs.as_ref(), &folder)
                 .await

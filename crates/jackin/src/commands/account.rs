@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::{
-    Account, Agent, ConfigEdit, CredentialFileProblem, CredentialSource, read_credential_file,
+    Account, AccountCredentialFileProblem, Agent, ConfigEdit, CredentialSource,
+    validate_account_credential_file,
 };
 use jackin_session::{
     AccountPlan, GatewayPlan, Gateways, plan_account_edits, plan_account_edits_for_agent,
@@ -176,22 +177,16 @@ async fn source(app: &App, args: &AccountAddArgs) -> Result<CredentialSource, Co
             account: None,
         }),
         Some(Ok(CredentialArg::File(path))) => {
-            let refused = || {
-                CommandError::Argument(
-                    "--credential file:PATH needs an existing regular file of at most 1 MiB"
-                        .to_owned(),
-                )
+            let refused = |problem: AccountCredentialFileProblem| {
+                CommandError::Argument(format!("--credential file:PATH {problem}"))
             };
-            let path = absolutize(&path, &app.cwd).map_err(|_| refused())?;
+            let path = absolutize(&path, &app.cwd)
+                .map_err(|_| refused(AccountCredentialFileProblem::Unusable))?;
             let provider = parse_provider(&args.provider)?;
-            let store = is_credential_store(provider, &path);
-            match read_credential_file(app.deps.host.fs.as_ref(), &path).await {
-                Ok(Ok(_)) => Ok(CredentialSource::File { path }),
-                Ok(Err(CredentialFileProblem::TooLarge)) if store => {
-                    Ok(CredentialSource::File { path })
-                }
-                Ok(Err(_)) | Err(_) => Err(refused()),
-            }
+            validate_account_credential_file(app.deps.host.fs.as_ref(), provider, &path)
+                .await
+                .map_err(refused)?;
+            Ok(CredentialSource::File { path })
         }
         Some(Ok(CredentialArg::OmpHost)) => Ok(CredentialSource::OmpHost),
         Some(Err(error)) => Err(error),
@@ -199,15 +194,6 @@ async fn source(app: &App, args: &AccountAddArgs) -> Result<CredentialSource, Co
             "pass --chatgpt-from or --credential".to_owned(),
         )),
     }
-}
-
-fn is_credential_store(provider: jackin_core::Provider, path: &jackin_core::HostPath) -> bool {
-    provider.credential_store().is_some_and(|store| {
-        path.as_path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name == store)
-    })
 }
 
 fn default_agent(provider: jackin_core::Provider) -> Agent {

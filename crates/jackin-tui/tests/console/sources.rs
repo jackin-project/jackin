@@ -294,7 +294,7 @@ async fn a_failed_folder_check_is_worded_by_the_vocabulary_from_the_fault() -> T
 async fn plant_login(lab: &Lab, folder: &Path, core: Provider) -> TestResult {
     tokio::fs::create_dir_all(folder).await?;
     if let Some(store) = core.credential_store() {
-        tokio::fs::write(folder.join(store), "store").await?;
+        tokio::fs::write(folder.join(store), b"SQLite format 3\0").await?;
         return Ok(());
     }
     let Some(file) = core.login_file() else {
@@ -591,6 +591,113 @@ async fn an_oversized_file_or_a_link_to_a_pipe_fails_the_check_and_the_save() ->
         tokio::fs::symlink(&pipe, &linked).await?;
         save_file_path(&mut lab, &linked).await?;
         assert_eq!(lab.console.config_text().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+async fn opencode_form(lab: &mut Lab, path: &Path) -> TestResult {
+    let provider = AccountForm::openshell()
+        .providers
+        .iter()
+        .position(|choice| jackin_tui::core_provider(choice.provider) == Provider::Opencode)
+        .ok_or("OpenCode is missing from the account form")?;
+    lab.folder_form("opencode-test", provider, &path.display().to_string())
+        .await
+}
+
+async fn opencode_store_aliases(
+    lab: &Lab,
+) -> Result<[std::path::PathBuf; 3], Box<dyn std::error::Error>> {
+    let folder = lab.code.join("linked-store");
+    tokio::fs::create_dir_all(&folder).await?;
+    let store = lab.code.join("real.db");
+    tokio::fs::write(&store, b"SQLite format 3\0").await?;
+    let named = folder.join(jackin_core::OPENCODE_STORE);
+    let alternate = lab.code.join("alternate-login");
+    tokio::fs::symlink(&store, &named).await?;
+    tokio::fs::symlink(&store, &alternate).await?;
+    Ok([named, alternate, folder])
+}
+
+#[tokio::test]
+async fn opencode_check_refuses_leaf_symlinks_to_sqlite_as_files_and_inside_folders() -> TestResult
+{
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let sources = opencode_store_aliases(&lab).await?;
+        let before = lab.console.config_text().await?;
+        for source in sources {
+            lab.reopen().await?;
+            opencode_form(&mut lab, &source).await?;
+            lab.step("tab tab enter").await?;
+            let screen = lab.console.screen();
+            assert!(
+                screen.contains("symbolic link"),
+                "{}: {screen}",
+                source.display()
+            );
+            assert!(
+                !screen.contains("✓ material"),
+                "{}: {screen}",
+                source.display()
+            );
+        }
+        assert_eq!(lab.console.config_text().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn opencode_save_refuses_leaf_symlinks_to_sqlite_as_files_and_inside_folders() -> TestResult {
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let sources = opencode_store_aliases(&lab).await?;
+        let before = lab.console.config_text().await?;
+        for source in sources {
+            lab.reopen().await?;
+            opencode_form(&mut lab, &source).await?;
+            lab.save_form().await?;
+            assert_eq!(
+                lab.console.config_text().await?,
+                before,
+                "{}",
+                source.display()
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn opencode_check_and_save_accept_a_symlinked_json_login_as_a_file() -> TestResult {
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let login = lab.code.join("login.json");
+        let link = lab.code.join("linked-login.json");
+        tokio::fs::write(&login, "{}").await?;
+        tokio::fs::symlink(&login, &link).await?;
+        opencode_form(&mut lab, &link).await?;
+        lab.step("tab tab enter").await?;
+        let screen = lab.console.screen();
+        assert!(screen.contains("✓ material   File found at"), "{screen}");
+
+        lab.reopen().await?;
+        opencode_form(&mut lab, &link).await?;
+        lab.save_form().await?;
+        let config = lab.config().await?;
+        let saved = config
+            .account(&jackin_core::AccountName::parse("opencode-test")?)
+            .ok_or("no account")?;
+        assert_eq!(saved.provider(), Provider::Opencode);
+        assert_eq!(
+            saved.credential(),
+            &CredentialSource::File {
+                path: jackin_core::HostPath::parse(&link)?
+            }
+        );
         Ok(())
     })
     .await

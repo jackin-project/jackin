@@ -103,6 +103,10 @@ fn capture_slots() -> &'static Arc<Semaphore> {
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(CAPTURE_SLOTS)))
 }
 
+pub(crate) fn has_sqlite_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(SQLITE_MAGIC)
+}
+
 fn is_wal_mode(header: &[u8]) -> bool {
     header.get(19) == Some(&WAL_FORMAT_VERSION)
 }
@@ -175,17 +179,13 @@ async fn fence_of(
     })
 }
 
-async fn capture_pinned(
+pub(crate) async fn inspect_sqlite_leaf<'path>(
     fs: &dyn FileSystem,
-    database: &HostPath,
-    limits: CaptureLimits,
-) -> Result<Capture, CaptureProblem> {
-    let preflight = preflight_slot().await.ok_or(CaptureProblem::Unreadable)?;
-    match fs
-        .stat_holding(database, Arc::<OwnedSemaphorePermit>::clone(&preflight))
-        .await
-    {
-        Ok(Some(FileKind::Symlink)) => return Err(classify_link(fs, database, &preflight).await),
+    database: &'path HostPath,
+    preflight: &Hold,
+) -> Result<(HostPath, &'path str), CaptureProblem> {
+    match fs.stat_holding(database, Hold::clone(preflight)).await {
+        Ok(Some(FileKind::Symlink)) => return Err(classify_link(fs, database, preflight).await),
         Ok(_) => {}
         Err(_) => return Err(CaptureProblem::Unreadable),
     }
@@ -196,26 +196,41 @@ async fn capture_pinned(
         return Err(CaptureProblem::NotARegularFile);
     };
     let dir = fs
-        .canonicalize_holding(&parent, Arc::<OwnedSemaphorePermit>::clone(&preflight))
+        .canonicalize_holding(&parent, Hold::clone(preflight))
         .await
         .map_err(|_| CaptureProblem::Unreadable)?
         .ok_or(CaptureProblem::Missing)?;
-    let target = dir.join_name(name);
-    let log_name = format!("{name}-wal");
-    let log_target = dir.join_name(&log_name);
-    let journal_name = format!("{name}-journal");
     let probe = RepoPath::parse(name).map_err(|_| CaptureProblem::Unreadable)?;
-    let hold: Hold = Arc::<OwnedSemaphorePermit>::clone(&preflight);
+    let hold: Hold = Hold::clone(preflight);
     match fs
         .read_regular_holding(&dir, &probe, SQLITE_MAGIC.len(), hold)
         .await
     {
-        Ok(Ok(head)) if head.bytes.starts_with(SQLITE_MAGIC) => {}
+        Ok(Ok(head)) if has_sqlite_header(&head.bytes) => {}
         Ok(Ok(_)) => return Err(CaptureProblem::NotSqlite),
         Ok(Err(RegularFileProblem::Missing)) => return Err(CaptureProblem::Missing),
-        Ok(Err(_)) => return Err(CaptureProblem::NotARegularFile),
+        Ok(Err(RegularFileProblem::Symlink)) => {
+            return Err(classify_link(fs, &dir.join_name(name), preflight).await);
+        }
+        Ok(Err(RegularFileProblem::NotARegularFile)) => {
+            return Err(CaptureProblem::NotARegularFile);
+        }
         Err(_) => return Err(CaptureProblem::Unreadable),
     }
+    Ok((dir, name))
+}
+
+async fn capture_pinned(
+    fs: &dyn FileSystem,
+    database: &HostPath,
+    limits: CaptureLimits,
+) -> Result<Capture, CaptureProblem> {
+    let preflight: Hold = preflight_slot().await.ok_or(CaptureProblem::Unreadable)?;
+    let (dir, name) = inspect_sqlite_leaf(fs, database, &preflight).await?;
+    let target = dir.join_name(name);
+    let log_name = format!("{name}-wal");
+    let log_target = dir.join_name(&log_name);
+    let journal_name = format!("{name}-journal");
     drop(preflight);
     let slot: Slot = Arc::new(
         Arc::clone(capture_slots())
@@ -234,7 +249,7 @@ async fn capture_pinned(
         let Some((first, log)) = read_pair(fs, &dir, name, &log_name, limits, &slot).await? else {
             continue;
         };
-        if !first.starts_with(SQLITE_MAGIC) {
+        if !has_sqlite_header(&first) {
             return Err(CaptureProblem::NotSqlite);
         }
         if journal_is_hot(fs, &dir, &journal_name, &slot).await? {
@@ -278,11 +293,8 @@ async fn capture_pinned(
     Err(CaptureProblem::Changed)
 }
 
-async fn classify_link(fs: &dyn FileSystem, link: &HostPath, slot: &Slot) -> CaptureProblem {
-    let target = match fs
-        .canonicalize_holding(link, Arc::<OwnedSemaphorePermit>::clone(slot))
-        .await
-    {
+async fn classify_link(fs: &dyn FileSystem, link: &HostPath, hold: &Hold) -> CaptureProblem {
+    let target = match fs.canonicalize_holding(link, Hold::clone(hold)).await {
         Ok(Some(target)) => target,
         Ok(None) => return CaptureProblem::NotSqlite,
         Err(_) => return CaptureProblem::Unreadable,
@@ -296,12 +308,11 @@ async fn classify_link(fs: &dyn FileSystem, link: &HostPath, slot: &Slot) -> Cap
     ) else {
         return CaptureProblem::NotSqlite;
     };
-    let hold: Hold = Arc::<OwnedSemaphorePermit>::clone(slot);
     match fs
-        .read_regular_holding(&dir, &name, SQLITE_MAGIC.len(), hold)
+        .read_regular_holding(&dir, &name, SQLITE_MAGIC.len(), Hold::clone(hold))
         .await
     {
-        Ok(Ok(head)) if head.bytes.starts_with(SQLITE_MAGIC) => CaptureProblem::Symlink,
+        Ok(Ok(head)) if has_sqlite_header(&head.bytes) => CaptureProblem::Symlink,
         Ok(_)
         | Err(FsError::Io {
             kind: std::io::ErrorKind::NotFound,

@@ -8,7 +8,7 @@ use jackin_core::{
     Account, AccountName, Clock, Config, ConfigEdit, ConfigError, ConfigStore, CredentialSource,
     FileSystem, FsError, GatewayName, HostPath, ProviderName,
 };
-use jackin_openshell::GatewayOp;
+use jackin_openshell::{GatewayError, GatewayOp};
 use jackin_session::{
     AccountDesk, AccountEditError, GatewayRemoval, Gateways, Session, plan_account_edits,
     plan_gateway_removal,
@@ -391,7 +391,7 @@ async fn a_provider_delete_that_landed_and_then_failed_is_restored() -> TestResu
         let desk = world.desk_over(store.clone());
         add(world.session.clone(), desk.clone(), account.clone()).await?;
         let late = || Fault::DeleteProviderFailsAfterWrite {
-            error: jackin_openshell::GatewayError::FailedPrecondition {
+            error: GatewayError::FailedPrecondition {
                 message: "the delete was cut off".to_owned(),
             },
         };
@@ -513,6 +513,104 @@ fn assert_zai_restored(
     let absent = ProviderName::for_account(account.name(), jackin_core::Agent::ClaudeCode);
     assert!(world.gateway.provider(&absent).is_none());
     Ok(())
+}
+
+const PARTIAL_DELETE: &str = "the first provider delete landed before its response failed";
+
+async fn fail_first_zai_delete(world: &World, account: &Account) -> TestResult {
+    let CredentialSource::File { path } = account.credential() else {
+        return Err("the fixture needs a key file".into());
+    };
+    world.fs.remove_file(path).await?;
+    world
+        .fs
+        .write_new(
+            path,
+            b"ZAI-ROTATED-FIXTURE-KEY",
+            jackin_core::FileMode(0o600),
+        )
+        .await?;
+    world.gateway.inject(Fault::DeleteProviderFailsAfterWrite {
+        error: GatewayError::FailedPrecondition {
+            message: PARTIAL_DELETE.to_owned(),
+        },
+    });
+    Ok(())
+}
+
+fn assert_partial_zai_delete_rolled_back(
+    world: &World,
+    account: &Account,
+    names: &[ProviderName],
+    records: &[jackin_testkit::ProviderRecord],
+    failed: Result<Config, AccountEditError>,
+) -> TestResult {
+    assert!(
+        matches!(
+            &failed,
+            Err(AccountEditError::OnGateway {
+                source: GatewayError::FailedPrecondition { message },
+                ..
+            }) if message == PARTIAL_DELETE
+        ),
+        "{failed:?}"
+    );
+    let [omp, codex] = names else {
+        return Err("the fixture needs Omp and Codex providers".into());
+    };
+    let [_, original_codex] = records else {
+        return Err("the fixture needs Omp and Codex provider records".into());
+    };
+    assert!(world.gateway.provider(omp).is_some(), "{omp} was lost");
+    assert_eq!(
+        world.gateway.provider(codex).as_ref(),
+        Some(original_codex),
+        "{codex} was changed although its delete was never attempted"
+    );
+    let absent = ProviderName::for_account(account.name(), jackin_core::Agent::ClaudeCode);
+    assert!(world.gateway.provider(&absent).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_partial_account_delete_preserves_the_unattempted_provider() -> TestResult {
+    guard(async {
+        let (world, account, _fs, store, names, records) = zai_rollback_fixture().await?;
+        let before = store.load().await?;
+        let desk = world.desk_over(store.clone());
+        let cancel = CancellationToken::new();
+        let plan =
+            plan_account_edits(&desk, vec![ConfigEdit::RemoveAccount(work()?)], &cancel).await?;
+        fail_first_zai_delete(&world, &account).await?;
+        let failed = plan
+            .apply(&Gateways::single(world.session.clone()), &cancel)
+            .await;
+        assert_eq!(store.load().await?, before);
+        assert_partial_zai_delete_rolled_back(&world, &account, &names, &records, failed)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_partial_gateway_delete_preserves_the_unattempted_provider() -> TestResult {
+    guard(async {
+        let (world, account, _fs, store, names, records) = zai_rollback_fixture().await?;
+        let before = store.load().await?;
+        let name = GatewayName::parse("fake-gateway")?;
+        let connector =
+            ScriptedConnector::new().gateway(Arc::<FakeGateway>::clone(&world.gateway), Vec::new());
+        let cancel = CancellationToken::new();
+        let desk = world.desk_over(store.clone());
+        let GatewayRemoval::Online(plan) = plan_gateway_removal(&desk, &name, &cancel).await?
+        else {
+            return Err("the Z.AI account needs the gateway".into());
+        };
+        fail_first_zai_delete(&world, &account).await?;
+        let failed = plan.apply(&connector, &cancel).await;
+        assert_eq!(store.load().await?, before);
+        assert_partial_zai_delete_rolled_back(&world, &account, &names, &records, failed)
+    })
+    .await
 }
 
 #[tokio::test]

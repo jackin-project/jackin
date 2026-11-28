@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use jackin_core::ConfigStore;
+use jackin_session::LifecycleError;
 
 pub use app::*;
 pub use cli::*;
@@ -86,17 +87,19 @@ pub async fn run(env: AppEnv, deps: Deps) -> ExitClass {
             () = abandon.cancelled() => None,
         }
     };
-    let Some(result) = finished else {
-        app.io.note(&report::abandoned(app.take_unsettled()));
-        return ExitClass::Cancelled;
-    };
-    match result {
-        Ok(()) => ExitClass::Ok,
-        Err(error) => {
+    match finished {
+        None => {}
+        Some(Err(CommandError::Lifecycle(LifecycleError::PowerCancellationUnconfirmed {
+            ..
+        }))) if abandon.is_cancelled() => {}
+        Some(Ok(())) => return ExitClass::Ok,
+        Some(Err(error)) => {
             app.io.note(&report::report(&error));
-            error.class()
+            return error.class();
         }
     }
+    app.io.note(&report::abandoned(app.take_unsettled()));
+    ExitClass::Cancelled
 }
 
 fn usage(io: &mut Io, error: &clap::Error, args: &[OsString]) -> ExitClass {

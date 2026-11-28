@@ -550,22 +550,15 @@ impl RemovalPlan {
         let mut journal = Vec::new();
         let written = async {
             for account in &self.forget {
-                ConfigError::unless_cancelled(cancel)?;
-                let held = holds(gateway.as_ref(), account)
-                    .await
-                    .map_err(|error| on_gateway(&self.name, error))?;
-                for (agent, _) in held {
-                    journal.push(Undo {
-                        host,
-                        gateway: gateway.as_ref(),
-                        account,
-                        agent,
-                        action: Action::Restore,
-                    });
-                }
-                forget_login(gateway.as_ref(), account)
-                    .await
-                    .map_err(|error| on_gateway(&self.name, error))?;
+                forget_login(
+                    host,
+                    gateway.as_ref(),
+                    &self.name,
+                    account,
+                    &mut journal,
+                    cancel,
+                )
+                .await?;
             }
             Ok(prepared.commit(cancel).await?)
         }
@@ -827,16 +820,15 @@ async fn forget<'a>(
 ) -> Result<(), AccountEditError> {
     for account in accounts {
         for &session in sessions {
-            ConfigError::unless_cancelled(cancel)?;
-            let held = holds(session.deps.gateway.as_ref(), account)
-                .await
-                .map_err(|error| on_gateway(session.gateway_name(), error))?;
-            for (agent, _) in held {
-                journal.push(session.undo(Action::Restore, account, agent));
-            }
-            forget_login(session.deps.gateway.as_ref(), account)
-                .await
-                .map_err(|error| on_gateway(session.gateway_name(), error))?;
+            forget_login(
+                &session.deps.host,
+                session.gateway(),
+                session.gateway_name(),
+                account,
+                journal,
+                cancel,
+            )
+            .await?;
         }
     }
     Ok(())
@@ -883,14 +875,15 @@ async fn publish<'a>(
                     .map_err(|error| on_gateway(session.gateway_name(), error.into()))?
                     == ProviderState::Present;
                 if held_previous {
-                    ConfigError::unless_cancelled(cancel)?;
-                    journal.push(session.undo(Action::Restore, previous, previous_agent));
-                    session
-                        .deps
-                        .gateway
-                        .delete_provider(&previous_provider)
-                        .await
-                        .map_err(|error| on_gateway(session.gateway_name(), error.into()))?;
+                    delete_with_undo(
+                        session.gateway(),
+                        session.gateway_name(),
+                        &previous_provider,
+                        Some(session.undo(Action::Restore, previous, previous_agent)),
+                        journal,
+                        cancel,
+                    )
+                    .await?;
                 }
             }
             let state = session
@@ -965,8 +958,8 @@ async fn refresh_held<'a>(
     if !held {
         return Ok(());
     }
-    ConfigError::unless_cancelled(cancel)?;
     if account.has_provider_for(candidate) {
+        ConfigError::unless_cancelled(cancel)?;
         let synced = session.sync_locked(account, candidate, None, cancel).await;
         record(
             journal,
@@ -979,16 +972,17 @@ async fn refresh_held<'a>(
         synced.map_err(|error| written(session.gateway_name(), account, error))?;
         return Ok(());
     }
-    if previous.has_provider_for(candidate) {
-        journal.push(session.undo(Action::Restore, previous, candidate));
-    }
-    session
-        .deps
-        .gateway
-        .delete_provider(&provider)
-        .await
-        .map_err(|error| on_gateway(session.gateway_name(), error.into()))?;
-    Ok(())
+    delete_with_undo(
+        session.gateway(),
+        session.gateway_name(),
+        &provider,
+        previous
+            .has_provider_for(candidate)
+            .then(|| session.undo(Action::Restore, previous, candidate)),
+        journal,
+        cancel,
+    )
+    .await
 }
 
 impl Session {
@@ -1161,24 +1155,52 @@ fn account_providers(account: &Account) -> impl Iterator<Item = (Agent, Provider
         .map(move |tuple| (tuple.agent, ProviderName::for_account(&name, tuple.agent)))
 }
 
-async fn forget_login(gateway: &dyn Gateway, account: &Account) -> Result<(), AccountError> {
-    for (_, provider) in account_providers(account) {
-        gateway.delete_provider(&provider).await?;
+async fn forget_login<'a>(
+    host: &'a HostPorts,
+    gateway: &'a dyn Gateway,
+    gateway_name: &GatewayName,
+    account: &'a Account,
+    journal: &mut Vec<Undo<'a>>,
+    cancel: &CancellationToken,
+) -> Result<(), AccountEditError> {
+    ConfigError::unless_cancelled(cancel)?;
+    let mut deletes = Vec::new();
+    for (agent, provider) in account_providers(account) {
+        let state = gateway
+            .provider_state(&provider)
+            .await
+            .map_err(|error| on_gateway(gateway_name, error.into()))?;
+        let undo = (state == ProviderState::Present).then_some(Undo {
+            host,
+            gateway,
+            account,
+            agent,
+            action: Action::Restore,
+        });
+        deletes.push((provider, undo));
+    }
+    for (provider, undo) in deletes {
+        delete_with_undo(gateway, gateway_name, &provider, undo, journal, cancel).await?;
     }
     Ok(())
 }
 
-async fn holds(
+async fn delete_with_undo<'a>(
     gateway: &dyn Gateway,
-    account: &Account,
-) -> Result<Vec<(Agent, ProviderName)>, AccountError> {
-    let mut held = Vec::new();
-    for (agent, provider) in account_providers(account) {
-        if gateway.provider_state(&provider).await? == ProviderState::Present {
-            held.push((agent, provider));
-        }
+    gateway_name: &GatewayName,
+    provider: &ProviderName,
+    undo: Option<Undo<'a>>,
+    journal: &mut Vec<Undo<'a>>,
+    cancel: &CancellationToken,
+) -> Result<(), AccountEditError> {
+    ConfigError::unless_cancelled(cancel)?;
+    if let Some(undo) = undo {
+        journal.push(undo);
     }
-    Ok(held)
+    gateway
+        .delete_provider(provider)
+        .await
+        .map_err(|error| on_gateway(gateway_name, error.into()))
 }
 
 async fn sync_grok_login(

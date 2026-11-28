@@ -191,6 +191,7 @@ impl CommandError {
             | CommandError::Lifecycle(
                 LifecycleError::Cancelled
                 | LifecycleError::PowerCancelled { .. }
+                | LifecycleError::PowerCancellationUnconfirmed { .. }
                 | LifecycleError::Gateway(GatewayError::Cancelled { .. }),
             )
             | CommandError::Purge(
@@ -292,6 +293,11 @@ mod tests {
             CommandError::Lifecycle(LifecycleError::PowerCancelled {
                 sandbox: SandboxName::parse("jackin-sandbox-a1b2")?,
                 wanted: Phase::Ready,
+            }),
+            CommandError::Lifecycle(LifecycleError::PowerCancellationUnconfirmed {
+                sandbox: SandboxName::parse("jackin-sandbox-a1b2")?,
+                gateway: GatewayName::parse("fake-gateway")?,
+                wanted: Phase::Stopped,
             }),
         ] {
             assert_eq!(error.class(), ExitClass::Cancelled, "{error:?}");

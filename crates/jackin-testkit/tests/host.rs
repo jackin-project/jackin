@@ -874,8 +874,20 @@ async fn the_captured_context_records_links_as_links_and_never_follows_them() ->
     let dir = tempfile::tempdir()?;
     let context = dir.path().join("ctx");
     tokio::fs::create_dir_all(context.join("real")).await?;
-    tokio::fs::write(context.join("file.txt"), b"alpha").await?;
-    tokio::fs::write(context.join("real/f.txt"), b"inside").await?;
+    let fs = StdFileSystem::default();
+    let host_context = HostPath::parse(&context)?;
+    fs.write_new(
+        &child(&host_context, "file.txt")?,
+        b"alpha",
+        FileMode(0o644),
+    )
+    .await?;
+    fs.write_new(
+        &child(&host_context, "real/f.txt")?,
+        b"inside",
+        FileMode(0o644),
+    )
+    .await?;
     for (name, target) in [
         ("to_file", "file.txt"),
         ("dangling", "nowhere.txt"),

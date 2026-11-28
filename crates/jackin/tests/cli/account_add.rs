@@ -519,11 +519,84 @@ async fn native_kimi_discovery_never_falls_back_to_a_static_credential() -> Test
 }
 
 #[tokio::test]
+async fn opencode_sqlite_leaf_links_are_refused_without_saving_the_account() -> TestResult {
+    guard(async {
+        let (rig, harness, _home) = rigged().await?;
+        let folder = rig.home.as_path();
+        let store = folder.join("real.db");
+        std::fs::write(&store, b"SQLite format 3\0")?;
+        let before = harness.config_bytes()?;
+        for name in ["opencode.db", "alternate-login"] {
+            let link = folder.join(name);
+            std::os::unix::fs::symlink(&store, &link)?;
+            let ran = harness
+                .run(&[
+                    "account",
+                    "add",
+                    "opencode",
+                    "--name",
+                    "linked-store",
+                    "--credential",
+                    &format!("file:{}", link.display()),
+                ])
+                .await?;
+            assert_eq!(ran.exit, ExitClass::Usage, "{name}: {}", ran.stderr);
+            assert!(
+                ran.stderr.contains("symbolic link"),
+                "{name}: {}",
+                ran.stderr
+            );
+            assert_eq!(harness.config_bytes()?, before, "{name}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn opencode_a_link_to_an_ordinary_json_login_remains_a_file_credential() -> TestResult {
+    guard(async {
+        let (rig, harness, _home) = rigged().await?;
+        let file = rig.home.as_path().join("login.json");
+        let link = rig.home.as_path().join("linked-login.json");
+        std::fs::write(&file, "{}")?;
+        std::os::unix::fs::symlink(&file, &link)?;
+        harness
+            .run(&[
+                "account",
+                "add",
+                "opencode",
+                "--name",
+                "linked-login",
+                "--credential",
+                &format!("file:{}", link.display()),
+            ])
+            .await?
+            .ok()?;
+        let config = harness.stored().await?;
+        let saved = config
+            .account(&account("linked-login")?)
+            .ok_or("no account")?;
+        assert_eq!(saved.provider(), Provider::Opencode);
+        assert_eq!(
+            saved.credential(),
+            &CredentialSource::File {
+                path: jackin_core::HostPath::parse(&link)?
+            }
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_large_opencode_store_is_accepted_as_a_credential_source() -> TestResult {
     guard(async {
         let (rig, harness, _home) = rigged().await?;
         let store = rig.home.as_path().join("opencode.db");
-        std::fs::write(&store, vec![0_u8; 1_100_000])?;
+        let mut bytes = b"SQLite format 3\0".to_vec();
+        bytes.resize(1_100_000, 0);
+        std::fs::write(&store, bytes)?;
         harness
             .run(&[
                 "account",

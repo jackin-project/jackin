@@ -28,6 +28,8 @@ use crate::boundary::{
 };
 use crate::paths::{HostPath, RepoPath};
 use crate::preflight::within_preflight;
+use crate::provider::Provider;
+use crate::sqlite_capture::{CaptureProblem, has_sqlite_header, inspect_sqlite_leaf};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdFileSystem {}
@@ -641,6 +643,44 @@ pub async fn read_credential_file(
         Box::pin(async move { io.read_file(&file).await })
     })
     .await?
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AccountCredentialFileProblem {
+    #[error("needs an existing regular file of at most 1 MiB")]
+    Unusable,
+    #[error("cannot use a symbolic link to an OpenCode SQLite store. Select the real file")]
+    SqliteSymlink,
+    #[error("changed during validation. Try again")]
+    Changed,
+}
+
+pub async fn validate_account_credential_file(
+    fs: &dyn FileSystem,
+    provider: Provider,
+    path: &HostPath,
+) -> Result<(), AccountCredentialFileProblem> {
+    within_preflight(CREDENTIAL_FILE_DEADLINE, |hold| async move {
+        if provider == Provider::Opencode {
+            match inspect_sqlite_leaf(fs, path, &hold).await {
+                Ok(_) => return Ok(()),
+                Err(CaptureProblem::Symlink) => {
+                    return Err(AccountCredentialFileProblem::SqliteSymlink);
+                }
+                Err(CaptureProblem::NotSqlite | CaptureProblem::NotARegularFile) => {}
+                Err(_) => return Err(AccountCredentialFileProblem::Unusable),
+            }
+        }
+        match read_credential_held(fs, path, hold).await {
+            Ok(Ok(bytes)) if provider == Provider::Opencode && has_sqlite_header(&bytes) => {
+                Err(AccountCredentialFileProblem::Changed)
+            }
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(AccountCredentialFileProblem::Unusable),
+        }
+    })
+    .await
+    .map_err(|_| AccountCredentialFileProblem::Unusable)?
 }
 
 async fn read_credential_held(

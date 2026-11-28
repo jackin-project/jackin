@@ -83,6 +83,53 @@ async fn a_cancel_that_arrives_after_the_lookup_sends_no_power_request() -> Test
 }
 
 #[tokio::test]
+async fn a_cancel_while_the_power_request_is_pending_reports_an_unconfirmed_outcome() -> TestResult
+{
+    guard_within(WITHIN, async {
+        for readable in [true, false] {
+            let rig = Rig::new().await?;
+            rig.launch(1).await?;
+            let handle = rig.handle(1).await?;
+            let name = handle.name();
+            let hold = Trigger::Op(GatewayOp::Power);
+            rig.gateway().inject(Fault::HoldAt {
+                trigger: hold.clone(),
+            });
+            let token = CancellationToken::new();
+            let stopping = power(&rig, &name, PowerAction::Stop, &token, readable);
+            tokio::pin!(stopping);
+            tokio::select! {
+                held = rig.gateway().until_held(&hold) => {
+                    assert!(held, "the power request never reached the gateway hold");
+                }
+                result = &mut stopping => {
+                    return Err(format!("power returned before the gateway hold: {result:?}").into());
+                }
+            }
+            token.cancel();
+            let result = tokio::time::timeout(Duration::from_secs(5), stopping)
+                .await
+                .map_err(|_| "power still waiting after cancellation with the RPC pending")?;
+            let Err(error) = result else {
+                return Err("power succeeded with its gateway response pending".into());
+            };
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains("cancelled")
+                    && diagnostic.contains("unconfirmed")
+                    && diagnostic.contains(name.as_str())
+                    && diagnostic.contains(&Phase::Stopped.to_string()),
+                "{readable}: {diagnostic}"
+            );
+            assert_eq!(handle.phase(), Phase::Ready, "{readable}");
+            rig.gateway().release(&hold);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_cancel_after_the_power_request_was_sent_leaves_the_sandbox_changing_not_unchanged()
 -> TestResult {
     guard_within(WITHIN, async {
