@@ -266,6 +266,19 @@ fn context_violations(
         violations.extend(type_alias_violations(source, types));
         violations.extend(macro_lint_level_violations(source, types));
         violations.extend(include_violations(source, types));
+        if let Some(conflicts) = types.module_conflicts.get(&source) {
+            violations.extend(conflicts.iter().map(|&token| {
+                (
+                    token,
+                    Violation::at_line(
+                        CiStep::Screen,
+                        files[source].path,
+                        files[source].tokens[token].line,
+                        "C1: shared module path has unresolved context coverage",
+                    ),
+                )
+            }));
+        }
         occurrences.extend(
             violations
                 .into_iter()
@@ -1169,6 +1182,7 @@ struct GlobPath<'a> {
 struct DeferredMacroImport<'a> {
     name: &'a str,
     leaf: PathLeaf<'a>,
+    visibility: Option<bool>,
 }
 
 enum GlobVisit {
@@ -1211,6 +1225,7 @@ struct FileModule {
     directory: usize,
     matches_textual: bool,
     declaration: usize,
+    explicit: bool,
 }
 
 #[derive(Default)]
@@ -1346,8 +1361,11 @@ impl<'a> TypeScope<'a> {
                 self.unknown_macro_imports.insert(name);
             }
             if !macro_attributed && matches!(segments, ["std" | "core", "matches" | "include"]) {
-                self.deferred_macro_imports
-                    .push(DeferredMacroImport { name, leaf: path });
+                self.deferred_macro_imports.push(DeferredMacroImport {
+                    name,
+                    leaf: path,
+                    visibility: glob_visibility(tokens, index),
+                });
                 continue;
             }
             let binding = match segments {
@@ -2830,6 +2848,7 @@ impl<'a> ModulePaths<'a> {
                 directory,
                 matches_textual: false,
                 declaration: 0,
+                explicit: false,
             }),
             ModuleFile::Missing | ModuleFile::Ambiguous => None,
         }
@@ -2857,6 +2876,7 @@ impl<'a> ModulePaths<'a> {
             directory: self.parent_directory(&path)?,
             matches_textual: false,
             declaration: 0,
+            explicit: true,
         })
     }
 
@@ -2876,6 +2896,7 @@ struct SourceScopes {
     use_enclosing: Vec<Option<usize>>,
     inner_scopes: Range<usize>,
     connected: bool,
+    explicit_attachment: bool,
 }
 
 struct TypeScopes<'a> {
@@ -2885,6 +2906,7 @@ struct TypeScopes<'a> {
     sources: Vec<SourceScopes>,
     crate_root: Option<usize>,
     guard_pending: Vec<(usize, Range<usize>, usize, MatchesMacro)>,
+    module_conflicts: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl<'a> TypeScopes<'a> {
@@ -2917,6 +2939,7 @@ impl<'a> TypeScopes<'a> {
             sources: (0..files.len()).map(|_| SourceScopes::default()).collect(),
             crate_root,
             guard_pending: Vec::new(),
+            module_conflicts: BTreeMap::new(),
         };
         if let Some(root) = graph.crate_root {
             graph.sources[root].connected = true;
@@ -2983,14 +3006,34 @@ impl<'a> TypeScopes<'a> {
 
     fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
         let mut confirmed = Vec::new();
+        let mut all = Vec::new();
         for scope in scopes {
             let pending = std::mem::take(&mut self.scopes[scope].deferred_macro_imports);
             for deferred in pending {
-                if self.deferred_macro_visible(scope, &deferred.leaf) {
-                    confirmed.push((scope, deferred));
-                } else {
-                    self.restore_deferred_macro(scope, deferred);
-                }
+                all.push((scope, deferred));
+            }
+        }
+        let mut blockers = BTreeSet::new();
+        for (scope, deferred) in &all {
+            if ["std", "core"].contains(&deferred.name)
+                && !(deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf))
+            {
+                blockers.insert((*scope, deferred.name));
+            }
+        }
+        let decisions: Vec<_> = all
+            .iter()
+            .map(|(scope, deferred)| {
+                (deferred.leaf.absolute
+                    || !self.deferred_root_blocked(*scope, deferred.leaf.segments[0], &blockers))
+                    && self.deferred_macro_visible(*scope, &deferred.leaf)
+            })
+            .collect();
+        for ((scope, deferred), visible) in all.into_iter().zip(decisions) {
+            if visible {
+                confirmed.push((scope, deferred));
+            } else {
+                self.restore_deferred_macro(scope, deferred);
             }
         }
         let mut counts = BTreeMap::new();
@@ -3031,6 +3074,28 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
+    fn deferred_root_blocked(
+        &self,
+        mut scope: usize,
+        name: &str,
+        blockers: &BTreeSet<(usize, &str)>,
+    ) -> bool {
+        let mut budget = 4096usize;
+        loop {
+            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
+                return true;
+            };
+            budget = remaining;
+            if blockers.contains(&(scope, name)) {
+                return true;
+            }
+            let Some(parent) = self.scopes[scope].parent else {
+                return false;
+            };
+            scope = parent;
+        }
+    }
+
     fn deferred_macro_visible(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
         let Some(root) = StandardMacroRoot::from_name(leaf.segments[0]) else {
             return false;
@@ -3045,6 +3110,17 @@ impl<'a> TypeScopes<'a> {
     }
 
     fn restore_deferred_macro(&mut self, scope: usize, deferred: DeferredMacroImport<'a>) {
+        match deferred.visibility {
+            Some(true) => {
+                self.scopes[scope].public_bindings.insert(deferred.name);
+            }
+            None => {
+                self.scopes[scope]
+                    .uncertain_visibility
+                    .insert(deferred.name);
+            }
+            Some(false) => {}
+        }
         let leaf = deferred.leaf;
         if let Some((name, line)) = leaf.rename {
             self.scopes[scope].renamed.push((name, line, leaf.terminal));
@@ -3115,7 +3191,16 @@ impl<'a> TypeScopes<'a> {
                 self.scopes[child.source].matches_textual = child.matches_textual;
                 self.scopes[child.source].textual_macros.parent = Some((scope, child.declaration));
                 self.sources[child.source].connected = true;
+                self.sources[child.source].explicit_attachment = child.explicit;
                 pending.push_back(child.source);
+            } else if (child.explicit || self.sources[child.source].explicit_attachment)
+                && self.scopes[child.source].textual_macros.parent
+                    != Some((scope, child.declaration))
+            {
+                self.module_conflicts
+                    .entry(source)
+                    .or_default()
+                    .insert(child.declaration);
             }
         }
     }

@@ -1024,15 +1024,24 @@ fn deferred_macro_roots_are_order_independent() -> TestResult {
          }\n\
          mod exports { mod core { pub mod include { pub use ratatui::buffer::Buffer; } } pub use core::include as std; }\n\
          mod consumer { use super::exports::*; fn view(value: std::Buffer) { let std::Buffer { content, .. } = value; } }\n",
-        &[("C1", 5, "destructures"), ("C1", 11, "destructures"), ("C1", 14, "destructures")],
+        &[
+            ("C1", 5, "destructures"),
+            ("C1", 11, "destructures"),
+            ("C1", 14, "destructures"),
+        ],
     )
 }
 
 #[test]
 fn shared_literal_module_path_reports_context_uncertainty() -> TestResult {
-    let workspace = tui("#[path = \"shared.rs\"] mod first;\n#[path = \"shared.rs\"] mod second;\n")?;
+    let workspace =
+        tui("#[path = \"shared.rs\"] mod first;\n#[path = \"shared.rs\"] mod second;\n")?;
     workspace.write("crates/jackin-tui/src/shared.rs", "pub struct Item;\n")?;
-    expect_workspace(ScreenCheck::with_allowed(&["shared.rs"]), &workspace, &[("C1", 2, "context")])
+    expect_workspace(
+        ScreenCheck::with_allowed(&["shared.rs"]),
+        &workspace,
+        &[("C1", 2, "context")],
+    )
 }
 
 #[test]
