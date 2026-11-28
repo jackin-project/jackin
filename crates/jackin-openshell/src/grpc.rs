@@ -310,8 +310,13 @@ impl Gateway for GrpcGateway {
     async fn open_terminal(
         &self,
         request: &TerminalRequest,
+        cancel: &CancellationToken,
     ) -> Result<TerminalSession, GatewayError> {
-        self.inner.open_terminal(request).await
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(GatewayError::Cancelled { op: GatewayOp::Terminal, group: None }),
+            opened = self.inner.open_terminal(request) => opened,
+        }
     }
 }
 
