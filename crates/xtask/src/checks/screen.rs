@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -115,7 +115,11 @@ impl Check for ScreenCheck {
         }
         roots.entry("ratatui".to_owned()).or_insert(true);
         let mut paths = ModulePaths {
-            directories: vec![ModuleDirectory::default()],
+            directories: vec![ModuleDirectory {
+                path: PathBuf::from(SCREEN_SOURCE),
+                ..ModuleDirectory::default()
+            }],
+            exact: BTreeMap::new(),
         };
         let directories: Vec<_> = files
             .iter()
@@ -1162,6 +1166,11 @@ struct GlobPath<'a> {
     public: Option<bool>,
 }
 
+struct DeferredMacroImport<'a> {
+    name: &'a str,
+    leaf: PathLeaf<'a>,
+}
+
 enum GlobVisit {
     Enter(usize, bool),
     Exit(usize, bool),
@@ -1232,6 +1241,8 @@ struct TypeScope<'a> {
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
+    deferred_macro_imports: Vec<DeferredMacroImport<'a>>,
+    unknown_macro_imports: BTreeSet<&'a str>,
     meta_forwarders: BTreeMap<&'a str, Vec<(usize, bool)>>,
     matches_textual: bool,
     textual_macros: TextualMacros<'a>,
@@ -1331,6 +1342,14 @@ impl<'a> TypeScope<'a> {
             }
             let entry = self.named_include_imports.entry(name).or_default();
             *entry = entry.include_macro(segments, absolute, macro_attributed, "include");
+            if macro_attributed {
+                self.unknown_macro_imports.insert(name);
+            }
+            if !macro_attributed && matches!(segments, ["std" | "core", "matches" | "include"]) {
+                self.deferred_macro_imports
+                    .push(DeferredMacroImport { name, leaf: path });
+                continue;
+            }
             let binding = match segments {
                 _ if !macro_attributed => {
                     if let Some(rename) = path.rename {
@@ -1531,6 +1550,34 @@ fn conditional_attribute(tokens: &[Token], item: usize) -> bool {
                 .first()
                 .is_some_and(|token| token.is_keyword("cfg") || token.is_keyword("cfg_attr"))
     })
+}
+
+enum ModulePathAttr<'a> {
+    Absent,
+    Known(&'a str),
+    Unknown,
+}
+
+fn module_path_attribute(tokens: &[Token], item: usize) -> ModulePathAttr<'_> {
+    let mut end = before_visibility(tokens, item);
+    let mut path = None;
+    while let Some(attribute) = outer_attribute_before(tokens, end) {
+        let inner = &tokens[attribute.start + 2..attribute.end - 1];
+        if let [name, equals, literal] = inner
+            && name.is_keyword("path")
+            && equals.is_punct('=')
+            && literal.ordinary_string
+            && let Some(value) = literal.string()
+        {
+            if path.replace(value).is_some() {
+                return ModulePathAttr::Unknown;
+            }
+        } else if !inert_lint_attribute(inner) && !cfg_always_active(inner) {
+            return ModulePathAttr::Unknown;
+        }
+        end = attribute.start;
+    }
+    path.map_or(ModulePathAttr::Absent, ModulePathAttr::Known)
 }
 
 fn cfg_always_active(attribute: &[Token]) -> bool {
@@ -2713,14 +2760,17 @@ enum ModuleFile {
 struct ModuleDirectory<'a> {
     children: BTreeMap<&'a str, usize>,
     file: ModuleFile,
+    path: PathBuf,
 }
 
 struct ModulePaths<'a> {
     directories: Vec<ModuleDirectory<'a>>,
+    exact: BTreeMap<&'a Path, usize>,
 }
 
 impl<'a> ModulePaths<'a> {
     fn include(&mut self, file: &'a Path, source: usize) -> Option<usize> {
+        self.exact.insert(file, source);
         let relative = file.strip_prefix(SCREEN_SOURCE).ok()?;
         let mut directory = 0;
         for part in relative.parent()? {
@@ -2752,7 +2802,10 @@ impl<'a> ModulePaths<'a> {
             return child;
         }
         let child = self.directories.len();
-        self.directories.push(ModuleDirectory::default());
+        self.directories.push(ModuleDirectory {
+            path: self.directories[directory].path.join(name),
+            ..ModuleDirectory::default()
+        });
         self.directories[directory].children.insert(name, child);
         child
     }
@@ -2780,6 +2833,40 @@ impl<'a> ModulePaths<'a> {
             }),
             ModuleFile::Missing | ModuleFile::Ambiguous => None,
         }
+    }
+
+    fn explicit_path(base: &Path, value: &str) -> Option<PathBuf> {
+        if value.contains('\\') {
+            return None;
+        }
+        let mut path = base.to_path_buf();
+        for component in Path::new(value).components() {
+            match component {
+                Component::Normal(part) => path.push(part),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        path.starts_with(SCREEN_SOURCE).then_some(path)
+    }
+
+    fn explicit_file(&self, base: &Path, value: &str) -> Option<FileModule> {
+        let path = Self::explicit_path(base, value)?;
+        Some(FileModule {
+            source: *self.exact.get(path.as_path())?,
+            directory: self.parent_directory(&path)?,
+            matches_textual: false,
+            declaration: 0,
+        })
+    }
+
+    fn explicit_directory(&self, base: &Path, value: &str) -> Option<usize> {
+        let path = Self::explicit_path(base, value)?;
+        let mut directory = 0;
+        for component in path.strip_prefix(SCREEN_SOURCE).ok()? {
+            directory = self.child(directory, component.to_str()?)?;
+        }
+        Some(directory)
     }
 }
 
@@ -2844,6 +2931,7 @@ impl<'a> TypeScopes<'a> {
                 graph.collect_file(source, paths);
             }
         }
+        graph.resolve_deferred_macro_imports(0..graph.scopes.len());
         let mut proven = Vec::new();
         for (scope, current) in graph.scopes.iter().enumerate() {
             for (&name, binding) in &current.bindings {
@@ -2869,6 +2957,7 @@ impl<'a> TypeScopes<'a> {
                 .bindings
                 .insert(name, TypeBinding::RatatuiBuffer);
         }
+        let guard_start = graph.scopes.len();
         for (source, arguments, origin, kind) in std::mem::take(&mut graph.guard_pending) {
             let work = &mut AliasWork::Unlimited;
             let visible = match kind {
@@ -2888,7 +2977,116 @@ impl<'a> TypeScopes<'a> {
                 graph.sources[source].enclosing = enclosing;
             }
         }
+        graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
         graph
+    }
+
+    fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
+        let mut confirmed = Vec::new();
+        for scope in scopes {
+            let pending = std::mem::take(&mut self.scopes[scope].deferred_macro_imports);
+            for deferred in pending {
+                if self.deferred_macro_visible(scope, &deferred.leaf) {
+                    confirmed.push((scope, deferred));
+                } else {
+                    self.restore_deferred_macro(scope, deferred);
+                }
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for (scope, deferred) in &confirmed {
+            *counts.entry((*scope, deferred.name)).or_insert(0usize) += 1;
+        }
+        for (scope, deferred) in &confirmed {
+            if counts.get(&(*scope, deferred.name)) != Some(&1)
+                || self.scopes[*scope]
+                    .unknown_macro_imports
+                    .contains(deferred.name)
+                || !self.other_imports_are_types(*scope, deferred.name)
+            {
+                continue;
+            }
+            let root = StandardMacroRoot::from_name(deferred.leaf.segments[0]);
+            let Some(root) = root else {
+                continue;
+            };
+            let proof = if deferred.leaf.absolute {
+                MatchesImport::Standard(root)
+            } else {
+                MatchesImport::RelativeStandard(root)
+            };
+            if deferred.leaf.segments[1] == "matches" {
+                if deferred.name == "matches" {
+                    self.scopes[*scope].matches_imported = proof;
+                } else {
+                    self.scopes[*scope]
+                        .named_matches_imports
+                        .insert(deferred.name, proof);
+                }
+            } else {
+                self.scopes[*scope]
+                    .named_include_imports
+                    .insert(deferred.name, proof);
+            }
+        }
+    }
+
+    fn deferred_macro_visible(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
+        let Some(root) = StandardMacroRoot::from_name(leaf.segments[0]) else {
+            return false;
+        };
+        let work = &mut AliasWork::Unlimited;
+        if leaf.absolute {
+            self.matches_absolute_root_visible(scope, root, work)
+        } else {
+            self.matches_standard_root_visible(scope, root, work)
+        }
+        .unwrap_or(false)
+    }
+
+    fn restore_deferred_macro(&mut self, scope: usize, deferred: DeferredMacroImport<'a>) {
+        let leaf = deferred.leaf;
+        if let Some((name, line)) = leaf.rename {
+            self.scopes[scope].renamed.push((name, line, leaf.terminal));
+        }
+        let import = ImportPath {
+            segments: leaf.segments,
+            absolute: leaf.absolute,
+        };
+        self.scopes[scope]
+            .import_candidates
+            .entry(deferred.name)
+            .or_default()
+            .push(ImportPath {
+                segments: import.segments.clone(),
+                absolute: import.absolute,
+            });
+        self.scopes[scope].bind(deferred.name, TypeBinding::Import(import));
+    }
+
+    fn other_imports_are_types(&self, scope: usize, name: &str) -> bool {
+        let Some(candidates) = self.scopes[scope].import_candidates.get(name) else {
+            return true;
+        };
+        let mut budget = 4096usize;
+        let mut work = AliasWork::Unlimited;
+        candidates.iter().all(|path| {
+            let direct_buffer = path.segments.len() == 3
+                && path.segments[1..] == ["buffer", "Buffer"]
+                && self
+                    .external_root_visible_ignoring_globs(
+                        scope,
+                        path.segments[0],
+                        path.absolute,
+                        true,
+                        &mut work,
+                    )
+                    .unwrap_or(false);
+            direct_buffer
+                || self
+                    .explicit_type_shadow(scope, path, &mut budget, &mut work)
+                    .unwrap_or(false)
+        })
     }
 
     fn source_scopes(&self, source: usize) -> impl Iterator<Item = usize> + '_ {
@@ -3147,16 +3345,34 @@ impl<'a> TypeScopes<'a> {
             || scope != module.module
             || !tokens[declaration].is_ident("mod")
             || !tokens.get(declaration + 2)?.is_punct(';')
-            || has_macro_attribute(tokens, declaration, |attribute| {
-                !inert_lint_attribute(attribute) && !cfg_always_active(attribute)
-            })
         {
             return None;
         }
-        let mut child = paths.file(module.directory?, tokens.get(declaration + 1)?.ident()?)?;
+        let mut child = match module_path_attribute(tokens, declaration) {
+            ModulePathAttr::Absent => {
+                paths.file(module.directory?, tokens.get(declaration + 1)?.ident()?)?
+            }
+            ModulePathAttr::Known(path) => {
+                paths.explicit_file(self.module_attribute_base(source, scope, paths)?, path)?
+            }
+            ModulePathAttr::Unknown => return None,
+        };
         child.matches_textual = module.matches_textual;
         child.declaration = declaration;
         Some(child)
+    }
+
+    fn module_attribute_base<'p>(
+        &'p self,
+        source: usize,
+        scope: usize,
+        paths: &'p ModulePaths<'_>,
+    ) -> Option<&'p Path> {
+        if scope == source {
+            self.files[source].path.parent()
+        } else {
+            Some(&paths.directories[self.scopes[scope].directory?].path)
+        }
     }
 
     fn file_may_import_matches(
@@ -3168,6 +3384,17 @@ impl<'a> TypeScopes<'a> {
     ) -> bool {
         let module = &self.scopes[scope];
         let tokens = &self.files[source].tokens;
+        if self.sources[source].connected
+            && scope == module.module
+            && matches!(
+                module_path_attribute(tokens, declaration),
+                ModulePathAttr::Known(_)
+            )
+        {
+            return self
+                .file_module(source, scope, declaration, paths)
+                .is_none_or(|child| self.files[child.source].may_supply_matches);
+        }
         if !self.sources[source].connected
             || scope != module.module
             || has_macro_attribute(tokens, declaration, |attribute| {
@@ -3205,9 +3432,8 @@ impl<'a> TypeScopes<'a> {
             if conditional_attribute(tokens, declaration) {
                 self.scopes[parent].conditional_roots.insert(name);
             }
-            let attributed = has_macro_attribute(tokens, declaration, |attribute| {
-                !inert_lint_attribute(attribute) && !cfg_always_active(attribute)
-            });
+            let path_attribute = module_path_attribute(tokens, declaration);
+            let attributed = matches!(path_attribute, ModulePathAttr::Unknown);
             let binding = if attributed {
                 TypeBinding::Unresolved
             } else {
@@ -3222,7 +3448,16 @@ impl<'a> TypeScopes<'a> {
             if attributed {
                 return None;
             }
-            paths.child(self.scopes[enclosing_module].directory?, name)
+            match path_attribute {
+                ModulePathAttr::Absent => {
+                    paths.child(self.scopes[enclosing_module].directory?, name)
+                }
+                ModulePathAttr::Known(path) => paths.explicit_directory(
+                    self.module_attribute_base(source, enclosing_module, paths)?,
+                    path,
+                ),
+                ModulePathAttr::Unknown => None,
+            }
         });
         let self_receiver = if module.is_some() {
             None
@@ -3404,7 +3639,9 @@ impl<'a> TypeScopes<'a> {
                 TypeBinding::FileModule(child)
                     if work.permits_file_modules()
                         && self.scopes[child.source].module_parent == Some(owner)
-                        && self.scopes[child.source].directory == Some(child.directory) =>
+                        && self.scopes[child.source].directory == Some(child.directory)
+                        && self.scopes[child.source].textual_macros.parent
+                            == Some((owner, child.declaration)) =>
                 {
                     if path.is_empty() {
                         return Ok(true);
@@ -3469,7 +3706,9 @@ impl<'a> TypeScopes<'a> {
                     TypeBinding::FileModule(child)
                         if work.permits_file_modules()
                             && self.scopes[child.source].module_parent == Some(owner)
-                            && self.scopes[child.source].directory == Some(child.directory) =>
+                            && self.scopes[child.source].directory == Some(child.directory)
+                            && self.scopes[child.source].textual_macros.parent
+                                == Some((owner, child.declaration)) =>
                     {
                         current = child.source;
                     }
@@ -3940,7 +4179,9 @@ impl<'a> TypeScopes<'a> {
                 TypeBinding::FileModule(child)
                     if work.permits_file_modules()
                         && self.scopes[child.source].module_parent == Some(owner.0)
-                        && self.scopes[child.source].directory == Some(child.directory) =>
+                        && self.scopes[child.source].directory == Some(child.directory)
+                        && self.scopes[child.source].textual_macros.parent
+                            == Some((owner.0, child.declaration)) =>
                 {
                     current = child.source;
                 }

@@ -74,6 +74,7 @@ pub(crate) struct Token {
     pub(crate) kind: Tok,
     pub(crate) line: u32,
     pub(crate) joins_next_pipe: bool,
+    pub(crate) ordinary_string: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +163,9 @@ impl Lexer {
                     self.cur.bump();
                     let content = self.cooked_string();
                     self.push(Tok::Str(content), line);
+                    if let Some(token) = self.out.tokens.last_mut() {
+                        token.ordinary_string = true;
+                    }
                 }
                 '\'' => self.quote(line),
                 c if is_ident_start(c) => self.word(line),
@@ -190,6 +194,7 @@ impl Lexer {
             kind,
             line,
             joins_next_pipe,
+            ordinary_string: false,
         });
     }
 
@@ -332,6 +337,11 @@ impl Lexer {
             ("r" | "br" | "cr", Some('"' | '#')) => {
                 if let Some(content) = self.raw_string() {
                     self.push(Tok::Str(content), line);
+                    if word == "r"
+                        && let Some(token) = self.out.tokens.last_mut()
+                    {
+                        token.ordinary_string = true;
+                    }
                 } else if word == "r" && self.cur.peek(1).is_some_and(is_ident_start) {
                     self.cur.bump();
                     let raw_start = self.cur.pos;

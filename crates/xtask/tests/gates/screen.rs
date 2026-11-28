@@ -979,9 +979,18 @@ fn out_of_line_buffer_reexports_preserve_provenance() -> TestResult {
 
 #[test]
 fn literal_module_path_preserves_buffer_provenance() -> TestResult {
-    let workspace = tui("#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n")?;
-    workspace.write("crates/jackin-tui/src/manual.rs", "pub use ratatui::buffer::Buffer;\n")?;
-    expect_workspace(ScreenCheck::with_allowed(&["manual.rs"]), &workspace, &[("C1", 3, "destructures")])
+    let workspace = tui(
+        "#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n",
+    )?;
+    workspace.write(
+        "crates/jackin-tui/src/manual.rs",
+        "pub use ratatui::buffer::Buffer;\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&["manual.rs"]),
+        &workspace,
+        &[("C1", 3, "destructures")],
+    )
 }
 
 #[test]
