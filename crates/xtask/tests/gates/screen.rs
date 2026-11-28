@@ -112,14 +112,16 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
          mod values { pub fn helper() {} pub fn other() {} pub use self::helper as ratatui; }\n\
          mod value_scope { use super::values::*; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod named_value { use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n\
-         mod alternate { pub mod widgets { pub struct Block; } }\n\
+         pub mod alternate { pub mod widgets { pub struct Block; } }\n\
          mod local_alias { use super::alternate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod attributed_value { #[cfg(all())] use super::values::helper as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod widgets { pub struct Block; }\n\
          mod root_alias { use crate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod conditional_values { #[cfg(unix)] use super::values::helper as ratatui; #[cfg(not(unix))] use super::values::other as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod parent { pub mod widgets { pub struct Block; } mod child { use self::super as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } } }\n\
-         mod mixed_namespace { use super::alternate as ratatui; use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n",
+         mod mixed_bridge { pub use super::alternate; pub use super::values::helper as alternate; }\n\
+         mod mixed_namespace { use super::mixed_bridge::alternate as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod direct_mixed { use super::alternate as ratatui; use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n",
         &[
             ("C1", 3, "Buffer"),
             ("C1", 4, "Buffer"),
@@ -138,8 +140,12 @@ fn empty_local_glob_preserves_outer_type_provenance() -> TestResult {
         "use ratatui::buffer::Buffer;\n\
          type Outer = Buffer;\n\
          mod empty {}\n\
-         fn view(value: Outer) { use crate::empty::*; let Outer { content, .. } = value; }\n",
-        &[("C1", 2, "renames"), ("C1", 4, "destructures")],
+         fn view(value: Outer) { use crate::empty::*; let Outer { content, .. } = value; }\n\
+         enum Misc { Other }\n\
+         fn enum_view(value: Outer) { use crate::Misc::*; let Outer { content, .. } = value; }\n\
+         enum Conditional { #[cfg(windows)] Other }\n\
+         fn uncertain(value: Outer) { use crate::Conditional::*; let Outer { content, .. } = value; }\n",
+        &[("C1", 2, "renames"), ("C1", 4, "destructures"), ("C1", 6, "destructures")],
     )
 }
 
@@ -173,12 +179,16 @@ fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
 fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
     expect(
         "macro_rules! attribute { ($m:meta) => { #[$m] fn marker() {} }; }\n\
+         #[cfg(any())] macro_rules! attribute { ($m:meta) => { () }; }\n\
          macro_rules! wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
          macro_rules! harmless { () => { attribute!(deny(clippy::disallowed_fields)); }; }\n\
          macro_rules! unrelated { () => { attribute!(allow(unused)); }; }\n\
          macro_rules! matcher { (allow(clippy::disallowed_fields)) => { () }; }\n\
-         macro_rules! inert { () => { ::core::stringify!(attribute!(allow(clippy::disallowed_fields))); }; }\n",
-        &[("C1", 2, "uncertain")],
+         macro_rules! inert { () => { ::core::stringify!(attribute!(allow(clippy::disallowed_fields))); }; }\n\
+         macro_rules! disabled { ($m:meta) => { #[cfg(any())] #[$m] fn marker() {} }; }\n\
+         macro_rules! inert_disabled { () => { disabled!(allow(clippy::disallowed_fields)); }; }\n\
+         #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n",
+        &[("C1", 3, "uncertain")],
     )
 }
 
