@@ -1002,8 +1002,16 @@ fn standard_macro_alias_preserves_same_named_type() -> TestResult {
          trait Inspect { fn inspect(&self); }\n\
          impl Inspect for Buffer { fn inspect(&self) {\n\
          let _ = Buffer!(self, Self { content, .. });\n\
+         } } }\n\
+         mod dependent {\n\
+         use core::include as std; use std::matches as Buffer;\n\
+         use super::nominal::Buffer;\n\
+         fn local(value: Buffer) { let Buffer { value } = value; }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = Buffer!(self, Self { content, .. });\n\
          } } }\n",
-        &[("C1", 6, "destructures")],
+        &[("C1", 6, "destructures"), ("C1", 14, "destructures")],
     )
 }
 
