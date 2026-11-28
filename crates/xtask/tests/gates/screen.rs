@@ -109,14 +109,16 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
          mod second { pub use super::source::*; }\n\
          mod both { pub use super::first::*; pub use super::second::*; }\n\
          fn combined(value: both::Buffer) { let both::Buffer { content, .. } = value; }\n\
-         mod values { pub fn helper() {} pub use self::helper as ratatui; }\n\
+         mod values { pub fn helper() {} pub fn other() {} pub use self::helper as ratatui; }\n\
          mod value_scope { use super::values::*; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod named_value { use super::values::helper as ratatui; fn view() { ratatui(); let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod alternate { pub mod widgets { pub struct Block; } }\n\
          mod local_alias { use super::alternate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod attributed_value { #[cfg(all())] use super::values::helper as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod widgets { pub struct Block; }\n\
-         mod root_alias { use crate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
+         mod root_alias { use crate as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod conditional_values { #[cfg(unix)] use super::values::helper as ratatui; #[cfg(not(unix))] use super::values::other as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod parent { pub mod widgets { pub struct Block; } mod child { use self::super as ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } } }\n",
         &[
             ("C1", 3, "Buffer"),
             ("C1", 4, "Buffer"),
@@ -124,6 +126,7 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
             ("C1", 13, "widgets"),
             ("C1", 14, "widgets"),
             ("C1", 17, "widgets"),
+            ("C1", 20, "widgets"),
         ],
     )
 }
