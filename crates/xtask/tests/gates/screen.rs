@@ -267,7 +267,8 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn reached() { macro_rules! load_local { () => { include!(\"fragment.inc\"); } } load_local!(); }\n\
         fn uninvoked() { macro_rules! unused_local { () => { include!(\"fragment.inc\"); } } }\n\
         fn shadow_template() { macro_rules! local { () => { use core::stringify as include; let _ = include!(safe); } } local!(); }\n\
-        fn disabled_template() { macro_rules! local { () => { #[cfg(any())] fn absent() { include!(\"fragment.inc\"); } } } local!(); }\n")?;
+        fn disabled_template() { macro_rules! local { () => { #[cfg(any())] fn absent() { include!(\"fragment.inc\"); } } } local!(); }\n\
+        fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -279,7 +280,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&["fragment.inc", "fragment.rs"]),
         &workspace,
-        &[("C1", 2, "include"), ("C1", 3, "include"), ("C1", 11, "include")],
+        &[("C1", 2, "include"), ("C1", 3, "include"), ("C1", 11, "include"), ("C1", 15, "include")],
     )
 }
 
