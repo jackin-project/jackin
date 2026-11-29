@@ -87,10 +87,12 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          macro_rules! inert { ($level:ident) => { ::core::stringify!(#[$level(clippy::disallowed_fields)]) }; }\n\
          macro_rules! inner { ($level:ident) => { mod marker { #![$level(clippy::disallowed_fields)] } }; }\n\
          ::core::stringify!(macro_rules! hidden { ($level:ident) => { #[$level(clippy::disallowed_fields)] fn marker() {} }; });\n\
-         macro_rules! return_inert { ($level:ident) => { fn marker() { return ::core::stringify!(#[$level(clippy::disallowed_fields)]); } }; }\n",
+         macro_rules! return_inert { ($level:ident) => { fn marker() { return ::core::stringify!(#[$level(clippy::disallowed_fields)]); } }; }\n\
+         macro_rules! dynamic_target { ($level:ident, $lint:ident) => { #[$level(clippy::$lint)] fn marker() {} }; }\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
+            ("C1", 13, "cannot be proven"),
         ],
     )
 }

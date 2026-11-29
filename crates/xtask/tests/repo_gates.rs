@@ -1938,6 +1938,8 @@ mod error_paths {
             "    B(HostPath),",
             "    #[error(\"second p_second {} {}\", plain(.message), .dir.display())]",
             "    C { message: String, dir: PathBuf },",
+            "    #[error(\"generic p_generic {}\", .path.display::<>() )]",
+            "    D { path: PathBuf },",
             "}",
             "#[error(\"struct p_struct {}\", .path.display())]",
             "pub struct S { path: PathBuf }",
@@ -1949,7 +1951,7 @@ mod error_paths {
                 CiStep::Errors,
                 LIB,
                 &source,
-                &["p_named", "p_chain", "p_second", "p_struct"]
+                &["p_named", "p_chain", "p_second", "p_generic", "p_struct"]
             )
         );
         assert!(
