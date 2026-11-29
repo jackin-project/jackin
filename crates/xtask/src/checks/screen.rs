@@ -3676,15 +3676,10 @@ impl<'a> TypeScopes<'a> {
     fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
         let mut confirmed = Vec::new();
         let mut all = Vec::new();
-        let mut aliases = Vec::new();
         for scope in scopes {
             let pending = std::mem::take(&mut self.scopes[scope].deferred_macro_imports);
             for deferred in pending {
-                if StandardMacroRoot::from_name(deferred.leaf.segments[0]).is_none() {
-                    aliases.push((scope, deferred));
-                } else {
-                    all.push((scope, deferred));
-                }
+                all.push((scope, deferred));
             }
         }
         let mut decisions: Vec<_> = all
@@ -3693,12 +3688,7 @@ impl<'a> TypeScopes<'a> {
                 deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf)
             })
             .collect();
-        if !aliases
-            .iter()
-            .any(|(_, deferred)| ["std", "core"].contains(&deferred.name))
-        {
-            self.confirm_relative_macro_imports(&all, &mut decisions);
-        }
+        self.confirm_relative_macro_imports(&all, &mut decisions);
         for ((scope, deferred), visible) in all.into_iter().zip(decisions) {
             if visible {
                 confirmed.push((scope, deferred));
@@ -3709,33 +3699,6 @@ impl<'a> TypeScopes<'a> {
         let mut counts = BTreeMap::new();
         for (scope, deferred) in &confirmed {
             *counts.entry((*scope, deferred.name)).or_insert(0usize) += 1;
-        }
-        for (scope, deferred) in &aliases {
-            *counts.entry((*scope, deferred.name)).or_insert(0usize) += 1;
-        }
-        let blockers: BTreeSet<_> = aliases
-            .iter()
-            .map(|(scope, deferred)| (*scope, deferred.name))
-            .collect();
-        for (scope, deferred) in aliases {
-            let root = deferred.leaf.segments[0];
-            let absolute = deferred.leaf.absolute;
-            let proven = counts.get(&(scope, deferred.name)) == Some(&1)
-                && self.macro_root_unblocked(scope, root, &blockers)
-                && !self.scopes[scope]
-                    .unknown_macro_imports
-                    .contains(deferred.name)
-                && self.other_imports_are_types(scope, deferred.name)
-                && self
-                    .matches_aliased_root_visible(scope, root, absolute, &mut AliasWork::Unlimited)
-                    .unwrap_or(false);
-            if proven {
-                self.scopes[scope]
-                    .aliased_include_imports
-                    .insert(deferred.name, (root, absolute));
-            } else {
-                self.restore_deferred_macro(scope, deferred);
-            }
         }
         for (scope, deferred) in &confirmed {
             if counts.get(&(*scope, deferred.name)) != Some(&1)
@@ -3748,6 +3711,10 @@ impl<'a> TypeScopes<'a> {
             }
             let root = StandardMacroRoot::from_name(deferred.leaf.segments[0]);
             let Some(root) = root else {
+                self.scopes[*scope].aliased_include_imports.insert(
+                    deferred.name,
+                    (deferred.leaf.segments[0], deferred.leaf.absolute),
+                );
                 continue;
             };
             let proof = if deferred.leaf.absolute {
@@ -3779,17 +3746,66 @@ impl<'a> TypeScopes<'a> {
         self.confirm_macro_root_imports(all, decisions);
         let mut blockers = BTreeSet::new();
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if !decisions[index] && ["std", "core"].contains(&deferred.name) {
+            if !decisions[index] {
                 blockers.insert((*scope, deferred.name));
             }
         }
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if deferred.leaf.absolute || ["std", "core"].contains(&deferred.name) {
+            if decisions[index] || deferred.leaf.absolute {
                 continue;
             }
-            decisions[index] =
-                self.macro_root_unblocked(*scope, deferred.leaf.segments[0], &blockers)
-                    && self.deferred_macro_visible(*scope, &deferred.leaf);
+            decisions[index] = self.deferred_roots_unblocked(*scope, &deferred.leaf, &blockers)
+                && self.deferred_macro_visible(*scope, &deferred.leaf);
+        }
+    }
+
+    fn deferred_roots_unblocked(
+        &self,
+        scope: usize,
+        leaf: &PathLeaf<'_>,
+        blockers: &BTreeSet<(usize, &str)>,
+    ) -> bool {
+        if leaf.absolute {
+            return true;
+        }
+        let root = leaf.segments[0];
+        if !self.macro_root_unblocked(scope, root, blockers) {
+            return false;
+        }
+        let mut budget = 4096;
+        match self.alias_canonical_root(scope, root, &mut budget) {
+            Ok(Some((owner, name))) => self.macro_root_unblocked(owner, name, blockers),
+            Ok(None) => true,
+            Err(()) => false,
+        }
+    }
+
+    fn alias_canonical_root(
+        &self,
+        mut scope: usize,
+        name: &str,
+        budget: &mut usize,
+    ) -> Result<Option<(usize, &'a str)>, ()> {
+        loop {
+            *budget = budget.checked_sub(name.len().saturating_add(1)).ok_or(())?;
+            let current = &self.scopes[scope];
+            if let Some(TypeBinding::Import(import)) = current.bindings.get(name)
+                && let [root] = import.segments.as_slice()
+                && !import.absolute
+                && StandardMacroRoot::from_name(root).is_some()
+            {
+                return Ok(Some((scope, root)));
+            }
+            if current.bindings.contains_key(name)
+                || current.extern_roots.contains_key(name)
+                || current.glob_import
+            {
+                return Ok(None);
+            }
+            let Some(parent) = current.parent else {
+                return Ok(None);
+            };
+            scope = parent;
         }
     }
 
@@ -3822,8 +3838,14 @@ impl<'a> TypeScopes<'a> {
     ) {
         let mut budget = 4096usize;
         let mut blockers = BTreeMap::<(usize, &str), Vec<usize>>::new();
+        let mut relevant: BTreeSet<&str> = all
+            .iter()
+            .filter(|(_, deferred)| !deferred.leaf.absolute)
+            .map(|(_, deferred)| deferred.leaf.segments[0])
+            .collect();
+        relevant.extend(["std", "core"]);
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if !decisions[index] && ["std", "core"].contains(&deferred.name) {
+            if !decisions[index] && relevant.contains(deferred.name) {
                 blockers
                     .entry((*scope, deferred.name))
                     .or_default()
@@ -3833,38 +3855,33 @@ impl<'a> TypeScopes<'a> {
         let mut dependencies = vec![0usize; all.len()];
         let mut dependents = vec![Vec::new(); all.len()];
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if deferred.leaf.absolute || !["std", "core"].contains(&deferred.name) {
+            if deferred.leaf.absolute || !relevant.contains(deferred.name) {
                 continue;
             }
-            let mut current = Some(*scope);
-            while let Some(at) = current {
-                let Some(remaining) =
-                    budget.checked_sub(deferred.leaf.segments[0].len().saturating_add(1))
-                else {
-                    return;
-                };
-                budget = remaining;
-                let Some(entries) = blockers.get(&(at, deferred.leaf.segments[0])) else {
-                    current = self.scopes[at].parent;
-                    continue;
-                };
-                if !Self::record_macro_dependencies(
+            let mut queries = vec![(*scope, deferred.leaf.segments[0])];
+            match self.alias_canonical_root(*scope, deferred.leaf.segments[0], &mut budget) {
+                Ok(Some(query)) => queries.push(query),
+                Ok(None) => {}
+                Err(()) => return,
+            }
+            for (query_scope, query_name) in queries {
+                if !self.record_query_dependencies(
                     index,
-                    entries,
+                    (query_scope, query_name),
+                    &blockers,
                     &mut dependencies,
                     &mut dependents,
                     &mut budget,
                 ) {
                     return;
                 }
-                current = self.scopes[at].parent;
             }
         }
         let mut queue: VecDeque<_> = (0..all.len())
             .filter(|&index| {
                 let deferred = &all[index].1;
                 !deferred.leaf.absolute
-                    && ["std", "core"].contains(&deferred.name)
+                    && relevant.contains(deferred.name)
                     && dependencies[index] == 0
             })
             .collect();
@@ -3881,6 +3898,37 @@ impl<'a> TypeScopes<'a> {
                 }
             }
         }
+    }
+
+    fn record_query_dependencies(
+        &self,
+        index: usize,
+        (scope, name): (usize, &str),
+        blockers: &BTreeMap<(usize, &str), Vec<usize>>,
+        dependencies: &mut [usize],
+        dependents: &mut [Vec<usize>],
+        budget: &mut usize,
+    ) -> bool {
+        let mut current = Some(scope);
+        while let Some(at) = current {
+            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
+                return false;
+            };
+            *budget = remaining;
+            if let Some(entries) = blockers.get(&(at, name))
+                && !Self::record_macro_dependencies(
+                    index,
+                    entries,
+                    dependencies,
+                    dependents,
+                    budget,
+                )
+            {
+                return false;
+            }
+            current = self.scopes[at].parent;
+        }
+        true
     }
 
     fn record_macro_dependencies(
@@ -3906,7 +3954,14 @@ impl<'a> TypeScopes<'a> {
 
     fn deferred_macro_visible(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
         let Some(root) = StandardMacroRoot::from_name(leaf.segments[0]) else {
-            return false;
+            return self
+                .matches_aliased_root_visible(
+                    scope,
+                    leaf.segments[0],
+                    leaf.absolute,
+                    &mut AliasWork::Unlimited,
+                )
+                .unwrap_or(false);
         };
         let work = &mut AliasWork::Unlimited;
         if leaf.absolute {
@@ -4880,7 +4935,10 @@ impl<'a> TypeScopes<'a> {
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
-            if current != scope && entry.unclassified_types.contains(name) {
+            if current != scope
+                && (entry.unclassified_types.contains(name)
+                    || entry.extern_roots.contains_key(name))
+            {
                 return Ok(GlobLookup::Unknown);
             }
             if current != scope && entry.uncertain_visibility.contains(name) {
