@@ -5569,6 +5569,12 @@ fn buffer_pattern_matches(
     if !patterns.is_field_pattern(tokens, index, open) {
         return Ok(false);
     }
+    if open == start + 2
+        && tokens[index].is_ident("Self")
+        && !is_path_separator(tokens, index.wrapping_sub(2))
+    {
+        return types.self_is_ratatui_buffer(source, index, &mut work);
+    }
     match types.binding_at(source, index, &mut work)? {
         Some(TypeBinding::Alias(alias)) => {
             types.alias_is_ratatui_buffer(source, alias, Some(start), &mut work)
