@@ -203,7 +203,9 @@ fn stream_exit(
 ) -> Result<(), CommandError> {
     match exit {
         Some(0) => {
-            app.io.note(&format!("{process} of sandbox {sandbox} exited with code 0"));
+            app.io.note(&format!(
+                "{process} of sandbox {sandbox} exited with code 0"
+            ));
             Ok(())
         }
         Some(code) => Err(CommandError::Session(format!(
