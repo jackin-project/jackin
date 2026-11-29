@@ -2723,8 +2723,7 @@ fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
                     .is_some_and(|token| token.ident().is_some());
             let literal_target = DRAWING_LINTS.iter().any(|lint| tokens[leaf].is_ident(lint));
             let after = leaf + 1 + usize::from(dynamic_target);
-            if (dynamic_target && !dynamic_tool
-                || (dynamic_level || dynamic_tool) && literal_target)
+            if (dynamic_target || (dynamic_level || dynamic_tool) && literal_target)
                 && (after == end - 1 || tokens.get(after).is_some_and(|token| token.is_punct(',')))
             {
                 return true;
