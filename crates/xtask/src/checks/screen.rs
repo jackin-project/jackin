@@ -3352,6 +3352,23 @@ fn template_item_end(file: &ScreenFile<'_>, index: usize, limit: usize) -> Optio
     file.group_ends[body].filter(|&end| end <= limit)
 }
 
+fn starts_binding_item(tokens: &[Token], index: usize) -> bool {
+    let mut start = before_visibility(tokens, index);
+    while let Some(attribute) = outer_attribute_before(tokens, start) {
+        start = attribute.start;
+    }
+    let Some(previous) = start.checked_sub(1) else {
+        return true;
+    };
+    match tokens[previous].kind {
+        Tok::Punct('{' | '}' | ';') => true,
+        Tok::Punct(']') => group_start(tokens, previous, '[', ']').is_some_and(|open| {
+            open >= 2 && tokens[open - 2].is_punct('#') && tokens[open - 1].is_punct('!')
+        }),
+        _ => false,
+    }
+}
+
 fn semicolon_bounded_binding(tokens: &[Token], index: usize) -> bool {
     let token = &tokens[index];
     if token.is_keyword("let") {
@@ -3373,6 +3390,7 @@ fn semicolon_bounded_binding(tokens: &[Token], index: usize) -> bool {
         && tokens
             .get(name + 1)
             .is_some_and(|token| token.is_punct(':'))
+        && starts_binding_item(tokens, index)
 }
 
 fn disabled_export_end(file: &ScreenFile<'_>, index: usize, previous: usize) -> usize {
