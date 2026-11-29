@@ -663,34 +663,45 @@ fn path_tree<'a>(
     }
 }
 
-fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Violation)> {
+fn reached_path_states(source: usize, types: &TypeScopes<'_>) -> BTreeMap<usize, u8> {
     let file = &types.files[source];
-    let path = file.path;
     let tokens = &file.tokens;
-    let mut violations = Vec::new();
     let mut reached = BTreeMap::new();
     for &(index, _, scope, _) in &types.reached_paths[source] {
         let Some(name) = tokens[index].ident() else {
             continue;
         };
         let state = reached.entry(index).or_insert(0u8);
-        if *state == 2 {
+        if *state == 3 {
             continue;
         }
         let mut work = AliasWork::Limited(4096);
         let conditional = types.conditional_root_in_scope(scope, name, false);
         let visible = types.external_root_visible(scope, name, false, &mut work);
-        let candidate = if conditional || visible.is_err() {
-            1
-        } else if matches!(visible, Ok(true)) {
+        let candidate = if conditional {
             2
+        } else if matches!(visible, Err(AliasResolutionError::UncertainGlobRoot)) {
+            1
+        } else if visible.is_err() {
+            2
+        } else if matches!(visible, Ok(true)) {
+            3
         } else {
             0
         };
         *state = (*state).max(candidate);
     }
+    reached
+}
+
+fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Violation)> {
+    let file = &types.files[source];
+    let path = file.path;
+    let tokens = &file.tokens;
+    let mut violations = Vec::new();
+    let mut reached = reached_path_states(source, types);
     for (index, token) in tokens.iter().enumerate() {
-        if reached.get(&index) == Some(&2)
+        if reached.get(&index) == Some(&3)
             || types.sources[source].use_enclosing[index].is_some()
             || !is_path_separator(tokens, index + 1)
         {
@@ -708,7 +719,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                 .is_some_and(|name| types.conditional_root_at(source, index, name))
         {
             if let Some(state) = reached.get_mut(&index) {
-                *state = 1;
+                *state = (*state).max(2);
                 continue;
             }
             let mut position = index;
@@ -731,15 +742,43 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
             }
             continue;
         }
-        let starts_path = token
-            .ident()
-            .is_some_and(|name| types.root_at(source, index, name))
-            && !continues_path;
+        let root = token.ident().map(|name| types.root_at(source, index, name));
+        if !continues_path && matches!(root, Some(Err(AliasResolutionError::UncertainGlobRoot))) {
+            if let Some(state) = reached.get_mut(&index) {
+                *state = (*state).max(1);
+            } else if types
+                .proven_field_pattern_scope(source, index, &mut AliasWork::Unlimited)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                let mut position = index;
+                let mut paths = Vec::new();
+                path_tree(tokens, &mut position, &[], None, false, &mut paths);
+                if paths.iter().any(|leaf| {
+                    !RATATUI_ALLOWED
+                        .iter()
+                        .any(|prefix| leaf.segments[1..].starts_with(prefix))
+                }) {
+                    violations.push((
+                        index,
+                        Violation::at_line(
+                            CiStep::Screen,
+                            path,
+                            token.line,
+                            "C1: wildcard import leaves ratatui root provenance uncertain",
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+        let starts_path = matches!(root, Some(Ok(true))) && !continues_path;
         if !starts_path {
             continue;
         }
         if let Some(state) = reached.get_mut(&index) {
-            *state = 2;
+            *state = 3;
             continue;
         }
         let mut position = index;
@@ -778,6 +817,8 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                 continue;
             }
             let message = if state == 1 {
+                "C1: wildcard import leaves ratatui root provenance uncertain".to_owned()
+            } else if state == 2 {
                 "C1: conditional declaration leaves ratatui root provenance uncertain".to_owned()
             } else {
                 format!(
@@ -867,6 +908,9 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
                     Ok(true) => BUFFER_RENAME,
                     Err(AliasResolutionError::ConditionalRoot) => {
                         "C1: conditional declaration leaves ratatui root provenance uncertain"
+                    }
+                    Err(AliasResolutionError::UncertainGlobRoot) => {
+                        "C1: wildcard import leaves ratatui root provenance uncertain"
                     }
                     _ => return None,
                 };
@@ -1170,6 +1214,7 @@ enum AliasResolutionError {
     WorkLimit,
     ConditionalParameters,
     ConditionalRoot,
+    UncertainGlobRoot,
     ConditionalMacro,
 }
 
@@ -2822,6 +2867,14 @@ fn macro_lint_transcribers(
     pending
 }
 
+fn repetition_end(file: &ScreenFile<'_>, open: usize, limit: usize) -> Option<usize> {
+    macro_arm_group_end(file, open, limit).filter(|&end| {
+        file.tokens
+            .get(end)
+            .is_some_and(|token| token.is_punct('*') || token.is_punct('+') || token.is_punct('?'))
+    })
+}
+
 fn uncertain_macro_lint(
     file: &ScreenFile<'_>,
     index: usize,
@@ -2887,12 +2940,24 @@ fn uncertain_macro_lint(
             && is_path_separator(tokens, tool_end)
         {
             let leaf = tool_end + 2;
-            let dynamic_target = tokens[leaf].is_punct('$')
+            let repeated_target = if dual_eligible
+                && tokens[leaf].is_punct('$')
+                && tokens
+                    .get(leaf + 1)
+                    .is_some_and(|token| token.is_punct('('))
+            {
+                repetition_end(file, leaf + 1, end - 1)
+            } else {
+                None
+            };
+            let simple_target = tokens[leaf].is_punct('$')
                 && tokens
                     .get(leaf + 1)
                     .is_some_and(|token| token.ident().is_some());
+            let dynamic_target = simple_target || repeated_target.is_some();
             let literal_target = DRAWING_LINTS.iter().any(|lint| tokens[leaf].is_ident(lint));
-            let after = leaf + 1 + usize::from(dynamic_target);
+            let after =
+                repeated_target.map_or(leaf + 1 + usize::from(simple_target), |end| end + 1);
             if (dynamic_target && (!dynamic_tool || dual_eligible)
                 || (dynamic_level || dynamic_tool) && literal_target)
                 && (after == end - 1 || tokens.get(after).is_some_and(|token| token.is_punct(',')))
@@ -5160,13 +5225,19 @@ impl<'a> TypeScopes<'a> {
             }
             return Ok(self.roots.get(name).copied().unwrap_or(false));
         }
+        let mut unknown_glob = false;
+        let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
             if let Some(source) = current.extern_roots.get(name) {
-                return Ok(
-                    source.is_some_and(|source| self.roots.get(source).copied().unwrap_or(false))
-                );
+                let visible =
+                    source.is_some_and(|source| self.roots.get(source).copied().unwrap_or(false));
+                return if visible && unknown_glob {
+                    Err(AliasResolutionError::UncertainGlobRoot)
+                } else {
+                    Ok(visible)
+                };
             }
             if current.glob_import && name == "ratatui" {
                 let binding = match self.glob_binding(scope, name, false, work) {
@@ -5196,30 +5267,37 @@ impl<'a> TypeScopes<'a> {
             {
                 return Ok(false);
             }
-            if current.glob_import
-                && !ignore_globs
-                && name != "ratatui"
-                && !matches!(
-                    self.glob_binding(scope, name, false, work)?,
-                    GlobLookup::Absent
-                )
-            {
-                return Ok(false);
+            if current.glob_import && !ignore_globs && name != "ratatui" {
+                match self.glob_binding_with_budget(scope, name, false, &mut glob_budget, work)? {
+                    GlobLookup::Found(..) => return Ok(false),
+                    GlobLookup::Unknown => unknown_glob = true,
+                    GlobLookup::Absent => {}
+                }
             }
             let Some(parent) = current.parent else {
-                return self.external_root_visible_ignoring_globs(
+                let visible = self.external_root_visible_ignoring_globs(
                     scope,
                     name,
                     true,
                     ignore_globs,
                     work,
-                );
+                )?;
+                return if visible && unknown_glob {
+                    Err(AliasResolutionError::UncertainGlobRoot)
+                } else {
+                    Ok(visible)
+                };
             };
             scope = parent;
         }
     }
 
-    fn root_at(&self, source: usize, index: usize, name: &str) -> bool {
+    fn root_at(
+        &self,
+        source: usize,
+        index: usize,
+        name: &str,
+    ) -> Result<bool, AliasResolutionError> {
         let scopes = &self.sources[source];
         let scope = scopes.use_enclosing[index].or_else(|| match scopes.enclosing[index] {
             Some(
@@ -5230,7 +5308,7 @@ impl<'a> TypeScopes<'a> {
             None => None,
         });
         let Some(scope) = scope else {
-            return false;
+            return Ok(false);
         };
         let tokens = &self.files[source].tokens;
         let absolute = is_path_separator(tokens, index.wrapping_sub(2));
@@ -5241,7 +5319,6 @@ impl<'a> TypeScopes<'a> {
             false,
             &mut AliasWork::Unlimited,
         )
-        .unwrap_or(false)
     }
 
     fn conditional_root_at(&self, source: usize, index: usize, name: &str) -> bool {
@@ -6662,6 +6739,7 @@ fn pattern_violations(
                 Err(AliasResolutionError::WorkLimit) => "C1: Screen alias resolution exceeded its work limit for this pattern",
                 Err(AliasResolutionError::ConditionalParameters) => "C1: conditional alias parameters leave Buffer provenance unresolved for this pattern",
                 Err(AliasResolutionError::ConditionalRoot) => "C1: conditional declaration leaves ratatui root provenance uncertain",
+                Err(AliasResolutionError::UncertainGlobRoot) => "C1: wildcard import leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::ConditionalMacro) => "C1: conditional macro shadow leaves matches provenance uncertain",
             };
             Some((index, Violation::at_line(CiStep::Screen, file.path, tokens[index].line, message)))
