@@ -3614,14 +3614,7 @@ impl<'a> TypeScopes<'a> {
                                     arguments.start.saturating_sub(2),
                                     "matches",
                                     work,
-                                )?
-                                && (!graph.conditional_macro_names.contains("matches")
-                                    || !graph.textual_conditional(
-                                        origin,
-                                        arguments.start.saturating_sub(2),
-                                        "matches",
-                                        work,
-                                    )?))
+                                )?)
                         })
                 }
                 MatchesMacro::Absolute(root) => {
@@ -3689,13 +3682,7 @@ impl<'a> TypeScopes<'a> {
                 all.push((scope, deferred));
             }
         }
-        let mut decisions: Vec<_> = all
-            .iter()
-            .map(|(scope, deferred)| {
-                deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf)
-            })
-            .collect();
-        self.confirm_relative_macro_imports(&all, &mut decisions);
+        let decisions = self.deferred_macro_visibility(&all);
         for ((scope, deferred), visible) in all.into_iter().zip(decisions) {
             if visible {
                 confirmed.push((scope, deferred));
@@ -3745,238 +3732,90 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
-    fn confirm_relative_macro_imports(
-        &self,
-        all: &[(usize, DeferredMacroImport<'_>)],
-        decisions: &mut [bool],
-    ) {
-        self.confirm_macro_root_imports(all, decisions);
-        let mut blockers = BTreeSet::new();
+    fn deferred_macro_visibility(&self, all: &[(usize, DeferredMacroImport<'_>)]) -> Vec<bool> {
+        let mut pending = BTreeMap::<(usize, &str), Vec<usize>>::new();
         for (index, (scope, deferred)) in all.iter().enumerate() {
-            if !decisions[index] {
-                blockers.insert((*scope, deferred.name));
-            }
+            pending
+                .entry((*scope, deferred.name))
+                .or_default()
+                .push(index);
         }
-        for (index, (scope, deferred)) in all.iter().enumerate() {
-            if decisions[index] || deferred.leaf.absolute {
-                continue;
-            }
-            decisions[index] = self.deferred_roots_unblocked(*scope, &deferred.leaf, &blockers)
-                && self.deferred_macro_visible(*scope, &deferred.leaf);
-        }
+        (0..all.len())
+            .map(|index| self.deferred_macro_closure_visible(index, all, &pending))
+            .collect()
     }
 
-    fn deferred_roots_unblocked(
+    fn deferred_macro_closure_visible(
+        &self,
+        index: usize,
+        all: &[(usize, DeferredMacroImport<'_>)],
+        pending: &BTreeMap<(usize, &str), Vec<usize>>,
+    ) -> bool {
+        enum Step {
+            Resolve(usize),
+            Confirm(usize),
+        }
+
+        let mut work = AliasWork::Limited(4096);
+        let mut steps = vec![Step::Resolve(index)];
+        let mut active = BTreeSet::new();
+        let mut confirmed = BTreeSet::new();
+        while let Some(step) = steps.pop() {
+            let index = match step {
+                Step::Confirm(index) => {
+                    active.remove(&index);
+                    confirmed.insert(index);
+                    continue;
+                }
+                Step::Resolve(index) if confirmed.contains(&index) => continue,
+                Step::Resolve(index) => index,
+            };
+            if !active.insert(index) {
+                return false;
+            }
+            steps.push(Step::Confirm(index));
+            let (scope, deferred) = &all[index];
+            let visible = self.deferred_macro_visible(
+                *scope,
+                &deferred.leaf,
+                &mut work,
+                &mut |scope, name, work| {
+                    for dependency in pending
+                        .get(&(scope, name))
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|&dependency| dependency != index)
+                    {
+                        work.charge(1)?;
+                        steps.push(Step::Resolve(dependency));
+                    }
+                    Ok(())
+                },
+            );
+            if !visible.unwrap_or(false) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn deferred_macro_visible(
         &self,
         scope: usize,
         leaf: &PathLeaf<'_>,
-        blockers: &BTreeSet<(usize, &str)>,
-    ) -> bool {
-        if leaf.absolute {
-            return true;
-        }
-        let root = leaf.segments[0];
-        if !self.macro_root_unblocked(scope, root, blockers) {
-            return false;
-        }
-        let mut budget = 4096;
-        match self.alias_canonical_root(scope, root, &mut budget) {
-            Ok(Some((owner, name))) => self.macro_root_unblocked(owner, name, blockers),
-            Ok(None) => true,
-            Err(()) => false,
-        }
-    }
-
-    fn alias_canonical_root(
-        &self,
-        mut scope: usize,
-        name: &str,
-        budget: &mut usize,
-    ) -> Result<Option<(usize, &'a str)>, ()> {
-        loop {
-            *budget = budget.checked_sub(name.len().saturating_add(1)).ok_or(())?;
-            let current = &self.scopes[scope];
-            if let Some(TypeBinding::Import(import)) = current.bindings.get(name)
-                && let [root] = import.segments.as_slice()
-                && !import.absolute
-                && StandardMacroRoot::from_name(root).is_some()
-            {
-                return Ok(Some((scope, root)));
-            }
-            if current.bindings.contains_key(name)
-                || current.extern_roots.contains_key(name)
-                || current.glob_import
-            {
-                return Ok(None);
-            }
-            let Some(parent) = current.parent else {
-                return Ok(None);
-            };
-            scope = parent;
-        }
-    }
-
-    fn macro_root_unblocked(
-        &self,
-        mut scope: usize,
-        name: &str,
-        blockers: &BTreeSet<(usize, &str)>,
-    ) -> bool {
-        let mut budget = 4096usize;
-        loop {
-            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
-                return false;
-            };
-            budget = remaining;
-            if blockers.contains(&(scope, name)) {
-                return false;
-            }
-            let Some(parent) = self.scopes[scope].parent else {
-                return true;
-            };
-            scope = parent;
-        }
-    }
-
-    fn confirm_macro_root_imports(
-        &self,
-        all: &[(usize, DeferredMacroImport<'_>)],
-        decisions: &mut [bool],
-    ) {
-        let mut budget = 4096usize;
-        let mut blockers = BTreeMap::<(usize, &str), Vec<usize>>::new();
-        let mut relevant: BTreeSet<&str> = all
-            .iter()
-            .filter(|(_, deferred)| !deferred.leaf.absolute)
-            .map(|(_, deferred)| deferred.leaf.segments[0])
-            .collect();
-        relevant.extend(["std", "core"]);
-        for (index, (scope, deferred)) in all.iter().enumerate() {
-            if !decisions[index] && relevant.contains(deferred.name) {
-                blockers
-                    .entry((*scope, deferred.name))
-                    .or_default()
-                    .push(index);
-            }
-        }
-        let mut dependencies = vec![0usize; all.len()];
-        let mut dependents = vec![Vec::new(); all.len()];
-        for (index, (scope, deferred)) in all.iter().enumerate() {
-            if deferred.leaf.absolute || !relevant.contains(deferred.name) {
-                continue;
-            }
-            let mut queries = vec![(*scope, deferred.leaf.segments[0])];
-            match self.alias_canonical_root(*scope, deferred.leaf.segments[0], &mut budget) {
-                Ok(Some(query)) => queries.push(query),
-                Ok(None) => {}
-                Err(()) => return,
-            }
-            for (query_scope, query_name) in queries {
-                if !self.record_query_dependencies(
-                    index,
-                    (query_scope, query_name),
-                    &blockers,
-                    &mut dependencies,
-                    &mut dependents,
-                    &mut budget,
-                ) {
-                    return;
-                }
-            }
-        }
-        let mut queue: VecDeque<_> = (0..all.len())
-            .filter(|&index| {
-                let deferred = &all[index].1;
-                !deferred.leaf.absolute
-                    && relevant.contains(deferred.name)
-                    && dependencies[index] == 0
-            })
-            .collect();
-        while let Some(index) = queue.pop_front() {
-            let (scope, deferred) = &all[index];
-            if !self.deferred_macro_visible(*scope, &deferred.leaf) {
-                continue;
-            }
-            decisions[index] = true;
-            for &dependent in &dependents[index] {
-                dependencies[dependent] -= 1;
-                if dependencies[dependent] == 0 {
-                    queue.push_back(dependent);
-                }
-            }
-        }
-    }
-
-    fn record_query_dependencies(
-        &self,
-        index: usize,
-        (scope, name): (usize, &str),
-        blockers: &BTreeMap<(usize, &str), Vec<usize>>,
-        dependencies: &mut [usize],
-        dependents: &mut [Vec<usize>],
-        budget: &mut usize,
-    ) -> bool {
-        let mut current = Some(scope);
-        while let Some(at) = current {
-            let Some(remaining) = budget.checked_sub(name.len().saturating_add(1)) else {
-                return false;
-            };
-            *budget = remaining;
-            if let Some(entries) = blockers.get(&(at, name))
-                && !Self::record_macro_dependencies(
-                    index,
-                    entries,
-                    dependencies,
-                    dependents,
-                    budget,
-                )
-            {
-                return false;
-            }
-            current = self.scopes[at].parent;
-        }
-        true
-    }
-
-    fn record_macro_dependencies(
-        index: usize,
-        entries: &[usize],
-        dependencies: &mut [usize],
-        dependents: &mut [Vec<usize>],
-        budget: &mut usize,
-    ) -> bool {
-        for &blocker in entries {
-            if blocker == index {
-                continue;
-            }
-            let Some(remaining) = budget.checked_sub(1) else {
-                return false;
-            };
-            *budget = remaining;
-            dependencies[index] += 1;
-            dependents[blocker].push(index);
-        }
-        true
-    }
-
-    fn deferred_macro_visible(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
-        let Some(root) = StandardMacroRoot::from_name(leaf.segments[0]) else {
-            return self
-                .matches_aliased_root_visible(
-                    scope,
-                    leaf.segments[0],
-                    leaf.absolute,
-                    &mut AliasWork::Unlimited,
-                )
-                .unwrap_or(false);
+        work: &mut AliasWork,
+        visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
+    ) -> Result<bool, AliasResolutionError> {
+        let name = leaf.segments[0];
+        let Some(root) = StandardMacroRoot::from_name(name) else {
+            return self.matches_aliased_root_bounded(scope, name, leaf.absolute, work, visit);
         };
-        let work = &mut AliasWork::Unlimited;
         if leaf.absolute {
             self.matches_absolute_root_visible(scope, root, work)
         } else {
-            self.matches_standard_root_visible(scope, root, work)
+            self.matches_standard_root_visiting(scope, root, work, visit)
         }
-        .unwrap_or(false)
     }
 
     fn restore_deferred_macro(&mut self, scope: usize, deferred: DeferredMacroImport<'a>) {
@@ -6205,7 +6044,13 @@ impl<'a> TypeScopes<'a> {
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         let mut bounded = AliasWork::Limited(4096);
-        let result = self.matches_aliased_root_bounded(scope, name, absolute, &mut bounded);
+        let result = self.matches_aliased_root_bounded(
+            scope,
+            name,
+            absolute,
+            &mut bounded,
+            &mut |_, _, _| Ok(()),
+        );
         if let AliasWork::Limited(remaining) = bounded {
             work.charge(4096 - remaining)?;
         }
@@ -6218,6 +6063,7 @@ impl<'a> TypeScopes<'a> {
         name: &str,
         absolute: bool,
         work: &mut AliasWork,
+        visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
     ) -> Result<bool, AliasResolutionError> {
         let source = self.scopes[scope].source;
         if absolute {
@@ -6225,6 +6071,7 @@ impl<'a> TypeScopes<'a> {
         }
         loop {
             work.charge_name(name)?;
+            visit(scope, name, work)?;
             let current = &self.scopes[scope];
             if current.conditional_roots.contains(name) {
                 return Ok(false);
@@ -6242,7 +6089,7 @@ impl<'a> TypeScopes<'a> {
                 return if import.absolute {
                     self.matches_absolute_root_visible(scope, root, work)
                 } else {
-                    self.matches_standard_root_visible(scope, root, work)
+                    self.matches_standard_root_visiting(scope, root, work, visit)
                 };
             }
             if let Some(root) = current.standard_extern_aliases.get(name) {
@@ -6280,13 +6127,24 @@ impl<'a> TypeScopes<'a> {
 
     fn matches_standard_root_visible(
         &self,
+        scope: usize,
+        root: StandardMacroRoot,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        self.matches_standard_root_visiting(scope, root, work, &mut |_, _, _| Ok(()))
+    }
+
+    fn matches_standard_root_visiting(
+        &self,
         mut scope: usize,
         root: StandardMacroRoot,
         work: &mut AliasWork,
+        visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
     ) -> Result<bool, AliasResolutionError> {
         let name = root.name();
         loop {
             work.charge_name(name)?;
+            visit(scope, name, work)?;
             let current = &self.scopes[scope];
             if current.bindings.contains_key(name) {
                 return Ok(false);
