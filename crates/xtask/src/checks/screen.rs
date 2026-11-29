@@ -2672,7 +2672,12 @@ fn macro_lint_transcribers(
     pending
 }
 
-fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bool {
+fn uncertain_macro_lint(
+    file: &ScreenFile<'_>,
+    index: usize,
+    limit: usize,
+    dual_eligible: bool,
+) -> bool {
     let tokens = &file.tokens;
     if !tokens[index].is_punct('#') {
         return false;
@@ -2723,7 +2728,8 @@ fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
                     .is_some_and(|token| token.ident().is_some());
             let literal_target = DRAWING_LINTS.iter().any(|lint| tokens[leaf].is_ident(lint));
             let after = leaf + 1 + usize::from(dynamic_target);
-            if (dynamic_target || (dynamic_level || dynamic_tool) && literal_target)
+            if (dynamic_target && (!dynamic_tool || dual_eligible)
+                || (dynamic_level || dynamic_tool) && literal_target)
                 && (after == end - 1 || tokens.get(after).is_some_and(|token| token.is_punct(',')))
             {
                 return true;
@@ -2800,7 +2806,14 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     continue;
                 }
             }
-            if transcriber && uncertain_macro_lint(file, index, range.end) {
+            if transcriber
+                && uncertain_macro_lint(
+                    file,
+                    index,
+                    range.end,
+                    !inherited_opaque && index >= opaque_end,
+                )
+            {
                 violations.push((
                     index,
                     Violation::at_line(
