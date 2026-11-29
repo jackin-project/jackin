@@ -1779,7 +1779,11 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
          \x20   fn globbed(&self) -> bool { use crate::empty::*; use core::matches as check; check!(self, Self { content, .. }) }\n\
          }\n\
          impl Inspect for Local { fn inspect(&self) -> bool { is_match!(self, Self { value: 1 }) } }\n",
-        &[("C1", 6, "destructures"), ("C1", 8, "destructures"), ("C1", 12, "destructures")],
+        &[
+            ("C1", 6, "destructures"),
+            ("C1", 8, "destructures"),
+            ("C1", 12, "destructures"),
+        ],
     )
 }
 

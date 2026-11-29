@@ -1579,6 +1579,10 @@ impl<'a> TypeScope<'a> {
             TypeBinding::Nominal | TypeBinding::NominalEnum(_) => {
                 !nominal_attributes_preserve_binding(tokens, index)
             }
+            TypeBinding::FileModule(_) => matches!(
+                module_path_attribute(tokens, index),
+                ModulePathAttr::Unknown
+            ),
             _ => has_macro_attribute(tokens, index, |attribute| !inert_lint_attribute(attribute)),
         };
         if glob_visible(tokens, index) && !attributed {
@@ -1736,6 +1740,13 @@ fn module_metadata_attribute(attribute: &[Token]) -> bool {
     attribute[1].is_punct('(') && closing(attribute, 1) + 1 == attribute.len()
 }
 
+fn inert_module_metadata(attribute: &[Token]) -> bool {
+    module_metadata_attribute(attribute)
+        && !attribute
+            .first()
+            .is_some_and(|token| token.is_keyword("no_implicit_prelude"))
+}
+
 fn proven_standard_extern_root(
     tokens: &[Token],
     item: usize,
@@ -1774,7 +1785,10 @@ fn module_path_attribute(tokens: &[Token], item: usize) -> ModulePathAttr<'_> {
             if path.replace(value).is_some() {
                 return ModulePathAttr::Unknown;
             }
-        } else if !inert_lint_attribute(inner) && !cfg_always_active(inner) {
+        } else if !inert_lint_attribute(inner)
+            && !cfg_always_active(inner)
+            && !inert_module_metadata(inner)
+        {
             return ModulePathAttr::Unknown;
         }
         end = attribute.start;
@@ -2686,9 +2700,24 @@ fn uncertain_macro_lint(
     if !tokens.get(open).is_some_and(|t| t.is_punct('[')) {
         return false;
     }
-    let dynamic_level = tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
+    let simple_level = tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
         && tokens.get(open + 2).is_some_and(|t| t.ident().is_some());
-    let level_open = if dynamic_level {
+    let repeated_level = if dual_eligible
+        && tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
+        && tokens.get(open + 2).is_some_and(|t| t.is_punct('('))
+    {
+        macro_arm_group_end(file, open + 2, limit).filter(|&end| {
+            tokens
+                .get(end)
+                .is_some_and(|t| t.is_punct('*') || t.is_punct('+') || t.is_punct('?'))
+        })
+    } else {
+        None
+    };
+    let dynamic_level = simple_level || repeated_level.is_some();
+    let level_open = if let Some(end) = repeated_level {
+        end + 1
+    } else if simple_level {
         open + 3
     } else if tokens
         .get(open + 1)
@@ -4281,7 +4310,9 @@ impl<'a> TypeScopes<'a> {
         if !self.sources[source].connected
             || scope != module.module
             || has_macro_attribute(tokens, declaration, |attribute| {
-                !macro_use_attribute(attribute) && !inert_lint_attribute(attribute)
+                !macro_use_attribute(attribute)
+                    && !inert_lint_attribute(attribute)
+                    && !inert_module_metadata(attribute)
             })
         {
             return true;
@@ -4768,16 +4799,28 @@ impl<'a> TypeScopes<'a> {
         budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
+        self.glob_binding_visiting(scope, name, export, budget, work, &mut |_, _, _| Ok(()))
+    }
+
+    fn glob_binding_visiting<'b>(
+        &'b self,
+        scope: usize,
+        name: &'b str,
+        export: bool,
+        budget: &mut usize,
+        work: &mut AliasWork,
+        visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
+    ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
         let mut pending = vec![GlobVisit::Enter(scope, export)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut found = None;
-        while let Some(visit) = pending.pop() {
+        while let Some(event) = pending.pop() {
             *budget = budget
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
-            let (current, export) = match visit {
+            let (current, export) = match event {
                 GlobVisit::Exit(current, export) => {
                     active.remove(&(current, export));
                     complete.insert((current, export));
@@ -4790,6 +4833,9 @@ impl<'a> TypeScopes<'a> {
             }
             if !active.insert((current, export)) {
                 return Ok(GlobLookup::Unknown);
+            }
+            if current != scope {
+                visit(current, name, work)?;
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
@@ -6154,6 +6200,7 @@ impl<'a> TypeScopes<'a> {
         visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
     ) -> Result<bool, AliasResolutionError> {
         let name = root.name();
+        let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             visit(scope, name, work)?;
@@ -6164,7 +6211,12 @@ impl<'a> TypeScopes<'a> {
             if let Some(standard) = current.extern_macro_roots[root as usize] {
                 return Ok(standard);
             }
-            if current.glob_import {
+            if current.glob_import
+                && !matches!(
+                    self.glob_binding_visiting(scope, name, false, &mut glob_budget, work, visit)?,
+                    GlobLookup::Absent
+                )
+            {
                 return Ok(false);
             }
             let Some(parent) = current.parent else {
