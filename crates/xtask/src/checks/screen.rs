@@ -3352,12 +3352,35 @@ fn template_item_end(file: &ScreenFile<'_>, index: usize, limit: usize) -> Optio
     file.group_ends[body].filter(|&end| end <= limit)
 }
 
+fn semicolon_bounded_binding(tokens: &[Token], index: usize) -> bool {
+    let token = &tokens[index];
+    if token.is_keyword("let") {
+        return true;
+    }
+    let is_static = token.is_keyword("static");
+    if !is_static && !token.is_keyword("const") {
+        return false;
+    }
+    let next = index + 1;
+    let name = next
+        + usize::from(
+            is_static
+                && tokens
+                    .get(next)
+                    .is_some_and(|token| token.is_keyword("mut")),
+        );
+    tokens.get(name).and_then(Token::ident).is_some()
+        && tokens
+            .get(name + 1)
+            .is_some_and(|token| token.is_punct(':'))
+}
+
 fn disabled_export_end(file: &ScreenFile<'_>, index: usize, previous: usize) -> usize {
     if index < previous {
         return previous;
     }
     let tokens = &file.tokens;
-    if tokens[index].is_keyword("let") && macro_item_disabled(tokens, index) {
+    if semicolon_bounded_binding(tokens, index) && macro_item_disabled(tokens, index) {
         let mut end = index + 1;
         while let Some(token) = tokens.get(end) {
             match token.kind {
@@ -3833,6 +3856,7 @@ struct SourceScopes {
     use_enclosing: Vec<Option<usize>>,
     inner_scopes: Range<usize>,
     connected: bool,
+    export_activity: ExportActivity,
     explicit_attachment: bool,
 }
 
@@ -4009,14 +4033,18 @@ impl<'a> TypeScopes<'a> {
         let names: BTreeSet<_> = self
             .scopes
             .iter()
-            .filter(|scope| {
-                self.sources[scope.source].connected
-                    && scope.export_activity == ExportActivity::Active
-                    && scope.guard_origin.is_none()
-            })
+            .filter(|scope| self.exports_active(scope))
             .flat_map(|scope| scope.potential_macro_exports.iter().copied())
             .collect();
         self.scopes[root].potential_macro_exports.extend(names);
+    }
+
+    fn exports_active(&self, scope: &TypeScope<'_>) -> bool {
+        let source = &self.sources[scope.source];
+        source.connected
+            && source.export_activity == ExportActivity::Active
+            && scope.export_activity == ExportActivity::Active
+            && scope.guard_origin.is_none()
     }
 
     fn index_scope_names(&mut self, start: usize) {
@@ -4258,6 +4286,12 @@ impl<'a> TypeScopes<'a> {
                 self.scopes[child.source].directory = Some(child.directory);
                 self.scopes[child.source].matches_textual = child.matches_textual;
                 self.scopes[child.source].textual_macros.parent = Some((scope, child.declaration));
+                self.sources[child.source].export_activity =
+                    if self.sources[source].export_activity == ExportActivity::Active {
+                        self.scopes[scope].export_activity
+                    } else {
+                        ExportActivity::Disabled
+                    };
                 self.sources[child.source].connected = true;
                 self.sources[child.source].explicit_attachment = child.explicit;
                 pending.push_back(child.source);
