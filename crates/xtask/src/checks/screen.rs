@@ -2585,32 +2585,50 @@ fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
         return false;
     }
     let open = index + 1 + usize::from(tokens.get(index + 1).is_some_and(|t| t.is_punct('!')));
-    if !tokens.get(open).is_some_and(|t| t.is_punct('['))
-        || !tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
-        || tokens.get(open + 2).is_none_or(|t| t.ident().is_none())
-        || !tokens.get(open + 3).is_some_and(|t| t.is_punct('('))
+    if !tokens.get(open).is_some_and(|t| t.is_punct('[')) {
+        return false;
+    }
+    let dynamic_level = tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
+        && tokens.get(open + 2).is_some_and(|t| t.ident().is_some());
+    let level_open = if dynamic_level {
+        open + 3
+    } else if tokens
+        .get(open + 1)
+        .is_some_and(|t| t.is_keyword("allow") || t.is_keyword("expect"))
     {
+        open + 2
+    } else {
+        return false;
+    };
+    if !tokens.get(level_open).is_some_and(|t| t.is_punct('(')) {
         return false;
     }
     let Some(attribute_end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
-    let Some(end) = macro_arm_group_end(file, open + 3, attribute_end - 1) else {
+    let Some(end) = macro_arm_group_end(file, level_open, attribute_end - 1) else {
         return false;
     };
-    let mut position = open + 4;
+    let mut position = level_open + 1;
     let mut start = true;
     while position < end - 1 {
         if start
             && position + 4 < end
             && tokens[position].is_ident("clippy")
             && is_path_separator(tokens, position + 1)
-            && DRAWING_LINTS
-                .iter()
-                .any(|lint| tokens[position + 3].is_ident(lint))
-            && (position + 4 == end - 1 || tokens[position + 4].is_punct(','))
         {
-            return true;
+            let leaf = position + 3;
+            let dynamic_target = tokens[leaf].is_punct('$')
+                && tokens
+                    .get(leaf + 1)
+                    .is_some_and(|token| token.ident().is_some());
+            let literal_target = DRAWING_LINTS.iter().any(|lint| tokens[leaf].is_ident(lint));
+            let after = leaf + 1 + usize::from(dynamic_target);
+            if (dynamic_target || dynamic_level && literal_target)
+                && (after == end - 1 || tokens.get(after).is_some_and(|token| token.is_punct(',')))
+            {
+                return true;
+            }
         }
         if let Some(group_end) = macro_arm_group_end(file, position, end - 1) {
             position = group_end;

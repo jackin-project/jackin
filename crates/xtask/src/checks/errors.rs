@@ -118,11 +118,21 @@ fn attribute_problems(attribute: &ErrorAttribute<'_>) -> Vec<(u32, String)> {
 }
 
 fn is_display_call(arguments: &[Token], index: usize) -> bool {
-    arguments
+    if !arguments
         .get(index + 1)
         .is_some_and(|t| t.is_ident("display"))
-        && arguments.get(index + 2).is_some_and(|t| t.is_punct('('))
-        && arguments.get(index + 3).is_some_and(|t| t.is_punct(')'))
+    {
+        return false;
+    }
+    let mut open = index + 2;
+    if is_path_separator(arguments, open)
+        && arguments.get(open + 2).is_some_and(|t| t.is_punct('<'))
+        && arguments.get(open + 3).is_some_and(|t| t.is_punct('>'))
+    {
+        open += 4;
+    }
+    arguments.get(open).is_some_and(|t| t.is_punct('('))
+        && arguments.get(open + 1).is_some_and(|t| t.is_punct(')'))
 }
 
 fn is_qualified_display(arguments: &[Token], index: usize) -> bool {
