@@ -92,7 +92,8 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          macro_rules! dynamic_tool { ($tool:ident) => { #[allow($tool::disallowed_fields)] fn marker() {} }; }\n\
          macro_rules! wrapped_tool { ($tool:ident) => { #[cfg_attr(windows, allow($tool::disallowed_fields))] fn marker() {} }; }\n\
          macro_rules! dynamic_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; }\n\
-         opaque!(macro_rules! hidden_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; });\n",
+         opaque!(macro_rules! hidden_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; });\n\
+         macro_rules! repeated_level { ($($level:ident)*) => { #[$($level)*(clippy::disallowed_fields)] fn marker() {} }; }\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
@@ -100,6 +101,7 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
             ("C1", 14, "cannot be proven"),
             ("C1", 15, "silences"),
             ("C1", 16, "cannot be proven"),
+            ("C1", 18, "cannot be proven"),
         ],
     )
 }
@@ -1396,7 +1398,7 @@ fn generic_alias_argument_self_uses_its_implementation() -> TestResult {
 
 #[test]
 fn inert_attributes_preserve_file_module_provenance() -> TestResult {
-    let workspace = tui("#[allow(dead_code)] mod bridge;\n\
+    let workspace = tui("#[allow(dead_code)] #[deprecated] mod bridge;\n\
          fn inspect(buf: bridge::Buffer) { let bridge::Buffer { content, .. } = buf; }\n")?;
     workspace.write(
         "crates/jackin-tui/src/bridge.rs",
@@ -1764,8 +1766,8 @@ fn nominal_enum_named_buffer_can_be_aliased() -> TestResult {
 fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
     expect(
         "use std::matches as is_match; use std as standard;\n\
-         struct Local { value: u8 }\n\
-         trait Inspect { fn inspect(&self) -> bool; }\n\
+         struct Local { value: u8 } mod empty {}\n\
+         trait Inspect { fn inspect(&self) -> bool; fn globbed(&self) -> bool { false } }\n\
          impl Inspect for ratatui::buffer::Buffer {\n\
          \x20   fn inspect(&self) -> bool {\n\
          \x20       let _ = is_match!(self, Self { content, .. } if !content.is_empty());\n\
@@ -1774,9 +1776,10 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
          \x20       { #[cfg(windows)] macro_rules! is_match { ($($tokens:tt)*) => { false }; } let _ = is_match!(self, Self { content, .. }); }\n\
          \x20       false\n\
          \x20   }\n\
+         \x20   fn globbed(&self) -> bool { use crate::empty::*; use core::matches as check; check!(self, Self { content, .. }) }\n\
          }\n\
          impl Inspect for Local { fn inspect(&self) -> bool { is_match!(self, Self { value: 1 }) } }\n",
-        &[("C1", 6, "destructures"), ("C1", 8, "destructures")],
+        &[("C1", 6, "destructures"), ("C1", 8, "destructures"), ("C1", 12, "destructures")],
     )
 }
 
