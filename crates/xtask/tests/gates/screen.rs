@@ -114,11 +114,11 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
 fn nested_cfg_attr_lint_level_reports_uncertainty() -> TestResult {
     expect(
         "macro_rules! guarded { ($level:ident) => {\n\
-         #[cfg_attr(windows, cfg_attr(unix, $level(clippy::disallowed_fields)))] fn marker() {}\n\
+         #[cfg_attr(windows, cfg_attr(debug_assertions, $level(clippy::disallowed_fields)))] fn marker() {}\n\
          }; }\n\
          macro_rules! disabled { ($level:ident) => { #[cfg_attr(any(), cfg_attr(unix, $level(clippy::disallowed_fields)))] fn marker() {} }; }\n\
          macro_rules! inner_disabled { ($level:ident) => { #[cfg_attr(windows, cfg_attr(any(), $level(clippy::disallowed_fields)))] fn marker() {} }; }\n\
-         macro_rules! inert { ($level:ident) => { ::core::stringify!(#[cfg_attr(windows, cfg_attr(unix, $level(clippy::disallowed_fields)))]) }; }\n",
+         macro_rules! inert { ($level:ident) => { ::core::stringify!(#[cfg_attr(windows, cfg_attr(debug_assertions, $level(clippy::disallowed_fields)))]) }; }\n",
         &[("C1", 2, "cannot be proven")],
     )
 }
@@ -144,7 +144,8 @@ fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
          mod composed { struct Domain { value: u8 } type First = Domain; type Buffer = First; fn inspect(value: Buffer) { let Buffer { value } = value; } }\n\
          fn real(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content, .. } = value; }\n\
          mod unknown { type Buffer = Unknown; fn inspect(value: Buffer) { let Buffer { content, .. } = value; } }\n\
-         mod cycle { type A = B; type B = A; type Buffer = A; fn inspect(value: Buffer) { let Buffer { content, .. } = value; } }\n",
+         mod cycle { type A = B; type B = A; type Buffer = A; fn inspect(value: Buffer) { let Buffer { content, .. } = value; } }\n\
+         mod generic { struct Domain<T> { value: T } type Buffer = Domain<u8>; fn inspect(value: Buffer) { let Buffer { value } = value; } }\n",
         &[
             ("C1", 3, "destructures"),
             ("C1", 4, "destructures"),
