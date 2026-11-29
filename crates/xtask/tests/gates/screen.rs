@@ -1401,6 +1401,17 @@ fn macro_globs_respect_macro_namespace() -> TestResult {
 }
 
 #[test]
+fn disabled_const_parameter_preserves_enclosing_macro_export() -> TestResult {
+    expect(
+        "fn active<#[cfg(any())] const N: usize>() { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n\
+         type Boundary = ();\n\
+         trait Inspect { fn view(&self); }\n\
+         mod local { use crate::*; impl Inspect for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+        &[],
+    )
+}
+
+#[test]
 fn disabled_const_does_not_export_macros() -> TestResult {
     expect(
         "#[cfg(any())] const DISABLED: () = { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } };\n\
