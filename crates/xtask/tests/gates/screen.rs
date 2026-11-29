@@ -1422,7 +1422,7 @@ fn disabled_module_owner_does_not_export_macros_from_attached_file() -> TestResu
         "mod nested { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n",
     )?;
     expect_workspace(
-        ScreenCheck::with_allowed(&[]),
+        ScreenCheck::with_allowed(&["exported.rs"]),
         &workspace,
         &[("C1", 3, "destructures")],
     )
