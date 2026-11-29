@@ -144,8 +144,9 @@ fn extern_self_alias_preserves_local_reexport_provenance() -> TestResult {
          fn view(value: local::bridge::Buffer) { use crate::helper as local; let local::bridge::Buffer { content, .. } = value; }\n\
          mod shadow { mod local { pub mod bridge { pub struct Buffer { pub value: u8 } } } fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
          mod nominal { pub mod bridge { pub struct Buffer { pub value: u8 } } } mod other { use ::local::nominal as local; fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
-         mod conditional { use crate::plain as local; #[cfg(unix)] use super::nominal as local; fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n",
-        &[("C1", 3, "destructures")],
+         mod conditional { use crate::plain as local; #[cfg(unix)] use super::nominal as local; fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
+         mod empty {} fn glob_view(value: local::bridge::Buffer) { use crate::empty::*; let local::bridge::Buffer { content, .. } = value; }\n",
+        &[("C1", 3, "destructures"), ("C1", 7, "destructures")],
     )
 }
 
@@ -330,7 +331,8 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn disabled_template() { macro_rules! local { () => { #[cfg(any())] fn absent() { include!(\"fragment.inc\"); } } } local!(); }\n\
         fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n\
         fn alias() { use std as standard; standard::include!(\"fragment.inc\"); }\n\
-        fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n")?;
+        fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
+        extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!("fragment.rs"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -348,6 +350,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
             ("C1", 11, "include"),
             ("C1", 15, "include"),
             ("C1", 16, "include"),
+            ("C1", 18, "include"),
         ],
     )
 }
