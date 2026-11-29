@@ -177,7 +177,12 @@ fn product_share(config: &Value) -> Result<Option<Bucket>, ProviderError> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .find(|row| row.get("product").and_then(json_text) == Some("GrokBuild"));
+        .find(|row| {
+            matches!(
+                row.get("product").and_then(json_text),
+                Some("GrokBuild" | "PRODUCT_GROK_BUILD")
+            )
+        });
     let Some(used) = row.and_then(|row| row.get("usagePercent").and_then(json_number)) else {
         return Ok(None);
     };
