@@ -124,6 +124,18 @@ fn nested_cfg_attr_lint_level_reports_uncertainty() -> TestResult {
 }
 
 #[test]
+fn nested_cfg_attr_dynamic_lint_target_reports_uncertainty() -> TestResult {
+    expect(
+        "macro_rules! nested { ($lint:ident) => { #[cfg_attr(windows, cfg_attr(debug_assertions, allow(clippy::$lint)))] fn marker() {} }; }\n\
+         macro_rules! single { ($lint:ident) => { #[cfg_attr(windows, expect(clippy::$lint))] fn marker() {} }; }\n\
+         macro_rules! disabled { ($lint:ident) => { #[cfg_attr(any(), allow(clippy::$lint))] fn marker() {} }; }\n\
+         macro_rules! inert { ($lint:ident) => { ::core::stringify!(#[cfg_attr(windows, allow(clippy::$lint))]) }; }\n\
+         macro_rules! transparent { ($lint:ident) => { ::core::matches!({ #[cfg_attr(windows, allow(clippy::$lint))] fn marker() {} 0 }, 0) }; }\n",
+        &[("C1", 1, "cannot be proven"), ("C1", 2, "cannot be proven"), ("C1", 5, "cannot be proven")],
+    )
+}
+
+#[test]
 fn standard_matches_reexported_through_glob_preserves_receiver() -> TestResult {
     expect(
         "mod standard { pub use std::matches; }\n\
@@ -1629,6 +1641,22 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
             ("C1", 12, "uncertain"),
         ],
     )
+}
+
+#[test]
+fn target_dependent_cargo_alias_reports_uncertainty() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write("Cargo.toml", &workspace_manifest(&["jackin-tui"], &[]))?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest("jackin-tui", "[target.'cfg(unix)'.dependencies]\nrt = { package = \"ratatui\", version = \"0.30\" }\nnon-draw = { package = \"serde_json\", version = \"1\" }\n[target.'cfg(windows)'.dependencies]\nrt = { package = \"tui\", version = \"0.19\" }\nnon-draw = { package = \"serde_yml\", version = \"0.0.12\" }\n"),
+    )?;
+    workspace.write(LIB, "fn widgets() { let _: Option<rt::widgets::Paragraph> = None; }\n\
+         fn field(value: rt::buffer::Buffer) { let rt::buffer::Buffer { content, .. } = value; }\n\
+         mod local { mod rt { pub struct Value; } fn local() { let _: Option<rt::Value> = None; } fn external() { let _: Option<::rt::widgets::Paragraph> = None; } }\n\
+         fn unrelated() { let _: Option<non_draw::Value> = None; }\n\
+         use {};\n")?;
+    expect_workspace(ScreenCheck::with_allowed(&[]), &workspace, &[("C1", 1, "uncertain"), ("C1", 2, "uncertain"), ("C1", 3, "uncertain")])
 }
 
 #[test]
