@@ -706,6 +706,16 @@ fn destructuring_a_buffer_fails() -> TestResult {
 }
 
 #[test]
+fn direct_buffer_empty_generic_arguments_preserve_provenance() -> TestResult {
+    expect(
+        "use ratatui::buffer::Buffer;\n\
+         fn plain(buf: Buffer) { let Buffer { content, .. } = buf; }\n\
+         fn empty(buf: Buffer) { let Buffer::<> { content, .. } = buf; }\n",
+        &[("C1", 2, "destructures"), ("C1", 3, "destructures")],
+    )
+}
+
+#[test]
 fn bare_buffer_checks_use_provenance() -> TestResult {
     expect(
         "mod model { pub struct Buffer { pub value: u8 } }\n\
