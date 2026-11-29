@@ -93,7 +93,8 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          macro_rules! wrapped_tool { ($tool:ident) => { #[cfg_attr(windows, allow($tool::disallowed_fields))] fn marker() {} }; }\n\
          macro_rules! dynamic_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; }\n\
          opaque!(macro_rules! hidden_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; });\n\
-         macro_rules! repeated_level { ($($level:ident)*) => { #[$($level)*(clippy::disallowed_fields)] fn marker() {} }; }\n",
+         macro_rules! repeated_level { ($($level:ident)*) => { #[$($level)*(clippy::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! repeated_target { ($($lint:ident)*) => { #[allow(clippy::$($lint)*)] fn marker() {} }; }\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
@@ -102,6 +103,7 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
             ("C1", 15, "silences"),
             ("C1", 16, "cannot be proven"),
             ("C1", 18, "cannot be proven"),
+            ("C1", 19, "cannot be proven"),
         ],
     )
 }
@@ -1442,7 +1444,8 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
          \x20   mod rt { pub mod buffer { pub struct Buffer { pub value: u8 } } }\n\
          \x20   fn inspect(buf: rt::buffer::Buffer) { let rt::buffer::Buffer { value } = buf; }\n\
          }\n\
-         mod empty {} fn with_glob() { use crate::empty::*; let _: Option<rt::widgets::Paragraph> = None; }\n",
+         mod empty {} fn with_glob() { use crate::empty::*; let _: Option<rt::widgets::Paragraph> = None; }\n\
+         mod unknown { use external_dependency::*; fn view() { let _: Option<rt::widgets::Paragraph> = None; } }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
@@ -1452,6 +1455,7 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
             ("C1", 2, "widgets"),
             ("C1", 5, "destructures"),
             ("C1", 11, "widgets"),
+            ("C1", 12, "uncertain"),
         ],
     )
 }
