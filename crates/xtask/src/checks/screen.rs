@@ -5550,10 +5550,16 @@ fn buffer_pattern_matches(
     if !patterns.is_field_pattern(tokens, index, open) {
         return Ok(false);
     }
-    let Some(TypeBinding::Alias(alias)) = types.binding_at(source, index, &mut work)? else {
+    if let Some(TypeBinding::Alias(alias)) = types.binding_at(source, index, &mut work)? {
+        return types.alias_is_ratatui_buffer(source, alias, Some(start), &mut work);
+    }
+    if open != start + 2 {
         return Ok(false);
-    };
-    types.alias_is_ratatui_buffer(source, alias, Some(start), &mut work)
+    }
+    if tokens[index].is_ident("Self") && !is_path_separator(tokens, index.wrapping_sub(2)) {
+        return types.self_is_ratatui_buffer(source, index, &mut work);
+    }
+    types.may_be_ratatui_buffer(source, index, BufferReference::FieldPattern, &mut work)
 }
 
 fn pattern_violations(
