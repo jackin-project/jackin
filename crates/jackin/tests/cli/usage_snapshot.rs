@@ -239,9 +239,7 @@ async fn scoped_cached_usage_ignores_unselected_snapshots() -> TestResult {
                 assert!(text.stdout.contains(concealed), "{}", text.stdout);
                 assert!(!text.stdout.contains(label), "{}", text.stdout);
                 assert!(text.stdout.contains(&format!("{used}% used")), "{}", text.stdout);
-                if command == "details" {
-                    assert!(text.stdout.contains(id), "{}", text.stdout);
-                }
+                assert!(command != "details" || text.stdout.contains(id), "{}", text.stdout);
 
                 args.push("--json");
                 let json = cli.run(&args).await?;
