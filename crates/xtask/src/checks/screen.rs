@@ -1303,6 +1303,7 @@ struct TypeScope<'a> {
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
+    aliased_include_imports: BTreeMap<&'a str, (&'a str, bool)>,
     deferred_macro_imports: Vec<DeferredMacroImport<'a>>,
     unknown_macro_imports: BTreeSet<&'a str>,
     meta_forwarders: BTreeMap<&'a str, Vec<(usize, bool)>>,
@@ -1409,7 +1410,10 @@ impl<'a> TypeScope<'a> {
             if macro_attributed {
                 self.unknown_macro_imports.insert(name);
             }
-            if !macro_attributed && matches!(segments, ["std" | "core", "matches" | "include"]) {
+            if !macro_attributed
+                && (matches!(segments, ["std" | "core", "matches" | "include"])
+                    || matches!(segments, [_, "include"]))
+            {
                 self.deferred_macro_imports.push(DeferredMacroImport {
                     name,
                     leaf: path,
@@ -3631,10 +3635,15 @@ impl<'a> TypeScopes<'a> {
     fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
         let mut confirmed = Vec::new();
         let mut all = Vec::new();
+        let mut aliases = Vec::new();
         for scope in scopes {
             let pending = std::mem::take(&mut self.scopes[scope].deferred_macro_imports);
             for deferred in pending {
-                all.push((scope, deferred));
+                if StandardMacroRoot::from_name(deferred.leaf.segments[0]).is_none() {
+                    aliases.push((scope, deferred));
+                } else {
+                    all.push((scope, deferred));
+                }
             }
         }
         let mut decisions: Vec<_> = all
@@ -3643,7 +3652,12 @@ impl<'a> TypeScopes<'a> {
                 deferred.leaf.absolute && self.deferred_macro_visible(*scope, &deferred.leaf)
             })
             .collect();
-        self.confirm_relative_macro_imports(&all, &mut decisions);
+        if !aliases
+            .iter()
+            .any(|(_, deferred)| ["std", "core"].contains(&deferred.name))
+        {
+            self.confirm_relative_macro_imports(&all, &mut decisions);
+        }
         for ((scope, deferred), visible) in all.into_iter().zip(decisions) {
             if visible {
                 confirmed.push((scope, deferred));
@@ -3654,6 +3668,33 @@ impl<'a> TypeScopes<'a> {
         let mut counts = BTreeMap::new();
         for (scope, deferred) in &confirmed {
             *counts.entry((*scope, deferred.name)).or_insert(0usize) += 1;
+        }
+        for (scope, deferred) in &aliases {
+            *counts.entry((*scope, deferred.name)).or_insert(0usize) += 1;
+        }
+        let blockers: BTreeSet<_> = aliases
+            .iter()
+            .map(|(scope, deferred)| (*scope, deferred.name))
+            .collect();
+        for (scope, deferred) in aliases {
+            let root = deferred.leaf.segments[0];
+            let absolute = deferred.leaf.absolute;
+            let proven = counts.get(&(scope, deferred.name)) == Some(&1)
+                && self.macro_root_unblocked(scope, root, &blockers)
+                && !self.scopes[scope]
+                    .unknown_macro_imports
+                    .contains(deferred.name)
+                && self.other_imports_are_types(scope, deferred.name)
+                && self
+                    .matches_aliased_root_visible(scope, root, absolute, &mut AliasWork::Unlimited)
+                    .unwrap_or(false);
+            if proven {
+                self.scopes[scope]
+                    .aliased_include_imports
+                    .insert(deferred.name, (root, absolute));
+            } else {
+                self.restore_deferred_macro(scope, deferred);
+            }
         }
         for (scope, deferred) in &confirmed {
             if counts.get(&(*scope, deferred.name)) != Some(&1)
@@ -4769,12 +4810,23 @@ impl<'a> TypeScopes<'a> {
         work: &mut AliasWork,
     ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
         let mut budget = 4096usize;
+        self.glob_binding_with_budget(scope, name, export, &mut budget, work)
+    }
+
+    fn glob_binding_with_budget<'b>(
+        &'b self,
+        scope: usize,
+        name: &'b str,
+        export: bool,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
         let mut pending = vec![GlobVisit::Enter(scope, export)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut found = None;
         while let Some(visit) = pending.pop() {
-            budget = budget
+            *budget = budget
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
@@ -4794,6 +4846,9 @@ impl<'a> TypeScopes<'a> {
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
+            if current != scope && entry.unclassified_types.contains(name) {
+                return Ok(GlobLookup::Unknown);
+            }
             if current != scope && entry.uncertain_visibility.contains(name) {
                 return Ok(GlobLookup::Unknown);
             }
@@ -4808,7 +4863,7 @@ impl<'a> TypeScopes<'a> {
                     name,
                     &mut found,
                     (candidate, current, binding),
-                    &mut budget,
+                    budget,
                     work,
                 )? {
                     return Ok(GlobLookup::Unknown);
@@ -4819,7 +4874,7 @@ impl<'a> TypeScopes<'a> {
                 return Ok(GlobLookup::Unknown);
             }
             for glob in &entry.glob_paths.known {
-                budget = budget
+                *budget = budget
                     .checked_sub(1)
                     .ok_or(AliasResolutionError::WorkLimit)?;
                 work.charge(1)?;
@@ -4829,12 +4884,12 @@ impl<'a> TypeScopes<'a> {
                 if export && glob.public.is_none() {
                     return Ok(GlobLookup::Unknown);
                 }
-                let Some(target) = self.glob_module(current, &glob.path, &mut budget, work)? else {
+                let Some(target) = self.glob_module(current, &glob.path, budget, work)? else {
                     return Ok(GlobLookup::Unknown);
                 };
                 let variant = match &target {
                     GlobTarget::Enum(_, _, variants) => {
-                        Some(Self::enum_glob_contains(variants, name, &mut budget, work)?)
+                        Some(Self::enum_glob_contains(variants, name, budget, work)?)
                     }
                     GlobTarget::Module(_) => None,
                 };
@@ -4850,7 +4905,7 @@ impl<'a> TypeScopes<'a> {
                                 owner,
                                 &TypeBinding::Nominal,
                             ),
-                            &mut budget,
+                            budget,
                             work,
                         )? =>
                     {
@@ -5195,7 +5250,12 @@ impl<'a> TypeScopes<'a> {
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
             let current = &self.scopes[scope];
-            if current.glob_import {
+            if current.glob_import
+                && !matches!(
+                    self.glob_binding_with_budget(scope, name, false, &mut budget, work)?,
+                    GlobLookup::Absent
+                )
+            {
                 return Ok(None);
             }
             if self.local_binding_blocks_extern_self(scope, name, &mut budget, work)? {
@@ -5791,6 +5851,9 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
+            if let Some(&(root, absolute)) = current.aliased_include_imports.get(name) {
+                return self.matches_aliased_root_visible(scope, root, absolute, work);
+            }
             match current
                 .named_include_imports
                 .get(name)
