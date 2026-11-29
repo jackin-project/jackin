@@ -1147,7 +1147,8 @@ fn standard_macro_alias_preserves_same_named_type() -> TestResult {
          trait Inspect { fn inspect(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
          let _ = Buffer!(self, Self { content, .. });\n\
-         } } }\n",
+         } } }\n\
+         mod independent { extern crate core as provider; use provider::include as std; }\n",
         &[("C1", 6, "destructures"), ("C1", 14, "destructures")],
     )
 }
@@ -1811,8 +1812,7 @@ fn grouped_standard_macro_alias_is_visible_before_its_import() -> TestResult {
          \x20       check!(self, Self { content, .. })\n\
          \x20   }\n\
          }\n\
-         use core::{matches as check};\n\
-         mod independent { extern crate core as provider; use provider::include as std; }\n",
+         use core::{matches as check};\n",
         &[("C1", 5, "destructures")],
     )
 }
