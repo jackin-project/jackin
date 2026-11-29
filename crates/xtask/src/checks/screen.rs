@@ -2185,8 +2185,24 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
     let mut result = Vec::new();
     let mut index = range.start;
     while index < range.end {
-        if tokens[index].is_keyword("macro_rules") || tokens[index].is_keyword("use") {
+        if [
+            "macro_rules",
+            "use",
+            "mod",
+            "struct",
+            "enum",
+            "union",
+            "type",
+            "extern",
+        ]
+        .iter()
+        .any(|keyword| tokens[index].is_keyword(keyword))
+        {
             return Vec::new();
+        }
+        if let Some(end) = template_item_end(file, index, range.end) {
+            index = end;
+            continue;
         }
         if let Some(open) = opaque_group_open(tokens, index) {
             if tokens[index].is_punct('!') && tokens[index - 1].is_ident("include") {
@@ -2200,6 +2216,14 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
                 }
             }
             index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+        } else if tokens[index].is_punct('{')
+            && !macro_item_disabled(tokens, index)
+            && (index == range.start
+                || tokens
+                    .get(index.wrapping_sub(1))
+                    .is_some_and(|token| matches!(token.kind, Tok::Punct('{' | '}' | ';'))))
+        {
+            index += 1;
         } else if matches!(tokens[index].kind, Tok::Punct('(' | '[' | '{')) {
             index = file.group_ends[index].unwrap_or(range.end).min(range.end);
         } else {
@@ -5103,7 +5127,7 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
-                return Ok(name == "include");
+                return Ok(name == "include" && !self.unknown_macro_prelude);
             };
             scope = parent;
         }
