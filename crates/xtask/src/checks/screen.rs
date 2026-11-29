@@ -2709,6 +2709,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
     let mut violations = Vec::new();
     while let Some((range, transcriber)) = pending.pop() {
         let mut index = range.start;
+        let mut opaque_end = range.start;
         while index < range.end {
             if tokens[index].is_ident("macro_rules")
                 && tokens
@@ -2795,6 +2796,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 }
             }
             if transcriber
+                && index >= opaque_end
                 && index >= 4
                 && tokens[index - 4].is_punct('$')
                 && tokens[index - 3]
@@ -2824,8 +2826,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     .is_some_and(|token| token.is_punct('!'))
                 && let Some(end) = macro_arm_group_end(file, index + 2, range.end)
             {
-                index = end;
-                continue;
+                opaque_end = opaque_end.max(end);
             }
             index += 1;
         }
@@ -5060,10 +5061,26 @@ impl<'a> TypeScopes<'a> {
                     .crate_root
                     .is_some_and(|root| self.scopes[root].conditional_extern_roots.contains(name));
         }
+        let mut budget = 4096;
+        let mut extern_only = false;
         loop {
             let current = &self.scopes[scope];
             if current.bindings.contains_key(name) {
-                return current.conditional_roots.contains(name);
+                if current.conditional_roots.contains(name) {
+                    return !extern_only;
+                }
+                if self
+                    .local_binding_blocks_extern_self(
+                        scope,
+                        name,
+                        &mut budget,
+                        &mut AliasWork::Unlimited,
+                    )
+                    .unwrap_or(true)
+                {
+                    return false;
+                }
+                extern_only = true;
             }
             if current.extern_roots.contains_key(name) {
                 return current.conditional_extern_roots.contains(name);
