@@ -207,7 +207,11 @@ fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
          fn nested(&self) { let _ = matches!({ matches!(self, Self { content, .. }) }, true); }\n\
          fn conditional(&self) { #[cfg(windows)] macro_rules! matches { ($($t:tt)*) => { true } } let _ = matches!(self, Self { content, .. }); }\n\
          }\n",
-        &[("C1", 4, "destructures"), ("C1", 8, "destructures"), ("C1", 9, "uncertain")],
+        &[
+            ("C1", 4, "destructures"),
+            ("C1", 8, "destructures"),
+            ("C1", 9, "uncertain"),
+        ],
     )
 }
 

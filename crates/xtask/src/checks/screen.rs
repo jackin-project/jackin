@@ -1094,6 +1094,7 @@ enum AliasResolutionError {
     WorkLimit,
     ConditionalParameters,
     ConditionalRoot,
+    ConditionalMacro,
 }
 
 impl AliasWork {
@@ -1274,6 +1275,7 @@ struct FileModule {
 #[derive(Default)]
 struct TextualMacros<'a> {
     first_names: BTreeMap<&'a str, usize>,
+    conditional_names: BTreeMap<&'a str, usize>,
     unknown_at: Option<usize>,
     standard_matches: Vec<(usize, StandardMacroRoot)>,
     parent: Option<(usize, usize)>,
@@ -1317,6 +1319,16 @@ struct TypeScope<'a> {
 }
 
 impl<'a> TypeScope<'a> {
+    fn record_textual_macro(&mut self, tokens: &[Token], name: &'a str, index: usize) {
+        let conditional = macro_conditionally_active(tokens, index - 1);
+        let names = if conditional {
+            &mut self.textual_macros.conditional_names
+        } else {
+            &mut self.textual_macros.first_names
+        };
+        names.entry(name).or_insert(index);
+    }
+
     fn record_meta_forwarder(
         &mut self,
         file: &ScreenFile<'_>,
@@ -1827,6 +1839,15 @@ fn macro_item_disabled(tokens: &[Token], declaration: usize) -> bool {
             && inner.is_punct('(')
             && inner_close.is_punct(')')
             && outer_close.is_punct(')')
+    })
+}
+
+fn macro_conditionally_active(tokens: &[Token], declaration: usize) -> bool {
+    has_macro_attribute(tokens, declaration, |attribute| {
+        attribute
+            .first()
+            .is_some_and(|token| token.is_keyword("cfg") || token.is_keyword("cfg_attr"))
+            && !cfg_always_active(attribute)
     })
 }
 
@@ -2677,19 +2698,26 @@ fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
     let mut position = level_open + 1;
     let mut start = true;
     while position < end - 1 {
+        let dynamic_tool = tokens[position].is_punct('$')
+            && tokens
+                .get(position + 1)
+                .and_then(Token::ident)
+                .is_some_and(|name| name != "crate");
+        let tool_end = position + 1 + usize::from(dynamic_tool);
         if start
-            && position + 4 < end
-            && tokens[position].is_ident("clippy")
-            && is_path_separator(tokens, position + 1)
+            && tool_end + 3 < end
+            && (tokens[position].is_ident("clippy") || dynamic_tool)
+            && is_path_separator(tokens, tool_end)
         {
-            let leaf = position + 3;
+            let leaf = tool_end + 2;
             let dynamic_target = tokens[leaf].is_punct('$')
                 && tokens
                     .get(leaf + 1)
                     .is_some_and(|token| token.ident().is_some());
             let literal_target = DRAWING_LINTS.iter().any(|lint| tokens[leaf].is_ident(lint));
             let after = leaf + 1 + usize::from(dynamic_target);
-            if (dynamic_target || dynamic_level && literal_target)
+            if (dynamic_target && !dynamic_tool
+                || (dynamic_level || dynamic_tool) && literal_target)
                 && (after == end - 1 || tokens.get(after).is_some_and(|token| token.is_punct(',')))
             {
                 return true;
@@ -3468,6 +3496,7 @@ struct TypeScopes<'a> {
     files: &'a [ScreenFile<'a>],
     roots: BTreeMap<String, bool>,
     local_extern_names: BTreeSet<&'a str>,
+    conditional_macro_names: BTreeSet<&'a str>,
     scopes: Vec<TypeScope<'a>>,
     sources: Vec<SourceScopes>,
     crate_root: Option<usize>,
@@ -3507,6 +3536,7 @@ impl<'a> TypeScopes<'a> {
             files,
             roots,
             local_extern_names: BTreeSet::new(),
+            conditional_macro_names: BTreeSet::new(),
             scopes,
             sources: (0..files.len()).map(|_| SourceScopes::default()).collect(),
             crate_root,
@@ -3531,12 +3561,7 @@ impl<'a> TypeScopes<'a> {
                 graph.collect_file(source, paths);
             }
         }
-        graph.local_extern_names.extend(
-            graph
-                .scopes
-                .iter()
-                .flat_map(|scope| scope.local_extern_aliases.keys().copied()),
-        );
+        graph.index_scope_names(0);
         graph.resolve_deferred_macro_imports(0..graph.scopes.len());
         let mut proven = Vec::new();
         for (scope, current) in graph.scopes.iter().enumerate() {
@@ -3582,7 +3607,14 @@ impl<'a> TypeScopes<'a> {
                                     arguments.start.saturating_sub(2),
                                     "matches",
                                     work,
-                                )?)
+                                )?
+                                && (!graph.conditional_macro_names.contains("matches")
+                                    || !graph.textual_conditional(
+                                        origin,
+                                        arguments.start.saturating_sub(2),
+                                        "matches",
+                                        work,
+                                    )?))
                         })
                 }
                 MatchesMacro::Absolute(root) => {
@@ -3619,17 +3651,26 @@ impl<'a> TypeScopes<'a> {
                 );
                 let guard_start = graph.scopes.len();
                 graph.collect_matches_guard(source, arguments, origin, kind, paths, &mut enclosing);
-                graph.local_extern_names.extend(
-                    graph.scopes[guard_start..]
-                        .iter()
-                        .flat_map(|scope| scope.local_extern_aliases.keys().copied()),
-                );
+                graph.index_scope_names(guard_start);
                 graph.sources[source].enclosing = enclosing;
                 graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
                 pending.extend(std::mem::take(&mut graph.guard_pending));
             }
         }
         graph
+    }
+
+    fn index_scope_names(&mut self, start: usize) {
+        self.local_extern_names.extend(
+            self.scopes[start..]
+                .iter()
+                .flat_map(|scope| scope.local_extern_aliases.keys().copied()),
+        );
+        self.conditional_macro_names.extend(
+            self.scopes[start..]
+                .iter()
+                .flat_map(|scope| scope.textual_macros.conditional_names.keys().copied()),
+        );
     }
 
     fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
@@ -4044,11 +4085,7 @@ impl<'a> TypeScopes<'a> {
                     && !macro_item_disabled(&file.tokens, index - 1)
                     && let Some(name) = file.tokens.get(index + 1).and_then(Token::ident)
                 {
-                    self.scopes[scope]
-                        .textual_macros
-                        .first_names
-                        .entry(name)
-                        .or_insert(index);
+                    self.scopes[scope].record_textual_macro(&file.tokens, name, index);
                     self.scopes[scope].record_meta_forwarder(
                         file,
                         name,
@@ -4133,16 +4170,13 @@ impl<'a> TypeScopes<'a> {
                     && !macro_item_disabled(tokens, index - 1)
                     && let Some(name) = tokens.get(index + 1).and_then(Token::ident)
                 {
-                    scope_state
-                        .textual_macros
-                        .first_names
-                        .entry(name)
-                        .or_insert(index);
+                    scope_state.record_textual_macro(tokens, name, index);
                     scope_state.record_meta_forwarder(file, name, index, open, end);
                 }
                 scope_state.matches_textual |= token.is_punct('!')
                     && tokens[index - 1].is_ident("macro_rules")
                     && tokens[index + 1].is_ident("matches")
+                    && !macro_conditionally_active(tokens, index - 1)
                     && !macro_item_disabled(tokens, index - 1);
                 if file.group_ends[open].is_some()
                     && let Some(transcriber) =
@@ -5785,9 +5819,31 @@ impl<'a> TypeScopes<'a> {
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         work.charge(1)?;
+        if self.conditional_macro_names.contains("matches")
+            && let Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Prelude)) =
+                self.sources[source].enclosing[index]
+            && self.matches_prelude_visible(origin, work)?
+            && self.textual_name_visible(origin, index, "matches", work)?
+            && self.textual_conditional(origin, index, "matches", work)?
+        {
+            return if self.receiver_is_ratatui_buffer(source, scope, work)? {
+                Err(AliasResolutionError::ConditionalMacro)
+            } else {
+                Ok(false)
+            };
+        }
         let Some(scope) = self.proven_field_pattern_scope(source, index, work)? else {
             return Ok(false);
         };
+        self.receiver_is_ratatui_buffer(source, scope, work)
+    }
+
+    fn receiver_is_ratatui_buffer(
+        &self,
+        source: usize,
+        scope: usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
         let Some(receiver) = self.scopes[scope].self_receiver else {
             return Ok(false);
         };
@@ -5815,7 +5871,9 @@ impl<'a> TypeScopes<'a> {
                 Some(scope)
             }
             Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Prelude))
-                if self.matches_prelude_visible(origin, work)? =>
+                if self.matches_prelude_visible(origin, work)?
+                    && (!self.conditional_macro_names.contains("matches")
+                        || !self.textual_conditional(origin, index, "matches", work)?) =>
             {
                 Some(scope)
             }
@@ -5974,6 +6032,31 @@ impl<'a> TypeScopes<'a> {
             }
             let Some((parent, entered)) = current.parent else {
                 return Ok(true);
+            };
+            scope = parent;
+            cutoff = entered;
+        }
+    }
+
+    fn textual_conditional(
+        &self,
+        mut scope: usize,
+        mut cutoff: usize,
+        name: &str,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        loop {
+            work.charge_name(name)?;
+            let current = &self.scopes[scope].textual_macros;
+            if current
+                .conditional_names
+                .get(name)
+                .is_some_and(|first| *first < cutoff)
+            {
+                return Ok(true);
+            }
+            let Some((parent, entered)) = current.parent else {
+                return Ok(false);
             };
             scope = parent;
             cutoff = entered;
@@ -6419,6 +6502,7 @@ fn pattern_violations(
                 Err(AliasResolutionError::WorkLimit) => "C1: Screen alias resolution exceeded its work limit for this pattern",
                 Err(AliasResolutionError::ConditionalParameters) => "C1: conditional alias parameters leave Buffer provenance unresolved for this pattern",
                 Err(AliasResolutionError::ConditionalRoot) => "C1: conditional declaration leaves ratatui root provenance uncertain",
+                Err(AliasResolutionError::ConditionalMacro) => "C1: conditional macro shadow leaves matches provenance uncertain",
             };
             Some((index, Violation::at_line(CiStep::Screen, file.path, tokens[index].line, message)))
         })
@@ -6592,7 +6676,20 @@ fn silencing_violations(path: &Path, tokens: &[Token]) -> Vec<Violation> {
             && attribute
                 .iter()
                 .any(|t| DRAWING_LINTS.iter().any(|lint| t.is_ident(lint)));
-        if silences {
+        let dynamic_tool = attribute.windows(5).any(|part| {
+            part[0].is_punct('$')
+                && part[1].ident().is_some()
+                && part[2].is_punct(':')
+                && part[3].is_punct(':')
+                && DRAWING_LINTS.iter().any(|lint| part[4].is_ident(lint))
+        });
+        let literal_tool = attribute.windows(4).any(|part| {
+            part[0].is_ident("clippy")
+                && part[1].is_punct(':')
+                && part[2].is_punct(':')
+                && DRAWING_LINTS.iter().any(|lint| part[3].is_ident(lint))
+        });
+        if silences && (!dynamic_tool || literal_tool) {
             violations.push(Violation::at_line(
                 CiStep::Screen,
                 path,
