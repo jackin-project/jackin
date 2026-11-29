@@ -353,7 +353,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
         extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n\
         use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n\
-        mod unrelated {} fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
+        mod unrelated { macro_rules! include { () => {} } } fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -1371,7 +1371,7 @@ fn standard_matches_preserves_nominal_buffer_provenance() -> TestResult {
          \x20   let _ = matches!(local, Buffer { value: 1 });\n\
          \x20   let _ = ::core::matches!(real, ratatui::buffer::Buffer { content, .. });\n\
          }\n\
-         mod empty {} trait Inspect { fn inspect(&self); }\n\
+         mod empty { macro_rules! matches { () => {} } } trait Inspect { fn inspect(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { use crate::empty::*; let _ = matches!(self, Self { content, .. }); } }\n",
         &[("C1", 4, "destructures"), ("C1", 7, "destructures")],
     )

@@ -1438,6 +1438,7 @@ struct TypeScope<'a> {
     meta_forwarders: BTreeMap<&'a str, Vec<(usize, bool)>>,
     matches_textual: bool,
     textual_macros: TextualMacros<'a>,
+    potential_macro_exports: BTreeSet<&'a str>,
     matches_to_parent: bool,
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
@@ -1447,6 +1448,13 @@ struct TypeScope<'a> {
 
 impl<'a> TypeScope<'a> {
     fn record_textual_macro(&mut self, tokens: &[Token], name: &'a str, index: usize) {
+        if has_macro_attribute(tokens, index - 1, |attribute| {
+            !inert_lint_attribute(attribute)
+                && !cfg_always_active(attribute)
+                && !module_metadata_attribute(attribute)
+        }) {
+            self.potential_macro_exports.insert(name);
+        }
         let conditional = macro_conditionally_active(tokens, index - 1);
         let names = if conditional {
             &mut self.textual_macros.conditional_names
@@ -1996,6 +2004,15 @@ fn nominal_attributes_preserve_binding(tokens: &[Token], item: usize) -> bool {
     let mut end = before_visibility(tokens, item);
     while let Some(attribute) = outer_attribute_before(tokens, end) {
         let inner = &tokens[attribute.start + 2..attribute.end - 1];
+        if type_metadata_attribute(inner)
+            || (inner
+                .first()
+                .is_some_and(|name| name.is_keyword("deprecated"))
+                && module_metadata_attribute(inner))
+        {
+            end = attribute.start;
+            continue;
+        }
         let [name, input, ..] = inner else {
             return false;
         };
@@ -2934,12 +2951,23 @@ fn uncertain_macro_lint(
     let mut position = level_open + 1;
     let mut start = true;
     while position < end - 1 {
-        let dynamic_tool = tokens[position].is_punct('$')
+        let repeated_tool = if dual_eligible
+            && tokens[position].is_punct('$')
+            && tokens
+                .get(position + 1)
+                .is_some_and(|token| token.is_punct('('))
+        {
+            repetition_end(file, position + 1, end - 1)
+        } else {
+            None
+        };
+        let simple_tool = tokens[position].is_punct('$')
             && tokens
                 .get(position + 1)
                 .and_then(Token::ident)
                 .is_some_and(|name| name != "crate");
-        let tool_end = position + 1 + usize::from(dynamic_tool);
+        let dynamic_tool = simple_tool || repeated_tool.is_some();
+        let tool_end = repeated_tool.map_or(position + 1 + usize::from(simple_tool), |end| end + 1);
         if start
             && tool_end + 3 < end
             && (tokens[position].is_ident("clippy") || dynamic_tool)
@@ -6114,6 +6142,37 @@ impl<'a> TypeScopes<'a> {
         })
     }
 
+    fn macro_glob_clear(
+        &self,
+        scope: usize,
+        name: &str,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let mut possible_macro = false;
+        let lookup = self.glob_binding_visiting(
+            scope,
+            name,
+            false,
+            budget,
+            work,
+            &mut |target, name, work| {
+                work.charge_name(name)?;
+                let entry = &self.scopes[target];
+                possible_macro |= entry.potential_macro_exports.contains(name)
+                    || entry.textual_macros.unknown_at.is_some()
+                    || entry.unknown_macro_imports.contains(name)
+                    || entry.named_matches_imports.contains_key(name)
+                    || entry.named_include_imports.contains_key(name)
+                    || entry.aliased_include_imports.contains_key(name)
+                    || (name == "matches" && entry.matches_imported != MatchesImport::Absent)
+                    || !entry.deferred_macro_imports.is_empty();
+                Ok(())
+            },
+        )?;
+        Ok(!possible_macro && matches!(lookup, GlobLookup::Absent))
+    }
+
     fn include_name_visible(
         &self,
         mut scope: usize,
@@ -6124,6 +6183,7 @@ impl<'a> TypeScopes<'a> {
         if !self.textual_name_visible(scope, invocation, name, work)? {
             return Ok(false);
         }
+        let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
@@ -6143,7 +6203,12 @@ impl<'a> TypeScopes<'a> {
                     return self.matches_standard_root_visible(scope, root, work);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent if current.glob_import => return Ok(false),
+                MatchesImport::Absent
+                    if current.glob_import
+                        && !self.macro_glob_clear(scope, name, &mut glob_budget, work)? =>
+                {
+                    return Ok(false);
+                }
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
@@ -6199,6 +6264,7 @@ impl<'a> TypeScopes<'a> {
         let Some(name) = self.files[source].tokens.get(name).and_then(Token::ident) else {
             return Ok(false);
         };
+        let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
@@ -6217,7 +6283,12 @@ impl<'a> TypeScopes<'a> {
                         && self.textual_name_visible(invocation_scope, invocation, name, work)?);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent if current.glob_import => return Ok(false),
+                MatchesImport::Absent
+                    if current.glob_import
+                        && !self.macro_glob_clear(scope, name, &mut glob_budget, work)? =>
+                {
+                    return Ok(false);
+                }
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
@@ -6315,6 +6386,7 @@ impl<'a> TypeScopes<'a> {
         mut scope: usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        let mut glob_budget = 4096usize;
         loop {
             work.charge(1)?;
             let current = &self.scopes[scope];
@@ -6326,7 +6398,12 @@ impl<'a> TypeScopes<'a> {
                     return self.matches_standard_root_visible(scope, root, work);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent if current.glob_import => return Ok(false),
+                MatchesImport::Absent
+                    if current.glob_import
+                        && !self.macro_glob_clear(scope, "matches", &mut glob_budget, work)? =>
+                {
+                    return Ok(false);
+                }
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
@@ -6919,6 +6996,27 @@ fn is_pattern_type_qualifier(token: &Token) -> bool {
         || matches!(token.kind, Tok::Other | Tok::Lifetime)
 }
 
+fn repeated_tool_attribute(attribute: &[Token]) -> bool {
+    let mut index = 0;
+    while index + 1 < attribute.len() {
+        if attribute[index].is_punct('$') && attribute[index + 1].is_punct('(') {
+            let end = closing(attribute, index + 1) + 1;
+            if attribute.get(end).is_some_and(|token| {
+                token.is_punct('*') || token.is_punct('+') || token.is_punct('?')
+            }) && is_path_separator(attribute, end + 1)
+                && attribute
+                    .get(end + 3)
+                    .is_some_and(|token| DRAWING_LINTS.iter().any(|lint| token.is_ident(lint)))
+            {
+                return true;
+            }
+            index = end;
+        }
+        index += 1;
+    }
+    false
+}
+
 fn silencing_violations(
     path: &Path,
     tokens: &[Token],
@@ -6951,7 +7049,8 @@ fn silencing_violations(
                 && part[2].is_punct(':')
                 && part[3].is_punct(':')
                 && DRAWING_LINTS.iter().any(|lint| part[4].is_ident(lint))
-        });
+        }) || (covered.contains(&(source, index))
+            && repeated_tool_attribute(attribute));
         let literal_tool = attribute.windows(4).any(|part| {
             part[0].is_ident("clippy")
                 && part[1].is_punct(':')
