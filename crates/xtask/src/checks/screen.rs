@@ -2185,7 +2185,7 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
     let mut result = Vec::new();
     let mut index = range.start;
     while index < range.end {
-        if tokens[index].is_keyword("macro_rules") {
+        if tokens[index].is_keyword("macro_rules") || tokens[index].is_keyword("use") {
             return Vec::new();
         }
         if let Some(open) = opaque_group_open(tokens, index) {
@@ -2200,6 +2200,8 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
                 }
             }
             index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+        } else if matches!(tokens[index].kind, Tok::Punct('(' | '[' | '{')) {
+            index = file.group_ends[index].unwrap_or(range.end).min(range.end);
         } else {
             index += 1;
         }
@@ -3811,10 +3813,6 @@ impl<'a> TypeScopes<'a> {
                 .push((index, root));
         } else {
             self.unknown_macro_prelude = true;
-            self.scopes[scope]
-                .textual_macros
-                .unknown_at
-                .get_or_insert(index);
         }
     }
 
@@ -5234,9 +5232,6 @@ impl<'a> TypeScopes<'a> {
         mut scope: usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
-        if self.unknown_macro_prelude {
-            return Ok(false);
-        }
         loop {
             work.charge(1)?;
             let current = &self.scopes[scope];
@@ -5252,7 +5247,7 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
-                return Ok(true);
+                return Ok(!self.unknown_macro_prelude);
             };
             scope = parent;
         }
