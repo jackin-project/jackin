@@ -1596,11 +1596,11 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
     )?;
     workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
     workspace.write("crates/ratatui/src/lib.rs", "")?;
-    workspace.write(LIB, "mod definition {\nmod rt { pub mod widgets { pub struct Block; } }\nmacro_rules! view { () => {\nlet _: Option<rt::widgets::Block> = None;\n}; }\nfn invoke() { extern crate rt as rt; view!(); }\nfn local() { view!(); }\nmacro_rules! unused { () => { let _: Option<rt::widgets::Block> = None; }; }\n}\n")?;
+    workspace.write(LIB, "mod definition {\nmod rt { pub mod widgets { pub struct Block; } }\nmacro_rules! view { () => {\n#[cfg(any())] let _: Option<rt::widgets::Block> = None;\nlet _: Option<(rt::widgets::Block)> = None;\nlet _: Option<rt::widgets::Block> = None;\n}; }\nfn conditional() { #[cfg(windows)] extern crate self as rt; view!(); }\nfn invoke() { extern crate rt as rt; view!(); }\nfn local() { view!(); }\nmacro_rules! unused { () => { let _: Option<rt::widgets::Block> = None; }; }\n}\n")?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 4, "widgets")],
+        &[("C1", 5, "widgets"), ("C1", 6, "widgets")],
     )
 }
 
@@ -1791,7 +1791,7 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
     expect(
         "use std::matches as is_match; use std as standard;\n\
          struct Local { value: u8 } mod empty {}\n\
-         trait Inspect { fn inspect(&self) -> bool; fn globbed(&self) -> bool { false } }\n\
+         trait Inspect { fn inspect(&self) -> bool; fn globbed(&self) -> bool { false } fn aliased(&self) {} }\n\
          impl Inspect for ratatui::buffer::Buffer {\n\
          \x20   fn inspect(&self) -> bool {\n\
          \x20       let _ = is_match!(self, Self { content, .. } if !content.is_empty());\n\
@@ -1801,12 +1801,14 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
          \x20       false\n\
          \x20   }\n\
          \x20   fn globbed(&self) -> bool { use crate::empty::*; use core::matches as check; check!(self, Self { content, .. }) }\n\
+         \x20   fn aliased(&self) { use crate::empty::*; let _ = standard::matches!(self, Self { content, .. }); }\n\
          }\n\
          impl Inspect for Local { fn inspect(&self) -> bool { is_match!(self, Self { value: 1 }) } }\n",
         &[
             ("C1", 6, "destructures"),
             ("C1", 8, "destructures"),
             ("C1", 12, "destructures"),
+            ("C1", 13, "destructures"),
         ],
     )
 }
