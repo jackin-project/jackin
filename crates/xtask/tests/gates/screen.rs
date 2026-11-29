@@ -265,7 +265,9 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn disabled() { #[cfg(any())] ::core::include!(\"fragment.rs\"); }\n\
         fn guard() { let _ = matches!((), _ if { macro_rules! include { ($t:tt) => { () } } include!(\"fragment.inc\"); true }); }\n\
         fn reached() { macro_rules! load_local { () => { include!(\"fragment.inc\"); } } load_local!(); }\n\
-        fn uninvoked() { macro_rules! unused_local { () => { include!(\"fragment.inc\"); } } }\n")?;
+        fn uninvoked() { macro_rules! unused_local { () => { include!(\"fragment.inc\"); } } }\n\
+        fn shadow_template() { macro_rules! local { () => { use core::stringify as include; let _ = include!(safe); } } local!(); }\n\
+        fn disabled_template() { macro_rules! local { () => { #[cfg(any())] fn absent() { include!(\"fragment.inc\"); } } } local!(); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -278,6 +280,16 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         ScreenCheck::with_allowed(&["fragment.inc", "fragment.rs"]),
         &workspace,
         &[("C1", 2, "include"), ("C1", 3, "include"), ("C1", 11, "include")],
+    )
+}
+
+#[test]
+fn explicit_standard_matches_precedes_unknown_macro_prelude() -> TestResult {
+    expect(
+        "#[macro_use] extern crate core; use ::core::matches; use ratatui::buffer::Buffer;\n\
+         trait Inspect { fn check(&self); }\n\
+         impl Inspect for Buffer { fn check(&self) { let _ = matches!({ let Self { content, .. } = self; () }, ()); } }\n",
+        &[("C1", 3, "destructures")],
     )
 }
 
