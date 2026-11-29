@@ -1781,7 +1781,7 @@ fn standard_extern_alias_preserves_macro_provenance() -> TestResult {
          #[cfg(unix)] extern crate self as maybe;\n\
          #[cfg(not(unix))] extern crate std as maybe;\n\
          mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n\
-         mod independent { use core::include as std; }\n",
+         mod independent { extern crate core as provider; use provider::include as std; }\n",
         &[("C1", 8, "destructures"), ("C1", 9, "destructures")],
     )
 }
