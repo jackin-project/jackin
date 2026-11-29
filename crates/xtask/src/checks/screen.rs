@@ -1224,6 +1224,25 @@ enum AliasResolutionError {
     ConditionalMacro,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AliasProvenance {
+    RatatuiBuffer,
+    NonRatatuiNominal,
+    Unknown,
+}
+
+fn nominal_alias_path(tokens: &[Token], end: usize, span: &Range<usize>) -> AliasProvenance {
+    let arguments = end + 1 + 2 * usize::from(is_path_separator(tokens, end + 1));
+    if end + 1 == span.end
+        || generic_slots(&tokens[..span.end], arguments)
+            .is_some_and(|(_, boundary)| boundary == span.end)
+    {
+        AliasProvenance::NonRatatuiNominal
+    } else {
+        AliasProvenance::Unknown
+    }
+}
+
 impl AliasWork {
     fn permits_file_modules(&self) -> bool {
         matches!(self, Self::Limited(_))
@@ -1431,6 +1450,7 @@ struct TypeScope<'a> {
     renamed: Vec<(&'a str, u32, usize)>,
     imports: Vec<PathLeaf<'a>>,
     macro_import_visibility: BTreeMap<&'a str, Option<bool>>,
+    standard_matches_visibility: BTreeMap<&'a str, Option<bool>>,
     glob_import: bool,
     glob_paths: GlobPaths<'a>,
     public_bindings: BTreeSet<&'a str>,
@@ -2116,6 +2136,13 @@ enum MatchesImport {
     Absent,
     Standard(StandardMacroRoot),
     RelativeStandard(StandardMacroRoot),
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MacroGlobLookup {
+    Absent,
+    StandardMatches,
     Unknown,
 }
 
@@ -2937,13 +2964,66 @@ fn uncertain_macro_lint(
     if !tokens.get(open).is_some_and(|t| t.is_punct('[')) {
         return false;
     }
-    let simple_level = tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
-        && tokens.get(open + 2).is_some_and(|t| t.ident().is_some());
+    let Some(end) = macro_arm_group_end(file, open, limit) else {
+        return false;
+    };
+    let mut pending: Vec<_> = std::iter::once((open + 1..end - 1, false)).collect();
+    while let Some((range, nested)) = pending.pop() {
+        if tokens
+            .get(range.start)
+            .is_some_and(|token| token.is_keyword("cfg_attr"))
+            && tokens
+                .get(range.start + 1)
+                .is_some_and(|token| token.is_punct('('))
+            && let Some(end) = macro_arm_group_end(file, range.start + 1, range.end)
+        {
+            let predicate = range.start + 2;
+            let mut comma = predicate;
+            while comma < end - 1 && !tokens[comma].is_punct(',') {
+                comma = macro_arm_group_end(file, comma, end - 1).unwrap_or(comma + 1);
+            }
+            let disabled = comma == predicate + 3
+                && tokens[predicate].is_keyword("any")
+                && tokens[predicate + 1].is_punct('(')
+                && tokens[predicate + 2].is_punct(')');
+            if disabled || comma >= end - 1 {
+                continue;
+            }
+            let mut start = comma + 1;
+            let mut cursor = start;
+            while cursor < end - 1 {
+                if tokens[cursor].is_punct(',') {
+                    pending.push((start..cursor, true));
+                    start = cursor + 1;
+                    cursor += 1;
+                } else {
+                    cursor = macro_arm_group_end(file, cursor, end - 1).unwrap_or(cursor + 1);
+                }
+            }
+            pending.push((start..end - 1, true));
+        } else if (!nested
+            || tokens
+                .get(range.start)
+                .is_some_and(|token| token.is_punct('$')))
+            && uncertain_lint_meta(file, range, dual_eligible)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn uncertain_lint_meta(file: &ScreenFile<'_>, range: Range<usize>, dual_eligible: bool) -> bool {
+    let tokens = &file.tokens;
+    let open = range.start;
+    let limit = range.end;
+    let simple_level = tokens.get(open).is_some_and(|t| t.is_punct('$'))
+        && tokens.get(open + 1).is_some_and(|t| t.ident().is_some());
     let repeated_level = if dual_eligible
-        && tokens.get(open + 1).is_some_and(|t| t.is_punct('$'))
-        && tokens.get(open + 2).is_some_and(|t| t.is_punct('('))
+        && tokens.get(open).is_some_and(|t| t.is_punct('$'))
+        && tokens.get(open + 1).is_some_and(|t| t.is_punct('('))
     {
-        macro_arm_group_end(file, open + 2, limit).filter(|&end| {
+        macro_arm_group_end(file, open + 1, limit).filter(|&end| {
             tokens
                 .get(end)
                 .is_some_and(|t| t.is_punct('*') || t.is_punct('+') || t.is_punct('?'))
@@ -2955,22 +3035,19 @@ fn uncertain_macro_lint(
     let level_open = if let Some(end) = repeated_level {
         end + 1
     } else if simple_level {
-        open + 3
+        open + 2
     } else if tokens
-        .get(open + 1)
+        .get(open)
         .is_some_and(|t| t.is_keyword("allow") || t.is_keyword("expect"))
     {
-        open + 2
+        open + 1
     } else {
         return false;
     };
     if !tokens.get(level_open).is_some_and(|t| t.is_punct('(')) {
         return false;
     }
-    let Some(attribute_end) = macro_arm_group_end(file, open, limit) else {
-        return false;
-    };
-    let Some(end) = macro_arm_group_end(file, level_open, attribute_end - 1) else {
+    let Some(end) = macro_arm_group_end(file, level_open, limit) else {
         return false;
     };
     let mut position = level_open + 1;
@@ -4122,6 +4199,9 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::RelativeStandard(root)
             };
             if deferred.leaf.segments[1] == "matches" {
+                self.scopes[*scope]
+                    .standard_matches_visibility
+                    .insert(deferred.name, deferred.visibility);
                 if deferred.name == "matches" {
                     self.scopes[*scope].matches_imported = proof;
                 } else {
@@ -5962,7 +6042,7 @@ impl<'a> TypeScopes<'a> {
         slot: usize,
         fallback: TypeSpan,
         work: &mut AliasWork,
-    ) -> Result<Option<bool>, AliasResolutionError> {
+    ) -> Result<Option<AliasProvenance>, AliasResolutionError> {
         if !current.alias.has_conditional {
             return Ok(None);
         }
@@ -5980,7 +6060,7 @@ impl<'a> TypeScopes<'a> {
             return Ok(None);
         }
         if self.conditional_arguments_are_nominal(current, outer, slot, fallback, work)? {
-            return Ok(Some(false));
+            return Ok(Some(AliasProvenance::NonRatatuiNominal));
         }
         Err(AliasResolutionError::ConditionalParameters)
     }
@@ -6019,13 +6099,13 @@ impl<'a> TypeScopes<'a> {
         Ok(nominal)
     }
 
-    fn applied_alias_is_ratatui_buffer(
+    fn applied_alias_provenance(
         &self,
         argument_source: usize,
         alias: &TypeAlias,
         arguments: Vec<Range<usize>>,
         work: &mut AliasWork,
-    ) -> Result<bool, AliasResolutionError> {
+    ) -> Result<AliasProvenance, AliasResolutionError> {
         let mut value = TypeSpan {
             source: alias.source,
             range: alias.value.clone(),
@@ -6033,7 +6113,7 @@ impl<'a> TypeScopes<'a> {
         let Some(application) =
             AliasApplication::new(self.files, alias, argument_source, arguments, work)?
         else {
-            return Ok(false);
+            return Ok(AliasProvenance::Unknown);
         };
         let mut applications = vec![application];
         loop {
@@ -6049,16 +6129,16 @@ impl<'a> TypeScopes<'a> {
                 span.end -= 1;
             }
             if Range::is_empty(span) {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             }
             if span.len() == 1 && tokens[span.start].is_ident("Self") {
                 let Some(scope) =
                     self.proven_field_pattern_scope(value.source, span.start, work)?
                 else {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 };
                 let Some(receiver) = self.scopes[scope].self_receiver else {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 };
                 let (start, absolute) = path_start(tokens, receiver.ident, work)?;
                 let start = if absolute {
@@ -6069,7 +6149,7 @@ impl<'a> TypeScopes<'a> {
                 let end = match receiver.arguments {
                     Some(open) => match file.group_ends[open] {
                         Some(end) => end,
-                        None => return Ok(false),
+                        None => return Ok(AliasProvenance::Unknown),
                     },
                     None => receiver.ident + 1,
                 };
@@ -6079,7 +6159,7 @@ impl<'a> TypeScopes<'a> {
             let first = span.start + 2 * usize::from(is_path_separator(tokens, span.start));
             let mut end = first;
             let Some(name) = tokens.get(end).and_then(Token::ident) else {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             };
             while end + 3 < span.end
                 && is_path_separator(tokens, end + 1)
@@ -6103,7 +6183,7 @@ impl<'a> TypeScopes<'a> {
                 let (outer, current) = applications.split_at_mut(current_index);
                 let current = &mut current[0];
                 if slot >= current.available {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 }
                 let fallback = TypeSpan {
                     source: value.source,
@@ -6115,7 +6195,7 @@ impl<'a> TypeScopes<'a> {
                     return Ok(result);
                 }
                 let Some(argument_slot) = slot.checked_sub(current.elided_lifetimes) else {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 };
                 if let Some(argument) = current.arguments.get(argument_slot) {
                     value = TypeSpan {
@@ -6128,7 +6208,7 @@ impl<'a> TypeScopes<'a> {
                 work.charge(slot + 1 + current.alias.parameters[slot].len())?;
                 let alias_tokens = &self.files[current.alias.source].tokens;
                 let Some(default) = current.alias.type_parameter_default(alias_tokens, slot) else {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 };
                 value = TypeSpan {
                     source: current.alias.source,
@@ -6138,19 +6218,24 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             let alias = match self.binding_at(value.source, end, work)? {
-                Some(TypeBinding::RatatuiBuffer) if bare_path => return Ok(true),
+                Some(TypeBinding::RatatuiBuffer) if bare_path => {
+                    return Ok(AliasProvenance::RatatuiBuffer);
+                }
                 Some(TypeBinding::Alias(alias)) => alias,
-                _ => return Ok(false),
+                Some(binding) if binding.is_nominal() => {
+                    return Ok(nominal_alias_path(tokens, end, span));
+                }
+                _ => return Ok(AliasProvenance::Unknown),
             };
             let slots = if bare_path {
                 Vec::new()
             } else {
                 let arguments = end + 1 + 2 * usize::from(is_path_separator(tokens, end + 1));
                 let Some((slots, boundary)) = generic_slots(&tokens[..span.end], arguments) else {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 };
                 if boundary != span.end {
-                    return Ok(false);
+                    return Ok(AliasProvenance::Unknown);
                 }
                 slots
             };
@@ -6158,12 +6243,12 @@ impl<'a> TypeScopes<'a> {
             if applications.iter().any(|active| {
                 active.alias.source == alias.source && active.alias.declaration == alias.declaration
             }) {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             }
             let Some(application) =
                 AliasApplication::new(self.files, alias, value.source, slots, work)?
             else {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             };
             value = TypeSpan {
                 source: alias.source,
@@ -6188,11 +6273,16 @@ impl<'a> TypeScopes<'a> {
             Some(TypeBinding::RatatuiBuffer) => true,
             Some(binding) if binding.is_nominal() && rust_scope => false,
             Some(TypeBinding::Alias(alias))
-                if reference == BufferReference::FieldPattern
-                    && rust_scope
-                    && self.alias_is_ratatui_buffer(source, alias, None, work)? =>
+                if reference == BufferReference::FieldPattern && rust_scope =>
             {
-                true
+                match self.alias_provenance(source, alias, None, work)? {
+                    AliasProvenance::RatatuiBuffer => true,
+                    AliasProvenance::NonRatatuiNominal => false,
+                    AliasProvenance::Unknown => {
+                        tokens[index].is_ident("Buffer")
+                            && !is_path_separator(tokens, index.wrapping_sub(2))
+                    }
+                }
             }
             _ => {
                 tokens[index].is_ident("Buffer")
@@ -6311,17 +6401,18 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
-    fn macro_glob_clear(
+    fn macro_glob_lookup(
         &self,
         scope: usize,
         requester: usize,
         name: &str,
         budget: &mut usize,
         work: &mut AliasWork,
-    ) -> Result<bool, AliasResolutionError> {
+    ) -> Result<MacroGlobLookup, AliasResolutionError> {
         let mut pending = vec![GlobVisit::Enter(scope, false)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
+        let mut standard = false;
         while let Some(event) = pending.pop() {
             *budget = budget
                 .checked_sub(name.len() + 1)
@@ -6339,7 +6430,7 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             if !active.insert((current, export)) {
-                return Ok(false);
+                return Ok(MacroGlobLookup::Unknown);
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
@@ -6352,19 +6443,27 @@ impl<'a> TypeScopes<'a> {
                 private_visibility = Some(visible);
                 Ok(visible)
             };
-            if current != scope
-                && ((Some(current) == self.crate_root
-                    && entry.potential_macro_exports.contains(name))
-                    || match entry.macro_import_visibility.get(name) {
-                        Some(Some(false)) => private_visible(budget, work)?,
-                        Some(_) => true,
-                        None => false,
-                    })
-            {
-                return Ok(false);
+            if current != scope {
+                if Some(current) == self.crate_root && entry.potential_macro_exports.contains(name)
+                {
+                    return Ok(MacroGlobLookup::Unknown);
+                }
+                if let Some(visibility) = entry.standard_matches_visibility.get(name) {
+                    match visibility {
+                        Some(false) if !private_visible(budget, work)? => continue,
+                        None => return Ok(MacroGlobLookup::Unknown),
+                        _ => standard = true,
+                    }
+                    continue;
+                }
+                match entry.macro_import_visibility.get(name) {
+                    Some(Some(false)) if !private_visible(budget, work)? => continue,
+                    Some(_) => return Ok(MacroGlobLookup::Unknown),
+                    None => {}
+                }
             }
             if entry.glob_paths.unknown {
-                return Ok(false);
+                return Ok(MacroGlobLookup::Unknown);
             }
             for glob in &entry.glob_paths.known {
                 *budget = budget
@@ -6379,11 +6478,15 @@ impl<'a> TypeScopes<'a> {
                         pending.push(GlobVisit::Enter(target, true));
                     }
                     Some(GlobTarget::Enum(..)) => {}
-                    None => return Ok(false),
+                    None => return Ok(MacroGlobLookup::Unknown),
                 }
             }
         }
-        Ok(true)
+        Ok(if standard {
+            MacroGlobLookup::StandardMatches
+        } else {
+            MacroGlobLookup::Absent
+        })
     }
 
     fn include_name_visible(
@@ -6417,17 +6520,13 @@ impl<'a> TypeScopes<'a> {
                     return self.matches_standard_root_visible(scope, root, work);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent
-                    if current.glob_import
-                        && !self.macro_glob_clear(
-                            scope,
-                            requester,
-                            name,
-                            &mut glob_budget,
-                            work,
-                        )? =>
-                {
-                    return Ok(false);
+                MatchesImport::Absent if current.glob_import => {
+                    match self.macro_glob_lookup(scope, requester, name, &mut glob_budget, work)? {
+                        MacroGlobLookup::Absent => {}
+                        MacroGlobLookup::StandardMatches | MacroGlobLookup::Unknown => {
+                            return Ok(false);
+                        }
+                    }
                 }
                 MatchesImport::Absent => {}
             }
@@ -6504,17 +6603,19 @@ impl<'a> TypeScopes<'a> {
                         && self.textual_name_visible(invocation_scope, invocation, name, work)?);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent
-                    if current.glob_import
-                        && !self.macro_glob_clear(
-                            scope,
-                            requester,
-                            name,
-                            &mut glob_budget,
-                            work,
-                        )? =>
-                {
-                    return Ok(false);
+                MatchesImport::Absent if current.glob_import => {
+                    match self.macro_glob_lookup(scope, requester, name, &mut glob_budget, work)? {
+                        MacroGlobLookup::Absent => {}
+                        MacroGlobLookup::StandardMatches => {
+                            return self.textual_name_visible(
+                                invocation_scope,
+                                invocation,
+                                name,
+                                work,
+                            );
+                        }
+                        MacroGlobLookup::Unknown => return Ok(false),
+                    }
                 }
                 MatchesImport::Absent => {}
             }
@@ -6626,18 +6727,17 @@ impl<'a> TypeScopes<'a> {
                     return self.matches_standard_root_visible(scope, root, work);
                 }
                 MatchesImport::Unknown => return Ok(false),
-                MatchesImport::Absent
-                    if current.glob_import
-                        && !self.macro_glob_clear(
-                            scope,
-                            requester,
-                            "matches",
-                            &mut glob_budget,
-                            work,
-                        )? =>
-                {
-                    return Ok(false);
-                }
+                MatchesImport::Absent if current.glob_import => match self.macro_glob_lookup(
+                    scope,
+                    requester,
+                    "matches",
+                    &mut glob_budget,
+                    work,
+                )? {
+                    MacroGlobLookup::Absent => {}
+                    MacroGlobLookup::StandardMatches => return Ok(true),
+                    MacroGlobLookup::Unknown => return Ok(false),
+                },
                 MatchesImport::Absent => {}
             }
             let Some(parent) = current.parent else {
@@ -6823,20 +6923,30 @@ impl<'a> TypeScopes<'a> {
         start: Option<usize>,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        Ok(self.alias_provenance(source, alias, start, work)? == AliasProvenance::RatatuiBuffer)
+    }
+
+    fn alias_provenance(
+        &self,
+        source: usize,
+        alias: &TypeAlias,
+        start: Option<usize>,
+        work: &mut AliasWork,
+    ) -> Result<AliasProvenance, AliasResolutionError> {
         let file = &self.files[source];
         let slots = if let Some(start) = start {
             let Some(end) = file.group_ends[start] else {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             };
             work.charge(end - start)?;
             let Some((slots, _)) = generic_slots(&file.tokens[..end], start) else {
-                return Ok(false);
+                return Ok(AliasProvenance::Unknown);
             };
             slots
         } else {
             Vec::new()
         };
-        self.applied_alias_is_ratatui_buffer(source, alias, slots, work)
+        self.applied_alias_provenance(source, alias, slots, work)
     }
 
     fn direct_import_is_ratatui(&self, scope: usize, leaf: &PathLeaf<'_>) -> bool {
