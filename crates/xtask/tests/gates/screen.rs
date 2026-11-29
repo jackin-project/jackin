@@ -131,7 +131,11 @@ fn nested_cfg_attr_dynamic_lint_target_reports_uncertainty() -> TestResult {
          macro_rules! disabled { ($lint:ident) => { #[cfg_attr(any(), allow(clippy::$lint))] fn marker() {} }; }\n\
          macro_rules! inert { ($lint:ident) => { ::core::stringify!(#[cfg_attr(windows, allow(clippy::$lint))]) }; }\n\
          macro_rules! transparent { ($lint:ident) => { ::core::matches!({ #[cfg_attr(windows, allow(clippy::$lint))] fn marker() {} 0 }, 0) }; }\n",
-        &[("C1", 1, "cannot be proven"), ("C1", 2, "cannot be proven"), ("C1", 5, "cannot be proven")],
+        &[
+            ("C1", 1, "cannot be proven"),
+            ("C1", 2, "cannot be proven"),
+            ("C1", 5, "cannot be proven"),
+        ],
     )
 }
 
@@ -1656,7 +1660,15 @@ fn target_dependent_cargo_alias_reports_uncertainty() -> TestResult {
          mod local { mod rt { pub struct Value; } fn local() { let _: Option<rt::Value> = None; } fn external() { let _: Option<::rt::widgets::Paragraph> = None; } }\n\
          fn unrelated() { let _: Option<non_draw::Value> = None; }\n\
          use {};\n")?;
-    expect_workspace(ScreenCheck::with_allowed(&[]), &workspace, &[("C1", 1, "uncertain"), ("C1", 2, "uncertain"), ("C1", 3, "uncertain")])
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[
+            ("C1", 1, "uncertain"),
+            ("C1", 2, "uncertain"),
+            ("C1", 3, "uncertain"),
+        ],
+    )
 }
 
 #[test]
