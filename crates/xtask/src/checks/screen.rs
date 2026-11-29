@@ -947,6 +947,7 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
                     BufferReference::Rename,
                     &mut AliasWork::Unlimited,
                 ) {
+                    Ok(true) if types.nominal_rename(source, target, &alias) => return None,
                     Ok(true) => BUFFER_RENAME,
                     Err(AliasResolutionError::ConditionalRoot) => {
                         "C1: conditional declaration leaves ratatui root provenance uncertain"
@@ -1254,6 +1255,7 @@ fn count_leading_lifetimes(
 
 enum AliasWork {
     Limited(usize),
+    BoundedNoFiles(usize),
     Unlimited,
 }
 
@@ -1334,7 +1336,7 @@ impl AliasWork {
     }
 
     fn charge(&mut self, units: usize) -> Result<(), AliasResolutionError> {
-        if let Self::Limited(remaining) = self {
+        if let Self::Limited(remaining) | Self::BoundedNoFiles(remaining) = self {
             *remaining = remaining
                 .checked_sub(units)
                 .ok_or(AliasResolutionError::WorkLimit)?;
@@ -1524,6 +1526,13 @@ enum ExportActivity {
     Disabled,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum InheritedParameters {
+    #[default]
+    None,
+    Unknown,
+}
+
 #[derive(Default)]
 struct TypeScope<'a> {
     source: usize,
@@ -1532,6 +1541,7 @@ struct TypeScope<'a> {
     module_parent: Option<usize>,
     directory: Option<usize>,
     self_receiver: Option<ImplReceiver>,
+    inherited_type_parameters: InheritedParameters,
     guard_origin: Option<usize>,
     bindings: BTreeMap<&'a str, TypeBinding<'a>>,
     local_functions: BTreeSet<&'a str>,
@@ -4599,6 +4609,7 @@ impl<'a> TypeScopes<'a> {
             module: self.scopes[origin].module,
             directory: self.scopes[origin].directory,
             self_receiver: self.scopes[origin].self_receiver,
+            inherited_type_parameters: self.scopes[origin].inherited_type_parameters,
             guard_origin: Some(origin),
             textual_macros: TextualMacros {
                 parent: Some((origin, expression.start)),
@@ -5012,6 +5023,13 @@ impl<'a> TypeScopes<'a> {
             module_parent: module.map(|_| enclosing_module),
             directory,
             self_receiver,
+            inherited_type_parameters: if module.is_some() {
+                InheritedParameters::None
+            } else if !matches!(receiver, SelfReceiver::Inherit) {
+                InheritedParameters::Unknown
+            } else {
+                self.scopes[parent].inherited_type_parameters
+            },
             guard_origin: self.scopes[parent].guard_origin,
             matches_textual: self.scopes[parent].matches_textual,
             textual_macros: TextualMacros {
@@ -6415,6 +6433,53 @@ impl<'a> TypeScopes<'a> {
             };
             applications.push(application);
         }
+    }
+
+    fn nominal_rename(&self, source: usize, index: usize, owner: &TypeAlias) -> bool {
+        let file = &self.files[source];
+        let tokens = &file.tokens;
+        if !tokens[index].is_ident("Buffer") || is_path_separator(tokens, index.wrapping_sub(2)) {
+            return false;
+        }
+        let next = index + 1;
+        let separated = is_path_separator(tokens, next);
+        let open = next + 2 * usize::from(separated);
+        let mut work = AliasWork::BoundedNoFiles(ALIAS_WORK_LIMIT);
+        let arguments = if tokens.get(open).is_some_and(|token| token.is_punct('<')) {
+            let Some(end) = file.group_ends[open].filter(|&end| end <= owner.value.end) else {
+                return false;
+            };
+            let Some(cost) = (end - open).checked_mul(owner.parameters.len().max(1)) else {
+                return false;
+            };
+            if work.charge(cost).is_err()
+                || tokens[open + 1..end].iter().any(|token| {
+                    token
+                        .ident()
+                        .is_some_and(|name| owner.type_parameter_slot(tokens, name).is_some())
+                })
+            {
+                return false;
+            }
+            Some(open)
+        } else if separated {
+            return false;
+        } else {
+            None
+        };
+        let Ok(Some(scope)) = self.proven_field_pattern_scope(source, index, &mut work) else {
+            return false;
+        };
+        if self.scopes[scope].inherited_type_parameters == InheritedParameters::Unknown {
+            return false;
+        }
+        let Ok(Some(TypeBinding::Alias(alias))) = self.binding_at(source, index, &mut work) else {
+            return false;
+        };
+        matches!(
+            self.alias_provenance(source, alias, arguments, &mut work),
+            Ok(AliasProvenance::NonRatatuiNominal)
+        )
     }
 
     fn may_be_ratatui_buffer(
