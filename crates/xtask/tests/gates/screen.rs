@@ -1780,8 +1780,7 @@ fn standard_extern_alias_preserves_macro_provenance() -> TestResult {
          }\n\
          #[cfg(unix)] extern crate self as maybe;\n\
          #[cfg(not(unix))] extern crate std as maybe;\n\
-         mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n\
-         mod independent { extern crate core as provider; use provider::include as std; }\n",
+         mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n",
         &[("C1", 8, "destructures"), ("C1", 9, "destructures")],
     )
 }
@@ -1812,7 +1811,8 @@ fn grouped_standard_macro_alias_is_visible_before_its_import() -> TestResult {
          \x20       check!(self, Self { content, .. })\n\
          \x20   }\n\
          }\n\
-         use core::{matches as check};\n",
+         use core::{matches as check};\n\
+         mod independent { extern crate core as provider; use provider::include as std; }\n",
         &[("C1", 5, "destructures")],
     )
 }
