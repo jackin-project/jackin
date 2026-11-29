@@ -11,7 +11,7 @@ use jackin_console::domain::account::{
 use jackin_console::domain::agent::Provider as ConsoleProvider;
 use jackin_console::domain::reason::{Found, IssueReason};
 use jackin_console::domain::vocabulary::{Rejection, Vocabulary};
-use jackin_core::{CredentialSource, Provider};
+use jackin_core::{Agent, CredentialSource, Provider, ProviderName};
 use jackin_testkit::{ACCOUNT_ID, ProcessReply, ScriptedProgram, TestResult, guard};
 
 use super::support::{CANARY, Lab};
@@ -930,6 +930,117 @@ async fn native_kimi_folder_saves_as_host_login_and_malformed_native_config_is_n
         assert_eq!(lab.console.config_text().await?, before);
         let config = lab.config().await?;
         assert!(config.accounts().all(|account| account.name().as_str() != "broken"));
+        Ok(())
+    })
+    .await
+}
+
+async fn save_custom_login_folder(
+    lab: &mut Lab,
+    name: &str,
+    provider: Provider,
+    document: &str,
+) -> Result<jackin_core::HostPath, Box<dyn std::error::Error>> {
+    let folder = lab.code.join(name);
+    tokio::fs::create_dir_all(&folder).await?;
+    tokio::fs::write(folder.join("auth.json"), document).await?;
+    let index = AccountForm::openshell()
+        .providers
+        .iter()
+        .position(|choice| jackin_tui::core_provider(choice.provider) == provider)
+        .ok_or("provider missing from the account form")?;
+    lab.reopen().await?;
+    lab.folder_form(name, index, &format!("~/code/{name}"))
+        .await?;
+    lab.save_form().await?;
+    let canonical_folder = tokio::fs::canonicalize(&folder).await?;
+    Ok(jackin_core::HostPath::parse(
+        &canonical_folder.join("auth.json"),
+    )?)
+}
+
+#[tokio::test]
+async fn a_native_muse_folder_saves_its_auth_file_as_host_login() -> TestResult {
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let path = save_custom_login_folder(
+            &mut lab,
+            "muse-native",
+            Provider::Muse,
+            r#"{"providers":{"meta":{"subs_active":true,"storage":"keychain"}}}"#,
+        )
+        .await?;
+        let config = lab.config().await?;
+        let account = config
+            .account(&jackin_core::AccountName::parse("muse-native")?)
+            .ok_or("Muse account was not saved")?;
+        assert_eq!(account.credential(), &CredentialSource::HostLogin { path });
+        assert!(lab.rig.gateway().providers().is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_native_grok_folder_saves_its_auth_file_as_host_login_and_registers_oauth() -> TestResult
+{
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let document = serde_json::json!({
+            "https://auth.x.ai::issuer": {
+                "auth_mode": "oidc",
+                "oidc_issuer": "https://auth.x.ai",
+                "oidc_client_id": "synthetic-client",
+                "key": "synthetic-access",
+                "refresh_token": "synthetic-refresh",
+            }
+        });
+        let path = save_custom_login_folder(
+            &mut lab,
+            "grok-native",
+            Provider::Grok,
+            &document.to_string(),
+        )
+        .await?;
+        let config = lab.config().await?;
+        let name = jackin_core::AccountName::parse("grok-native")?;
+        let account = config.account(&name).ok_or("Grok account was not saved")?;
+        assert_eq!(account.credential(), &CredentialSource::HostLogin { path });
+        let gateway = lab.rig.gateway();
+        let provider = ProviderName::for_account(&name, Agent::GrokBuild);
+        assert_eq!(
+            gateway.providers().as_slice(),
+            std::slice::from_ref(&provider)
+        );
+        let record = gateway
+            .provider(&provider)
+            .ok_or("named Grok provider was not registered")?;
+        assert_eq!(record.profile.as_str(), "grok");
+        assert!(!record.refresh_token.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn generic_and_incomplete_login_folders_remain_file_sources_without_gateway_providers()
+-> TestResult {
+    guard(async {
+        let mut lab = Lab::open().await?;
+        let generic = save_custom_login_folder(&mut lab, "muse-file", Provider::Muse, "login").await?;
+        let incomplete = save_custom_login_folder(
+            &mut lab,
+            "grok-incomplete",
+            Provider::Grok,
+            r#"{"https://auth.x.ai::issuer":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai"}}"#,
+        )
+        .await?;
+        let config = lab.config().await?;
+        for (name, path) in [("muse-file", generic), ("grok-incomplete", incomplete)] {
+            let account = config.account(&jackin_core::AccountName::parse(name)?).ok_or("file account was not saved")?;
+            assert_eq!(account.credential(), &CredentialSource::File { path });
+        }
+        assert!(lab.rig.gateway().providers().is_empty());
         Ok(())
     })
     .await

@@ -30,8 +30,8 @@ use jackin_openshell::{GatewayError, PowerAction};
 use jackin_session::{
     AccountPlan, BuildRequest, GatewayScope, Gateways, LineDelivery, MANIFEST_FILE, PurgeMode,
     RestartError, RoleError, Session, Source, WorkspaceHold, build_observed, error_chain,
-    launch_events, plan_account_edits_for_agents, read_chatgpt_login, read_kimi_host_login,
-    read_mimo_host_login, read_minimax_host_login,
+    launch_events, plan_account_edits_for_agents, read_chatgpt_login, read_grok_login,
+    read_kimi_host_login, read_mimo_host_login, read_minimax_host_login, read_muse_host_metadata,
 };
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -229,12 +229,12 @@ impl Inputs {
         }
     }
 
-    async fn login_file(
+    async fn login_file_source(
         &self,
         provider: jackin_core::Provider,
         folder: &HostPath,
         text: &str,
-    ) -> Result<HostPath, Refused> {
+    ) -> Result<Folder, Refused> {
         let unusable = || Rejection::NotAFolder {
             folder: text.to_owned(),
         };
@@ -243,7 +243,7 @@ impl Inputs {
             return match validate_account_credential_file(self.host.fs.as_ref(), provider, &file)
                 .await
             {
-                Ok(()) => Ok(file),
+                Ok(()) => Ok(Folder::Login { file }),
                 Err(AccountCredentialFileProblem::Unusable) => Err(Refused::Rejected(unusable())),
                 Err(problem) => Err(Refused::Text(problem.to_string())),
             };
@@ -252,11 +252,20 @@ impl Inputs {
             .login_file()
             .ok_or_else(|| Refused::Rejected(unusable()))?;
         let file = HostPath::resolve(Path::new(name), folder).map_err(PersistError::from)?;
-        match read_credential_file(self.host.fs.as_ref(), &file)
+        let fs = self.host.fs.as_ref();
+        let native = match provider {
+            jackin_core::Provider::Grok => read_grok_login(fs, &file).await.is_ok(),
+            jackin_core::Provider::Muse => read_muse_host_metadata(fs, &file).await.is_ok(),
+            _ => false,
+        };
+        if native {
+            return Ok(Folder::HostLogin { path: file });
+        }
+        match read_credential_file(fs, &file)
             .await
             .map_err(PersistError::from)?
         {
-            Ok(_) => Ok(file),
+            Ok(_) => Ok(Folder::Login { file }),
             Err(_) => Err(Refused::Rejected(unusable())),
         }
     }
@@ -450,11 +459,7 @@ impl Inputs {
             jackin_core::Provider::Mimo => read_mimo_host_login(self.host.fs.as_ref(), &folder)
                 .await
                 .map(|_| true),
-            _ => {
-                return Ok(Folder::Login {
-                    file: self.login_file(provider, &folder, path).await?,
-                });
-            }
+            _ => return self.login_file_source(provider, &folder, path).await,
         };
         native.map_err(|error| Refused::Text(text(&error)))?;
         Ok(Folder::HostLogin { path: folder })
