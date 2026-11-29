@@ -140,8 +140,8 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
 fn extern_self_alias_preserves_local_reexport_provenance() -> TestResult {
     expect(
         "extern crate self as local;\n\
-         mod bridge { pub use ratatui::buffer::Buffer; }\n\
-         fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { content, .. } = value; }\n\
+         mod bridge { pub use ratatui::buffer::Buffer; } fn helper() {}\n\
+         fn view(value: local::bridge::Buffer) { use crate::helper as local; let local::bridge::Buffer { content, .. } = value; }\n\
          mod shadow { mod local { pub mod bridge { pub struct Buffer { pub value: u8 } } } fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n",
         &[("C1", 3, "destructures")],
     )
