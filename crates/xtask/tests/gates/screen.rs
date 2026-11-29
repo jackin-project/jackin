@@ -969,6 +969,19 @@ fn self_patterns_follow_trait_impl_receivers() -> TestResult {
 }
 
 #[test]
+fn contextual_self_empty_generic_arguments_preserve_provenance() -> TestResult {
+    expect(
+        "mod local { pub struct Buffer { pub value: u8 } }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer {\n\
+         fn inspect(&self) { let Self::<> { content, .. } = self; ::core::stringify!(Self::<> { content, .. }); }\n\
+         }\n\
+         impl Inspect for local::Buffer { fn inspect(&self) { let Self::<> { value } = self; } }\n",
+        &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
 fn out_of_line_buffer_reexports_preserve_provenance() -> TestResult {
     let workspace = tui("mod bridge;\n\
          #[allow(dead_code)] #[macro_use] mod model;\n\
