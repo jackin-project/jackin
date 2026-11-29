@@ -1432,7 +1432,11 @@ impl<'a> TypeScope<'a> {
         file_module: Option<FileModule>,
     ) {
         let tokens = &file.tokens;
-        if tokens[index].is_keyword("mod") && macro_item_disabled(tokens, index) {
+        if ["mod", "type", "struct", "enum", "union"]
+            .iter()
+            .any(|keyword| tokens[index].is_keyword(keyword))
+            && macro_item_disabled(tokens, index)
+        {
             return;
         }
         if tokens[index].is_keyword("extern")
