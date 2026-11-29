@@ -111,6 +111,49 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
 }
 
 #[test]
+fn nested_cfg_attr_lint_level_reports_uncertainty() -> TestResult {
+    expect(
+        "macro_rules! guarded { ($level:ident) => {\n\
+         #[cfg_attr(windows, cfg_attr(unix, $level(clippy::disallowed_fields)))] fn marker() {}\n\
+         }; }\n\
+         macro_rules! disabled { ($level:ident) => { #[cfg_attr(any(), cfg_attr(unix, $level(clippy::disallowed_fields)))] fn marker() {} }; }\n\
+         macro_rules! inner_disabled { ($level:ident) => { #[cfg_attr(windows, cfg_attr(any(), $level(clippy::disallowed_fields)))] fn marker() {} }; }\n\
+         macro_rules! inert { ($level:ident) => { ::core::stringify!(#[cfg_attr(windows, cfg_attr(unix, $level(clippy::disallowed_fields)))]) }; }\n",
+        &[("C1", 2, "cannot be proven")],
+    )
+}
+
+#[test]
+fn standard_matches_reexported_through_glob_preserves_receiver() -> TestResult {
+    expect(
+        "mod standard { pub use std::matches; }\n\
+         mod custom { pub use core::stringify as matches; }\n\
+         trait Inspect { fn inspect(&self); } trait Other { fn inspect(&self); } trait Missing { fn inspect(&self); } trait Shadow { fn inspect(&self); }\n\
+         mod consumer { mod std {} impl super::Inspect for ratatui::buffer::Buffer { fn inspect(&self) { use crate::standard::*; let _ = matches!(self, Self { content, .. }); } } }\n\
+         impl Other for ratatui::buffer::Buffer { fn inspect(&self) { use crate::custom::*; let _ = matches!(self, Self { content, .. }); } }\n\
+         impl Missing for ratatui::buffer::Buffer { fn inspect(&self) { use external_or_unresolved::*; let _ = matches!(self, Self { content, .. }); } }\n\
+         impl Shadow for ratatui::buffer::Buffer { fn inspect(&self) { use crate::standard::*; macro_rules! matches { ($($tt:tt)*) => { false }; } let _ = matches!(self, Self { content, .. }); } }\n",
+        &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
+fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
+    expect(
+        "mod local { struct Domain { value: u8 } type Buffer = Domain; fn inspect(value: Buffer) { let Buffer { value } = value; } }\n\
+         mod composed { struct Domain { value: u8 } type First = Domain; type Buffer = First; fn inspect(value: Buffer) { let Buffer { value } = value; } }\n\
+         fn real(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content, .. } = value; }\n\
+         mod unknown { type Buffer = Unknown; fn inspect(value: Buffer) { let Buffer { content, .. } = value; } }\n\
+         mod cycle { type A = B; type B = A; type Buffer = A; fn inspect(value: Buffer) { let Buffer { content, .. } = value; } }\n",
+        &[
+            ("C1", 3, "destructures"),
+            ("C1", 4, "destructures"),
+            ("C1", 5, "destructures"),
+        ],
+    )
+}
+
+#[test]
 fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
     expect(
         "mod source { #[allow(unused_imports)] pub use ratatui::buffer::Buffer; }\n\
