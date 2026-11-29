@@ -137,6 +137,29 @@ fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
 }
 
 #[test]
+fn extern_self_alias_preserves_local_reexport_provenance() -> TestResult {
+    expect(
+        "extern crate self as local;\n\
+         mod bridge { pub use ratatui::buffer::Buffer; }\n\
+         fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { content, .. } = value; }\n\
+         mod shadow { mod local { pub mod bridge { pub struct Buffer { pub value: u8 } } } fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n",
+        &[("C1", 3, "destructures")],
+    )
+}
+
+#[test]
+fn wildcard_facades_share_nominal_identity() -> TestResult {
+    expect(
+        "mod domain { pub struct Buffer { pub value: u8 } }\n\
+         mod first { pub use super::domain::Buffer; }\n\
+         mod second { pub use super::domain::Buffer; }\n\
+         mod local { use super::first::*; use super::second::*; fn view(value: crate::domain::Buffer) { let Buffer { value } = value; } }\n\
+         fn actual(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content, .. } = value; }\n",
+        &[("C1", 5, "destructures")],
+    )
+}
+
+#[test]
 fn empty_local_glob_preserves_outer_type_provenance() -> TestResult {
     expect(
         "use ratatui::buffer::Buffer;\n\
