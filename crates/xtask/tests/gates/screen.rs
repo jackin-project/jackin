@@ -235,8 +235,9 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! inert { () => { ::core::stringify!(attribute!(allow(clippy::disallowed_fields))); }; }\n\
          macro_rules! disabled { ($m:meta) => { #[cfg(any())] #[$m] fn marker() {} }; }\n\
          macro_rules! inert_disabled { () => { disabled!(allow(clippy::disallowed_fields)); }; }\n\
-         #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n",
-        &[("C1", 3, "uncertain")],
+         #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
+         macro_rules! qualified { () => { ratatui::attribute!(allow(clippy::disallowed_fields)); }; }\n",
+        &[("C1", 3, "uncertain"), ("C1", 11, "uncertain")],
     )
 }
 
@@ -1516,6 +1517,30 @@ fn explicit_extern_self_precedes_cargo_alias() -> TestResult {
     workspace.write("crates/ratatui/src/lib.rs", "")?;
     workspace.write(LIB, "extern crate self as rt;\nmod widgets { pub struct Paragraph; }\nuse {::rt::widgets::Paragraph};\nmod nested { use rt::widgets::Paragraph; }\n")?;
     expect_workspace(ScreenCheck::with_allowed(&[]), &workspace, &[])
+}
+
+#[test]
+fn conditional_extern_self_alias_reports_root_uncertainty() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dev-dependencies]\nrt = { package = \"ratatui\", path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write("crates/ratatui/src/lib.rs", "")?;
+    workspace.write(LIB, "#[cfg(windows)] extern crate self as rt;\nfn view() { let _: Option<::rt::widgets::Block> = None; }\n")?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 2, "uncertain")],
+    )
 }
 
 #[test]
