@@ -1173,11 +1173,11 @@ fn deferred_macro_roots_are_order_independent() -> TestResult {
          mod exports { mod core { pub mod include { pub use ratatui::buffer::Buffer; } } pub use core::include as std; }\n\
          mod consumer { use super::exports::*; fn view(value: std::Buffer) { let std::Buffer { content, .. } = value; } }\n\
          mod nearer {\n\
-         mod core { pub mod include {} }\n\
+         mod core { pub mod include {} } mod nominal { pub struct CoreMarker; }\n\
          use core::include as std;\n\
          trait Inspect { fn inspect(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
-         extern crate std; use std::matches as core;\n\
+         extern crate std; use self::nominal::CoreMarker as core; use std::matches as core;\n\
          let _ = core!(self, Self { content, .. });\n\
          } } }\n",
         &[
