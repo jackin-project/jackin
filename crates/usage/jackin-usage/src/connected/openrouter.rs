@@ -379,18 +379,19 @@ async fn activity(
     if let [date] = due.as_slice() {
         url.push_str(&format!("?date={date}"));
     }
-    let data = http
+    let Some(data) = http
         .get_exact(&url, Auth::Bearer(key), &[])
         .await
         .ok()
-        .and_then(|v| parse_activity(&v));
+        .and_then(|v| parse_activity(&v))
+    else {
+        return prior.clone();
+    };
     for date in &due {
         days.remove(*date);
-        if let Some(data) = &data {
-            let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
-                |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
-            days.insert((*date).clone(), payload);
-        }
+        let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
+            |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
+        days.insert((*date).clone(), payload);
     }
     let totals = if days.is_empty() {
         None
