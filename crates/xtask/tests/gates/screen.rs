@@ -1381,16 +1381,18 @@ fn standard_matches_preserves_nominal_buffer_provenance() -> TestResult {
 fn macro_globs_respect_macro_namespace() -> TestResult {
     expect(
         "mod holder { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n\
-         mod local { use crate::*; fn view(value: ratatui::buffer::Buffer) { let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); } }\n",
+         trait Inspect { fn view(&self); }\n\
+         mod local { use crate::*; impl super::Inspect for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
         &[],
     )?;
     expect(
         "mod types { pub struct matches { value: u8 } }\n\
-         fn view(value: ratatui::buffer::Buffer) { use types::*; let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); }\n\
+         trait Inspect { fn view(&self); } trait Other { fn view(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn view(&self) { use types::*; let _ = matches!(self, Self { content, .. }); } }\n\
          mod leaf { pub use core::stringify as matches; }\n\
          mod facade { struct matches { value: u8 } pub use super::leaf::*; }\n\
-         mod local { use super::facade::*; fn view(value: ratatui::buffer::Buffer) { let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); } }\n",
-        &[("C1", 2, "destructures")],
+         mod local { use super::facade::*; impl super::Other for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+        &[("C1", 3, "destructures")],
     )
 }
 
