@@ -201,7 +201,12 @@ async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
         ok(json!({"available_count":count,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]}))
             .requires_header("originator", "Codex Desktop")
     };
-    server.serve(p, Method::Get, "/backend-api/wham/rate-limit-reset-credits", detail(1));
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(1),
+    );
     server.serve(
         p,
         Method::Get,
