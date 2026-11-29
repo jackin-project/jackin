@@ -1581,6 +1581,30 @@ fn conditional_extern_self_alias_reports_root_uncertainty() -> TestResult {
 }
 
 #[test]
+fn reached_macro_path_uses_invocation_scope() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dev-dependencies]\nrt = { package = \"ratatui\", path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write("crates/ratatui/src/lib.rs", "")?;
+    workspace.write(LIB, "mod definition {\nmod rt { pub mod widgets { pub struct Block; } }\nmacro_rules! view { () => {\nlet _: Option<rt::widgets::Block> = None;\n}; }\nfn invoke() { extern crate rt as rt; view!(); }\nfn local() { view!(); }\nmacro_rules! unused { () => { let _: Option<rt::widgets::Block> = None; }; }\n}\n")?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 4, "widgets")],
+    )
+}
+
+#[test]
 fn canonical_ratatui_paths_survive_unrelated_glob_imports() -> TestResult {
     expect(
         "mod other { pub struct X; }\n\
