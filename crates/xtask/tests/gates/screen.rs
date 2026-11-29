@@ -1600,7 +1600,11 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 6, "widgets"), ("C1", 7, "widgets"), ("C1", 15, "widgets")],
+        &[
+            ("C1", 6, "widgets"),
+            ("C1", 7, "widgets"),
+            ("C1", 15, "widgets"),
+        ],
     )
 }
 

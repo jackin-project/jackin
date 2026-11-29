@@ -690,7 +690,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
         *state = (*state).max(candidate);
     }
     for (index, token) in tokens.iter().enumerate() {
-        if reached.contains_key(&index)
+        if reached.get(&index) == Some(&2)
             || types.sources[source].use_enclosing[index].is_some()
             || !is_path_separator(tokens, index + 1)
         {
@@ -707,6 +707,10 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                 .ident()
                 .is_some_and(|name| types.conditional_root_at(source, index, name))
         {
+            if let Some(state) = reached.get_mut(&index) {
+                *state = 1;
+                continue;
+            }
             let mut position = index;
             let mut paths = Vec::new();
             path_tree(tokens, &mut position, &[], None, false, &mut paths);
@@ -732,6 +736,10 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
             .is_some_and(|name| types.root_at(source, index, name))
             && !continues_path;
         if !starts_path {
+            continue;
+        }
+        if let Some(state) = reached.get_mut(&index) {
+            *state = 2;
             continue;
         }
         let mut position = index;
@@ -2523,7 +2531,9 @@ fn local_path_sites(
         }
         if let Some(end) = template_item_end(file, index, range.end) {
             index = end;
-        } else if let Some(open) = opaque_group_open(tokens, index) {
+        } else if let Some(open) = opaque_group_open(tokens, index).or_else(|| {
+            (tokens[index].is_punct('{') && macro_item_disabled(tokens, index)).then_some(index)
+        }) {
             index = file.group_ends[open].unwrap_or(range.end).min(range.end);
         } else if tokens[index]
             .ident()
