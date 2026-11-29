@@ -1299,6 +1299,7 @@ struct TypeScope<'a> {
     public_bindings: BTreeSet<&'a str>,
     uncertain_visibility: BTreeSet<&'a str>,
     conditional_roots: BTreeSet<&'a str>,
+    conditional_extern_roots: BTreeSet<&'a str>,
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
@@ -1504,6 +1505,10 @@ impl<'a> TypeScope<'a> {
                     Some(source)
                 };
                 if let Some(name) = name {
+                    self.conditional_extern_roots.extend(
+                        (source == "self" && !extern_binding_preserved(tokens, index))
+                            .then_some(name),
+                    );
                     self.extern_roots
                         .insert(name, (source != "self").then_some(source));
                     let root = proven_standard_extern_root(tokens, index, source);
@@ -2788,6 +2793,39 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                         ),
                     ));
                 }
+            }
+            if transcriber
+                && index >= 4
+                && tokens[index - 4].is_punct('$')
+                && tokens[index - 3]
+                    .ident()
+                    .is_some_and(|name| name != "crate")
+                && is_path_separator(tokens, index - 2)
+                && tokens[index].ident().is_some()
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|token| token.is_punct('!'))
+                && literal_drawing_meta(file, index, range.end)
+            {
+                violations.push((
+                    index,
+                    Violation::at_line(
+                        CiStep::Screen,
+                        file.path,
+                        tokens[index].line,
+                        "C1: forwarded drawing lint metadata is uncertain",
+                    ),
+                ));
+            }
+            if transcriber
+                && tokens[index].ident().is_some()
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|token| token.is_punct('!'))
+                && let Some(end) = macro_arm_group_end(file, index + 2, range.end)
+            {
+                index = end;
+                continue;
             }
             index += 1;
         }
@@ -4997,9 +5035,7 @@ impl<'a> TypeScopes<'a> {
     }
 
     fn conditional_root_at(&self, source: usize, index: usize, name: &str) -> bool {
-        if !self.roots.get(name).copied().unwrap_or(false)
-            || is_path_separator(&self.files[source].tokens, index.wrapping_sub(2))
-        {
+        if !self.roots.get(name).copied().unwrap_or(false) {
             return false;
         }
         let Some(scope) = self.sources[source].use_enclosing[index].or_else(|| {
@@ -5009,20 +5045,35 @@ impl<'a> TypeScopes<'a> {
         }) else {
             return false;
         };
-        self.conditional_root_in_scope(scope, name)
+        let absolute = is_path_separator(&self.files[source].tokens, index.wrapping_sub(2));
+        self.conditional_root_in_scope(scope, name, absolute)
     }
 
-    fn conditional_root_in_scope(&self, mut scope: usize, name: &str) -> bool {
+    fn conditional_root_in_scope(&self, mut scope: usize, name: &str, absolute: bool) -> bool {
         if !self.roots.get(name).copied().unwrap_or(false) {
             return false;
+        }
+        if absolute {
+            let source = self.scopes[scope].source;
+            return self.sources[source].connected
+                && self
+                    .crate_root
+                    .is_some_and(|root| self.scopes[root].conditional_extern_roots.contains(name));
         }
         loop {
             let current = &self.scopes[scope];
             if current.bindings.contains_key(name) {
                 return current.conditional_roots.contains(name);
             }
+            if current.extern_roots.contains_key(name) {
+                return current.conditional_extern_roots.contains(name);
+            }
             let Some(parent) = current.parent else {
-                return false;
+                let source = current.source;
+                return self.sources[source].connected
+                    && self.crate_root.is_some_and(|root| {
+                        self.scopes[root].conditional_extern_roots.contains(name)
+                    });
             };
             scope = parent;
         }
@@ -5187,15 +5238,14 @@ impl<'a> TypeScopes<'a> {
             work.charge(1)?;
             let edge = state.take();
             if let Some((start, absolute, edge_len)) = edge {
-                if !absolute
-                    && edge_len == 3
+                if edge_len == 3
                     && path
                         .iter()
                         .skip(1)
                         .take(2)
                         .copied()
                         .eq(["buffer", "Buffer"])
-                    && self.conditional_root_in_scope(start, path[0])
+                    && self.conditional_root_in_scope(start, path[0], absolute)
                 {
                     return Err(AliasResolutionError::ConditionalRoot);
                 }
@@ -6074,11 +6124,10 @@ impl<'a> TypeScopes<'a> {
         let mut violations = Vec::new();
         for scope in self.source_scopes(source) {
             for leaf in &self.scopes[scope].imports {
-                let conditional = !leaf.absolute
-                    && leaf
-                        .segments
-                        .first()
-                        .is_some_and(|root| self.conditional_root_at(source, leaf.root, root));
+                let conditional = leaf
+                    .segments
+                    .first()
+                    .is_some_and(|root| self.conditional_root_in_scope(scope, root, leaf.absolute));
                 let rest = leaf.segments.get(1..).unwrap_or_default();
                 if conditional
                     && (!RATATUI_ALLOWED
