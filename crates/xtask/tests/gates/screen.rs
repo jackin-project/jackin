@@ -183,6 +183,21 @@ fn standard_matches_scrutinee_preserves_field_provenance() -> TestResult {
 }
 
 #[test]
+fn standard_matches_local_impl_preserves_receiver_scope() -> TestResult {
+    expect(
+        "fn check() {\n\
+         let _ = matches!({\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer {\n\
+         fn inspect(&self) { let Self { content, .. } = self; }\n\
+         }\n\
+         () }, ());\n\
+         }\n",
+        &[("C1", 5, "destructures")],
+    )
+}
+
+#[test]
 fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
     expect(
         "macro_rules! attribute { ($m:meta) => { #[$m] fn marker() {} }; }\n\
