@@ -236,7 +236,7 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! disabled { ($m:meta) => { #[cfg(any())] #[$m] fn marker() {} }; }\n\
          macro_rules! inert_disabled { () => { disabled!(allow(clippy::disallowed_fields)); }; }\n\
          #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
-         macro_rules! qualified { () => { ratatui::attribute!(allow(clippy::disallowed_fields)); }; }\n",
+         macro_rules! qualified { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }\n",
         &[("C1", 3, "uncertain"), ("C1", 11, "uncertain")],
     )
 }
