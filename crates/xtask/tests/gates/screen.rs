@@ -1717,6 +1717,30 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
 }
 
 #[test]
+fn ratatui_core_package_alias_preserves_buffer_provenance() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write("Cargo.toml", &workspace_manifest(&["jackin-tui"], &[]))?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\ncore-ui = { package = \"ratatui-core\", version = \"0.1.2\" }\n",
+        ),
+    )?;
+    workspace.write(
+        LIB,
+        "use core_ui::buffer::Buffer as Cells;\n\
+         fn inspect(value: core_ui::buffer::Buffer) { let core_ui::buffer::Buffer { content, .. } = value; }\n\
+         mod local { mod core_ui { pub mod buffer { pub struct Buffer { pub value: u8 } } } fn inspect(value: core_ui::buffer::Buffer) { let core_ui::buffer::Buffer { value } = value; } }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 1, "renames"), ("C1", 2, "destructures")],
+    )
+}
+
+#[test]
 fn target_dependent_cargo_alias_reports_uncertainty() -> TestResult {
     let workspace = Workspace::empty()?;
     workspace.write("Cargo.toml", &workspace_manifest(&["jackin-tui"], &[]))?;
