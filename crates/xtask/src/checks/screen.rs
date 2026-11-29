@@ -279,6 +279,19 @@ fn context_violations(
                 )
             }));
         }
+        if let Some(paths) = types.unresolved_module_paths.get(&source) {
+            violations.extend(paths.iter().map(|&token| {
+                (
+                    token,
+                    Violation::at_line(
+                        CiStep::Screen,
+                        files[source].path,
+                        files[source].tokens[token].line,
+                        "C1: explicit module path coverage is uncertain",
+                    ),
+                )
+            }));
+        }
         if let Some(limits) = types.nested_macro_limits.get(&source) {
             violations.extend(limits.iter().map(|&token| {
                 (
@@ -1781,6 +1794,7 @@ enum MatchesMacro {
     Absolute(StandardMacroRoot),
     Relative(StandardMacroRoot),
     Named(usize),
+    Aliased(usize, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1899,14 +1913,16 @@ fn matches_macro(tokens: &[Token], bang: usize) -> Option<MatchesMacro> {
         return Some(MatchesMacro::Prelude);
     }
     let root_start = name.checked_sub(3)?;
-    let root = StandardMacroRoot::from_name(tokens[root_start].ident()?)?;
-    if !is_path_separator(tokens, root_start.wrapping_sub(2)) {
-        return Some(MatchesMacro::Relative(root));
-    }
-    if !expression_path_boundary(tokens.get(root_start.wrapping_sub(3))) {
+    let name = tokens[root_start].ident()?;
+    let absolute = is_path_separator(tokens, root_start.wrapping_sub(2));
+    if absolute && !expression_path_boundary(tokens.get(root_start.wrapping_sub(3))) {
         return None;
     }
-    Some(MatchesMacro::Absolute(root))
+    Some(match (StandardMacroRoot::from_name(name), absolute) {
+        (Some(root), true) => MatchesMacro::Absolute(root),
+        (Some(root), false) => MatchesMacro::Relative(root),
+        (None, _) => MatchesMacro::Aliased(root_start, absolute),
+    })
 }
 
 fn matches_pattern(file: &ScreenFile<'_>, arguments: Range<usize>) -> Option<Range<usize>> {
@@ -3155,6 +3171,28 @@ impl<'a> ModulePaths<'a> {
         })
     }
 
+    fn parent_file_candidate(base: &Path, value: &str) -> bool {
+        if value.contains('\\') || !base.starts_with(SCREEN_SOURCE) {
+            return false;
+        }
+        let mut path = base.to_path_buf();
+        let mut parent = false;
+        for component in Path::new(value).components() {
+            match component {
+                Component::Normal(part) => path.push(part),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if path == Path::new(SCREEN_SOURCE) || !path.pop() {
+                        return false;
+                    }
+                    parent = true;
+                }
+                _ => return false,
+            }
+        }
+        parent
+    }
+
     fn explicit_directory(&self, base: &Path, value: &str) -> Option<usize> {
         let path = Self::explicit_path(base, value)?;
         let mut directory = 0;
@@ -3182,6 +3220,7 @@ struct TypeScopes<'a> {
     crate_root: Option<usize>,
     guard_pending: Vec<(usize, Range<usize>, usize, MatchesMacro)>,
     module_conflicts: BTreeMap<usize, BTreeSet<usize>>,
+    unresolved_module_paths: BTreeMap<usize, BTreeSet<usize>>,
     nested_macro_limits: BTreeMap<usize, BTreeSet<usize>>,
     unknown_macro_prelude: bool,
     reached_includes: Vec<BTreeSet<(usize, usize, usize, usize)>>,
@@ -3219,6 +3258,7 @@ impl<'a> TypeScopes<'a> {
             crate_root,
             guard_pending: Vec::new(),
             module_conflicts: BTreeMap::new(),
+            unresolved_module_paths: BTreeMap::new(),
             nested_macro_limits: BTreeMap::new(),
             unknown_macro_prelude: false,
             reached_includes: (0..files.len()).map(|_| BTreeSet::new()).collect(),
@@ -3292,6 +3332,9 @@ impl<'a> TypeScopes<'a> {
                     graph.matches_standard_root_visible(origin, root, work)
                 }
                 MatchesMacro::Named(name) => graph.matches_named_visible(origin, name, work),
+                MatchesMacro::Aliased(name, absolute) => {
+                    graph.matches_aliased_root_visible(origin, name, absolute, work)
+                }
             };
             let visible = match result {
                 Ok(visible) => visible,
@@ -3844,6 +3887,20 @@ impl<'a> TypeScopes<'a> {
                 {
                     local_includes.observe_import(index);
                     self.record_extern_macro_use(tokens, index, scope);
+                }
+                if token.is_keyword("mod")
+                    && tokens.get(index + 2).is_some_and(|end| end.is_punct(';'))
+                    && self.sources[source].connected
+                    && scope == self.scopes[scope].module
+                    && !macro_item_disabled(tokens, index)
+                    && let ModulePathAttr::Known(path) = module_path_attribute(tokens, index)
+                    && let Some(base) = self.module_attribute_base(source, scope, paths)
+                    && ModulePaths::parent_file_candidate(base, path)
+                {
+                    self.unresolved_module_paths
+                        .entry(source)
+                        .or_default()
+                        .insert(index);
                 }
                 let file_module = self.file_module(source, scope, index, paths);
                 self.scopes[scope].bind_item(file, index, file_module);
@@ -5130,6 +5187,11 @@ impl<'a> TypeScopes<'a> {
             {
                 Some(scope)
             }
+            Some(ScopePosition::MatchesPattern(
+                scope,
+                origin,
+                MatchesMacro::Aliased(name, absolute),
+            )) if self.matches_aliased_root_visible(origin, name, absolute, work)? => Some(scope),
             _ => None,
         })
     }
@@ -5309,6 +5371,77 @@ impl<'a> TypeScopes<'a> {
             }
             let Some(parent) = current.parent else {
                 return Ok(!self.unknown_macro_prelude);
+            };
+            scope = parent;
+        }
+    }
+
+    fn matches_aliased_root_visible(
+        &self,
+        mut scope: usize,
+        token: usize,
+        absolute: bool,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let source = self.scopes[scope].source;
+        let Some(name) = self.files[source].tokens[token].ident() else {
+            return Ok(false);
+        };
+        if absolute {
+            let Some(root) = self.crate_root.filter(|_| self.sources[source].connected) else {
+                return Ok(false);
+            };
+            let current = &self.scopes[root];
+            if current.bindings.contains_key(name) {
+                return Ok(false);
+            }
+            let root = current
+                .extern_roots
+                .get(name)
+                .and_then(|value| *value)
+                .and_then(StandardMacroRoot::from_name);
+            return match root {
+                Some(root) => self.matches_absolute_root_visible(scope, root, work),
+                None => Ok(false),
+            };
+        }
+        let mut budget = 4096usize;
+        loop {
+            budget = budget
+                .checked_sub(name.len().saturating_add(1))
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            let current = &self.scopes[scope];
+            if current.conditional_roots.contains(name) {
+                return Ok(false);
+            }
+            if let Some(binding) = current.bindings.get(name) {
+                let TypeBinding::Import(import) = binding else {
+                    return Ok(false);
+                };
+                let [original] = import.segments.as_slice() else {
+                    return Ok(false);
+                };
+                let Some(root) = StandardMacroRoot::from_name(original) else {
+                    return Ok(false);
+                };
+                return if import.absolute {
+                    self.matches_absolute_root_visible(scope, root, work)
+                } else {
+                    self.matches_standard_root_visible(scope, root, work)
+                };
+            }
+            if let Some(original) = current.extern_roots.get(name) {
+                let Some(root) = original.and_then(StandardMacroRoot::from_name) else {
+                    return Ok(false);
+                };
+                return self.matches_absolute_root_visible(scope, root, work);
+            }
+            if current.glob_import {
+                return Ok(false);
+            }
+            let Some(parent) = current.parent else {
+                return Ok(false);
             };
             scope = parent;
         }
