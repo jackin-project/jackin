@@ -1238,6 +1238,12 @@ enum GlobLookup<'s, 'a> {
     Unknown,
 }
 
+enum GlobNominalTarget<'s, 'a> {
+    Binding(usize, &'s TypeBinding<'a>),
+    Variant(usize, &'a str, &'a str),
+    Unknown,
+}
+
 enum VariantLookup {
     Named,
     Absent,
@@ -1247,7 +1253,7 @@ enum VariantLookup {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GlobIdentity<'a> {
     Binding(usize, &'a str),
-    Variant(usize, &'a str),
+    Variant(usize, &'a str, &'a str),
 }
 
 #[derive(Default)]
@@ -1303,6 +1309,7 @@ struct TypeScope<'a> {
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
     standard_extern_aliases: BTreeMap<&'a str, Option<StandardMacroRoot>>,
+    local_extern_aliases: BTreeMap<&'a str, bool>,
 }
 
 impl<'a> TypeScope<'a> {
@@ -1478,6 +1485,11 @@ impl<'a> TypeScope<'a> {
                         .entry(name)
                         .and_modify(|known| *known = None)
                         .or_insert(root);
+                    let local = source == "self" && extern_binding_preserved(tokens, index);
+                    self.local_extern_aliases
+                        .entry(name)
+                        .and_modify(|known| *known = false)
+                        .or_insert(local);
                 }
             }
             return;
@@ -1676,13 +1688,16 @@ fn proven_standard_extern_root(
     source: &str,
 ) -> Option<StandardMacroRoot> {
     let root = StandardMacroRoot::from_name(source)?;
-    (!has_macro_attribute(tokens, item, |attribute| {
+    extern_binding_preserved(tokens, item).then_some(root)
+}
+
+fn extern_binding_preserved(tokens: &[Token], item: usize) -> bool {
+    !has_macro_attribute(tokens, item, |attribute| {
         !inert_lint_attribute(attribute)
             && !cfg_always_active(attribute)
             && !extern_macro_use_attribute(attribute)
             && !module_metadata_attribute(attribute)
-    }))
-    .then_some(root)
+    })
 }
 
 enum ModulePathAttr<'a> {
@@ -4539,6 +4554,90 @@ impl<'a> TypeScopes<'a> {
         })
     }
 
+    fn glob_nominal_identity<'b>(
+        &'b self,
+        mut owner: usize,
+        mut name: &'b str,
+        mut binding: &'b TypeBinding<'a>,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<Option<GlobIdentity<'b>>, AliasResolutionError> {
+        let mut visited = BTreeSet::new();
+        loop {
+            *budget = budget
+                .checked_sub(name.len().saturating_add(1))
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            if !visited.insert((owner, name)) || self.scopes[owner].conditional_roots.contains(name)
+            {
+                return Ok(None);
+            }
+            match binding {
+                TypeBinding::Nominal | TypeBinding::NominalEnum(_) => {
+                    return Ok(Some(GlobIdentity::Binding(owner, name)));
+                }
+                TypeBinding::Import(import) if !import.absolute => {
+                    let Some((&last, prefix)) = import.segments.split_last() else {
+                        return Ok(None);
+                    };
+                    match self.glob_nominal_import_target(owner, prefix, last, budget, work)? {
+                        GlobNominalTarget::Binding(next_owner, next_binding) => {
+                            owner = next_owner;
+                            name = last;
+                            binding = next_binding;
+                        }
+                        GlobNominalTarget::Variant(enum_owner, enum_name, variant) => {
+                            return Ok(Some(GlobIdentity::Variant(enum_owner, enum_name, variant)));
+                        }
+                        GlobNominalTarget::Unknown => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    fn glob_nominal_import_target(
+        &self,
+        owner: usize,
+        prefix: &[&'a str],
+        last: &'a str,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<GlobNominalTarget<'_, 'a>, AliasResolutionError> {
+        if prefix.is_empty() {
+            return Ok(self
+                .glob_module_binding(owner, last, true, budget, work)?
+                .map_or(GlobNominalTarget::Unknown, |(owner, binding)| {
+                    GlobNominalTarget::Binding(owner, binding)
+                }));
+        }
+        *budget = budget
+            .checked_sub(prefix.len())
+            .ok_or(AliasResolutionError::WorkLimit)?;
+        work.charge(prefix.len())?;
+        let path = ImportPath {
+            segments: prefix.to_vec(),
+            absolute: false,
+        };
+        Ok(match self.glob_module(owner, &path, budget, work)? {
+            Some(GlobTarget::Module(module)) => self
+                .glob_module_binding(module, last, false, budget, work)?
+                .map_or(GlobNominalTarget::Unknown, |(owner, binding)| {
+                    GlobNominalTarget::Binding(owner, binding)
+                }),
+            Some(GlobTarget::Enum(enum_owner, enum_name, variants))
+                if matches!(
+                    Self::enum_glob_contains(variants, last, budget, work)?,
+                    VariantLookup::Named
+                ) =>
+            {
+                GlobNominalTarget::Variant(enum_owner, enum_name, last)
+            }
+            _ => GlobNominalTarget::Unknown,
+        })
+    }
+
     fn glob_binding(
         &self,
         scope: usize,
@@ -4579,17 +4678,20 @@ impl<'a> TypeScopes<'a> {
             if current != scope
                 && let Some(binding) = entry.bindings.get(name)
             {
-                if entry.public_bindings.contains(name)
-                    && identity
-                        .as_ref()
-                        .is_some_and(|candidate| *candidate != GlobIdentity::Binding(current, name))
+                if !entry.public_bindings.contains(name) {
+                    continue;
+                }
+                let candidate = self
+                    .glob_nominal_identity(current, name, binding, &mut budget, work)?
+                    .unwrap_or(GlobIdentity::Binding(current, name));
+                if identity
+                    .as_ref()
+                    .is_some_and(|existing| *existing != candidate)
                 {
                     return Ok(GlobLookup::Unknown);
                 }
-                if entry.public_bindings.contains(name) {
-                    found = Some((current, binding));
-                    identity = Some(GlobIdentity::Binding(current, name));
-                }
+                found = Some((current, binding));
+                identity = Some(candidate);
                 continue;
             }
             if entry.glob_paths.unknown {
@@ -4620,10 +4722,10 @@ impl<'a> TypeScopes<'a> {
                     (GlobTarget::Enum(..), Some(VariantLookup::Absent)) => {}
                     (GlobTarget::Enum(owner, enum_name, _), Some(VariantLookup::Named))
                         if identity.as_ref().is_none_or(|candidate| {
-                            *candidate == GlobIdentity::Variant(owner, enum_name)
+                            *candidate == GlobIdentity::Variant(owner, enum_name, name)
                         }) =>
                     {
-                        identity = Some(GlobIdentity::Variant(owner, enum_name));
+                        identity = Some(GlobIdentity::Variant(owner, enum_name, name));
                         found = Some((owner, &TypeBinding::Nominal));
                     }
                     _ => return Ok(GlobLookup::Unknown),
@@ -4841,6 +4943,53 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
+    fn extern_self_root(
+        &self,
+        mut scope: usize,
+        name: &str,
+        absolute: bool,
+        work: &mut AliasWork,
+    ) -> Result<Option<usize>, AliasResolutionError> {
+        let source = self.scopes[scope].source;
+        let Some(root) = self.crate_root.filter(|root| {
+            source == *root || self.sources[source].connected && work.permits_file_modules()
+        }) else {
+            return Ok(None);
+        };
+        let mut budget = 4096usize;
+        if absolute {
+            work.charge_name(name)?;
+            return Ok(self.scopes[root]
+                .local_extern_aliases
+                .get(name)
+                .copied()
+                .unwrap_or(false)
+                .then_some(root));
+        }
+        loop {
+            budget = budget
+                .checked_sub(name.len().saturating_add(1))
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            let current = &self.scopes[scope];
+            if current.bindings.contains_key(name) || current.glob_import {
+                return Ok(None);
+            }
+            if let Some(known) = current.local_extern_aliases.get(name) {
+                return Ok((*known).then_some(root));
+            }
+            let Some(parent) = current.parent else {
+                return Ok(self.scopes[root]
+                    .local_extern_aliases
+                    .get(name)
+                    .copied()
+                    .unwrap_or(false)
+                    .then_some(root));
+            };
+            scope = parent;
+        }
+    }
+
     fn super_module(
         &self,
         scope: usize,
@@ -4909,7 +5058,12 @@ impl<'a> TypeScopes<'a> {
                     return Ok((path.len() == edge_len).then_some(&TypeBinding::RatatuiBuffer));
                 }
                 if absolute {
-                    return Ok(None);
+                    current = match self.extern_self_root(start, path[0], true, work)? {
+                        Some(root) if edge_len > 1 => root,
+                        _ => return Ok(None),
+                    };
+                    path.pop_front();
+                    continue;
                 }
             }
             let Some(name) = path.pop_front() else {
@@ -4940,10 +5094,14 @@ impl<'a> TypeScopes<'a> {
                     continue;
                 }
                 (Some(start), name) => {
-                    let Some((owner, binding)) = self.lexical_binding(start, name, work)? else {
+                    if let Some((owner, binding)) = self.lexical_binding(start, name, work)? {
+                        ((owner, name), binding)
+                    } else if let Some(root) = self.extern_self_root(start, name, false, work)? {
+                        current = root;
+                        continue;
+                    } else {
                         return Ok(None);
-                    };
-                    ((owner, name), binding)
+                    }
                 }
                 (None, name) => {
                     work.charge_name(name)?;
