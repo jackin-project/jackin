@@ -89,12 +89,14 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          ::core::stringify!(macro_rules! hidden { ($level:ident) => { #[$level(clippy::disallowed_fields)] fn marker() {} }; });\n\
          macro_rules! return_inert { ($level:ident) => { fn marker() { return ::core::stringify!(#[$level(clippy::disallowed_fields)]); } }; }\n\
          macro_rules! dynamic_target { ($level:ident, $lint:ident) => { #[$level(clippy::$lint)] fn marker() {} }; }\n\
-         macro_rules! dynamic_tool { ($tool:ident) => { #[allow($tool::disallowed_fields)] fn marker() {} }; }\n",
+         macro_rules! dynamic_tool { ($tool:ident) => { #[allow($tool::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! wrapped_tool { ($tool:ident) => { #[cfg_attr(windows, allow($tool::disallowed_fields))] fn marker() {} }; }\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
             ("C1", 13, "cannot be proven"),
             ("C1", 14, "cannot be proven"),
+            ("C1", 15, "silences"),
         ],
     )
 }
@@ -1757,6 +1759,7 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
          \x20       let _ = is_match!(self, Self { content, .. } if !content.is_empty());\n\
          \x20       { macro_rules! is_match { ($($tokens:tt)*) => { false }; } let _ = is_match!(self, Self { content, .. }); }\n\
          \x20       let _ = standard::matches!(self, Self { content, .. });\n\
+         \x20       { #[cfg(windows)] macro_rules! is_match { ($($tokens:tt)*) => { false }; } let _ = is_match!(self, Self { content, .. }); }\n\
          \x20       false\n\
          \x20   }\n\
          }\n\
