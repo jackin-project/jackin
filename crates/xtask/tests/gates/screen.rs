@@ -1032,7 +1032,7 @@ fn out_of_line_buffer_reexports_preserve_provenance() -> TestResult {
 #[test]
 fn literal_module_path_preserves_buffer_provenance() -> TestResult {
     let workspace = tui(
-        "#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n#[path = \"nested/../other.rs\"] mod other;\nfn view_other(value: other::Buffer) { let other::Buffer { content, .. } = value; }\n",
+        "#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n#[path = \"nested/../other.rs\"] mod other;\nfn view_other(value: other::Buffer) { let other::Buffer { content, .. } = value; }\n#[cfg(any())] #[path = \"nested/../other.rs\"] mod inactive;\n",
     )?;
     workspace.write(
         "crates/jackin-tui/src/manual.rs",
@@ -1043,7 +1043,7 @@ fn literal_module_path_preserves_buffer_provenance() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&["manual.rs", "nested/../other.rs"]),
         &workspace,
-        &[("C1", 3, "destructures"), ("C1", 6, "destructures")],
+        &[("C1", 3, "destructures"), ("C1", 5, "explicit module path")],
     )
 }
 
