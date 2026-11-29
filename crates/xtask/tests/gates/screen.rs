@@ -182,6 +182,23 @@ fn conditional_buffer_alias_retains_glob_provenance() -> TestResult {
 }
 
 #[test]
+fn private_type_import_does_not_hide_globbed_macro() -> TestResult {
+    expect(
+        "#![no_implicit_prelude]\n\
+         extern crate std; extern crate ratatui;\n\
+         mod types { pub struct Marker; }\n\
+         mod custom { #[macro_export] macro_rules! custom_matches { ($($tt:tt)*) => { false }; } pub use crate::custom_matches as matches; }\n\
+         mod facade { use crate::types::Marker as matches; pub use crate::custom::*; }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         mod consumer { use crate::facade::*; impl super::Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = matches!(self, Self { content, .. });\n\
+         let _ = ::std::matches!(self, Self { content, .. });\n\
+         } } }\n",
+        &[("C1", 9, "destructures")],
+    )
+}
+
+#[test]
 fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
     expect(
         "mod source { #[allow(unused_imports)] pub use ratatui::buffer::Buffer; }\n\
