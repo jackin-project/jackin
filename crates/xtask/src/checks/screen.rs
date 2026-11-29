@@ -1462,7 +1462,7 @@ impl<'a> TypeScope<'a> {
         let Some(name) = tokens.get(index + 1).and_then(Token::ident) else {
             return;
         };
-        if tokens[index].is_keyword("mod") && conditional_attribute(tokens, index) {
+        if tokens[index].is_keyword("mod") && uncertain_module_binding(tokens, index) {
             self.conditional_roots.insert(name);
         }
         let binding = match tokens[index].ident() {
@@ -1590,12 +1590,14 @@ fn has_outer_attribute(tokens: &[Token], item: usize) -> bool {
     outer_attribute_before(tokens, before_visibility(tokens, item)).is_some()
 }
 
-fn conditional_attribute(tokens: &[Token], item: usize) -> bool {
+fn uncertain_module_binding(tokens: &[Token], item: usize) -> bool {
     has_macro_attribute(tokens, item, |attribute| {
         !cfg_always_active(attribute)
-            && attribute
-                .first()
-                .is_some_and(|token| token.is_keyword("cfg") || token.is_keyword("cfg_attr"))
+            && !inert_lint_attribute(attribute)
+            && !macro_use_attribute(attribute)
+            && !matches!(attribute, [name, equals, literal]
+                if name.is_keyword("path") && equals.is_punct('=')
+                    && literal.ordinary_string && literal.string().is_some())
     })
 }
 
@@ -3937,7 +3939,7 @@ impl<'a> TypeScopes<'a> {
             if macro_item_disabled(tokens, declaration) {
                 return None;
             }
-            if conditional_attribute(tokens, declaration) {
+            if uncertain_module_binding(tokens, declaration) {
                 self.scopes[parent].conditional_roots.insert(name);
             }
             let path_attribute = module_path_attribute(tokens, declaration);
