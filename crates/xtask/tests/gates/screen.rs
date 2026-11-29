@@ -1391,8 +1391,12 @@ fn macro_globs_respect_macro_namespace() -> TestResult {
          impl Inspect for ratatui::buffer::Buffer { fn view(&self) { use crate::types::*; let _ = matches!(self, Self { content, .. }); } }\n\
          mod leaf { pub use core::stringify as matches; }\n\
          mod facade { struct matches { value: u8 } pub use super::leaf::*; }\n\
-         mod local { use super::facade::*; impl super::Other for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
-        &[("C1", 3, "destructures")],
+         mod local { use super::facade::*; impl super::Other for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n\
+         mod parent { use core::stringify as matches; pub trait PrivateInspect { fn view(&self); } mod child { use super::*; impl PrivateInspect for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } } }\n\
+         #[cfg(any())] fn suppressed() { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n\
+         trait Builtin { fn view(&self); }\n\
+         mod builtin { use crate::*; impl Builtin for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+        &[("C1", 3, "destructures"), ("C1", 10, "destructures")],
     )
 }
 
