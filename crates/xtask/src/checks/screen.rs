@@ -3013,6 +3013,51 @@ fn record_item_receiver(
     true
 }
 
+fn executable_item_anchor(tokens: &[Token], index: usize) -> Option<usize> {
+    if tokens[index].is_keyword("impl") {
+        return Some(
+            index
+                - usize::from(
+                    tokens
+                        .get(index.wrapping_sub(1))
+                        .is_some_and(|t| t.is_keyword("unsafe")),
+                ),
+        );
+    }
+    if !tokens[index].is_keyword("fn") {
+        return Some(index);
+    }
+    let mut start = index;
+    let mut count = 0;
+    loop {
+        let previous = tokens.get(start.wrapping_sub(1));
+        let abi = previous.is_some_and(|token| token.string().is_some())
+            && tokens
+                .get(start.wrapping_sub(2))
+                .is_some_and(|token| token.is_keyword("extern"));
+        let qualifier = previous.is_some_and(|token| {
+            ["const", "async", "unsafe", "extern"]
+                .iter()
+                .any(|keyword| token.is_keyword(keyword))
+        });
+        if !abi && !qualifier {
+            break;
+        }
+        if count == 4 {
+            return None;
+        }
+        start -= if abi { 2 } else { 1 };
+        count += 1;
+    }
+    if tokens
+        .get(start.wrapping_sub(1))
+        .is_some_and(|token| token.is_keyword("default") || token.is_keyword("safe"))
+    {
+        return None;
+    }
+    Some(start)
+}
+
 fn starts_impl_item(tokens: &[Token], index: usize) -> bool {
     let start = index
         - usize::from(
@@ -3841,14 +3886,10 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             if let Some(end) = template_item_end(file, index, limit) {
-                let anchor = index
-                    - usize::from(
-                        token.is_keyword("impl")
-                            && file
-                                .tokens
-                                .get(index.wrapping_sub(1))
-                                .is_some_and(|t| t.is_keyword("unsafe")),
-                    );
+                let Some(anchor) = executable_item_anchor(&file.tokens, index) else {
+                    index = end;
+                    continue;
+                };
                 if macro_item_disabled(&file.tokens, anchor)
                     || has_macro_attribute(&file.tokens, anchor, |attribute| {
                         !inert_lint_attribute(attribute)
