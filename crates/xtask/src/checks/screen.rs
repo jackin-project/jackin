@@ -1467,7 +1467,9 @@ impl<'a> TypeScope<'a> {
                 Some(anchor) if macro_item_disabled(tokens, anchor) => {}
                 Some(anchor)
                     if !has_macro_attribute(tokens, anchor, |attribute| {
-                        !(inert_lint_attribute(attribute) || cfg_always_active(attribute))
+                        !(inert_lint_attribute(attribute)
+                            || cfg_always_active(attribute)
+                            || inline_function_attribute(attribute))
                     }) =>
                 {
                     self.local_functions.insert(name);
@@ -5037,10 +5039,12 @@ impl<'a> TypeScopes<'a> {
         let Some(binding) = current.bindings.get(name) else {
             return Ok(false);
         };
-        if !matches!(
-            binding,
-            TypeBinding::Import(_) | TypeBinding::UnresolvedImport
-        ) {
+        if current.unknown_macro_imports.contains(name)
+            || !matches!(
+                binding,
+                TypeBinding::Import(_) | TypeBinding::UnresolvedImport
+            )
+        {
             return Ok(true);
         }
         let Some(candidates) = current.import_candidates.get(name) else {
