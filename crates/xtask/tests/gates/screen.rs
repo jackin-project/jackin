@@ -246,7 +246,8 @@ fn conditional_canonical_root_reports_uncertainty() -> TestResult {
          mod transformed { #[transform] mod ratatui {} fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod metadata { #[doc(hidden)] #[deprecated] mod ratatui { pub mod widgets { pub struct Block; } } fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod inactive_type { #[cfg(any())] struct ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
-         mod conditional_type { #[cfg(windows)] struct ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
+         mod conditional_type { #[cfg(windows)] struct ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod transformed_type { #[transform] struct ratatui; fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
         &[
             ("C1", 1, "widgets"),
             ("C1", 4, "uncertain"),
@@ -256,6 +257,7 @@ fn conditional_canonical_root_reports_uncertainty() -> TestResult {
             ("C1", 11, "uncertain"),
             ("C1", 13, "widgets"),
             ("C1", 14, "uncertain"),
+            ("C1", 15, "uncertain"),
         ],
     )
 }
