@@ -292,6 +292,17 @@ fn context_violations(
                 )
             }));
         }
+        if let Some(token) = types.include_tracking_limits[source] {
+            violations.push((
+                token,
+                Violation::at_line(
+                    CiStep::Screen,
+                    files[source].path,
+                    files[source].tokens[token].line,
+                    "C1: local macro include coverage exceeded its work limit",
+                ),
+            ));
+        }
         occurrences.extend(
             violations
                 .into_iter()
@@ -2051,6 +2062,151 @@ struct LocalMacroTemplates<'a> {
     last_import: usize,
 }
 
+struct LocalIncludeTemplate<'a> {
+    scope: usize,
+    declaration: usize,
+    arms: BTreeMap<MacroLiteral<'a>, Vec<usize>>,
+}
+
+#[derive(Default)]
+struct LocalIncludeTemplates<'a> {
+    active: BTreeMap<Cow<'a, str>, LocalIncludeTemplate<'a>>,
+    undo: Vec<(Cow<'a, str>, Option<LocalIncludeTemplate<'a>>)>,
+    blocks: Vec<(usize, usize)>,
+    last_import: usize,
+    seen: BTreeSet<(usize, usize, usize)>,
+    remaining: Option<usize>,
+    overflow_at: Option<usize>,
+}
+
+impl<'a> LocalIncludeTemplates<'a> {
+    fn enter_block(&mut self) {
+        self.blocks.push((self.undo.len(), self.last_import));
+    }
+
+    fn leave_block(&mut self) {
+        let Some((start, last_import)) = self.blocks.pop() else {
+            return;
+        };
+        self.last_import = last_import;
+        for (name, previous) in self.undo.drain(start..).rev() {
+            if let Some(previous) = previous {
+                self.active.insert(name, previous);
+            } else {
+                self.active.remove(name.as_ref());
+            }
+        }
+    }
+
+    fn observe_import(&mut self, token: usize) {
+        self.last_import = token;
+    }
+
+    fn observe(
+        &mut self,
+        file: &'a ScreenFile<'_>,
+        bang: usize,
+        group: Range<usize>,
+        scope: usize,
+    ) -> Vec<(usize, usize)> {
+        if self.overflow_at.is_some() {
+            return Vec::new();
+        }
+        let tokens = &file.tokens;
+        let Some(name_index) = bang.checked_sub(1) else {
+            return Vec::new();
+        };
+        if tokens[name_index].is_keyword("macro_rules") {
+            if macro_item_disabled(tokens, name_index) {
+                return Vec::new();
+            }
+            let Some(name) = tokens.get(name_index + 2).and_then(Token::ident) else {
+                return Vec::new();
+            };
+            let name = macro_identifier(name);
+            let previous = self.active.remove(name.as_ref());
+            let mut arms = BTreeMap::new();
+            if !has_macro_attribute(tokens, name_index, |attribute| {
+                !inert_lint_attribute(attribute)
+            }) {
+                for (literal, transcriber) in literal_macro_transcribers(file, group) {
+                    arms.insert(literal, local_include_sites(file, transcriber));
+                }
+            }
+            self.active.insert(
+                name.clone(),
+                LocalIncludeTemplate {
+                    scope,
+                    declaration: bang,
+                    arms,
+                },
+            );
+            self.undo.push((name, previous));
+            return Vec::new();
+        }
+        let Some(name) = tokens[name_index].ident() else {
+            return Vec::new();
+        };
+        let Some(template) = self.active.get(name) else {
+            return Vec::new();
+        };
+        if template.declaration <= self.last_import
+            || !is_direct_template_invocation(tokens, name_index)
+            || macro_item_disabled(tokens, name_index)
+        {
+            return Vec::new();
+        }
+        let Some(literal) = file.macro_invocation_literal(&group) else {
+            return Vec::new();
+        };
+        let Some(sites) = template.arms.get(&literal) else {
+            return Vec::new();
+        };
+        let Some(&first) = sites.first() else {
+            return Vec::new();
+        };
+        let key = (template.declaration, scope, first);
+        if self.seen.contains(&key) {
+            return Vec::new();
+        }
+        let remaining = self.remaining.get_or_insert(4096);
+        let Some(next) = remaining.checked_sub(sites.len()) else {
+            self.overflow_at = Some(name_index);
+            return Vec::new();
+        };
+        *remaining = next;
+        self.seen.insert(key);
+        sites.iter().map(|&site| (template.scope, site)).collect()
+    }
+}
+
+fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize> {
+    let tokens = &file.tokens;
+    let mut result = Vec::new();
+    let mut index = range.start;
+    while index < range.end {
+        if tokens[index].is_keyword("macro_rules") {
+            return Vec::new();
+        }
+        if let Some(open) = opaque_group_open(tokens, index) {
+            if tokens[index].is_punct('!') && tokens[index - 1].is_ident("include") {
+                let name = index - 1;
+                let mut work = AliasWork::Unlimited;
+                let (start, absolute) =
+                    path_start(tokens, name, &mut work).unwrap_or((name, false));
+                let invocation = start.saturating_sub(usize::from(absolute) * 2);
+                if !macro_item_disabled(tokens, invocation) {
+                    result.push(name);
+                }
+            }
+            index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+        } else {
+            index += 1;
+        }
+    }
+    result
+}
+
 impl<'a> LocalMacroTemplates<'a> {
     fn enter_block(&mut self) {
         self.blocks.push((self.undo.len(), self.last_import));
@@ -2469,9 +2625,9 @@ fn include_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viol
     let file = &types.files[source];
     let mut violations = Vec::new();
     for (index, token) in file.tokens.iter().enumerate() {
-        let Some(name) = token.ident() else {
+        if token.ident().is_none() {
             continue;
-        };
+        }
         if !file
             .tokens
             .get(index + 1)
@@ -2484,35 +2640,8 @@ fn include_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viol
         let Ok(Some(scope)) = types.proven_field_pattern_scope(source, index, &mut work) else {
             continue;
         };
-        let qualified = is_path_separator(&file.tokens, index.wrapping_sub(2));
-        let visible = if qualified {
-            let Some(root_index) = index.checked_sub(3) else {
-                continue;
-            };
-            let Some(root) = file.tokens[root_index]
-                .ident()
-                .and_then(StandardMacroRoot::from_name)
-            else {
-                continue;
-            };
-            if name != "include" {
-                continue;
-            }
-            if is_path_separator(&file.tokens, root_index.wrapping_sub(2)) {
-                expression_path_boundary(file.tokens.get(root_index.wrapping_sub(3)))
-                    && types
-                        .matches_absolute_root_visible(scope, root, &mut work)
-                        .unwrap_or(false)
-            } else {
-                types
-                    .matches_standard_root_visible(scope, root, &mut work)
-                    .unwrap_or(false)
-            }
-        } else {
-            types
-                .include_name_visible(scope, index, name, &mut work)
-                .unwrap_or(false)
-        };
+        let visible =
+            include_site_visible(file, types, index, scope, index, &mut work).unwrap_or(false);
         let (start, absolute) =
             path_start(&file.tokens, index, &mut work).unwrap_or((index, false));
         let invocation = start.saturating_sub(usize::from(absolute) * 2);
@@ -2528,7 +2657,66 @@ fn include_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viol
             ));
         }
     }
+    let mut reported = BTreeSet::new();
+    for &(site, definition_scope, invocation_scope, invocation) in &types.reached_includes[source] {
+        let mut work = AliasWork::Limited(4096);
+        let visible = include_site_visible(file, types, site, definition_scope, site, &mut work)
+            .and_then(|visible| {
+                if visible {
+                    include_site_visible(file, types, site, invocation_scope, invocation, &mut work)
+                } else {
+                    Ok(false)
+                }
+            });
+        if visible.unwrap_or(true) && reported.insert(site) {
+            violations.push((
+                site,
+                Violation::at_line(
+                    CiStep::Screen,
+                    file.path,
+                    file.tokens[site].line,
+                    "C1: include! source coverage is uncertain at this site",
+                ),
+            ));
+        }
+    }
     violations
+}
+
+fn include_site_visible(
+    file: &ScreenFile<'_>,
+    types: &TypeScopes<'_>,
+    index: usize,
+    scope: usize,
+    cutoff: usize,
+    work: &mut AliasWork,
+) -> Result<bool, AliasResolutionError> {
+    let Some(name) = file.tokens[index].ident() else {
+        return Ok(false);
+    };
+    if !is_path_separator(&file.tokens, index.wrapping_sub(2)) {
+        return types.include_name_visible(scope, cutoff, name, work);
+    }
+    let Some(root_index) = index.checked_sub(3) else {
+        return Ok(false);
+    };
+    let Some(root) = file.tokens[root_index]
+        .ident()
+        .and_then(StandardMacroRoot::from_name)
+    else {
+        return Ok(false);
+    };
+    if name != "include" {
+        return Ok(false);
+    }
+    if is_path_separator(&file.tokens, root_index.wrapping_sub(2)) {
+        if !expression_path_boundary(file.tokens.get(root_index.wrapping_sub(3))) {
+            return Ok(false);
+        }
+        types.matches_absolute_root_visible(scope, root, work)
+    } else {
+        types.matches_standard_root_visible(scope, root, work)
+    }
 }
 
 fn literal_macro_transcribers<'a>(
@@ -2932,6 +3120,9 @@ struct TypeScopes<'a> {
     guard_pending: Vec<(usize, Range<usize>, usize, MatchesMacro)>,
     module_conflicts: BTreeMap<usize, BTreeSet<usize>>,
     nested_macro_limits: BTreeMap<usize, BTreeSet<usize>>,
+    unknown_macro_prelude: bool,
+    reached_includes: Vec<BTreeSet<(usize, usize, usize, usize)>>,
+    include_tracking_limits: Vec<Option<usize>>,
 }
 
 impl<'a> TypeScopes<'a> {
@@ -2966,6 +3157,9 @@ impl<'a> TypeScopes<'a> {
             guard_pending: Vec::new(),
             module_conflicts: BTreeMap::new(),
             nested_macro_limits: BTreeMap::new(),
+            unknown_macro_prelude: false,
+            reached_includes: (0..files.len()).map(|_| BTreeSet::new()).collect(),
+            include_tracking_limits: vec![None; files.len()],
         };
         if let Some(root) = graph.crate_root {
             graph.sources[root].connected = true;
@@ -3020,13 +3214,12 @@ impl<'a> TypeScopes<'a> {
                         .matches_prelude_visible(origin, work)
                         .and_then(|visible| {
                             Ok(visible
-                                && (!nested
-                                    || graph.textual_name_visible(
-                                        origin,
-                                        arguments.start.saturating_sub(2),
-                                        "matches",
-                                        work,
-                                    )?))
+                                && graph.textual_name_visible(
+                                    origin,
+                                    arguments.start.saturating_sub(2),
+                                    "matches",
+                                    work,
+                                )?)
                         })
                 }
                 MatchesMacro::Absolute(root) => {
@@ -3487,6 +3680,7 @@ impl<'a> TypeScopes<'a> {
         let mut use_enclosing = vec![None; tokens.len()];
         let mut stack = vec![source];
         let mut local_macros = LocalMacroTemplates::default();
+        let mut local_includes = LocalIncludeTemplates::default();
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
             let scope = *stack.last().unwrap_or(&source);
@@ -3516,6 +3710,14 @@ impl<'a> TypeScopes<'a> {
                 {
                     mark_local_macro_arm(file, transcriber, scope, &mut enclosing);
                 }
+                if file.group_ends[open].is_some() {
+                    self.reached_includes[source].extend(
+                        local_includes
+                            .observe(file, index, open..end, scope)
+                            .into_iter()
+                            .map(|pair| include_occurrence(pair, scope, index)),
+                    );
+                }
                 if let Some(kind) = matches_macro(tokens, index)
                     && (!matches!(kind, MatchesMacro::Prelude) || !scope_state.matches_textual)
                     && file.group_ends[open].is_some()
@@ -3536,12 +3738,15 @@ impl<'a> TypeScopes<'a> {
             if token.is_punct('{') {
                 stack.push(self.enter_scope(source, index, scope, paths, receiver_scopes[index]));
                 local_macros.enter_block();
+                local_includes.enter_block();
             } else if token.is_punct('}') && stack.len() > 1 {
                 stack.pop();
                 local_macros.leave_block();
+                local_includes.leave_block();
                 let child = &self.scopes[scope];
                 if child.matches_to_parent {
                     local_macros.observe_import(index);
+                    local_includes.observe_import(index);
                     let imports_matches = child.matches_textual;
                     let parent = *stack.last().unwrap_or(&source);
                     self.scopes[parent].matches_textual |= imports_matches;
@@ -3562,6 +3767,7 @@ impl<'a> TypeScopes<'a> {
                     && !macro_item_disabled(tokens, index)
                 {
                     local_macros.observe_import(index);
+                    local_includes.observe_import(index);
                     let imports_matches = self.file_may_import_matches(source, scope, index, paths);
                     self.scopes[scope].matches_textual |= imports_matches;
                     self.scopes[scope]
@@ -3573,6 +3779,7 @@ impl<'a> TypeScopes<'a> {
                     && has_macro_attribute(tokens, index, extern_macro_use_attribute)
                     && !macro_item_disabled(tokens, index)
                 {
+                    local_includes.observe_import(index);
                     self.record_extern_macro_use(tokens, index, scope);
                 }
                 let file_module = self.file_module(source, scope, index, paths);
@@ -3581,6 +3788,7 @@ impl<'a> TypeScopes<'a> {
             index += 1;
         }
         self.sources[source].enclosing = enclosing;
+        self.include_tracking_limits[source] = local_includes.overflow_at;
         self.sources[source].use_enclosing = use_enclosing;
         self.sources[source].inner_scopes = inner_start..self.scopes.len();
     }
@@ -3602,6 +3810,7 @@ impl<'a> TypeScopes<'a> {
                 .standard_matches
                 .push((index, root));
         } else {
+            self.unknown_macro_prelude = true;
             self.scopes[scope]
                 .textual_macros
                 .unknown_at
@@ -4241,7 +4450,14 @@ impl<'a> TypeScopes<'a> {
             {
                 return Ok(false);
             }
-            if current.glob_import && !ignore_globs && name != "ratatui" {
+            if current.glob_import
+                && !ignore_globs
+                && name != "ratatui"
+                && !matches!(
+                    self.glob_binding(scope, name, false, work)?,
+                    GlobLookup::Absent
+                )
+            {
                 return Ok(false);
             }
             let Some(parent) = current.parent else {
@@ -5018,6 +5234,9 @@ impl<'a> TypeScopes<'a> {
         mut scope: usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        if self.unknown_macro_prelude {
+            return Ok(false);
+        }
         loop {
             work.charge(1)?;
             let current = &self.scopes[scope];
@@ -5213,6 +5432,14 @@ impl<'a> TypeScopes<'a> {
             })
             .collect()
     }
+}
+
+fn include_occurrence(
+    pair: (usize, usize),
+    scope: usize,
+    bang: usize,
+) -> (usize, usize, usize, usize) {
+    (pair.1, pair.0, scope, bang - 1)
 }
 
 fn path_start(
