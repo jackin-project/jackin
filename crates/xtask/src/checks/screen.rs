@@ -1595,10 +1595,27 @@ fn uncertain_module_binding(tokens: &[Token], item: usize) -> bool {
         !cfg_always_active(attribute)
             && !inert_lint_attribute(attribute)
             && !macro_use_attribute(attribute)
+            && !module_metadata_attribute(attribute)
             && !matches!(attribute, [name, equals, literal]
                 if name.is_keyword("path") && equals.is_punct('=')
                     && literal.ordinary_string && literal.string().is_some())
     })
+}
+
+fn module_metadata_attribute(attribute: &[Token]) -> bool {
+    let Some(name) = attribute.first() else {
+        return false;
+    };
+    if attribute.len() == 1 {
+        return name.is_keyword("deprecated") || name.is_keyword("no_implicit_prelude");
+    }
+    if !name.is_keyword("doc") && !name.is_keyword("deprecated") {
+        return false;
+    }
+    if attribute[1].is_punct('=') {
+        return attribute.len() >= 3;
+    }
+    attribute[1].is_punct('(') && closing(attribute, 1) + 1 == attribute.len()
 }
 
 enum ModulePathAttr<'a> {
