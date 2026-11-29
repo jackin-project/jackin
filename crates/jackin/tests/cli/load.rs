@@ -146,6 +146,41 @@ fn multi_account_config(rig: &Rig) -> String {
     )
 }
 
+async fn check_omp_reattach(
+    harness: &Harness,
+    sandbox: &jackin_testkit::SandboxHandle,
+) -> TestResult {
+    let name = sandbox.name();
+    let attach = ["attach", name.as_str(), "--agent", "omp"];
+    harness
+        .command(&attach)
+        .terminal(ScriptedTerminal::new(vec![Step::Close])?.0)
+        .run()
+        .await?
+        .ok()?;
+    harness
+        .run(&["agent", "restart", name.as_str(), "omp"])
+        .await?
+        .ok()?;
+    harness
+        .command(&attach)
+        .terminal(ScriptedTerminal::new(vec![Step::Close])?.0)
+        .run()
+        .await?
+        .ok()?;
+    let shells = sandbox.shells();
+    assert_eq!(shells.len(), 2);
+    for shell in shells {
+        let argv = shell.exec_argv.ok_or("expected an exec terminal")?;
+        let start = argv
+            .iter()
+            .position(|part| part == "omp")
+            .ok_or("missing omp argv")?;
+        assert_eq!(&argv[start..], ["omp", "--model", "zai/glm-5.3"]);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn account_for_and_provider_scoped_global_account_resolve_per_instance() -> TestResult {
     guard(async {
@@ -223,6 +258,7 @@ async fn account_for_and_provider_scoped_global_account_resolve_per_instance() -
             .await?;
         failed(&ran, ExitClass::Usage, &["does not belong"])?;
         assert_eq!(rig.world.gateway.sandboxes().len(), 2);
+        check_omp_reattach(&harness, &boxes[0]).await?;
         Ok(())
     })
     .await
@@ -406,6 +442,7 @@ fn tuple_account_config(rig: &Rig, provider: jackin_core::Provider) -> String {
 async fn supported_tuple_launch(
     agent: jackin_core::Agent,
     provider: jackin_core::Provider,
+    expected_omp_argv: Option<(bool, [&str; 3])>,
 ) -> TestResult {
     let tuple = jackin_core::lookup_tuple(agent, provider)?;
     let rig = Rig::builder().role(all_agent_role()?).build().await?;
@@ -469,6 +506,14 @@ async fn supported_tuple_launch(
             tuple.id
         );
         let labels = SandboxLabels::from_labels(&handle.labels())?;
+        if let Some((explicit, expected)) = expected_omp_argv
+            && explicit == model.is_some()
+        {
+            assert_eq!(handle.main().args, expected);
+        }
+        if agent != jackin_core::Agent::Omp {
+            assert_eq!(handle.main().args, agent.spec().launch_argv());
+        }
         assert_eq!(labels.planned.launch, launch_id(id), "{}", tuple.id);
         assert_eq!(
             labels.planned.agents,
@@ -484,6 +529,35 @@ async fn supported_tuple_launch(
     }
     assert_eq!(rig.world.gateway.sandboxes().len(), 2, "{}", tuple.id);
     Ok(())
+}
+
+#[tokio::test]
+async fn omp_explicit_claude_model_reaches_the_gateway_main_argv() -> TestResult {
+    guard(supported_tuple_launch(
+        jackin_core::Agent::Omp,
+        jackin_core::Provider::Claude,
+        Some((true, ["omp", "--model", "anthropic/claude-haiku-5-5"])),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn omp_default_zai_model_reaches_the_gateway_main_argv() -> TestResult {
+    guard(async {
+        supported_tuple_launch(
+            jackin_core::Agent::Omp,
+            jackin_core::Provider::Zai,
+            Some((false, ["omp", "--model", "zai/glm-5.3"])),
+        )
+        .await?;
+        supported_tuple_launch(
+            jackin_core::Agent::Codex,
+            jackin_core::Provider::Codex,
+            None,
+        )
+        .await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -508,7 +582,7 @@ async fn every_supported_tuple_launches_with_explicit_and_default_models() -> Te
             (jackin_core::Agent::Codex, jackin_core::Provider::Mimo),
             (jackin_core::Agent::Omp, jackin_core::Provider::Claude),
         ] {
-            supported_tuple_launch(agent, provider).await?;
+            supported_tuple_launch(agent, provider, None).await?;
         }
         Ok(())
     })

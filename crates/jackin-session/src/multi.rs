@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::{Agent, AgentInstances, FileMode, SandboxPath};
+use jackin_core::{
+    Agent, AgentInstance, AgentInstances, CatalogError, FileMode, SandboxPath, lookup_tuple,
+};
 
-use crate::plan::PlannedFile;
+use crate::plan::{PlanError, PlannedFile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadState {
@@ -39,6 +41,33 @@ pub struct MultiLayout {
     pub exec: Vec<ExecLaunch>,
 }
 
+impl MultiLayout {
+    pub(crate) fn lead_argv(&self) -> Result<Vec<String>, PlanError> {
+        self.exec
+            .first()
+            .map(|launch| launch.argv.clone())
+            .ok_or(PlanError::MissingLeadInstance)
+    }
+}
+
+pub(crate) fn resolved_instance_argv(
+    instance: &AgentInstance,
+) -> Result<Vec<String>, CatalogError> {
+    let mut argv = instance.agent.spec().launch_argv();
+    if instance.agent == Agent::Omp {
+        let tuple = lookup_tuple(instance.agent, instance.provider)?;
+        let provider = tuple.omp_provider_id().ok_or(CatalogError::UnknownTuple {
+            agent: instance.agent,
+            provider: instance.provider,
+        })?;
+        argv.extend([
+            "--model".to_owned(),
+            format!("{provider}/{}", instance.model),
+        ]);
+    }
+    Ok(argv)
+}
+
 fn path(text: String) -> SandboxPath {
     SandboxPath::parse(&text).unwrap_or_else(|_| SandboxPath::from_static("/sandbox/project"))
 }
@@ -47,7 +76,7 @@ pub fn plan_multi(
     instances: &AgentInstances,
     task: Option<&str>,
     head: HeadState,
-) -> Result<MultiLayout, crate::plan::PlanError> {
+) -> Result<MultiLayout, PlanError> {
     crate::plan::validate_instances(instances)?;
     let lead = instances.lead_opt().map(|item| item.agent);
     let mut files = Vec::new();
@@ -108,7 +137,12 @@ pub fn plan_multi(
             branch,
             worktree,
         });
-        let mut argv = instance.agent.spec().launch_argv();
+        let mut argv =
+            resolved_instance_argv(instance).map_err(|error| PlanError::TupleNotSupported {
+                agent: instance.agent,
+                provider: instance.provider,
+                reason: error.to_string(),
+            })?;
         if argv.is_empty() {
             argv.push(instance.agent.as_str().to_owned());
         }

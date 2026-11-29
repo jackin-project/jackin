@@ -67,6 +67,7 @@ pub struct RunRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellWitness {
+    pub exec_argv: Option<Vec<String>>,
     pub workdir: SandboxPath,
     pub env: BTreeMap<EnvName, String>,
     pub input: Vec<u8>,

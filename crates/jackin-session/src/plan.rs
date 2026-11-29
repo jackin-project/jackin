@@ -207,6 +207,8 @@ pub enum PlanError {
         provider: Provider,
         reason: String,
     },
+    #[error("a launch needs a lead agent instance")]
+    MissingLeadInstance,
     #[error("workspace {workspace} does not allow role {role}")]
     RoleNotAllowed {
         workspace: WorkspaceName,
@@ -838,7 +840,6 @@ pub fn plan_launch(
         }
     }
     let (agent, provider) = lead_agent_provider(&request);
-    let spec = agent.spec();
     let lead_flag = match request
         .instances
         .as_ref()
@@ -945,7 +946,7 @@ pub fn plan_launch(
         policy,
         main: MainProcess {
             program: JACKIN_START,
-            args: spec.launch_argv(),
+            args: files.layout.lead_argv()?,
         },
     };
     Ok(LaunchPlan {

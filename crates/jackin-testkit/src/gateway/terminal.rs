@@ -107,9 +107,9 @@ pub(super) fn spawn_shell(
     workdir: PathBuf,
     size: TermSize,
 ) -> Result<TerminalSession, GatewayError> {
-    let (sandbox_workdir, env) = match kind.clone() {
-        TerminalKind::Shell { workdir, env } => (workdir, env),
-        TerminalKind::Exec { workdir, env, .. } => (workdir, env),
+    let (sandbox_workdir, env, exec_argv) = match kind.clone() {
+        TerminalKind::Shell { workdir, env } => (workdir, env, None),
+        TerminalKind::Exec { workdir, env, argv } => (workdir, env, Some(argv)),
         TerminalKind::MainProcess { .. } => {
             return Err(GatewayError::Protocol {
                 message: "the fake attached the main process as a shell".to_owned(),
@@ -129,6 +129,7 @@ pub(super) fn spawn_shell(
     })?;
     let (session, driver) = TerminalSession::pair(CAPACITY, kind);
     let witness = Arc::new(Mutex::new(ShellWitness {
+        exec_argv,
         workdir: sandbox_workdir,
         env,
         input: Vec::new(),

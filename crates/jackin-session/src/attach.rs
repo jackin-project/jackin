@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use jackin_core::{
-    Agent, AttemptId, EnvFileError, EnvName, FileLock, FsError, GatewayName, HookKind, HostPath,
-    LaunchId, PathError, Phase, SandboxLabels, SandboxName, StartRequest, SupervisorReading,
-    SupervisorState, TerminalText, sandbox_layout,
+    Agent, AgentInstance, AttemptId, EnvFileError, EnvName, FileLock, FsError, GatewayName,
+    HookKind, HostPath, LaunchId, PathError, Phase, SandboxLabels, SandboxName, StartRequest,
+    SupervisorReading, SupervisorState, TerminalText, sandbox_layout,
 };
 use jackin_openshell::{
     Gateway, GatewayError, GatewayOp, InputMode, Missing, RepaintPolicy, SandboxFile, SandboxView,
@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::hooks::{self, HookRun};
 use crate::launch::{AttachTarget, LaunchEvent, LaunchEvents, LaunchStep, StepResult};
+use crate::multi::resolved_instance_argv;
 use crate::multi_session::{InstanceStop, InstanceStopError, instance_argv};
 use crate::service::{POLL, Session, read_until_cancelled};
 use crate::state::{EnvReadError, env_file, run_state};
@@ -494,18 +495,15 @@ impl Session {
             || AttachError::NotManaged(sandbox.clone()),
         )?;
         require_ready::<AttachError>(view.phase, sandbox)?;
-        let names = self
-            .agent_names_of(sandbox, &view, cancel)
-            .await
-            .map_err(AttachError::Gateway)?;
+        let instances = self.instances_of(sandbox, &view, cancel).await?;
         if let Some(agent) = request.agent {
-            if !names.iter().any(|name| name == agent.as_str()) {
-                return Err(AttachError::NotFound(sandbox.clone()));
-            }
-            let is_lead = names.first().is_some_and(|lead| lead == agent.as_str());
-            if !is_lead {
+            let instance = instances
+                .iter()
+                .find(|instance| instance.agent == agent)
+                .ok_or_else(|| AttachError::NotFound(sandbox.clone()))?;
+            if instances.lead_opt().is_some_and(|lead| lead.agent != agent) {
                 return self
-                    .attach_secondary(&view, agent, request.size, cancel, progress)
+                    .attach_secondary(&view, instance, request.size, cancel, progress)
                     .await;
             }
         }
@@ -542,13 +540,17 @@ impl Session {
     async fn attach_secondary(
         &self,
         view: &SandboxView,
-        agent: Agent,
+        instance: &AgentInstance,
         size: TermSize,
         cancel: &CancellationToken,
         progress: &AttachProgress,
     ) -> Result<AttachedTerminal, AttachError> {
+        let agent = instance.agent;
         let sandbox = &view.name;
         let gateway = self.deps.gateway.as_ref();
+        let argv = resolved_instance_argv(instance).map_err(|error| GatewayError::Protocol {
+            message: error.to_string(),
+        })?;
         let mut env = self.attach_env(view, cancel).await?;
         env.insert(
             EnvName::parse("HOME").map_err(|_| AttachError::NotFound(sandbox.clone()))?,
@@ -557,7 +559,7 @@ impl Session {
         let request = TerminalRequest {
             sandbox: sandbox.clone(),
             kind: TerminalKind::Exec {
-                argv: instance_argv(agent, &agent.spec().launch_argv()),
+                argv: instance_argv(agent, &argv),
                 workdir: jackin_core::SandboxPath::parse(&format!(
                     "/sandbox/work/{}/project",
                     agent.as_str()
