@@ -199,6 +199,17 @@ fn private_type_import_does_not_hide_globbed_macro() -> TestResult {
 }
 
 #[test]
+fn invisible_private_type_import_does_not_hide_enum_glob() -> TestResult {
+    expect(
+        "mod types { pub struct Marker; pub enum Choice { Unrelated } }\n\
+         mod facade { use crate::types::Marker as matches; pub use crate::types::Choice::*; }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         mod consumer { use crate::facade::*; impl super::Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+        &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
 fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
     expect(
         "mod source { #[allow(unused_imports)] pub use ratatui::buffer::Buffer; }\n\
