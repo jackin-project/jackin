@@ -147,7 +147,8 @@ fn extern_self_alias_preserves_local_reexport_provenance() -> TestResult {
          mod shadow { mod local { pub mod bridge { pub struct Buffer { pub value: u8 } } } fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
          mod nominal { pub mod bridge { pub struct Buffer { pub value: u8 } } } mod other { use ::local::nominal as local; fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
          mod conditional { use crate::plain as local; #[cfg(unix)] use super::nominal as local; fn view(value: local::bridge::Buffer) { let local::bridge::Buffer { value } = value; } }\n\
-         mod empty {} fn glob_view(value: local::bridge::Buffer) { use crate::empty::*; let local::bridge::Buffer { content, .. } = value; }\n",
+         mod empty {} fn glob_view(value: local::bridge::Buffer) { use crate::empty::*; let local::bridge::Buffer { content, .. } = value; }\n\
+         mod extern_export { pub extern crate self as local; } fn opaque_glob(value: local::bridge::Buffer) { use crate::extern_export::*; let local::bridge::Buffer { content, .. } = value; }\n",
         &[("C1", 3, "destructures"), ("C1", 7, "destructures")],
     )
 }
@@ -339,7 +340,8 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n\
         fn alias() { use std as standard; standard::include!(\"fragment.inc\"); }\n\
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
-        extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n")?;
+        extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n\
+        use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -358,6 +360,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
             ("C1", 15, "include"),
             ("C1", 16, "include"),
             ("C1", 18, "include"),
+            ("C1", 19, "include"),
         ],
     )
 }
@@ -1777,7 +1780,8 @@ fn standard_extern_alias_preserves_macro_provenance() -> TestResult {
          }\n\
          #[cfg(unix)] extern crate self as maybe;\n\
          #[cfg(not(unix))] extern crate std as maybe;\n\
-         mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n",
+         mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n\
+         mod independent { use core::include as std; }\n",
         &[("C1", 8, "destructures"), ("C1", 9, "destructures")],
     )
 }
