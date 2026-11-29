@@ -224,7 +224,8 @@ fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
          mod applied { struct Domain; type Buffer<T> = T; type Another = Buffer<Domain>; }\n\
          mod shadowed { struct Domain; type Buffer<T> = T; type Unknown<Domain> = Buffer<Domain>; }\n\
          mod forwarded { type First = ratatui::buffer::Buffer; type Another = First; }\n\
-         mod unrelated { struct Domain; type Buffer<T> = T; type WithOther<U> = (Buffer<Domain>, U); }\n",
+         mod unrelated { struct Domain; type Buffer<T> = T; type WithOther<U> = (Buffer<Domain>, U); }\n\
+         mod inherited { struct Domain; struct Holder<T>(T); type Buffer<T> = T; trait Family { type Item; } impl<Domain> Family for Holder<Domain> { type Item = Buffer<Domain>; } }\n",
         &[
             ("C1", 3, "destructures"),
             ("C1", 4, "destructures"),
@@ -233,6 +234,7 @@ fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
             ("C1", 9, "renames"),
             ("C1", 12, "renames"),
             ("C1", 13, "renames"),
+            ("C1", 15, "renames"),
         ],
     )
 }
