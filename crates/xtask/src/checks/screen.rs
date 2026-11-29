@@ -3393,6 +3393,7 @@ struct SourceScopes {
 struct TypeScopes<'a> {
     files: &'a [ScreenFile<'a>],
     roots: BTreeMap<String, bool>,
+    local_extern_names: BTreeSet<&'a str>,
     scopes: Vec<TypeScope<'a>>,
     sources: Vec<SourceScopes>,
     crate_root: Option<usize>,
@@ -3431,6 +3432,7 @@ impl<'a> TypeScopes<'a> {
         let mut graph = Self {
             files,
             roots,
+            local_extern_names: BTreeSet::new(),
             scopes,
             sources: (0..files.len()).map(|_| SourceScopes::default()).collect(),
             crate_root,
@@ -3455,6 +3457,12 @@ impl<'a> TypeScopes<'a> {
                 graph.collect_file(source, paths);
             }
         }
+        graph.local_extern_names.extend(
+            graph
+                .scopes
+                .iter()
+                .flat_map(|scope| scope.local_extern_aliases.keys().copied()),
+        );
         graph.resolve_deferred_macro_imports(0..graph.scopes.len());
         let mut proven = Vec::new();
         for (scope, current) in graph.scopes.iter().enumerate() {
@@ -3537,6 +3545,11 @@ impl<'a> TypeScopes<'a> {
                 );
                 let guard_start = graph.scopes.len();
                 graph.collect_matches_guard(source, arguments, origin, kind, paths, &mut enclosing);
+                graph.local_extern_names.extend(
+                    graph.scopes[guard_start..]
+                        .iter()
+                        .flat_map(|scope| scope.local_extern_aliases.keys().copied()),
+                );
                 graph.sources[source].enclosing = enclosing;
                 graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
                 pending.extend(std::mem::take(&mut graph.guard_pending));
@@ -4638,19 +4651,58 @@ impl<'a> TypeScopes<'a> {
         })
     }
 
-    fn glob_binding(
-        &self,
+    fn glob_same_identity<'b>(
+        &'b self,
+        name: &'b str,
+        left: (GlobIdentity<'b>, usize, &'b TypeBinding<'a>),
+        right: (GlobIdentity<'b>, usize, &'b TypeBinding<'a>),
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        if left.0 == right.0 {
+            return Ok(true);
+        }
+        let resolve = |item: (GlobIdentity<'b>, usize, &'b TypeBinding<'a>),
+                       budget: &mut usize,
+                       work: &mut AliasWork| {
+            if matches!(item.0, GlobIdentity::Binding(..)) {
+                Ok(self
+                    .glob_nominal_identity(item.1, name, item.2, budget, work)?
+                    .unwrap_or(item.0))
+            } else {
+                Ok(item.0)
+            }
+        };
+        Ok(resolve(left, budget, work)? == resolve(right, budget, work)?)
+    }
+
+    fn glob_merge_candidate<'b>(
+        &'b self,
+        name: &'b str,
+        found: &mut Option<(GlobIdentity<'b>, usize, &'b TypeBinding<'a>)>,
+        candidate: (GlobIdentity<'b>, usize, &'b TypeBinding<'a>),
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        if let Some(previous) = *found {
+            return self.glob_same_identity(name, previous, candidate, budget, work);
+        }
+        *found = Some(candidate);
+        Ok(true)
+    }
+
+    fn glob_binding<'b>(
+        &'b self,
         scope: usize,
-        name: &str,
+        name: &'b str,
         export: bool,
         work: &mut AliasWork,
-    ) -> Result<GlobLookup<'_, 'a>, AliasResolutionError> {
+    ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
         let mut budget = 4096usize;
         let mut pending = vec![GlobVisit::Enter(scope, export)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut found = None;
-        let mut identity: Option<GlobIdentity<'_>> = None;
         while let Some(visit) = pending.pop() {
             budget = budget
                 .checked_sub(name.len() + 1)
@@ -4681,17 +4733,16 @@ impl<'a> TypeScopes<'a> {
                 if !entry.public_bindings.contains(name) {
                     continue;
                 }
-                let candidate = self
-                    .glob_nominal_identity(current, name, binding, &mut budget, work)?
-                    .unwrap_or(GlobIdentity::Binding(current, name));
-                if identity
-                    .as_ref()
-                    .is_some_and(|existing| *existing != candidate)
-                {
+                let candidate = GlobIdentity::Binding(current, name);
+                if !self.glob_merge_candidate(
+                    name,
+                    &mut found,
+                    (candidate, current, binding),
+                    &mut budget,
+                    work,
+                )? {
                     return Ok(GlobLookup::Unknown);
                 }
-                found = Some((current, binding));
-                identity = Some(candidate);
                 continue;
             }
             if entry.glob_paths.unknown {
@@ -4721,28 +4772,36 @@ impl<'a> TypeScopes<'a> {
                     (GlobTarget::Module(target), _) => pending.push(GlobVisit::Enter(target, true)),
                     (GlobTarget::Enum(..), Some(VariantLookup::Absent)) => {}
                     (GlobTarget::Enum(owner, enum_name, _), Some(VariantLookup::Named))
-                        if identity.as_ref().is_none_or(|candidate| {
-                            *candidate == GlobIdentity::Variant(owner, enum_name, name)
-                        }) =>
+                        if !self.glob_merge_candidate(
+                            name,
+                            &mut found,
+                            (
+                                GlobIdentity::Variant(owner, enum_name, name),
+                                owner,
+                                &TypeBinding::Nominal,
+                            ),
+                            &mut budget,
+                            work,
+                        )? =>
                     {
-                        identity = Some(GlobIdentity::Variant(owner, enum_name, name));
-                        found = Some((owner, &TypeBinding::Nominal));
+                        return Ok(GlobLookup::Unknown);
                     }
+                    (GlobTarget::Enum(..), Some(VariantLookup::Named)) => {}
                     _ => return Ok(GlobLookup::Unknown),
                 }
             }
         }
-        Ok(found.map_or(GlobLookup::Absent, |(owner, binding)| {
+        Ok(found.map_or(GlobLookup::Absent, |(_, owner, binding)| {
             GlobLookup::Found(owner, binding)
         }))
     }
 
-    fn lexical_binding(
-        &self,
+    fn lexical_binding<'b>(
+        &'b self,
         mut scope: usize,
-        name: &str,
+        name: &'b str,
         work: &mut AliasWork,
-    ) -> Result<Option<(usize, &TypeBinding<'a>)>, AliasResolutionError> {
+    ) -> Result<Option<(usize, &'b TypeBinding<'a>)>, AliasResolutionError> {
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
@@ -4943,6 +5002,34 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
+    fn local_binding_blocks_extern_self(
+        &self,
+        scope: usize,
+        name: &str,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let current = &self.scopes[scope];
+        let Some(binding) = current.bindings.get(name) else {
+            return Ok(false);
+        };
+        if !matches!(
+            binding,
+            TypeBinding::Import(_) | TypeBinding::UnresolvedImport
+        ) {
+            return Ok(true);
+        }
+        let Some(candidates) = current.import_candidates.get(name) else {
+            return Ok(true);
+        };
+        for candidate in candidates {
+            if self.explicit_type_shadow(scope, candidate, budget, work)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn extern_self_root(
         &self,
         mut scope: usize,
@@ -4972,7 +5059,10 @@ impl<'a> TypeScopes<'a> {
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
             let current = &self.scopes[scope];
-            if current.bindings.contains_key(name) || current.glob_import {
+            if current.glob_import {
+                return Ok(None);
+            }
+            if self.local_binding_blocks_extern_self(scope, name, &mut budget, work)? {
                 return Ok(None);
             }
             if let Some(known) = current.local_extern_aliases.get(name) {
@@ -5094,11 +5184,15 @@ impl<'a> TypeScopes<'a> {
                     continue;
                 }
                 (Some(start), name) => {
-                    if let Some((owner, binding)) = self.lexical_binding(start, name, work)? {
-                        ((owner, name), binding)
-                    } else if let Some(root) = self.extern_self_root(start, name, false, work)? {
+                    if self.local_extern_names.contains(name)
+                        && let Some(root) = self.extern_self_root(start, name, false, work)?
+                    {
                         current = root;
                         continue;
+                    } else if let Some((owner, binding)) =
+                        self.lexical_binding(start, name, work)?
+                    {
+                        ((owner, name), binding)
                     } else {
                         return Ok(None);
                     }
