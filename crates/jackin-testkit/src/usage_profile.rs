@@ -211,6 +211,19 @@ pub fn truncate_usage_snapshot(path: &Path, id: Uuid) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+pub fn set_usage_identity_blob(path: &Path, id: Uuid) -> Result<(), Box<dyn std::error::Error>> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let changed = db.execute(
+        "UPDATE accounts SET identity=X'00' WHERE id=?1 AND identity IS NOT NULL",
+        [id.to_string()],
+    )?;
+    if changed != 1 {
+        return Err("expected one fixture identity".into());
+    }
+    Ok(())
+}
+
 pub fn pin_usage_view_clock(clock: &FakeClock) {
     let behind = USAGE_VIEW_NOW.saturating_sub(clock.now().0);
     clock.advance(Duration::from_secs(u64::try_from(behind).unwrap_or(0)));

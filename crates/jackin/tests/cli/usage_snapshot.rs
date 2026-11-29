@@ -4,7 +4,7 @@
 use super::support::{Harness, failed};
 use jackin::ExitClass;
 use jackin_core::{Clock, SecretBytes};
-use jackin_testkit::{TestResult, World, guard, truncate_usage_snapshot};
+use jackin_testkit::{TestResult, World, guard, set_usage_identity_blob, truncate_usage_snapshot};
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, FailureKind,
     UsageProvider,
@@ -270,6 +270,56 @@ async fn scoped_cached_usage_ignores_unselected_snapshots() -> TestResult {
                     &["no matching usage account"],
                 )?;
             }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn scoped_usage_details_ignore_unselected_identity_rows() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?
+            .join(jackin_usage::accounts::DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::new(WriteOnly))?;
+        let secret = SecretBytes::new(vec![]);
+        let now = world.clock.now().0;
+        let add = |db: &mut AccountRegistry, provider, label, identity: &str, used| {
+            db.add_with_snapshot(
+                &jackin_core::CriticalWrite::begin(),
+                provider,
+                label,
+                &CandidateIdentity::OAuth(Some(identity.to_owned())),
+                &secret,
+                (
+                    now,
+                    &json!({"resources":{"session":{"kind":"consumption","unit":"percent","used":used,"limit":100}}}),
+                ),
+            )
+        };
+        let valid = add(&mut db, UsageProvider::Grok, "Selected account", "fixture-good", 27)?;
+        let malformed = add(&mut db, UsageProvider::Claude, "Other account", "fixture-other", 46)?;
+        drop(db);
+        set_usage_identity_blob(&path, malformed)?;
+
+        let by_provider = cli.run(&["usage", "details", "--provider", "grok"]).await?;
+        let by_account = cli.run(&["usage", "details", "--account", &valid.to_string()]).await?;
+        let rejected = cli.run(&["usage", "details", "--account", &malformed.to_string()]).await?;
+        failed(&rejected, ExitClass::Failure, &[])?;
+
+        assert_eq!([by_provider.exit, by_account.exit], [ExitClass::Ok; 2]);
+        for report in [by_provider, by_account] {
+            assert!(report.stdout.contains("1 account · 1 provider"));
+            assert!(report.stdout.contains("Selected account"));
+            assert!(report.stdout.contains("Session"));
+            assert!(report.stdout.contains("27% used"));
+            assert!(!report.stdout.contains("Other account"));
         }
         Ok(())
     })

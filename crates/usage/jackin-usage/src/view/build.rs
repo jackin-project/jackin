@@ -74,7 +74,7 @@ pub fn build(
     utc_offset_secs: i32,
 ) -> Result<UsageView, ConnectionError> {
     let settings = db.dashboard_settings()?;
-    let identities = db.identities()?;
+    let identities = db.scoped_identities(filter)?;
     let mut sources = Vec::new();
     for (index, (account, fetched_at, payload)) in db.scoped_snapshots(filter)? {
         let failure = db.failure(account.id)?;

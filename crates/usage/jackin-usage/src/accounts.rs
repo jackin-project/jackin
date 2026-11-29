@@ -84,6 +84,7 @@ CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE 
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
 const COLUMNS: &str = "id, provider, label, position, preferences";
+const ACCOUNT_SCOPE: &str = "(?1 IS NULL OR provider=?1) AND (?2 IS NULL OR id=?2)";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -174,6 +175,15 @@ pub type StoredSnapshot = (ConnectedAccount, Option<i64>, Option<Value>);
 pub struct ViewFilter {
     pub provider: Option<UsageProvider>,
     pub account: Option<Uuid>,
+}
+
+impl ViewFilter {
+    fn params(&self) -> (Option<&'static str>, Option<String>) {
+        (
+            self.provider.map(UsageProvider::as_str),
+            self.account.map(|id| id.to_string()),
+        )
+    }
 }
 
 impl AccountRegistry {
@@ -269,12 +279,19 @@ impl AccountRegistry {
     }
 
     pub fn identities(&self) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
-        let mut stmt = self.db.prepare(
+        self.scoped_identities(&ViewFilter::default())
+    }
+
+    pub(crate) fn scoped_identities(
+        &self,
+        filter: &ViewFilter,
+    ) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
+        let mut stmt = self.db.prepare(&format!(
             "SELECT id,CASE WHEN provider='antigravity' THEN lower(identity) ELSE identity END
-             FROM accounts WHERE identity IS NOT NULL",
-        )?;
+             FROM accounts WHERE identity IS NOT NULL AND {ACCOUNT_SCOPE}"
+        ))?;
         Ok(stmt
-            .query_map([], |row| Ok((uuid(row, 0)?, row.get(1)?)))?
+            .query_map(filter.params(), |row| Ok((uuid(row, 0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -754,13 +771,11 @@ impl AccountRegistry {
              )
              SELECT {COLUMNS},fetched_at,snapshot,ordinal
              FROM accounts JOIN ranked ON accounts.rowid=ranked.account_rowid
-             WHERE (?1 IS NULL OR provider=?1) AND (?2 IS NULL OR id=?2)
+             WHERE {ACCOUNT_SCOPE}
              ORDER BY position,id"
         ))?;
-        let provider = filter.provider.map(UsageProvider::as_str);
-        let id = filter.account.map(|id| id.to_string());
         Ok(stmt
-            .query_map(params![provider, id], |row| {
+            .query_map(filter.params(), |row| {
                 let ordinal = row.get::<_, i64>(7)?;
                 let ordinal = usize::try_from(ordinal).map_err(|error| bad(7, error))?;
                 Ok((ordinal, stored_snapshot(row)?))
