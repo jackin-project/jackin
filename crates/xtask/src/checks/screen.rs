@@ -1302,6 +1302,7 @@ struct TypeScope<'a> {
     matches_to_parent: bool,
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
+    standard_extern_aliases: BTreeMap<&'a str, Option<StandardMacroRoot>>,
 }
 
 impl<'a> TypeScope<'a> {
@@ -1472,6 +1473,11 @@ impl<'a> TypeScope<'a> {
                 if let Some(name) = name {
                     self.extern_roots
                         .insert(name, (source != "self").then_some(source));
+                    let root = proven_standard_extern_root(tokens, index, source);
+                    self.standard_extern_aliases
+                        .entry(name)
+                        .and_modify(|known| *known = None)
+                        .or_insert(root);
                 }
             }
             return;
@@ -1647,6 +1653,21 @@ fn module_metadata_attribute(attribute: &[Token]) -> bool {
         return attribute.len() >= 3;
     }
     attribute[1].is_punct('(') && closing(attribute, 1) + 1 == attribute.len()
+}
+
+fn proven_standard_extern_root(
+    tokens: &[Token],
+    item: usize,
+    source: &str,
+) -> Option<StandardMacroRoot> {
+    let root = StandardMacroRoot::from_name(source)?;
+    (!has_macro_attribute(tokens, item, |attribute| {
+        !inert_lint_attribute(attribute)
+            && !cfg_always_active(attribute)
+            && !extern_macro_use_attribute(attribute)
+            && !module_metadata_attribute(attribute)
+    }))
+    .then_some(root)
 }
 
 enum ModulePathAttr<'a> {
@@ -5378,6 +5399,21 @@ impl<'a> TypeScopes<'a> {
 
     fn matches_aliased_root_visible(
         &self,
+        scope: usize,
+        token: usize,
+        absolute: bool,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let mut bounded = AliasWork::Limited(4096);
+        let result = self.matches_aliased_root_bounded(scope, token, absolute, &mut bounded);
+        if let AliasWork::Limited(remaining) = bounded {
+            work.charge(4096 - remaining)?;
+        }
+        result
+    }
+
+    fn matches_aliased_root_bounded(
+        &self,
         mut scope: usize,
         token: usize,
         absolute: bool,
@@ -5388,28 +5424,9 @@ impl<'a> TypeScopes<'a> {
             return Ok(false);
         };
         if absolute {
-            let Some(root) = self.crate_root.filter(|_| self.sources[source].connected) else {
-                return Ok(false);
-            };
-            let current = &self.scopes[root];
-            if current.bindings.contains_key(name) {
-                return Ok(false);
-            }
-            let root = current
-                .extern_roots
-                .get(name)
-                .and_then(|value| *value)
-                .and_then(StandardMacroRoot::from_name);
-            return match root {
-                Some(root) => self.matches_absolute_root_visible(scope, root, work),
-                None => Ok(false),
-            };
+            return self.matches_extern_alias_visible(source, scope, name, work);
         }
-        let mut budget = 4096usize;
         loop {
-            budget = budget
-                .checked_sub(name.len().saturating_add(1))
-                .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
             let current = &self.scopes[scope];
             if current.conditional_roots.contains(name) {
@@ -5431,20 +5448,37 @@ impl<'a> TypeScopes<'a> {
                     self.matches_standard_root_visible(scope, root, work)
                 };
             }
-            if let Some(original) = current.extern_roots.get(name) {
-                let Some(root) = original.and_then(StandardMacroRoot::from_name) else {
+            if let Some(root) = current.standard_extern_aliases.get(name) {
+                let Some(root) = root else {
                     return Ok(false);
                 };
-                return self.matches_absolute_root_visible(scope, root, work);
+                return self.matches_absolute_root_visible(scope, *root, work);
             }
             if current.glob_import {
                 return Ok(false);
             }
             let Some(parent) = current.parent else {
-                return Ok(false);
+                return self.matches_extern_alias_visible(source, scope, name, work);
             };
             scope = parent;
         }
+    }
+
+    fn matches_extern_alias_visible(
+        &self,
+        source: usize,
+        scope: usize,
+        name: &str,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        work.charge_name(name)?;
+        let Some(crate_root) = self.crate_root.filter(|_| self.sources[source].connected) else {
+            return Ok(false);
+        };
+        let Some(Some(root)) = self.scopes[crate_root].standard_extern_aliases.get(name) else {
+            return Ok(false);
+        };
+        self.matches_absolute_root_visible(scope, *root, work)
     }
 
     fn matches_standard_root_visible(
