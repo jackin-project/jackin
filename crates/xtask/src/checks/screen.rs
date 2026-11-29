@@ -2946,28 +2946,71 @@ fn self_receiver_scopes(file: &ScreenFile<'_>) -> Vec<SelfReceiver> {
     let tokens = &file.tokens;
     let mut scopes = vec![SelfReceiver::Inherit; tokens.len()];
     let mut index = 0;
-    while let Some(token) = tokens.get(index) {
+    while index < tokens.len() {
         if let Some(open) = opaque_group_open(tokens, index) {
             index = file.group_ends[open].unwrap_or(tokens.len());
             continue;
         }
-        let is_impl = token.is_ident("impl") && starts_impl_item(tokens, index);
-        let is_trait =
-            token.is_ident("trait") && tokens.get(index + 1).and_then(Token::ident).is_some();
-        if (is_impl || is_trait)
-            && let Some(body) = file.header_bodies[index + 1]
-        {
-            scopes[body] = if is_impl {
-                concrete_impl_receiver(file, index, body)
-                    .map_or(SelfReceiver::Mask, SelfReceiver::Concrete)
-            } else {
-                SelfReceiver::Mask
-            };
+        if let Some((body, receiver)) = self_receiver_body(file, index, tokens.len()) {
+            scopes[body] = receiver;
             index = body;
         }
         index += 1;
     }
     scopes
+}
+
+fn self_receiver_body(
+    file: &ScreenFile<'_>,
+    index: usize,
+    limit: usize,
+) -> Option<(usize, SelfReceiver)> {
+    let tokens = &file.tokens;
+    let is_impl = tokens[index].is_ident("impl") && starts_impl_item(tokens, index);
+    let is_trait =
+        tokens[index].is_ident("trait") && tokens.get(index + 1).and_then(Token::ident).is_some();
+    if !is_impl && !is_trait {
+        return None;
+    }
+    let body = file.header_bodies[index + 1].filter(|&body| body < limit)?;
+    let receiver = if is_impl {
+        concrete_impl_receiver(file, index, body).map_or(SelfReceiver::Mask, SelfReceiver::Concrete)
+    } else {
+        SelfReceiver::Mask
+    };
+    Some((body, receiver))
+}
+
+fn record_item_receiver(
+    file: &ScreenFile<'_>,
+    index: usize,
+    limit: usize,
+    in_impl: bool,
+    receivers: &mut BTreeMap<usize, SelfReceiver>,
+    impl_bodies: &mut BTreeSet<usize>,
+) -> bool {
+    let token = &file.tokens[index];
+    if token.is_keyword("impl") || token.is_keyword("trait") {
+        let Some((body, receiver)) = self_receiver_body(file, index, limit) else {
+            return false;
+        };
+        receivers.insert(body, receiver);
+        if token.is_keyword("impl") {
+            impl_bodies.insert(body);
+        }
+    } else if token.is_keyword("fn")
+        && let Some(body) = file.header_bodies[index + 1]
+    {
+        receivers.insert(
+            body,
+            if in_impl {
+                SelfReceiver::Inherit
+            } else {
+                SelfReceiver::Mask
+            },
+        );
+    }
+    true
 }
 
 fn starts_impl_item(tokens: &[Token], index: usize) -> bool {
@@ -3763,6 +3806,9 @@ impl<'a> TypeScopes<'a> {
             ..TypeScope::default()
         });
         let mut stack = vec![root];
+        let mut receivers = BTreeMap::new();
+        let mut impl_bodies = BTreeSet::new();
+        let mut impl_scopes = BTreeSet::new();
         let mut index = expression.start;
         while index < limit {
             let scope = *stack.last().unwrap_or(&root);
@@ -3795,12 +3841,44 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             if let Some(end) = template_item_end(file, index, limit) {
-                index = end;
-                continue;
+                let anchor = index
+                    - usize::from(
+                        token.is_keyword("impl")
+                            && file
+                                .tokens
+                                .get(index.wrapping_sub(1))
+                                .is_some_and(|t| t.is_keyword("unsafe")),
+                    );
+                if macro_item_disabled(&file.tokens, anchor)
+                    || has_macro_attribute(&file.tokens, anchor, |attribute| {
+                        !inert_lint_attribute(attribute)
+                            && !cfg_always_active(attribute)
+                            && !module_metadata_attribute(attribute)
+                    })
+                {
+                    index = end;
+                    continue;
+                }
+                if !record_item_receiver(
+                    file,
+                    index,
+                    limit,
+                    impl_scopes.contains(&scope),
+                    &mut receivers,
+                    &mut impl_bodies,
+                ) {
+                    index = end;
+                    continue;
+                }
             }
             enclosing[index] = Some(ScopePosition::MatchesPattern(scope, origin, kind));
             if token.is_punct('{') {
-                stack.push(self.enter_scope(source, index, scope, paths, SelfReceiver::Inherit));
+                let receiver = receivers.remove(&index).unwrap_or(SelfReceiver::Inherit);
+                let child = self.enter_scope(source, index, scope, paths, receiver);
+                if impl_bodies.remove(&index) {
+                    impl_scopes.insert(child);
+                }
+                stack.push(child);
             } else if token.is_punct('}') && stack.len() > 1 {
                 stack.pop();
             } else if token.is_keyword("use") {
