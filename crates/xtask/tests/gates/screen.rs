@@ -710,7 +710,8 @@ fn direct_buffer_empty_generic_arguments_preserve_provenance() -> TestResult {
     expect(
         "use ratatui::buffer::Buffer;\n\
          fn plain(buf: Buffer) { let Buffer { content, .. } = buf; }\n\
-         fn empty(buf: Buffer) { let Buffer::<> { content, .. } = buf; }\n",
+         fn empty(buf: Buffer) { let Buffer::<> { content, .. } = buf; }\n\
+         mod local { struct Buffer { value: u8 } fn inert() { ::core::stringify!(let Buffer::<> { value } = input); } }\n",
         &[("C1", 2, "destructures"), ("C1", 3, "destructures")],
     )
 }
