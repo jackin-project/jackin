@@ -79,6 +79,7 @@ pub enum Trigger {
     Op(GatewayOp),
     Write(SandboxPath),
     Program(SandboxPath),
+    Exec,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1133,7 +1134,16 @@ impl Gateway for FakeGateway {
                     return Err(GatewayError::NotReady { phase });
                 }
                 let host = exec::workdir_path(&cell, workdir.as_str()).map_err(protocol)?;
-                terminal::spawn_shell(&cell, request.kind.clone(), host, request.size)
+                let gate = if matches!(request.kind, TerminalKind::Exec { .. }) {
+                    let gate = self.registry().arrive_exec();
+                    if gate.is_some() {
+                        self.holds_changed.notify_waiters();
+                    }
+                    gate
+                } else {
+                    None
+                };
+                terminal::spawn_shell(&cell, request.kind.clone(), host, request.size, gate)
             }
         }
     }

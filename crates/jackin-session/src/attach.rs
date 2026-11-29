@@ -24,11 +24,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::hooks::{self, HookRun};
 use crate::launch::{AttachTarget, LaunchEvent, LaunchEvents, LaunchStep, StepResult};
-use crate::multi_session::{InstanceStop, InstanceStopError, instance_argv};
+use crate::multi_session::{
+    InstanceLockError, InstanceStop, InstanceStopError, KILL_EXIT, instance_argv,
+};
 use crate::service::{POLL, Session, read_until_cancelled};
 use crate::state::{EnvReadError, env_file, run_state};
 
 pub const REPAINT_NUDGE: Duration = Duration::from_millis(600);
+const RECORD_POLL: Duration = Duration::from_millis(10);
 const REQUEST_MODE: jackin_core::FileMode = jackin_core::FileMode(0o600);
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -170,6 +173,12 @@ pub enum AttachError {
 
 #[derive(Debug, Error)]
 pub enum SecondaryAttachError {
+    #[error("another operation on this instance is in progress")]
+    Busy,
+    #[error(transparent)]
+    Fs(#[from] FsError),
+    #[error(transparent)]
+    Path(#[from] PathError),
     #[error("cancelled after stopping the previous instance")]
     CancelledAfterStop,
     #[error("could not confirm whether the previous instance stopped")]
@@ -178,6 +187,8 @@ pub enum SecondaryAttachError {
     RecordCleanup(#[source] Box<GatewayError>),
     #[error("could not confirm whether the replacement terminal opened")]
     OpenUnconfirmed(#[source] Box<GatewayError>),
+    #[error("the previous instance stopped, but the replacement did not record its identity")]
+    RecordMissing(#[source] Box<GatewayError>),
     #[error("the previous instance stopped, but the replacement terminal could not be opened")]
     OpenFailedAfterStop(#[source] Box<GatewayError>),
 }
@@ -539,6 +550,26 @@ impl Session {
         })
     }
 
+    async fn instance_lock(
+        &self,
+        sandbox: &SandboxName,
+        agent: Agent,
+    ) -> Result<FileLock, AttachError> {
+        let failed = |failure| AttachError::Secondary {
+            sandbox: sandbox.clone(),
+            agent,
+            gateway: self.gateway_name().clone(),
+            failure,
+        };
+        self.lock_instance(sandbox, agent)
+            .await
+            .map_err(|error| match error {
+                InstanceLockError::Busy => failed(SecondaryAttachError::Busy),
+                InstanceLockError::Fs(error) => failed(SecondaryAttachError::Fs(error)),
+                InstanceLockError::Path(error) => failed(SecondaryAttachError::Path(error)),
+            })
+    }
+
     async fn attach_secondary(
         &self,
         view: &SandboxView,
@@ -548,6 +579,7 @@ impl Session {
         progress: &AttachProgress,
     ) -> Result<AttachedTerminal, AttachError> {
         let sandbox = &view.name;
+        let held = self.instance_lock(sandbox, agent).await?;
         let gateway = self.deps.gateway.as_ref();
         let mut env = self.attach_env(view, cancel).await?;
         env.insert(
@@ -613,26 +645,128 @@ impl Session {
         }
         check_cancel()?;
         progress.mark_secondary_dispatch();
-        let session = self
+        let settle = CancellationToken::new();
+        let opened = self
             .instance_deadline(
                 GatewayOp::Terminal,
-                gateway.open_terminal(&request, &CancellationToken::new()),
+                gateway.open_terminal(&request, &settle),
             )
-            .await
-            .map_err(|cause| {
+            .await;
+        let session = match opened {
+            Ok(session) => session,
+            Err(cause) => {
                 if cause.outcome_unknown() {
-                    return failed(SecondaryAttachError::OpenUnconfirmed(Box::new(cause)));
+                    self.stop_unconfirmed_instance(view, agent, &settle).await;
+                    return Err(failed(SecondaryAttachError::OpenUnconfirmed(Box::new(
+                        cause,
+                    ))));
                 }
-                open_failed(cause)
-            })?;
-        check_cancel()?;
-        Ok(AttachedTerminal {
-            session,
-            gateway: Arc::clone(&self.deps.gateway),
-            sandbox: sandbox.clone(),
-            supervisor,
-            held: Vec::new(),
-        })
+                return Err(open_failed(cause));
+            }
+        };
+        let recorded = self.await_instance_record(sandbox, agent, &settle).await;
+        match recorded {
+            Ok(()) => {
+                check_cancel()?;
+                Ok(AttachedTerminal {
+                    session,
+                    gateway: Arc::clone(&self.deps.gateway),
+                    sandbox: sandbox.clone(),
+                    supervisor,
+                    held: Vec::new(),
+                })
+            }
+            Err(cause) => {
+                self.settle_replacement(view.clone(), agent, session, held);
+                check_cancel()?;
+                Err(failed(SecondaryAttachError::RecordMissing(Box::new(cause))))
+            }
+        }
+    }
+
+    fn settle_replacement(
+        &self,
+        view: SandboxView,
+        agent: Agent,
+        mut session: TerminalSession,
+        held: FileLock,
+    ) {
+        let session_handle = self.clone();
+        tokio::spawn(async move {
+            let _held = held;
+            let cancel = CancellationToken::new();
+            let mut events = true;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep(RECORD_POLL) => {
+                        let recorded = session_handle
+                            .instance_recorded(&view.name, agent, &cancel)
+                            .await
+                            .unwrap_or(false);
+                        if recorded {
+                            drop(
+                                session_handle
+                                    .kill_instance(&view, agent, &cancel, || {})
+                                    .await,
+                            );
+                            return;
+                        }
+                    }
+                    event = session.next_event(), if events => match event {
+                        Some(TerminalEvent::Exited(_)) => return,
+                        None => events = false,
+                        Some(_) => {}
+                    },
+                }
+            }
+        });
+    }
+
+    async fn stop_unconfirmed_instance(
+        &self,
+        view: &SandboxView,
+        agent: Agent,
+        settle: &CancellationToken,
+    ) {
+        if self
+            .await_instance_record(&view.name, agent, settle)
+            .await
+            .is_ok()
+        {
+            drop(self.kill_instance(view, agent, settle, || {}).await);
+        }
+    }
+
+    async fn await_instance_record(
+        &self,
+        sandbox: &SandboxName,
+        agent: Agent,
+        cancel: &CancellationToken,
+    ) -> Result<(), GatewayError> {
+        let wait = async {
+            loop {
+                if self.instance_recorded(sandbox, agent, cancel).await? {
+                    return Ok(());
+                }
+                tokio::time::sleep(RECORD_POLL).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(GatewayError::Cancelled {
+                op: GatewayOp::ReadFiles,
+                group: None,
+            }),
+            reached = tokio::time::timeout(KILL_EXIT, wait) => match reached {
+                Ok(result) => result,
+                Err(_) => Err(GatewayError::Timeout {
+                    op: GatewayOp::ReadFiles,
+                    after: KILL_EXIT,
+                    group: None,
+                }),
+            },
+        }
     }
 
     async fn attach_env(
