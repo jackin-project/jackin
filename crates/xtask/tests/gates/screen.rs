@@ -353,7 +353,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
         extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n\
         use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n\
-        mod unrelated { macro_rules! include { () => {} } } fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
+        mod unrelated { #[cfg(unix)] macro_rules! include { () => {} } } fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -1371,9 +1371,26 @@ fn standard_matches_preserves_nominal_buffer_provenance() -> TestResult {
          \x20   let _ = matches!(local, Buffer { value: 1 });\n\
          \x20   let _ = ::core::matches!(real, ratatui::buffer::Buffer { content, .. });\n\
          }\n\
-         mod empty { macro_rules! matches { () => {} } } trait Inspect { fn inspect(&self); }\n\
+         mod empty { #[cfg(unix)] macro_rules! matches { () => {} } } trait Inspect { fn inspect(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { use crate::empty::*; let _ = matches!(self, Self { content, .. }); } }\n",
         &[("C1", 4, "destructures"), ("C1", 7, "destructures")],
+    )
+}
+
+#[test]
+fn macro_globs_respect_macro_namespace() -> TestResult {
+    expect(
+        "mod holder { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n\
+         mod local { use crate::*; fn view(value: ratatui::buffer::Buffer) { let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); } }\n",
+        &[],
+    )?;
+    expect(
+        "mod types { pub struct matches { value: u8 } }\n\
+         fn view(value: ratatui::buffer::Buffer) { use types::*; let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); }\n\
+         mod leaf { pub use core::stringify as matches; }\n\
+         mod facade { struct matches { value: u8 } pub use super::leaf::*; }\n\
+         mod local { use super::facade::*; fn view(value: ratatui::buffer::Buffer) { let _ = matches!(value, ratatui::buffer::Buffer { content, .. }); } }\n",
+        &[("C1", 2, "destructures")],
     )
 }
 
