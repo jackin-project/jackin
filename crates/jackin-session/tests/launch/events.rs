@@ -205,6 +205,21 @@ async fn a_recreated_sandbox_keeps_the_events_forward_only() -> TestResult {
     .await
 }
 
+/// Collects events until the supervisor step starts, and reports whether it did.
+async fn until_supervisor_starts(
+    feed: &mut jackin_session::LaunchFeed,
+    seen: &mut Vec<LaunchEvent>,
+) -> bool {
+    while let Some(event) = feed.recv().await {
+        let supervisor = event == LaunchEvent::StepStarted(LaunchStep::Supervisor);
+        seen.push(event);
+        if supervisor {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn a_sandbox_deleted_during_the_supervisor_wait_keeps_the_events_well_formed() -> TestResult {
     guard(async {
@@ -216,17 +231,10 @@ async fn a_sandbox_deleted_during_the_supervisor_wait_keeps_the_events_well_form
         let (events, mut feed) = jackin_session::launch_events(LineDelivery::Reliable);
         let peer = async {
             let mut seen = Vec::new();
-            let mut deleted = false;
-            while let Some(event) = feed.recv().await {
-                let supervisor = event == LaunchEvent::StepStarted(LaunchStep::Supervisor);
-                seen.push(event);
-                if !supervisor {
-                    continue;
-                }
-                deleted = true;
+            let deleted = until_supervisor_starts(&mut feed, &mut seen).await;
+            if deleted {
                 rig.gateway().set_supervisor(SupervisorModel::Cooperative);
                 rig.gateway().delete_sandbox(&name).await?;
-                break;
             }
             while let Some(event) = feed.recv().await {
                 seen.push(event);
