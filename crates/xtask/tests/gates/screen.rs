@@ -1041,7 +1041,7 @@ fn literal_module_path_preserves_buffer_provenance() -> TestResult {
     workspace.write("crates/jackin-tui/src/nested/marker.rs", "")?;
     workspace.write("crates/jackin-tui/src/other.rs", "pub use ratatui::buffer::Buffer;\n")?;
     expect_workspace(
-        ScreenCheck::with_allowed(&["manual.rs", "marker.rs", "other.rs"]),
+        ScreenCheck::with_allowed(&["manual.rs", "nested/../other.rs"]),
         &workspace,
         &[("C1", 3, "destructures"), ("C1", 6, "destructures")],
     )
