@@ -219,13 +219,19 @@ fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
          mod generic { struct Domain<T> { value: T } type Buffer = Domain<u8>; fn inspect(value: Buffer) { let Buffer { value } = value; } }\n\
          mod renamed { struct Domain; type Buffer = Domain; type Another = Buffer; }\n\
          mod conditional { mod real { pub use ratatui::buffer::Buffer; } use self::real::*; struct Domain; #[cfg(windows)] type Buffer = Domain; type Another = Buffer; }\n\
-         type Actual = ratatui::buffer::Buffer;\n",
+         type Actual = ratatui::buffer::Buffer;\n\
+         mod nested { struct Domain; type Buffer = Domain; type Another = Option<Buffer>; }\n\
+         mod applied { struct Domain; type Buffer<T> = T; type Another = Buffer<Domain>; }\n\
+         mod shadowed { struct Domain; type Buffer<T> = T; type Unknown<Domain> = Buffer<Domain>; }\n\
+         mod forwarded { type First = ratatui::buffer::Buffer; type Another = First; }\n",
         &[
             ("C1", 3, "destructures"),
             ("C1", 4, "destructures"),
             ("C1", 5, "destructures"),
             ("C1", 8, "renames"),
             ("C1", 9, "renames"),
+            ("C1", 12, "renames"),
+            ("C1", 13, "renames"),
         ],
     )
 }
