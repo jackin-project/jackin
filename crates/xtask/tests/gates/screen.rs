@@ -91,7 +91,8 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          macro_rules! dynamic_target { ($level:ident, $lint:ident) => { #[$level(clippy::$lint)] fn marker() {} }; }\n\
          macro_rules! dynamic_tool { ($tool:ident) => { #[allow($tool::disallowed_fields)] fn marker() {} }; }\n\
          macro_rules! wrapped_tool { ($tool:ident) => { #[cfg_attr(windows, allow($tool::disallowed_fields))] fn marker() {} }; }\n\
-         macro_rules! dynamic_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; }\n",
+         macro_rules! dynamic_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; }\n\
+         opaque!(macro_rules! hidden_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; });\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
