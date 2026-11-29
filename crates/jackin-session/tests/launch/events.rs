@@ -205,7 +205,6 @@ async fn a_recreated_sandbox_keeps_the_events_forward_only() -> TestResult {
     .await
 }
 
-/// Collects events until the supervisor step starts, and reports whether it did.
 async fn until_supervisor_starts(
     feed: &mut jackin_session::LaunchFeed,
     seen: &mut Vec<LaunchEvent>,
