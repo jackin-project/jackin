@@ -332,7 +332,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n\
         fn alias() { use std as standard; standard::include!(\"fragment.inc\"); }\n\
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
-        extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!("fragment.rs"); }\n")?;
+        extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
