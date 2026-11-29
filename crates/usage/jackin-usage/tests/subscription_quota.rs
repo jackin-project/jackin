@@ -186,6 +186,86 @@ async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<
 }
 
 #[tokio::test]
+async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Codex;
+    let http = http(&server, p)?;
+    let usage = "/backend-api/wham/usage";
+    server.serve(
+        p,
+        Method::Get,
+        usage,
+        ok(json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":42}}})),
+    );
+    let detail = |count| {
+        ok(json!({"available_count":count,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]}))
+            .requires_header("originator", "Codex Desktop")
+    };
+    server.serve(p, Method::Get, "/backend-api/wham/rate-limit-reset-credits", detail(1));
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-03&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-31&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    let first = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(first["resets"][0]["id"], "one");
+    assert_eq!(first["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        Route::status(503),
+    );
+    let later = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(3600),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(later["resetDetail"], first["resetDetail"]);
+    assert_eq!(later["resetsReadAt"], first["resetsReadAt"]);
+    assert_eq!(later["resets"][0]["id"], "one");
+    assert_eq!(later["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(2),
+    );
+    let recovered = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&later),
+    )
+    .await?;
+    assert_eq!(recovered["resources"]["rateLimitResets"]["available"], 2);
+    assert_eq!(recovered["resetsReadAt"], 7200);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
 async fn open_code_hides_only_untouched_rolling_reset_and_keeps_workspace() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Opencode;
