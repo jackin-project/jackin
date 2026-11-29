@@ -94,7 +94,8 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
          macro_rules! dynamic_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; }\n\
          opaque!(macro_rules! hidden_both { ($tool:ident, $lint:ident) => { #[allow($tool::$lint)] fn marker() {} }; });\n\
          macro_rules! repeated_level { ($($level:ident)*) => { #[$($level)*(clippy::disallowed_fields)] fn marker() {} }; }\n\
-         macro_rules! repeated_target { ($($lint:ident)*) => { #[allow(clippy::$($lint)*)] fn marker() {} }; }\n",
+         macro_rules! repeated_target { ($($lint:ident)*) => { #[allow(clippy::$($lint)*)] fn marker() {} }; }\n\
+         macro_rules! repeated_tool { ($($tool:ident)*) => { #[allow($($tool)*::disallowed_fields)] fn marker() {} }; }\n",
         &[
             ("C1", 2, "cannot be proven"),
             ("C1", 10, "cannot be proven"),
@@ -104,6 +105,7 @@ fn uncertain_macro_drawing_lint_level_is_reported() -> TestResult {
             ("C1", 16, "cannot be proven"),
             ("C1", 18, "cannot be proven"),
             ("C1", 19, "cannot be proven"),
+            ("C1", 20, "cannot be proven"),
         ],
     )
 }
@@ -350,7 +352,8 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn alias() { use std as standard; standard::include!(\"fragment.inc\"); }\n\
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
         extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n\
-        use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n")?;
+        use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n\
+        mod unrelated {} fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -370,6 +373,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
             ("C1", 16, "include"),
             ("C1", 18, "include"),
             ("C1", 19, "include"),
+            ("C1", 20, "include"),
         ],
     )
 }
@@ -1362,12 +1366,14 @@ fn real_tree_passes() -> TestResult {
 #[test]
 fn standard_matches_preserves_nominal_buffer_provenance() -> TestResult {
     expect(
-        "struct Buffer { value: u8 }\n\
+        "#[deprecated] struct Buffer { value: u8 }\n\
          fn inspect(local: Buffer, real: ratatui::buffer::Buffer) {\n\
          \x20   let _ = matches!(local, Buffer { value: 1 });\n\
          \x20   let _ = ::core::matches!(real, ratatui::buffer::Buffer { content, .. });\n\
-         }\n",
-        &[("C1", 4, "destructures")],
+         }\n\
+         mod empty {} trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { use crate::empty::*; let _ = matches!(self, Self { content, .. }); } }\n",
+        &[("C1", 4, "destructures"), ("C1", 7, "destructures")],
     )
 }
 
