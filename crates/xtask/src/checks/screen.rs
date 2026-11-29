@@ -2705,9 +2705,9 @@ fn uncertain_macro_lint(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
 fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Violation)> {
     let file = &types.files[source];
     let tokens = &file.tokens;
-    let mut pending = vec![(0..tokens.len(), false)];
+    let mut pending = vec![(0..tokens.len(), false, false)];
     let mut violations = Vec::new();
-    while let Some((range, transcriber)) = pending.pop() {
+    while let Some((range, transcriber, inherited_opaque)) = pending.pop() {
         let mut index = range.start;
         let mut opaque_end = range.start;
         while index < range.end {
@@ -2721,7 +2721,12 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 && let Some(end) = macro_arm_group_end(file, index + 3, range.end)
             {
                 if !macro_item_disabled(tokens, index) {
-                    pending.extend(macro_lint_transcribers(file, index + 4, end));
+                    let opaque = inherited_opaque || index < opaque_end;
+                    pending.extend(
+                        macro_lint_transcribers(file, index + 4, end)
+                            .into_iter()
+                            .map(|(range, t)| (range, t, opaque)),
+                    );
                 }
                 index = end;
                 continue;
@@ -2796,6 +2801,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 }
             }
             if transcriber
+                && !inherited_opaque
                 && index >= opaque_end
                 && index >= 4
                 && tokens[index - 4].is_punct('$')
