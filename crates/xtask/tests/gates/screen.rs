@@ -155,6 +155,33 @@ fn nominal_buffer_type_alias_preserves_identity() -> TestResult {
 }
 
 #[test]
+fn crate_root_macro_export_shadows_standard_matches_glob() -> TestResult {
+    expect(
+        "mod holder { #[macro_export] macro_rules! matches { ($($tt:tt)*) => { false }; } }\n\
+         mod standard { pub use std::matches; }\n\
+         use crate::standard::*;\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = matches!(self, Self { content, .. });\n\
+         let _ = ::std::matches!(self, Self { content, .. });\n\
+         } }\n",
+        &[("C1", 7, "destructures")],
+    )
+}
+
+#[test]
+fn conditional_buffer_alias_retains_glob_provenance() -> TestResult {
+    expect(
+        "mod real { pub use ratatui::buffer::Buffer; }\n\
+         use crate::real::*;\n\
+         struct Domain { content: Vec<u8> }\n\
+         #[cfg(windows)] type Buffer = Domain;\n\
+         fn inspect(value: Buffer) { let Buffer { content, .. } = value; }\n",
+        &[("C1", 5, "destructures")],
+    )
+}
+
+#[test]
 fn local_wildcard_reexports_preserve_buffer_provenance() -> TestResult {
     expect(
         "mod source { #[allow(unused_imports)] pub use ratatui::buffer::Buffer; }\n\
