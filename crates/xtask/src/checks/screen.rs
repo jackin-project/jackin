@@ -1489,7 +1489,7 @@ impl<'a> TypeScope<'a> {
             || (["type", "struct", "enum", "union"]
                 .iter()
                 .any(|keyword| tokens[index].is_keyword(keyword))
-                && conditional_type_binding(tokens, index))
+                && uncertain_type_binding(tokens, index))
         {
             self.conditional_roots.insert(name);
         }
@@ -1630,13 +1630,28 @@ fn uncertain_module_binding(tokens: &[Token], item: usize) -> bool {
     })
 }
 
-fn conditional_type_binding(tokens: &[Token], item: usize) -> bool {
+fn uncertain_type_binding(tokens: &[Token], item: usize) -> bool {
     has_macro_attribute(tokens, item, |attribute| {
         !cfg_always_active(attribute)
-            && attribute
-                .first()
-                .is_some_and(|name| name.is_keyword("cfg") || name.is_keyword("cfg_attr"))
+            && !inert_lint_attribute(attribute)
+            && !module_metadata_attribute(attribute)
+            && !type_metadata_attribute(attribute)
     })
+}
+
+fn type_metadata_attribute(attribute: &[Token]) -> bool {
+    let Some(name) = attribute.first() else {
+        return false;
+    };
+    if attribute.len() == 1 {
+        return name.is_keyword("must_use") || name.is_keyword("non_exhaustive");
+    }
+    if name.is_keyword("must_use") && attribute[1].is_punct('=') {
+        return attribute.len() >= 3;
+    }
+    (name.is_keyword("derive") || name.is_keyword("repr"))
+        && attribute[1].is_punct('(')
+        && closing(attribute, 1) + 1 == attribute.len()
 }
 
 fn module_metadata_attribute(attribute: &[Token]) -> bool {
