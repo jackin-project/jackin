@@ -1445,7 +1445,11 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
          \x20   fn inspect(buf: rt::buffer::Buffer) { let rt::buffer::Buffer { value } = buf; }\n\
          }\n\
          mod empty {} fn with_glob() { use crate::empty::*; let _: Option<rt::widgets::Paragraph> = None; }\n\
-         mod unknown { use external_dependency::*; fn view() { let _: Option<rt::widgets::Paragraph> = None; } }\n",
+         mod unknown { use external_dependency::*; fn view() { let _: Option<rt::widgets::Paragraph> = None; } }\n\
+         mod opaque_definition { use external_dependency::*;\n\
+         macro_rules! nominal { () => { let _: Option<rt::widgets::Paragraph> = None; }; }\n\
+         mod child { mod rt {} fn local() { nominal!(); } }\n\
+         }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
