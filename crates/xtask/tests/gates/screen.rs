@@ -224,13 +224,15 @@ fn conditional_canonical_root_reports_uncertainty() -> TestResult {
          use ::{ratatui::widgets::Block};\n\
          fn allowed() { let _: Option<ratatui::Frame> = None; }\n\
          }\n\
-         mod active { #[cfg(all())] mod ratatui { pub mod widgets { pub struct Block; } pub mod buffer { pub struct Buffer { pub content: u8 } } } fn view(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content } = value; let _: Option<ratatui::widgets::Block> = None; } }\n",
+         mod active { #[cfg(all())] mod ratatui { pub mod widgets { pub struct Block; } pub mod buffer { pub struct Buffer { pub content: u8 } } } fn view(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content } = value; let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod transformed { #[transform] mod ratatui {} fn view() { let _: Option<ratatui::widgets::Block> = None; } }\n",
         &[
             ("C1", 1, "widgets"),
             ("C1", 4, "uncertain"),
             ("C1", 5, "uncertain"),
             ("C1", 6, "uncertain"),
             ("C1", 7, "widgets"),
+            ("C1", 11, "uncertain"),
         ],
     )
 }
