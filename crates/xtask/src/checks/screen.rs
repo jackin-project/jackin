@@ -1554,7 +1554,11 @@ impl<'a> TypeScope<'a> {
                 (None, [.., name, "self"] | [.., name]) => *name,
                 _ => continue,
             };
-            let visibility = glob_visibility(tokens, index);
+            let visibility = if macro_attributed {
+                None
+            } else {
+                glob_visibility(tokens, index)
+            };
             self.macro_import_visibility
                 .entry(name)
                 .and_modify(|current| {
@@ -1585,7 +1589,7 @@ impl<'a> TypeScope<'a> {
                 self.deferred_macro_imports.push(DeferredMacroImport {
                     name,
                     leaf: path,
-                    visibility: glob_visibility(tokens, index),
+                    visibility,
                 });
                 continue;
             }
@@ -3348,6 +3352,42 @@ fn template_item_end(file: &ScreenFile<'_>, index: usize, limit: usize) -> Optio
     file.group_ends[body].filter(|&end| end <= limit)
 }
 
+fn disabled_export_end(file: &ScreenFile<'_>, index: usize, previous: usize) -> usize {
+    if index < previous {
+        return previous;
+    }
+    let tokens = &file.tokens;
+    if tokens[index].is_keyword("let") && macro_item_disabled(tokens, index) {
+        let mut end = index + 1;
+        while let Some(token) = tokens.get(end) {
+            match token.kind {
+                Tok::Punct(';') => return end + 1,
+                Tok::Punct('}' | ')' | ']') => break,
+                Tok::Punct('{' | '(' | '[') => {
+                    let Some(next) = file.group_ends[end] else {
+                        break;
+                    };
+                    end = next;
+                }
+                _ => end += 1,
+            }
+        }
+        return previous;
+    }
+    let end = if tokens[index].is_punct('{') {
+        file.group_ends[index]
+    } else {
+        template_item_end(file, index, tokens.len())
+    };
+    if let Some(end) = end
+        && let Some(anchor) = executable_item_anchor(tokens, index)
+        && macro_item_disabled(tokens, anchor)
+    {
+        return end;
+    }
+    previous
+}
+
 fn is_template_field_pattern(file: &ScreenFile<'_>, index: usize, limit: usize) -> bool {
     let tokens = &file.tokens;
     if !tokens.get(index + 1).is_some_and(|open| open.is_punct('{')) {
@@ -4348,7 +4388,7 @@ impl<'a> TypeScopes<'a> {
             enclosing[index] = Some(ScopePosition::MatchesPattern(scope, origin, kind));
             if token.is_punct('{') {
                 let receiver = receivers.remove(&index).unwrap_or(SelfReceiver::Inherit);
-                let child = self.enter_scope(source, index, scope, paths, receiver);
+                let child = self.enter_scope(source, index, scope, paths, receiver, 0);
                 if impl_bodies.remove(&index) {
                     impl_scopes.insert(child);
                 }
@@ -4379,6 +4419,7 @@ impl<'a> TypeScopes<'a> {
         let mut local_macros = LocalMacroTemplates::default();
         let mut local_includes = LocalIncludeTemplates::default();
         let mut local_paths = LocalIncludeTemplates::default();
+        let mut disabled_end = 0;
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
             let scope = *stack.last().unwrap_or(&source);
@@ -4436,8 +4477,10 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             enclosing[index] = Some(ScopePosition::Rust(scope));
+            disabled_end = disabled_export_end(file, index, disabled_end);
             if token.is_punct('{') {
-                stack.push(self.enter_scope(source, index, scope, paths, receiver_scopes[index]));
+                let receiver = receiver_scopes[index];
+                stack.push(self.enter_scope(source, index, scope, paths, receiver, disabled_end));
                 local_macros.enter_block();
                 local_includes.enter_block();
                 local_paths.enter_block();
@@ -4622,6 +4665,7 @@ impl<'a> TypeScopes<'a> {
         parent: usize,
         paths: &ModulePaths<'a>,
         receiver: SelfReceiver,
+        disabled_end: usize,
     ) -> usize {
         let tokens = &self.files[source].tokens;
         let child = self.scopes.len();
@@ -4672,7 +4716,8 @@ impl<'a> TypeScopes<'a> {
         self.scopes.push(TypeScope {
             source,
             parent: module.is_none().then_some(parent),
-            export_activity: if self.scopes[parent].export_activity == ExportActivity::Disabled
+            export_activity: if open < disabled_end
+                || self.scopes[parent].export_activity == ExportActivity::Disabled
                 || module.is_some_and(|(declaration, _)| macro_item_disabled(tokens, declaration))
             {
                 ExportActivity::Disabled
@@ -6188,9 +6233,36 @@ impl<'a> TypeScopes<'a> {
         })
     }
 
+    fn private_macro_visible(
+        &self,
+        mut requester: usize,
+        owner: usize,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        if !self.sources[self.scopes[owner].source].connected {
+            return Ok(true);
+        }
+        loop {
+            *budget = budget
+                .checked_sub(1)
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge(1)?;
+            let module = &self.scopes[requester];
+            if requester == owner || !self.sources[module.source].connected {
+                return Ok(true);
+            }
+            let Some(parent) = module.module_parent else {
+                return Ok(Some(requester) != self.crate_root);
+            };
+            requester = parent;
+        }
+    }
+
     fn macro_glob_clear(
         &self,
         scope: usize,
+        requester: usize,
         name: &str,
         budget: &mut usize,
         work: &mut AliasWork,
@@ -6219,13 +6291,23 @@ impl<'a> TypeScopes<'a> {
             }
             pending.push(GlobVisit::Exit(current, export));
             let entry = &self.scopes[current];
+            let mut private_visibility = None;
+            let mut private_visible = |budget: &mut usize, work: &mut AliasWork| {
+                if let Some(visible) = private_visibility {
+                    return Ok(visible);
+                }
+                let visible = self.private_macro_visible(requester, entry.module, budget, work)?;
+                private_visibility = Some(visible);
+                Ok(visible)
+            };
             if current != scope
                 && ((Some(current) == self.crate_root
                     && entry.potential_macro_exports.contains(name))
-                    || entry
-                        .macro_import_visibility
-                        .get(name)
-                        .is_some_and(|visibility| *visibility != Some(false)))
+                    || match entry.macro_import_visibility.get(name) {
+                        Some(Some(false)) => private_visible(budget, work)?,
+                        Some(_) => true,
+                        None => false,
+                    })
             {
                 return Ok(false);
             }
@@ -6237,7 +6319,7 @@ impl<'a> TypeScopes<'a> {
                     .checked_sub(1)
                     .ok_or(AliasResolutionError::WorkLimit)?;
                 work.charge(1)?;
-                if export && glob.public == Some(false) {
+                if export && glob.public == Some(false) && !private_visible(budget, work)? {
                     continue;
                 }
                 match self.glob_module(current, &glob.path, budget, work)? {
@@ -6262,6 +6344,7 @@ impl<'a> TypeScopes<'a> {
         if !self.textual_name_visible(scope, invocation, name, work)? {
             return Ok(false);
         }
+        let requester = self.scopes[scope].module;
         let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
@@ -6284,7 +6367,13 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::Unknown => return Ok(false),
                 MatchesImport::Absent
                     if current.glob_import
-                        && !self.macro_glob_clear(scope, name, &mut glob_budget, work)? =>
+                        && !self.macro_glob_clear(
+                            scope,
+                            requester,
+                            name,
+                            &mut glob_budget,
+                            work,
+                        )? =>
                 {
                     return Ok(false);
                 }
@@ -6338,6 +6427,7 @@ impl<'a> TypeScopes<'a> {
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         let invocation_scope = scope;
+        let requester = self.scopes[scope].module;
         let invocation = name;
         let source = self.scopes[scope].source;
         let Some(name) = self.files[source].tokens.get(name).and_then(Token::ident) else {
@@ -6364,7 +6454,13 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::Unknown => return Ok(false),
                 MatchesImport::Absent
                     if current.glob_import
-                        && !self.macro_glob_clear(scope, name, &mut glob_budget, work)? =>
+                        && !self.macro_glob_clear(
+                            scope,
+                            requester,
+                            name,
+                            &mut glob_budget,
+                            work,
+                        )? =>
                 {
                     return Ok(false);
                 }
@@ -6465,6 +6561,7 @@ impl<'a> TypeScopes<'a> {
         mut scope: usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        let requester = self.scopes[scope].module;
         let mut glob_budget = 4096usize;
         loop {
             work.charge(1)?;
@@ -6479,7 +6576,13 @@ impl<'a> TypeScopes<'a> {
                 MatchesImport::Unknown => return Ok(false),
                 MatchesImport::Absent
                     if current.glob_import
-                        && !self.macro_glob_clear(scope, "matches", &mut glob_budget, work)? =>
+                        && !self.macro_glob_clear(
+                            scope,
+                            requester,
+                            "matches",
+                            &mut glob_budget,
+                            work,
+                        )? =>
                 {
                     return Ok(false);
                 }
