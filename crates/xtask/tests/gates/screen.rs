@@ -1596,11 +1596,11 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
     )?;
     workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
     workspace.write("crates/ratatui/src/lib.rs", "")?;
-    workspace.write(LIB, "mod definition {\nmod rt { pub mod widgets { pub struct Block; } }\nmacro_rules! view { () => {\n#[cfg(any())] let _: Option<rt::widgets::Block> = None;\nlet _: Option<(rt::widgets::Block)> = None;\nlet _: Option<rt::widgets::Block> = None;\n}; }\nfn conditional() { #[cfg(windows)] extern crate self as rt; view!(); }\nfn invoke() { extern crate rt as rt; view!(); }\nfn local() { view!(); }\nmacro_rules! unused { () => { let _: Option<rt::widgets::Block> = None; }; }\n}\n")?;
+    workspace.write(LIB, "mod definition {\nmod rt { pub mod widgets { pub struct Block; } }\nmacro_rules! view { () => {\n#[cfg(any())] let _: Option<rt::widgets::Block> = None;\n#[cfg(any())] { let _: Option<rt::widgets::Block> = None; }\nlet _: Option<(rt::widgets::Block)> = None;\nlet _: Option<rt::widgets::Block> = None;\n}; }\nfn conditional() { #[cfg(windows)] extern crate self as rt; view!(); }\nfn invoke() { extern crate rt as rt; view!(); }\nfn local() { view!(); }\nmacro_rules! unused { () => { let _: Option<rt::widgets::Block> = None; }; }\n}\nmacro_rules! legacy { () => {\nlet _: Option<rt::widgets::Block> = None;\n}; }\nmod local_invocation { mod rt {} fn call() { legacy!(); } }\n")?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 5, "widgets"), ("C1", 6, "widgets")],
+        &[("C1", 6, "widgets"), ("C1", 7, "widgets"), ("C1", 15, "widgets")],
     )
 }
 
