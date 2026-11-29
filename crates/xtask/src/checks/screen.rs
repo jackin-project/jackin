@@ -1243,6 +1243,27 @@ fn nominal_alias_path(tokens: &[Token], end: usize, span: &Range<usize>) -> Alia
     }
 }
 
+fn alias_path_arguments(
+    tokens: &[Token],
+    end: usize,
+    span: &Range<usize>,
+) -> Option<Vec<Range<usize>>> {
+    if end + 1 == span.end {
+        return Some(Vec::new());
+    }
+    let arguments = end + 1 + 2 * usize::from(is_path_separator(tokens, end + 1));
+    let (slots, boundary) = generic_slots(&tokens[..span.end], arguments)?;
+    (boundary == span.end).then_some(slots)
+}
+
+fn stable_alias_provenance(value: AliasProvenance, uncertain: bool) -> AliasProvenance {
+    if uncertain && value == AliasProvenance::NonRatatuiNominal {
+        AliasProvenance::Unknown
+    } else {
+        value
+    }
+}
+
 impl AliasWork {
     fn permits_file_modules(&self) -> bool {
         matches!(self, Self::Limited(_))
@@ -6099,6 +6120,30 @@ impl<'a> TypeScopes<'a> {
         Ok(nominal)
     }
 
+    fn alias_declaration_uncertain(
+        &self,
+        alias: &TypeAlias,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let Some(name) = self.files[alias.source]
+            .tokens
+            .get(alias.declaration + 1)
+            .and_then(Token::ident)
+        else {
+            return Ok(true);
+        };
+        work.charge_name(name)?;
+        let Some(position) = self.sources[alias.source].enclosing[alias.declaration] else {
+            return Ok(true);
+        };
+        let scope = match position {
+            ScopePosition::Rust(scope)
+            | ScopePosition::Opaque(scope)
+            | ScopePosition::MatchesPattern(scope, _, _) => scope,
+        };
+        Ok(self.scopes[scope].conditional_roots.contains(name))
+    }
+
     fn applied_alias_provenance(
         &self,
         argument_source: usize,
@@ -6116,6 +6161,7 @@ impl<'a> TypeScopes<'a> {
             return Ok(AliasProvenance::Unknown);
         };
         let mut applications = vec![application];
+        let mut uncertain_alias = self.alias_declaration_uncertain(alias, work)?;
         loop {
             let file = &self.files[value.source];
             let tokens = &file.tokens;
@@ -6192,7 +6238,7 @@ impl<'a> TypeScopes<'a> {
                 if let Some(result) =
                     self.conditional_parameter_resolution(current, outer, slot, fallback, work)?
                 {
-                    return Ok(result);
+                    return Ok(stable_alias_provenance(result, uncertain_alias));
                 }
                 let Some(argument_slot) = slot.checked_sub(current.elided_lifetimes) else {
                     return Ok(AliasProvenance::Unknown);
@@ -6223,21 +6269,15 @@ impl<'a> TypeScopes<'a> {
                 }
                 Some(TypeBinding::Alias(alias)) => alias,
                 Some(binding) if binding.is_nominal() => {
-                    return Ok(nominal_alias_path(tokens, end, span));
+                    return Ok(stable_alias_provenance(
+                        nominal_alias_path(tokens, end, span),
+                        uncertain_alias,
+                    ));
                 }
                 _ => return Ok(AliasProvenance::Unknown),
             };
-            let slots = if bare_path {
-                Vec::new()
-            } else {
-                let arguments = end + 1 + 2 * usize::from(is_path_separator(tokens, end + 1));
-                let Some((slots, boundary)) = generic_slots(&tokens[..span.end], arguments) else {
-                    return Ok(AliasProvenance::Unknown);
-                };
-                if boundary != span.end {
-                    return Ok(AliasProvenance::Unknown);
-                }
-                slots
+            let Some(slots) = alias_path_arguments(tokens, end, span) else {
+                return Ok(AliasProvenance::Unknown);
             };
             work.charge(applications.len())?;
             if applications.iter().any(|active| {
@@ -6250,6 +6290,7 @@ impl<'a> TypeScopes<'a> {
             else {
                 return Ok(AliasProvenance::Unknown);
             };
+            uncertain_alias |= self.alias_declaration_uncertain(alias, work)?;
             value = TypeSpan {
                 source: alias.source,
                 range: alias.value.clone(),
@@ -6443,11 +6484,11 @@ impl<'a> TypeScopes<'a> {
                 private_visibility = Some(visible);
                 Ok(visible)
             };
+            if Some(current) == self.crate_root && entry.potential_macro_exports.contains(name) {
+                return Ok(MacroGlobLookup::Unknown);
+            }
+            let mut hidden_unclassified_import = false;
             if current != scope {
-                if Some(current) == self.crate_root && entry.potential_macro_exports.contains(name)
-                {
-                    return Ok(MacroGlobLookup::Unknown);
-                }
                 if let Some(visibility) = entry.standard_matches_visibility.get(name) {
                     match visibility {
                         Some(false) if !private_visible(budget, work)? => continue,
@@ -6457,7 +6498,9 @@ impl<'a> TypeScopes<'a> {
                     continue;
                 }
                 match entry.macro_import_visibility.get(name) {
-                    Some(Some(false)) if !private_visible(budget, work)? => continue,
+                    Some(Some(false)) if !private_visible(budget, work)? => {
+                        hidden_unclassified_import = true;
+                    }
                     Some(_) => return Ok(MacroGlobLookup::Unknown),
                     None => {}
                 }
@@ -6472,6 +6515,9 @@ impl<'a> TypeScopes<'a> {
                 work.charge(1)?;
                 if export && glob.public == Some(false) && !private_visible(budget, work)? {
                     continue;
+                }
+                if hidden_unclassified_import {
+                    return Ok(MacroGlobLookup::Unknown);
                 }
                 match self.glob_module(current, &glob.path, budget, work)? {
                     Some(GlobTarget::Module(target)) => {
