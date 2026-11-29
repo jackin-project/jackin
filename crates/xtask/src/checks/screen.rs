@@ -1289,6 +1289,8 @@ struct TypeScope<'a> {
     self_receiver: Option<ImplReceiver>,
     guard_origin: Option<usize>,
     bindings: BTreeMap<&'a str, TypeBinding<'a>>,
+    local_functions: BTreeSet<&'a str>,
+    unclassified_types: BTreeSet<&'a str>,
     import_candidates: BTreeMap<&'a str, Vec<ImportPath<'a>>>,
     renamed: Vec<(&'a str, u32, usize)>,
     imports: Vec<PathLeaf<'a>>,
@@ -1453,6 +1455,28 @@ impl<'a> TypeScope<'a> {
         file_module: Option<FileModule>,
     ) {
         let tokens = &file.tokens;
+        if tokens[index].is_keyword("trait")
+            && let Some(name) = tokens.get(index + 1).and_then(Token::ident)
+        {
+            self.unclassified_types.insert(name);
+        }
+        if tokens[index].is_keyword("fn")
+            && let Some(name) = tokens.get(index + 1).and_then(Token::ident)
+        {
+            match executable_item_anchor(tokens, index) {
+                Some(anchor) if macro_item_disabled(tokens, anchor) => {}
+                Some(anchor)
+                    if !has_macro_attribute(tokens, anchor, |attribute| {
+                        !(inert_lint_attribute(attribute) || cfg_always_active(attribute))
+                    }) =>
+                {
+                    self.local_functions.insert(name);
+                }
+                _ => {
+                    self.unclassified_types.insert(name);
+                }
+            }
+        }
         if ["mod", "type", "struct", "enum", "union"]
             .iter()
             .any(|keyword| tokens[index].is_keyword(keyword))
@@ -5023,11 +5047,46 @@ impl<'a> TypeScopes<'a> {
             return Ok(true);
         };
         for candidate in candidates {
-            if self.explicit_type_shadow(scope, candidate, budget, work)? {
+            if !self.explicit_value_only(scope, candidate, budget, work)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    fn explicit_value_only(
+        &self,
+        scope: usize,
+        import: &ImportPath<'a>,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        if import.absolute {
+            return Ok(false);
+        }
+        let Some((&name, prefix)) = import.segments.split_last() else {
+            return Ok(false);
+        };
+        if prefix.is_empty() {
+            return Ok(false);
+        }
+        *budget = budget
+            .checked_sub(prefix.len() + 1)
+            .ok_or(AliasResolutionError::WorkLimit)?;
+        work.charge(prefix.len() + 1)?;
+        let path = ImportPath {
+            segments: prefix.to_vec(),
+            absolute: false,
+        };
+        let Some(GlobTarget::Module(owner)) = self.glob_module(scope, &path, budget, work)? else {
+            return Ok(false);
+        };
+        let target = &self.scopes[owner];
+        Ok(target.local_functions.contains(name)
+            && !target.bindings.contains_key(name)
+            && !target.extern_roots.contains_key(name)
+            && !target.unclassified_types.contains(name)
+            && !target.glob_import)
     }
 
     fn extern_self_root(
