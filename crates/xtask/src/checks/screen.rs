@@ -668,7 +668,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                         CiStep::Screen,
                         path,
                         token.line,
-                        "C1: conditional module leaves ratatui root provenance uncertain",
+                        "C1: conditional declaration leaves ratatui root provenance uncertain",
                     ),
                 ));
             }
@@ -777,7 +777,7 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
                 ) {
                     Ok(true) => BUFFER_RENAME,
                     Err(AliasResolutionError::ConditionalRoot) => {
-                        "C1: conditional module leaves ratatui root provenance uncertain"
+                        "C1: conditional declaration leaves ratatui root provenance uncertain"
                     }
                     _ => return None,
                 };
@@ -1466,7 +1466,12 @@ impl<'a> TypeScope<'a> {
         let Some(name) = tokens.get(index + 1).and_then(Token::ident) else {
             return;
         };
-        if tokens[index].is_keyword("mod") && uncertain_module_binding(tokens, index) {
+        if (tokens[index].is_keyword("mod") && uncertain_module_binding(tokens, index))
+            || (["type", "struct", "enum", "union"]
+                .iter()
+                .any(|keyword| tokens[index].is_keyword(keyword))
+                && conditional_type_binding(tokens, index))
+        {
             self.conditional_roots.insert(name);
         }
         let binding = match tokens[index].ident() {
@@ -1603,6 +1608,15 @@ fn uncertain_module_binding(tokens: &[Token], item: usize) -> bool {
             && !matches!(attribute, [name, equals, literal]
                 if name.is_keyword("path") && equals.is_punct('=')
                     && literal.ordinary_string && literal.string().is_some())
+    })
+}
+
+fn conditional_type_binding(tokens: &[Token], item: usize) -> bool {
+    has_macro_attribute(tokens, item, |attribute| {
+        !cfg_always_active(attribute)
+            && attribute
+                .first()
+                .is_some_and(|name| name.is_keyword("cfg") || name.is_keyword("cfg_attr"))
     })
 }
 
@@ -5411,7 +5425,7 @@ impl<'a> TypeScopes<'a> {
                             CiStep::Screen,
                             file.path,
                             file.tokens[leaf.root].line,
-                            "C1: conditional module leaves ratatui root provenance uncertain",
+                            "C1: conditional declaration leaves ratatui root provenance uncertain",
                         ),
                     ));
                 }
@@ -5603,7 +5617,7 @@ fn pattern_violations(
                 Ok(false) => return None,
                 Err(AliasResolutionError::WorkLimit) => "C1: Screen alias resolution exceeded its work limit for this pattern",
                 Err(AliasResolutionError::ConditionalParameters) => "C1: conditional alias parameters leave Buffer provenance unresolved for this pattern",
-                Err(AliasResolutionError::ConditionalRoot) => "C1: conditional module leaves ratatui root provenance uncertain",
+                Err(AliasResolutionError::ConditionalRoot) => "C1: conditional declaration leaves ratatui root provenance uncertain",
             };
             Some((index, Violation::at_line(CiStep::Screen, file.path, tokens[index].line, message)))
         })
