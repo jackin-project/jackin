@@ -195,6 +195,26 @@ pub(crate) async fn attach(
     finish(app, &sandbox, ended)
 }
 
+fn stream_exit(
+    app: &mut App,
+    sandbox: &SandboxName,
+    process: &str,
+    exit: Option<i32>,
+) -> Result<(), CommandError> {
+    match exit {
+        Some(0) => {
+            app.io.note(&format!("{process} of sandbox {sandbox} exited with code 0"));
+            Ok(())
+        }
+        Some(code) => Err(CommandError::Session(format!(
+            "{process} of sandbox {sandbox} exited with code {code}"
+        ))),
+        None => Err(CommandError::Session(format!(
+            "the terminal stream of sandbox {sandbox} closed"
+        ))),
+    }
+}
+
 fn finish(app: &mut App, sandbox: &SandboxName, ended: Ended) -> Result<(), CommandError> {
     if ended.interrupted {
         return Err(CommandError::Cancelled(format!(
@@ -208,20 +228,7 @@ fn finish(app: &mut App, sandbox: &SandboxName, ended: Ended) -> Result<(), Comm
             ));
             Ok(())
         }
-        EndReason::StreamClosed => match ended.exit {
-            Some(0) => {
-                app.io.note(&format!(
-                    "the main process of sandbox {sandbox} exited with code 0"
-                ));
-                Ok(())
-            }
-            Some(code) => Err(CommandError::Session(format!(
-                "the main process of sandbox {sandbox} exited with code {code}"
-            ))),
-            None => Err(CommandError::Session(format!(
-                "the terminal stream of sandbox {sandbox} closed"
-            ))),
-        },
+        EndReason::StreamClosed => stream_exit(app, sandbox, "the main process", ended.exit),
         EndReason::Refused(text) | EndReason::Failed(text) => {
             Err(CommandError::Session(format!("sandbox {sandbox}: {text}")))
         }
@@ -242,14 +249,8 @@ pub(crate) async fn shell(
         )));
     }
     match ended.reason {
-        EndReason::Detached | EndReason::StreamClosed => {
-            if let Some(code) = ended.exit.filter(|code| *code != 0) {
-                app.io.note(&format!(
-                    "the shell in sandbox {sandbox} exited with code {code}"
-                ));
-            }
-            Ok(())
-        }
+        EndReason::Detached => Ok(()),
+        EndReason::StreamClosed => stream_exit(app, &sandbox, "the shell", ended.exit),
         EndReason::Refused(text) | EndReason::Failed(text) => {
             Err(CommandError::Session(format!("sandbox {sandbox}: {text}")))
         }
