@@ -280,7 +280,12 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&["fragment.inc", "fragment.rs"]),
         &workspace,
-        &[("C1", 2, "include"), ("C1", 3, "include"), ("C1", 11, "include"), ("C1", 15, "include")],
+        &[
+            ("C1", 2, "include"),
+            ("C1", 3, "include"),
+            ("C1", 11, "include"),
+            ("C1", 15, "include"),
+        ],
     )
 }
 
