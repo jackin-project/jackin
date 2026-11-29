@@ -107,7 +107,7 @@ impl Check for ScreenCheck {
             .filter(|dependency| dependency.kind() != DependencyKind::Build)
         {
             let name = dependency.alias().replace('-', "_");
-            let root = if dependency.name() == "ratatui" {
+            let root = if matches!(dependency.name(), "ratatui" | "ratatui-core") {
                 DependencyRoot::Ratatui
             } else {
                 DependencyRoot::Other
