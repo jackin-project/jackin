@@ -2833,22 +2833,24 @@ fn include_site_visible(
     let Some(root_index) = index.checked_sub(3) else {
         return Ok(false);
     };
-    let Some(root) = file.tokens[root_index]
-        .ident()
-        .and_then(StandardMacroRoot::from_name)
-    else {
+    let Some(root_name) = file.tokens[root_index].ident() else {
         return Ok(false);
     };
     if name != "include" {
         return Ok(false);
     }
-    if is_path_separator(&file.tokens, root_index.wrapping_sub(2)) {
-        if !expression_path_boundary(file.tokens.get(root_index.wrapping_sub(3))) {
-            return Ok(false);
+    let absolute = is_path_separator(&file.tokens, root_index.wrapping_sub(2));
+    if absolute && !expression_path_boundary(file.tokens.get(root_index.wrapping_sub(3))) {
+        return Ok(false);
+    }
+    if let Some(root) = StandardMacroRoot::from_name(root_name) {
+        if absolute {
+            types.matches_absolute_root_visible(scope, root, work)
+        } else {
+            types.matches_standard_root_visible(scope, root, work)
         }
-        types.matches_absolute_root_visible(scope, root, work)
     } else {
-        types.matches_standard_root_visible(scope, root, work)
+        types.matches_aliased_root_visible(scope, root_name, absolute, work)
     }
 }
 
@@ -3073,6 +3075,19 @@ fn executable_item_anchor(tokens: &[Token], index: usize) -> Option<usize> {
     Some(start)
 }
 
+fn inline_function_attribute(attribute: &[Token]) -> bool {
+    match attribute {
+        [name] => name.is_keyword("inline"),
+        [name, open, mode, close] => {
+            name.is_keyword("inline")
+                && open.is_punct('(')
+                && (mode.is_keyword("always") || mode.is_keyword("never"))
+                && close.is_punct(')')
+        }
+        _ => false,
+    }
+}
+
 fn starts_impl_item(tokens: &[Token], index: usize) -> bool {
     let start = index
         - usize::from(
@@ -3154,6 +3169,12 @@ fn impl_receiver_type(
         .filter(|token| token.is_punct('<'))
         .map(|_| angle);
     let boundary = arguments.map_or(Some(end), |open| ends[open])?;
+    let arguments = arguments.filter(|&open| {
+        ends[open] != Some(open + 2)
+            || !tokens
+                .get(open + 1)
+                .is_some_and(|token| token.is_punct('>'))
+    });
     (boundary <= tokens.len()).then_some((ImplReceiver { ident, arguments }, boundary))
 }
 
@@ -3475,7 +3496,7 @@ impl<'a> TypeScopes<'a> {
                 }
                 MatchesMacro::Named(name) => graph.matches_named_visible(origin, name, work),
                 MatchesMacro::Aliased(name, absolute) => {
-                    graph.matches_aliased_root_visible(origin, name, absolute, work)
+                    graph.matches_aliased_root_at(origin, name, absolute, work)
                 }
             };
             let visible = match result {
@@ -3907,9 +3928,10 @@ impl<'a> TypeScopes<'a> {
                 };
                 if macro_item_disabled(&file.tokens, anchor)
                     || has_macro_attribute(&file.tokens, anchor, |attribute| {
-                        !inert_lint_attribute(attribute)
-                            && !cfg_always_active(attribute)
-                            && !module_metadata_attribute(attribute)
+                        !(inert_lint_attribute(attribute)
+                            || cfg_always_active(attribute)
+                            || module_metadata_attribute(attribute)
+                            || token.is_keyword("fn") && inline_function_attribute(attribute))
                     })
                 {
                     index = end;
@@ -5364,7 +5386,7 @@ impl<'a> TypeScopes<'a> {
                 scope,
                 origin,
                 MatchesMacro::Aliased(name, absolute),
-            )) if self.matches_aliased_root_visible(origin, name, absolute, work)? => Some(scope),
+            )) if self.matches_aliased_root_at(origin, name, absolute, work)? => Some(scope),
             _ => None,
         })
     }
@@ -5549,15 +5571,29 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
-    fn matches_aliased_root_visible(
+    fn matches_aliased_root_at(
         &self,
         scope: usize,
         token: usize,
         absolute: bool,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
+        let source = self.scopes[scope].source;
+        let Some(name) = self.files[source].tokens[token].ident() else {
+            return Ok(false);
+        };
+        self.matches_aliased_root_visible(scope, name, absolute, work)
+    }
+
+    fn matches_aliased_root_visible(
+        &self,
+        scope: usize,
+        name: &str,
+        absolute: bool,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
         let mut bounded = AliasWork::Limited(4096);
-        let result = self.matches_aliased_root_bounded(scope, token, absolute, &mut bounded);
+        let result = self.matches_aliased_root_bounded(scope, name, absolute, &mut bounded);
         if let AliasWork::Limited(remaining) = bounded {
             work.charge(4096 - remaining)?;
         }
@@ -5567,14 +5603,11 @@ impl<'a> TypeScopes<'a> {
     fn matches_aliased_root_bounded(
         &self,
         mut scope: usize,
-        token: usize,
+        name: &str,
         absolute: bool,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         let source = self.scopes[scope].source;
-        let Some(name) = self.files[source].tokens[token].ident() else {
-            return Ok(false);
-        };
         if absolute {
             return self.matches_extern_alias_visible(source, scope, name, work);
         }
