@@ -153,14 +153,21 @@ impl Check for ScreenCheck {
                 context_violations(&files, &types, &orphaned, self.alias_work_limit),
             );
         }
+        let covered_lints: BTreeSet<_> = context_hits
+            .keys()
+            .filter_map(|(source, token, _, _, message)| {
+                (message == "C1: macro-generated drawing lint level cannot be proven safe")
+                    .then_some((*source, *token))
+            })
+            .collect();
         for (_, (count, violation)) in context_hits {
             violations.extend(std::iter::repeat_n(violation, count));
         }
-        for file in &files {
+        for (source, file) in files.iter().enumerate() {
             let path = file.path;
             let tokens = &file.tokens;
             violations.extend(index_violations(path, tokens));
-            violations.extend(silencing_violations(path, tokens));
+            violations.extend(silencing_violations(path, tokens, source, &covered_lints));
             violations.extend(literal_violations(path, tokens, self.allowed, &mut used));
         }
         for entry in self
@@ -5881,7 +5888,7 @@ impl<'a> TypeScopes<'a> {
             && let Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Prelude)) =
                 self.sources[source].enclosing[index]
             && self.matches_prelude_visible(origin, work)?
-            && self.textual_name_visible(origin, index, "matches", work)?
+            && self.textual_name_visible_unconditional(origin, index, "matches", work)?
             && self.textual_conditional(origin, index, "matches", work)?
         {
             return if self.receiver_is_ratatui_buffer(source, scope, work)? {
@@ -6068,6 +6075,20 @@ impl<'a> TypeScopes<'a> {
     }
 
     fn textual_name_visible(
+        &self,
+        scope: usize,
+        cutoff: usize,
+        name: &str,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        Ok(
+            self.textual_name_visible_unconditional(scope, cutoff, name, work)?
+                && (!self.conditional_macro_names.contains(name)
+                    || !self.textual_conditional(scope, cutoff, name, work)?),
+        )
+    }
+
+    fn textual_name_visible_unconditional(
         &self,
         mut scope: usize,
         mut cutoff: usize,
@@ -6713,7 +6734,12 @@ fn is_pattern_type_qualifier(token: &Token) -> bool {
         || matches!(token.kind, Tok::Other | Tok::Lifetime)
 }
 
-fn silencing_violations(path: &Path, tokens: &[Token]) -> Vec<Violation> {
+fn silencing_violations(
+    path: &Path,
+    tokens: &[Token],
+    source: usize,
+    covered: &BTreeSet<(usize, usize)>,
+) -> Vec<Violation> {
     let mut violations = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         if !token.is_punct('#') {
@@ -6747,7 +6773,7 @@ fn silencing_violations(path: &Path, tokens: &[Token]) -> Vec<Violation> {
                 && part[2].is_punct(':')
                 && DRAWING_LINTS.iter().any(|lint| part[3].is_ident(lint))
         });
-        if silences && (!dynamic_tool || literal_tool) {
+        if silences && (!dynamic_tool || literal_tool || !covered.contains(&(source, index))) {
             violations.push(Violation::at_line(
                 CiStep::Screen,
                 path,
