@@ -189,7 +189,7 @@ fn standard_matches_local_impl_preserves_receiver_scope() -> TestResult {
          let _ = matches!({\n\
          trait Inspect { fn inspect(&self); #[cfg(any())] async fn disabled(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer {\n\
-         fn inspect(&self) { let Self { content, .. } = self; }\n\
+         #[inline] fn inspect(&self) { let Self { content, .. } = self; }\n\
          #[cfg(any())] async fn disabled(&self) { let Self { content, .. } = self; }\n\
          }\n\
          () }, ());\n\
@@ -295,7 +295,9 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn uninvoked() { macro_rules! unused_local { () => { include!(\"fragment.inc\"); } } }\n\
         fn shadow_template() { macro_rules! local { () => { use core::stringify as include; let _ = include!(safe); } } local!(); }\n\
         fn disabled_template() { macro_rules! local { () => { #[cfg(any())] fn absent() { include!(\"fragment.inc\"); } } } local!(); }\n\
-        fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n")?;
+        fn block_template() { macro_rules! local { () => { { ::core::include!(\"fragment.rs\"); } } } local!(); }\n\
+        fn alias() { use std as standard; standard::include!(\"fragment.inc\"); }\n\
+        fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -312,6 +314,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
             ("C1", 3, "include"),
             ("C1", 11, "include"),
             ("C1", 15, "include"),
+            ("C1", 16, "include"),
         ],
     )
 }
@@ -740,6 +743,17 @@ fn direct_buffer_empty_generic_arguments_preserve_provenance() -> TestResult {
          fn empty(buf: Buffer) { let Buffer::<> { content, .. } = buf; }\n\
          mod local { struct Buffer { value: u8 } fn inert() { ::core::stringify!(let Buffer::<> { value } = input); } }\n",
         &[("C1", 2, "destructures"), ("C1", 3, "destructures")],
+    )
+}
+
+#[test]
+fn empty_impl_receiver_preserves_buffer_provenance() -> TestResult {
+    expect(
+        "mod local { pub struct Buffer { pub value: u8 } }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer::<> { fn inspect(&self) { let Self { content, .. } = self; } }\n\
+         impl Inspect for local::Buffer::<> { fn inspect(&self) { let Self { value } = self; } }\n",
+        &[("C1", 3, "destructures")],
     )
 }
 
