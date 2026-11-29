@@ -672,20 +672,22 @@ fn reached_path_states(source: usize, types: &TypeScopes<'_>) -> BTreeMap<usize,
             continue;
         };
         let state = reached.entry(index).or_insert(0u8);
-        if *state == 3 {
+        if *state == 4 {
             continue;
         }
         let mut work = AliasWork::Limited(4096);
         let conditional = types.conditional_root_in_scope(scope, name, false);
         let visible = types.external_root_visible(scope, name, false, &mut work);
-        let candidate = if conditional {
+        let candidate = if matches!(visible, Err(AliasResolutionError::WorkLimit)) {
+            3
+        } else if conditional {
             2
         } else if matches!(visible, Err(AliasResolutionError::UncertainGlobRoot)) {
             1
         } else if visible.is_err() {
             2
         } else if matches!(visible, Ok(true)) {
-            3
+            4
         } else {
             0
         };
@@ -701,7 +703,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
     let mut violations = Vec::new();
     let mut reached = reached_path_states(source, types);
     for (index, token) in tokens.iter().enumerate() {
-        if reached.get(&index) == Some(&3)
+        if reached.get(&index) == Some(&4)
             || types.sources[source].use_enclosing[index].is_some()
             || !is_path_separator(tokens, index + 1)
         {
@@ -744,14 +746,16 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
         }
         let root = token.ident().map(|name| types.root_at(source, index, name));
         if !continues_path && matches!(root, Some(Err(AliasResolutionError::UncertainGlobRoot))) {
-            if let Some(state) = reached.get_mut(&index) {
-                *state = (*state).max(1);
-            } else if types
+            if types
                 .proven_field_pattern_scope(source, index, &mut AliasWork::Unlimited)
                 .ok()
                 .flatten()
                 .is_some()
             {
+                if let Some(state) = reached.get_mut(&index) {
+                    *state = (*state).max(1);
+                    continue;
+                }
                 let mut position = index;
                 let mut paths = Vec::new();
                 path_tree(tokens, &mut position, &[], None, false, &mut paths);
@@ -778,7 +782,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
             continue;
         }
         if let Some(state) = reached.get_mut(&index) {
-            *state = 3;
+            *state = 4;
             continue;
         }
         let mut position = index;
@@ -820,6 +824,8 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                 "C1: wildcard import leaves ratatui root provenance uncertain".to_owned()
             } else if state == 2 {
                 "C1: conditional declaration leaves ratatui root provenance uncertain".to_owned()
+            } else if state == 3 {
+                "C1: Screen alias resolution exceeded its work limit for this path".to_owned()
             } else {
                 format!(
                     "C1: imports {}; jackin-tui may import only Frame, Rect, Buffer and crossterm::event from ratatui",
@@ -5268,7 +5274,8 @@ impl<'a> TypeScopes<'a> {
                 return Ok(false);
             }
             if current.glob_import && !ignore_globs && name != "ratatui" {
-                match self.glob_binding_with_budget(scope, name, false, &mut glob_budget, work)? {
+                let binding = self.root_glob_binding(scope, name, &mut glob_budget, work)?;
+                match binding {
                     GlobLookup::Found(..) => return Ok(false),
                     GlobLookup::Unknown => unknown_glob = true,
                     GlobLookup::Absent => {}
@@ -5289,6 +5296,25 @@ impl<'a> TypeScopes<'a> {
                 };
             };
             scope = parent;
+        }
+    }
+
+    fn root_glob_binding<'b>(
+        &'b self,
+        scope: usize,
+        name: &'b str,
+        budget: &mut usize,
+        work: &mut AliasWork,
+    ) -> Result<GlobLookup<'b, 'a>, AliasResolutionError> {
+        if *budget == 0 && matches!(work, AliasWork::Unlimited) {
+            return Ok(GlobLookup::Unknown);
+        }
+        match self.glob_binding_with_budget(scope, name, false, budget, work) {
+            Err(AliasResolutionError::WorkLimit) if matches!(work, AliasWork::Unlimited) => {
+                *budget = 0;
+                Ok(GlobLookup::Unknown)
+            }
+            result => result,
         }
     }
 
