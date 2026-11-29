@@ -323,6 +323,17 @@ fn context_violations(
                 ),
             ));
         }
+        if let Some(token) = types.path_tracking_limits[source] {
+            violations.push((
+                token,
+                Violation::at_line(
+                    CiStep::Screen,
+                    files[source].path,
+                    files[source].tokens[token].line,
+                    "C1: local macro path coverage exceeded its work limit",
+                ),
+            ));
+        }
         occurrences.extend(
             violations
                 .into_iter()
@@ -719,6 +730,54 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
                         leaf.segments.join("::")
                     ),
                 )));
+            }
+        }
+    }
+    let mut parsed = BTreeMap::new();
+    let mut reported: BTreeSet<_> = violations.iter().map(|(index, _)| *index).collect();
+    for &(index, _, scope, _) in &types.reached_paths[source] {
+        let Some(name) = tokens[index].ident() else {
+            continue;
+        };
+        let mut work = AliasWork::Limited(4096);
+        let conditional = types.conditional_root_in_scope(scope, name, false);
+        let visible = types.external_root_visible(scope, name, false, &mut work);
+        if !conditional && matches!(visible, Ok(false)) {
+            continue;
+        }
+        let paths = parsed.entry(index).or_insert_with(|| {
+            let mut position = index;
+            let mut paths = Vec::new();
+            path_tree(tokens, &mut position, &[], None, false, &mut paths);
+            paths
+        });
+        for leaf in paths.iter() {
+            if RATATUI_ALLOWED
+                .iter()
+                .any(|prefix| leaf.segments[1..].starts_with(prefix))
+            {
+                continue;
+            }
+            let (at, message) = if conditional || visible.is_err() {
+                (
+                    index,
+                    "C1: conditional declaration leaves ratatui root provenance uncertain"
+                        .to_owned(),
+                )
+            } else {
+                (
+                    leaf.terminal,
+                    format!(
+                        "C1: imports {}; jackin-tui may import only Frame, Rect, Buffer and crossterm::event from ratatui",
+                        leaf.segments.join("::")
+                    ),
+                )
+            };
+            if reported.insert(at) {
+                violations.push((
+                    at,
+                    Violation::at_line(CiStep::Screen, path, tokens[index].line, message),
+                ));
             }
         }
     }
@@ -2261,6 +2320,19 @@ struct LocalIncludeTemplates<'a> {
 }
 
 impl<'a> LocalIncludeTemplates<'a> {
+    fn observe_paths(
+        &mut self,
+        file: &'a ScreenFile<'_>,
+        bang: usize,
+        group: Range<usize>,
+        scope: usize,
+        roots: &BTreeMap<String, bool>,
+    ) -> Vec<(usize, usize)> {
+        self.observe(file, bang, group, scope, |file, range| {
+            local_path_sites(file, range, roots)
+        })
+    }
+
     fn enter_block(&mut self) {
         self.blocks.push((self.undo.len(), self.last_import));
     }
@@ -2289,6 +2361,7 @@ impl<'a> LocalIncludeTemplates<'a> {
         bang: usize,
         group: Range<usize>,
         scope: usize,
+        sites_in: impl Fn(&ScreenFile<'_>, Range<usize>) -> Vec<usize>,
     ) -> Vec<(usize, usize)> {
         if self.overflow_at.is_some() {
             return Vec::new();
@@ -2311,7 +2384,7 @@ impl<'a> LocalIncludeTemplates<'a> {
                 !inert_lint_attribute(attribute)
             }) {
                 for (literal, transcriber) in literal_macro_transcribers(file, group) {
-                    arms.insert(literal, local_include_sites(file, transcriber));
+                    arms.insert(literal, sites_in(file, transcriber));
                 }
             }
             self.active.insert(
@@ -2397,6 +2470,59 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
                 }
             }
             index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+        } else if tokens[index].is_punct('{')
+            && !macro_item_disabled(tokens, index)
+            && (index == range.start
+                || tokens
+                    .get(index.wrapping_sub(1))
+                    .is_some_and(|token| matches!(token.kind, Tok::Punct('{' | '}' | ';'))))
+        {
+            index += 1;
+        } else if matches!(tokens[index].kind, Tok::Punct('(' | '[' | '{')) {
+            index = file.group_ends[index].unwrap_or(range.end).min(range.end);
+        } else {
+            index += 1;
+        }
+    }
+    result
+}
+
+fn local_path_sites(
+    file: &ScreenFile<'_>,
+    range: Range<usize>,
+    roots: &BTreeMap<String, bool>,
+) -> Vec<usize> {
+    let tokens = &file.tokens;
+    let mut result = Vec::new();
+    let mut index = range.start;
+    while index < range.end {
+        if [
+            "macro_rules",
+            "use",
+            "mod",
+            "struct",
+            "enum",
+            "union",
+            "type",
+            "extern",
+        ]
+        .iter()
+        .any(|keyword| tokens[index].is_keyword(keyword))
+        {
+            return Vec::new();
+        }
+        if let Some(end) = template_item_end(file, index, range.end) {
+            index = end;
+        } else if let Some(open) = opaque_group_open(tokens, index) {
+            index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+        } else if tokens[index]
+            .ident()
+            .is_some_and(|name| roots.get(name) == Some(&true))
+            && is_path_separator(tokens, index + 1)
+            && !is_path_separator(tokens, index.wrapping_sub(2))
+        {
+            result.push(index);
+            index += 1;
         } else if tokens[index].is_punct('{')
             && !macro_item_disabled(tokens, index)
             && (index == range.start
@@ -3555,6 +3681,8 @@ struct TypeScopes<'a> {
     unknown_macro_prelude: bool,
     reached_includes: Vec<BTreeSet<(usize, usize, usize, usize)>>,
     include_tracking_limits: Vec<Option<usize>>,
+    reached_paths: Vec<BTreeSet<(usize, usize, usize, usize)>>,
+    path_tracking_limits: Vec<Option<usize>>,
 }
 
 impl<'a> TypeScopes<'a> {
@@ -3595,6 +3723,8 @@ impl<'a> TypeScopes<'a> {
             unknown_macro_prelude: false,
             reached_includes: (0..files.len()).map(|_| BTreeSet::new()).collect(),
             include_tracking_limits: vec![None; files.len()],
+            reached_paths: (0..files.len()).map(|_| BTreeSet::new()).collect(),
+            path_tracking_limits: vec![None; files.len()],
         };
         if let Some(root) = graph.crate_root {
             graph.sources[root].connected = true;
@@ -4100,6 +4230,7 @@ impl<'a> TypeScopes<'a> {
         let mut stack = vec![source];
         let mut local_macros = LocalMacroTemplates::default();
         let mut local_includes = LocalIncludeTemplates::default();
+        let mut local_paths = LocalIncludeTemplates::default();
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
             let scope = *stack.last().unwrap_or(&source);
@@ -4129,7 +4260,13 @@ impl<'a> TypeScopes<'a> {
                 if file.group_ends[open].is_some() {
                     self.reached_includes[source].extend(
                         local_includes
-                            .observe(file, index, open..end, scope)
+                            .observe(file, index, open..end, scope, local_include_sites)
+                            .into_iter()
+                            .map(|pair| include_occurrence(pair, scope, index)),
+                    );
+                    self.reached_paths[source].extend(
+                        local_paths
+                            .observe_paths(file, index, open..end, scope, &self.roots)
                             .into_iter()
                             .map(|pair| include_occurrence(pair, scope, index)),
                     );
@@ -4155,14 +4292,17 @@ impl<'a> TypeScopes<'a> {
                 stack.push(self.enter_scope(source, index, scope, paths, receiver_scopes[index]));
                 local_macros.enter_block();
                 local_includes.enter_block();
+                local_paths.enter_block();
             } else if token.is_punct('}') && stack.len() > 1 {
                 stack.pop();
                 local_macros.leave_block();
                 local_includes.leave_block();
+                local_paths.leave_block();
                 let child = &self.scopes[scope];
                 if child.matches_to_parent {
                     local_macros.observe_import(index);
                     local_includes.observe_import(index);
+                    local_paths.observe_import(index);
                     let imports_matches = child.matches_textual;
                     let parent = *stack.last().unwrap_or(&source);
                     self.scopes[parent].matches_textual |= imports_matches;
@@ -4184,6 +4324,7 @@ impl<'a> TypeScopes<'a> {
                 {
                     local_macros.observe_import(index);
                     local_includes.observe_import(index);
+                    local_paths.observe_import(index);
                     let imports_matches = self.file_may_import_matches(source, scope, index, paths);
                     self.scopes[scope].matches_textual |= imports_matches;
                     self.scopes[scope]
@@ -4196,6 +4337,7 @@ impl<'a> TypeScopes<'a> {
                     && !macro_item_disabled(tokens, index)
                 {
                     local_includes.observe_import(index);
+                    local_paths.observe_import(index);
                     self.record_extern_macro_use(tokens, index, scope);
                 }
                 if token.is_keyword("mod")
@@ -4219,6 +4361,7 @@ impl<'a> TypeScopes<'a> {
         }
         self.sources[source].enclosing = enclosing;
         self.include_tracking_limits[source] = local_includes.overflow_at;
+        self.path_tracking_limits[source] = local_paths.overflow_at;
         self.sources[source].use_enclosing = use_enclosing;
         self.sources[source].inner_scopes = inner_start..self.scopes.len();
     }
