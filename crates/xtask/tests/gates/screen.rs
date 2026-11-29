@@ -187,9 +187,10 @@ fn standard_matches_local_impl_preserves_receiver_scope() -> TestResult {
     expect(
         "fn check() {\n\
          let _ = matches!({\n\
-         trait Inspect { fn inspect(&self); }\n\
+         trait Inspect { fn inspect(&self); #[cfg(any())] async fn disabled(&self); }\n\
          impl Inspect for ratatui::buffer::Buffer {\n\
          fn inspect(&self) { let Self { content, .. } = self; }\n\
+         #[cfg(any())] async fn disabled(&self) { let Self { content, .. } = self; }\n\
          }\n\
          () }, ());\n\
          }\n",
