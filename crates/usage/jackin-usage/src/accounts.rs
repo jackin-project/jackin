@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
 const COLUMNS: &str = "id, provider, label, position, preferences";
 const ACCOUNT_SCOPE: &str = "(?1 IS NULL OR provider=?1) AND (?2 IS NULL OR id=?2)";
+const NORMALIZED_IDENTITY: &str =
+    "CASE WHEN provider='antigravity' THEN lower(identity) ELSE identity END";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -278,6 +280,28 @@ impl AccountRegistry {
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
     }
 
+    pub fn account_providers(&self) -> Result<Vec<UsageProvider>, ConnectionError> {
+        let mut stmt = self.db.prepare("SELECT provider FROM accounts")?;
+        Ok(stmt
+            .query_map([], |row| usage_provider(row, 0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn provider_identities(
+        &self,
+        filter: &ViewFilter,
+    ) -> Result<Vec<(UsageProvider, String)>, ConnectionError> {
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT provider,{NORMALIZED_IDENTITY}
+             FROM accounts WHERE identity IS NOT NULL AND {ACCOUNT_SCOPE}"
+        ))?;
+        Ok(stmt
+            .query_map(filter.params(), |row| {
+                Ok((usage_provider(row, 0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn identities(&self) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
         self.scoped_identities(&ViewFilter::default())
     }
@@ -287,7 +311,7 @@ impl AccountRegistry {
         filter: &ViewFilter,
     ) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
         let mut stmt = self.db.prepare(&format!(
-            "SELECT id,CASE WHEN provider='antigravity' THEN lower(identity) ELSE identity END
+            "SELECT id,{NORMALIZED_IDENTITY}
              FROM accounts WHERE identity IS NOT NULL AND {ACCOUNT_SCOPE}"
         ))?;
         Ok(stmt
@@ -923,10 +947,16 @@ fn uuid(row: &Row<'_>, column: usize) -> rusqlite::Result<Uuid> {
     Uuid::parse_str(&row.get::<_, String>(column)?).map_err(|e| bad(column, e))
 }
 
+fn usage_provider(row: &Row<'_>, index: usize) -> rusqlite::Result<UsageProvider> {
+    row.get::<_, String>(index)?
+        .parse()
+        .map_err(|error| bad(index, error))
+}
+
 fn account(row: &Row<'_>) -> rusqlite::Result<ConnectedAccount> {
     Ok(ConnectedAccount {
         id: uuid(row, 0)?,
-        provider: row.get::<_, String>(1)?.parse().map_err(|e| bad(1, e))?,
+        provider: usage_provider(row, 1)?,
         label: row.get(2)?,
         position: row.get(3)?,
         preferences: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|e| bad(4, e))?,

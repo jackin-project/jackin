@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::support::Harness;
+use super::support::{Failure, Harness, Ran, failed};
 use jackin::ExitClass;
 use jackin_testkit::{
     SeedRow, TestResult, World, assert_golden, guard, pin_usage_view_clock, seed_usage_rows,
-    seed_usage_view,
+    seed_usage_view, set_usage_identity_blob, truncate_usage_preferences,
 };
 use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
 use serde_json::{Value, json};
+use std::path::Path;
 use uuid::Uuid;
 
 const GEMINI_APP_REASON: &str = "chat limits are not tracked; there is no usage source";
@@ -133,6 +134,104 @@ async fn json_adds_the_info_array_and_keeps_the_provider_keys() -> TestResult {
         assert_eq!(info[0]["name"], "Gemini app (web)");
         assert_eq!(info[0]["tracked"], false);
         assert_eq!(info[0]["reason"], GEMINI_APP_REASON);
+        Ok(())
+    })
+    .await
+}
+
+fn metadata_fixture(
+    set: fn(&Path, Uuid) -> Result<(), Failure>,
+) -> Result<(World, Harness), Failure> {
+    let world = World::builder().build()?;
+    let cli = Harness::new(&world);
+    let path = cli
+        .config_path
+        .as_path()
+        .parent()
+        .ok_or("config directory")?
+        .join(DATABASE_PATH);
+    let rows = [
+        (
+            UsageProvider::Claude,
+            "Claude first",
+            "fixture-claude-first",
+        ),
+        (
+            UsageProvider::Claude,
+            "Claude second",
+            "fixture-claude-second",
+        ),
+        (UsageProvider::Grok, "Grok", "fixture-grok"),
+    ]
+    .map(|(provider, label, identity)| SeedRow {
+        provider,
+        label,
+        identity: Some(identity),
+        fetched_at: 1_795_534_000,
+        snapshot: json!({"resources":{}}),
+        failure: None,
+    });
+    let accounts = seed_usage_rows(&path, rows.into())?;
+    set(&path, accounts.first().ok_or("fixture account")?.id)?;
+    Ok((world, cli))
+}
+
+fn check_grok_catalog(text: &Ran, json: &Ran) -> TestResult {
+    assert!(text.stdout.contains("2 connected · 3 accounts"));
+    assert!(
+        text.stdout
+            .lines()
+            .any(|line| line.split_whitespace().eq(["Grok", "grok", "1"]))
+    );
+    assert!(!text.stdout.contains("Claude"));
+    assert_eq!(
+        json.value()?,
+        json!({
+            "schema": 1,
+            "providers": [{"id":"grok","name":"Grok","status":"connected","account_count":1}],
+            "info": []
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_catalog_decodes_only_identities_needed_for_text_notes() -> TestResult {
+    guard(async {
+        let (_world, cli) = metadata_fixture(set_usage_identity_blob)?;
+        let text = cli.run(&["usage", "providers", "grok"]).await?;
+        let json = cli.run(&["usage", "providers", "grok", "--json"]).await?;
+        let aggregate = cli.run(&["usage", "providers", "--json"]).await?;
+        let selected_bad = cli.run(&["usage", "providers", "claude"]).await?;
+        let aggregate_text = cli.run(&["usage", "providers"]).await?;
+        failed(&selected_bad, ExitClass::Failure, &[])?;
+        failed(&aggregate_text, ExitClass::Failure, &[])?;
+        assert_eq!([text.exit, json.exit, aggregate.exit], [ExitClass::Ok; 3]);
+        check_grok_catalog(&text, &json)?;
+        let data = aggregate.value()?;
+        let rows = data["providers"].as_array().ok_or("providers")?;
+        for (provider, count) in [("claude", 2), ("grok", 1)] {
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == provider)
+                .ok_or("provider row")?;
+            assert_eq!(row["account_count"], count);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn provider_catalog_does_not_decode_account_preferences() -> TestResult {
+    guard(async {
+        let (_world, cli) = metadata_fixture(truncate_usage_preferences)?;
+        let text = cli.run(&["usage", "providers", "grok"]).await?;
+        let json = cli.run(&["usage", "providers", "grok", "--json"]).await?;
+        let affected = cli.run(&["usage", "providers", "claude", "--json"]).await?;
+        assert_eq!([text.exit, json.exit, affected.exit], [ExitClass::Ok; 3]);
+        check_grok_catalog(&text, &json)?;
+        assert_eq!(affected.value()?["providers"][0]["account_count"], 2);
         Ok(())
     })
     .await

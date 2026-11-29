@@ -4,11 +4,10 @@
 use std::sync::Arc;
 use std::{collections::BTreeMap, fmt};
 
-use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, ConnectionError, UsageProvider};
+use jackin_usage::accounts::{AccountRegistry, UsageProvider, ViewFilter};
 use jackin_usage::catalog::{InfoProduct, UsageProduct, info_only, providers};
 use jackin_usage::view::{Ctx, Line, Span, Tone, text};
 use serde::Serialize;
-use uuid::Uuid;
 
 use super::overview::context;
 use super::{database, failure};
@@ -105,15 +104,13 @@ impl From<InfoProduct> for InfoRow {
 }
 
 fn duplicate_note(
-    accounts: &[ConnectedAccount],
-    identities: &BTreeMap<Uuid, String>,
+    identities: &[(UsageProvider, String)],
     connector: Option<UsageProvider>,
 ) -> Option<String> {
     let mut shared: BTreeMap<&str, usize> = BTreeMap::new();
-    for identity in accounts
+    for identity in identities
         .iter()
-        .filter(|a| Some(a.provider) == connector)
-        .filter_map(|a| identities.get(&a.id))
+        .filter_map(|(provider, identity)| (Some(*provider) == connector).then_some(identity))
     {
         *shared.entry(identity.as_str()).or_default() += 1;
     }
@@ -132,11 +129,7 @@ struct Cells {
     note: Option<(String, Tone)>,
 }
 
-fn cells(
-    row: &ProviderRow,
-    accounts: &[ConnectedAccount],
-    identities: &BTreeMap<Uuid, String>,
-) -> Cells {
+fn cells(row: &ProviderRow, identities: &[(UsageProvider, String)]) -> Cells {
     let connector = providers()
         .find(|p| p.id == row.id)
         .and_then(|p| p.connector);
@@ -147,7 +140,7 @@ fn cells(
     } else {
         (
             row.account_count.to_string(),
-            duplicate_note(accounts, identities, connector).map(|note| (note, Tone::Warn)),
+            duplicate_note(identities, connector).map(|note| (note, Tone::Warn)),
         )
     };
     Cells {
@@ -171,17 +164,13 @@ fn widest(cells: &[Cells], column: fn(&Cells) -> &str, header: &str) -> usize {
 fn table(
     rows: &[&ProviderRow],
     totals: &[ProviderRow],
-    accounts: &[ConnectedAccount],
-    identities: &BTreeMap<Uuid, String>,
+    identities: &[(UsageProvider, String)],
     ctx: Ctx,
 ) -> Vec<Line> {
     let tracked = totals.iter().filter(|r| r.status != "unavailable").count();
     let connected = totals.iter().filter(|r| r.account_count > 0).count();
     let total: usize = totals.iter().map(|r| r.account_count).sum();
-    let cells: Vec<Cells> = rows
-        .iter()
-        .map(|row| cells(row, accounts, identities))
-        .collect();
+    let cells: Vec<Cells> = rows.iter().map(|row| cells(row, identities)).collect();
     let name_width = widest(&cells, |c| c.name, "PROVIDER");
     let id_width = widest(&cells, |c| c.id, "ID");
     let count_width = widest(&cells, |c| &c.count, "ACCOUNTS");
@@ -263,16 +252,18 @@ fn footer() -> Vec<Line> {
 
 pub(crate) fn show(app: &mut App, id: Option<&str>, json: bool) -> Result<(), CommandError> {
     let selected = id.map(product).transpose()?;
-    let (accounts, identities) = AccountRegistry::open_read_only_with_vault(
+    let db = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
     )
-    .map_err(failure)?
-    .map(|db| Ok::<_, ConnectionError>((db.list()?, db.identities()?)))
-    .transpose()
-    .map_err(failure)?
-    .unwrap_or_default();
-    let totals = catalog(accounts.iter().map(|a| a.provider));
+    .map_err(failure)?;
+    let accounts = db
+        .as_ref()
+        .map(AccountRegistry::account_providers)
+        .transpose()
+        .map_err(failure)?
+        .unwrap_or_default();
+    let totals = catalog(accounts.iter().copied());
     let rows: Vec<&ProviderRow> = totals
         .iter()
         .filter(|r| selected.as_ref().is_none_or(|p| r.id == p.id))
@@ -286,8 +277,22 @@ pub(crate) fn show(app: &mut App, id: Option<&str>, json: bool) -> Result<(), Co
         app.io
             .json(&serde_json::json!({"schema":1,"providers":rows,"info":info}))
     } else {
+        let filter = match &selected {
+            Some(product) => product.connector.map(|provider| ViewFilter {
+                provider: Some(provider),
+                account: None,
+            }),
+            None => Some(ViewFilter::default()),
+        };
+        let identities = db
+            .as_ref()
+            .zip(filter)
+            .map(|(db, filter)| db.provider_identities(&filter))
+            .transpose()
+            .map_err(failure)?
+            .unwrap_or_default();
         let ctx = context(app);
-        let mut lines = table(&rows, &totals, &accounts, &identities, ctx);
+        let mut lines = table(&rows, &totals, &identities, ctx);
         if selected.is_none() {
             lines.extend(info_lines(ctx));
         }
