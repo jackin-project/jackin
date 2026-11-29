@@ -1032,16 +1032,18 @@ fn out_of_line_buffer_reexports_preserve_provenance() -> TestResult {
 #[test]
 fn literal_module_path_preserves_buffer_provenance() -> TestResult {
     let workspace = tui(
-        "#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n",
+        "#[path = \"manual.rs\"] mod selected;\nfn view(value: selected::Buffer) {\nlet selected::Buffer { content, .. } = value;\n}\n#[path = \"nested/../other.rs\"] mod other;\nfn view_other(value: other::Buffer) { let other::Buffer { content, .. } = value; }\n",
     )?;
     workspace.write(
         "crates/jackin-tui/src/manual.rs",
         "pub use ratatui::buffer::Buffer;\n",
     )?;
+    workspace.write("crates/jackin-tui/src/nested/marker.rs", "")?;
+    workspace.write("crates/jackin-tui/src/other.rs", "pub use ratatui::buffer::Buffer;\n")?;
     expect_workspace(
-        ScreenCheck::with_allowed(&["manual.rs"]),
+        ScreenCheck::with_allowed(&["manual.rs", "marker.rs", "other.rs"]),
         &workspace,
-        &[("C1", 3, "destructures")],
+        &[("C1", 3, "destructures"), ("C1", 6, "destructures")],
     )
 }
 
@@ -1639,18 +1641,19 @@ fn nominal_enum_named_buffer_can_be_aliased() -> TestResult {
 #[test]
 fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
     expect(
-        "use std::matches as is_match;\n\
+        "use std::matches as is_match; use std as standard;\n\
          struct Local { value: u8 }\n\
          trait Inspect { fn inspect(&self) -> bool; }\n\
          impl Inspect for ratatui::buffer::Buffer {\n\
          \x20   fn inspect(&self) -> bool {\n\
          \x20       let _ = is_match!(self, Self { content, .. } if !content.is_empty());\n\
          \x20       { macro_rules! is_match { ($($tokens:tt)*) => { false }; } let _ = is_match!(self, Self { content, .. }); }\n\
+         \x20       let _ = standard::matches!(self, Self { content, .. });\n\
          \x20       false\n\
          \x20   }\n\
          }\n\
          impl Inspect for Local { fn inspect(&self) -> bool { is_match!(self, Self { value: 1 }) } }\n",
-        &[("C1", 6, "destructures")],
+        &[("C1", 6, "destructures"), ("C1", 8, "destructures")],
     )
 }
 
