@@ -1050,6 +1050,7 @@ struct TypeAlias {
     conditional: Vec<bool>,
     opaque: Vec<bool>,
     has_conditional: bool,
+    declaration_uncertain: bool,
     value: Range<usize>,
 }
 
@@ -1129,6 +1130,7 @@ impl TypeAlias {
             conditional,
             opaque,
             has_conditional,
+            declaration_uncertain: uncertain_type_binding(tokens, index),
             value: start..end,
         })
     }
@@ -1393,6 +1395,11 @@ struct DeferredMacroImport<'a> {
 enum GlobVisit {
     Enter(usize, bool),
     Exit(usize, bool),
+}
+
+enum MacroGlobVisit {
+    Enter(usize, bool, bool),
+    Exit(usize, bool, bool),
 }
 
 enum GlobTarget<'s, 'a> {
@@ -6120,30 +6127,6 @@ impl<'a> TypeScopes<'a> {
         Ok(nominal)
     }
 
-    fn alias_declaration_uncertain(
-        &self,
-        alias: &TypeAlias,
-        work: &mut AliasWork,
-    ) -> Result<bool, AliasResolutionError> {
-        let Some(name) = self.files[alias.source]
-            .tokens
-            .get(alias.declaration + 1)
-            .and_then(Token::ident)
-        else {
-            return Ok(true);
-        };
-        work.charge_name(name)?;
-        let Some(position) = self.sources[alias.source].enclosing[alias.declaration] else {
-            return Ok(true);
-        };
-        let scope = match position {
-            ScopePosition::Rust(scope)
-            | ScopePosition::Opaque(scope)
-            | ScopePosition::MatchesPattern(scope, _, _) => scope,
-        };
-        Ok(self.scopes[scope].conditional_roots.contains(name))
-    }
-
     fn applied_alias_provenance(
         &self,
         argument_source: usize,
@@ -6161,7 +6144,7 @@ impl<'a> TypeScopes<'a> {
             return Ok(AliasProvenance::Unknown);
         };
         let mut applications = vec![application];
-        let mut uncertain_alias = self.alias_declaration_uncertain(alias, work)?;
+        let mut uncertain_alias = alias.declaration_uncertain;
         loop {
             let file = &self.files[value.source];
             let tokens = &file.tokens;
@@ -6290,7 +6273,7 @@ impl<'a> TypeScopes<'a> {
             else {
                 return Ok(AliasProvenance::Unknown);
             };
-            uncertain_alias |= self.alias_declaration_uncertain(alias, work)?;
+            uncertain_alias |= alias.declaration_uncertain;
             value = TypeSpan {
                 source: alias.source,
                 range: alias.value.clone(),
@@ -6450,7 +6433,7 @@ impl<'a> TypeScopes<'a> {
         budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<MacroGlobLookup, AliasResolutionError> {
-        let mut pending = vec![GlobVisit::Enter(scope, false)];
+        let mut pending = vec![MacroGlobVisit::Enter(scope, false, false)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut standard = false;
@@ -6459,21 +6442,21 @@ impl<'a> TypeScopes<'a> {
                 .checked_sub(name.len() + 1)
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge_name(name)?;
-            let (current, export) = match event {
-                GlobVisit::Exit(current, export) => {
-                    active.remove(&(current, export));
-                    complete.insert((current, export));
+            let (current, export, tainted) = match event {
+                MacroGlobVisit::Exit(current, export, tainted) => {
+                    active.remove(&(current, export, tainted));
+                    complete.insert((current, export, tainted));
                     continue;
                 }
-                GlobVisit::Enter(current, export) => (current, export),
+                MacroGlobVisit::Enter(current, export, tainted) => (current, export, tainted),
             };
-            if complete.contains(&(current, export)) {
+            if complete.contains(&(current, export, tainted)) {
                 continue;
             }
-            if !active.insert((current, export)) {
+            if !active.insert((current, export, tainted)) {
                 return Ok(MacroGlobLookup::Unknown);
             }
-            pending.push(GlobVisit::Exit(current, export));
+            pending.push(MacroGlobVisit::Exit(current, export, tainted));
             let entry = &self.scopes[current];
             let mut private_visibility = None;
             let mut private_visible = |budget: &mut usize, work: &mut AliasWork| {
@@ -6487,12 +6470,13 @@ impl<'a> TypeScopes<'a> {
             if Some(current) == self.crate_root && entry.potential_macro_exports.contains(name) {
                 return Ok(MacroGlobLookup::Unknown);
             }
-            let mut hidden_unclassified_import = false;
+            let mut hidden_unclassified_import = tainted;
             if current != scope {
                 if let Some(visibility) = entry.standard_matches_visibility.get(name) {
                     match visibility {
                         Some(false) if !private_visible(budget, work)? => continue,
                         None => return Ok(MacroGlobLookup::Unknown),
+                        _ if tainted => return Ok(MacroGlobLookup::Unknown),
                         _ => standard = true,
                     }
                     continue;
@@ -6516,12 +6500,13 @@ impl<'a> TypeScopes<'a> {
                 if export && glob.public == Some(false) && !private_visible(budget, work)? {
                     continue;
                 }
-                if hidden_unclassified_import {
-                    return Ok(MacroGlobLookup::Unknown);
-                }
                 match self.glob_module(current, &glob.path, budget, work)? {
                     Some(GlobTarget::Module(target)) => {
-                        pending.push(GlobVisit::Enter(target, true));
+                        pending.push(MacroGlobVisit::Enter(
+                            target,
+                            true,
+                            hidden_unclassified_import,
+                        ));
                     }
                     Some(GlobTarget::Enum(..)) => {}
                     None => return Ok(MacroGlobLookup::Unknown),
