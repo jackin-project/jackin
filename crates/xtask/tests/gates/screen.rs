@@ -263,7 +263,9 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn shadow() { macro_rules! include { ($t:tt) => { () } } include!(\"fragment.inc\"); }\n\
         fn inert() { ::core::stringify!(include!(\"fragment.inc\")); }\n\
         fn disabled() { #[cfg(any())] ::core::include!(\"fragment.rs\"); }\n\
-        fn guard() { let _ = matches!((), _ if { macro_rules! include { ($t:tt) => { () } } include!(\"fragment.inc\"); true }); }\n")?;
+        fn guard() { let _ = matches!((), _ if { macro_rules! include { ($t:tt) => { () } } include!(\"fragment.inc\"); true }); }\n\
+        fn reached() { macro_rules! load_local { () => { include!(\"fragment.inc\"); } } load_local!(); }\n\
+        fn uninvoked() { macro_rules! unused_local { () => { include!(\"fragment.inc\"); } } }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -275,7 +277,7 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&["fragment.inc", "fragment.rs"]),
         &workspace,
-        &[("C1", 2, "include"), ("C1", 3, "include")],
+        &[("C1", 2, "include"), ("C1", 3, "include"), ("C1", 11, "include")],
     )
 }
 
@@ -1288,7 +1290,8 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
          mod local {\n\
          \x20   mod rt { pub mod buffer { pub struct Buffer { pub value: u8 } } }\n\
          \x20   fn inspect(buf: rt::buffer::Buffer) { let rt::buffer::Buffer { value } = buf; }\n\
-         }\n",
+         }\n\
+         mod empty {} fn with_glob() { use crate::empty::*; let _: Option<rt::widgets::Paragraph> = None; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
@@ -1297,6 +1300,7 @@ fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
             ("C1", 1, "renames"),
             ("C1", 2, "widgets"),
             ("C1", 5, "destructures"),
+            ("C1", 11, "widgets"),
         ],
     )
 }
