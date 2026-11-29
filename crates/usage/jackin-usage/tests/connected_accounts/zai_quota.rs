@@ -51,20 +51,13 @@ async fn a_percentage_only_tokens_limit_is_skipped_instead_of_failing_the_accoun
     ] {
         server.serve(Provider::Zai, Method::Get, route, Route::json(200, body));
     }
-    let service = OwnedLogin::new(
-        path,
-        server.endpoints(),
-        Arc::new(FakeClock::new()),
-        vault,
-    );
+    let service = OwnedLogin::new(path, server.endpoints(), Arc::new(FakeClock::new()), vault);
     let account = registry
         .list()?
         .into_iter()
         .find(|account| account.id == id)
         .ok_or("missing account")?;
-    service
-        .refresh(&account, &CancellationToken::new())
-        .await?;
+    service.refresh(&account, &CancellationToken::new()).await?;
     let snapshot = registry
         .snapshots()?
         .into_iter()
