@@ -2825,8 +2825,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     ),
                 ));
             }
-            if transcriber
-                && tokens[index].ident().is_some()
+            if tokens[index].ident().is_some()
                 && tokens
                     .get(index + 1)
                     .is_some_and(|token| token.is_punct('!'))
