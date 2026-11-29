@@ -1661,6 +1661,27 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
 }
 
 #[test]
+fn standard_extern_alias_preserves_macro_provenance() -> TestResult {
+    expect(
+        "extern crate std as rt;\n\
+         mod values { pub fn helper() {} }\n\
+         use crate::values::helper as rt;\n\
+         trait Inspect { fn inspect(&self); }\n\
+         mod child {\n\
+         use super::Inspect;\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = rt::matches!(self, Self { content, .. });\n\
+         let _ = ::rt::matches!(self, Self { content, .. });\n\
+         } }\n\
+         }\n\
+         #[cfg(unix)] extern crate self as maybe;\n\
+         #[cfg(not(unix))] extern crate std as maybe;\n\
+         mod uncertain { use super::Inspect; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = maybe::matches!(self, Self { content, .. }); } } }\n",
+        &[("C1", 8, "destructures"), ("C1", 9, "destructures")],
+    )
+}
+
+#[test]
 fn raw_keyword_module_path_preserves_buffer_provenance() -> TestResult {
     expect(
         "mod r#return { pub use ratatui::buffer::Buffer; }\n\
