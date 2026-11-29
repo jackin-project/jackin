@@ -236,8 +236,13 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! disabled { ($m:meta) => { #[cfg(any())] #[$m] fn marker() {} }; }\n\
          macro_rules! inert_disabled { () => { disabled!(allow(clippy::disallowed_fields)); }; }\n\
          #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
-         macro_rules! qualified { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }\n",
-        &[("C1", 3, "uncertain"), ("C1", 11, "uncertain")],
+         macro_rules! qualified { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }\n\
+         macro_rules! standard { ($level:ident) => { ::core::matches!({ #[$level(clippy::disallowed_fields)] fn marker() {} 0 }, 0) }; }\n",
+        &[
+            ("C1", 3, "uncertain"),
+            ("C1", 11, "uncertain"),
+            ("C1", 12, "cannot be proven"),
+        ],
     )
 }
 
@@ -1535,11 +1540,11 @@ fn conditional_extern_self_alias_reports_root_uncertainty() -> TestResult {
     )?;
     workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
     workspace.write("crates/ratatui/src/lib.rs", "")?;
-    workspace.write(LIB, "#[cfg(windows)] extern crate self as rt;\nfn view() { let _: Option<::rt::widgets::Block> = None; }\n")?;
+    workspace.write(LIB, "#[cfg(windows)] extern crate self as rt; fn helper() {}\nfn view() { let _: Option<::rt::widgets::Block> = None; }\nfn relative() { use crate::helper as rt; let _: Option<rt::widgets::Block> = None; }\n")?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 2, "uncertain")],
+        &[("C1", 2, "uncertain"), ("C1", 3, "uncertain")],
     )
 }
 
