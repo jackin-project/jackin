@@ -1408,6 +1408,13 @@ struct TextualMacros<'a> {
     parent: Option<(usize, usize)>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum ExportActivity {
+    #[default]
+    Active,
+    Disabled,
+}
+
 #[derive(Default)]
 struct TypeScope<'a> {
     source: usize,
@@ -1423,6 +1430,7 @@ struct TypeScope<'a> {
     import_candidates: BTreeMap<&'a str, Vec<ImportPath<'a>>>,
     renamed: Vec<(&'a str, u32, usize)>,
     imports: Vec<PathLeaf<'a>>,
+    macro_import_visibility: BTreeMap<&'a str, Option<bool>>,
     glob_import: bool,
     glob_paths: GlobPaths<'a>,
     public_bindings: BTreeSet<&'a str>,
@@ -1439,6 +1447,7 @@ struct TypeScope<'a> {
     matches_textual: bool,
     textual_macros: TextualMacros<'a>,
     potential_macro_exports: BTreeSet<&'a str>,
+    export_activity: ExportActivity,
     matches_to_parent: bool,
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
@@ -1452,6 +1461,7 @@ impl<'a> TypeScope<'a> {
             !inert_lint_attribute(attribute)
                 && !cfg_always_active(attribute)
                 && !module_metadata_attribute(attribute)
+                && !attribute.first().is_some_and(|name| name.is_keyword("cfg"))
         }) {
             self.potential_macro_exports.insert(name);
         }
@@ -1544,6 +1554,17 @@ impl<'a> TypeScope<'a> {
                 (None, [.., name, "self"] | [.., name]) => *name,
                 _ => continue,
             };
+            let visibility = glob_visibility(tokens, index);
+            self.macro_import_visibility
+                .entry(name)
+                .and_modify(|current| {
+                    *current = match (*current, visibility) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), Some(false)) => Some(false),
+                        _ => None,
+                    };
+                })
+                .or_insert(visibility);
             if name == "matches" {
                 self.matches_imported =
                     self.matches_imported
@@ -3848,6 +3869,7 @@ impl<'a> TypeScopes<'a> {
                 graph.collect_file(source, paths);
             }
         }
+        graph.index_macro_exports();
         graph.index_scope_names(0);
         graph.resolve_deferred_macro_imports(0..graph.scopes.len());
         let mut proven = Vec::new();
@@ -3938,6 +3960,23 @@ impl<'a> TypeScopes<'a> {
             }
         }
         graph
+    }
+
+    fn index_macro_exports(&mut self) {
+        let Some(root) = self.crate_root else {
+            return;
+        };
+        let names: BTreeSet<_> = self
+            .scopes
+            .iter()
+            .filter(|scope| {
+                self.sources[scope.source].connected
+                    && scope.export_activity == ExportActivity::Active
+                    && scope.guard_origin.is_none()
+            })
+            .flat_map(|scope| scope.potential_macro_exports.iter().copied())
+            .collect();
+        self.scopes[root].potential_macro_exports.extend(names);
     }
 
     fn index_scope_names(&mut self, start: usize) {
@@ -4633,6 +4672,13 @@ impl<'a> TypeScopes<'a> {
         self.scopes.push(TypeScope {
             source,
             parent: module.is_none().then_some(parent),
+            export_activity: if self.scopes[parent].export_activity == ExportActivity::Disabled
+                || module.is_some_and(|(declaration, _)| macro_item_disabled(tokens, declaration))
+            {
+                ExportActivity::Disabled
+            } else {
+                ExportActivity::Active
+            },
             module: if module.is_some() {
                 child
             } else {
@@ -6149,28 +6195,61 @@ impl<'a> TypeScopes<'a> {
         budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
-        let mut possible_macro = false;
-        let lookup = self.glob_binding_visiting(
-            scope,
-            name,
-            false,
-            budget,
-            work,
-            &mut |target, name, work| {
-                work.charge_name(name)?;
-                let entry = &self.scopes[target];
-                possible_macro |= entry.potential_macro_exports.contains(name)
-                    || entry.textual_macros.unknown_at.is_some()
-                    || entry.unknown_macro_imports.contains(name)
-                    || entry.named_matches_imports.contains_key(name)
-                    || entry.named_include_imports.contains_key(name)
-                    || entry.aliased_include_imports.contains_key(name)
-                    || (name == "matches" && entry.matches_imported != MatchesImport::Absent)
-                    || !entry.deferred_macro_imports.is_empty();
-                Ok(())
-            },
-        )?;
-        Ok(!possible_macro && matches!(lookup, GlobLookup::Absent))
+        let mut pending = vec![GlobVisit::Enter(scope, false)];
+        let mut active = BTreeSet::new();
+        let mut complete = BTreeSet::new();
+        while let Some(event) = pending.pop() {
+            *budget = budget
+                .checked_sub(name.len() + 1)
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            let (current, export) = match event {
+                GlobVisit::Exit(current, export) => {
+                    active.remove(&(current, export));
+                    complete.insert((current, export));
+                    continue;
+                }
+                GlobVisit::Enter(current, export) => (current, export),
+            };
+            if complete.contains(&(current, export)) {
+                continue;
+            }
+            if !active.insert((current, export)) {
+                return Ok(false);
+            }
+            pending.push(GlobVisit::Exit(current, export));
+            let entry = &self.scopes[current];
+            if current != scope
+                && ((Some(current) == self.crate_root
+                    && entry.potential_macro_exports.contains(name))
+                    || entry
+                        .macro_import_visibility
+                        .get(name)
+                        .is_some_and(|visibility| *visibility != Some(false)))
+            {
+                return Ok(false);
+            }
+            if entry.glob_paths.unknown {
+                return Ok(false);
+            }
+            for glob in &entry.glob_paths.known {
+                *budget = budget
+                    .checked_sub(1)
+                    .ok_or(AliasResolutionError::WorkLimit)?;
+                work.charge(1)?;
+                if export && glob.public == Some(false) {
+                    continue;
+                }
+                match self.glob_module(current, &glob.path, budget, work)? {
+                    Some(GlobTarget::Module(target)) => {
+                        pending.push(GlobVisit::Enter(target, true));
+                    }
+                    Some(GlobTarget::Enum(..)) => {}
+                    None => return Ok(false),
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn include_name_visible(

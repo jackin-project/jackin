@@ -1388,7 +1388,7 @@ fn macro_globs_respect_macro_namespace() -> TestResult {
     expect(
         "mod types { pub struct matches { value: u8 } }\n\
          trait Inspect { fn view(&self); } trait Other { fn view(&self); }\n\
-         impl Inspect for ratatui::buffer::Buffer { fn view(&self) { use types::*; let _ = matches!(self, Self { content, .. }); } }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn view(&self) { use crate::types::*; let _ = matches!(self, Self { content, .. }); } }\n\
          mod leaf { pub use core::stringify as matches; }\n\
          mod facade { struct matches { value: u8 } pub use super::leaf::*; }\n\
          mod local { use super::facade::*; impl super::Other for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
