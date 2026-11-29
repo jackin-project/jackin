@@ -238,7 +238,8 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          #[cfg(any())] macro_rules! disabled_wrapper { () => { attribute!(allow(clippy::disallowed_fields)); }; }\n\
          macro_rules! qualified { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }\n\
          macro_rules! standard { ($level:ident) => { ::core::matches!({ #[$level(clippy::disallowed_fields)] fn marker() {} 0 }, 0) }; }\n\
-         macro_rules! nested_opaque { () => { opaque!(macro_rules! nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }); }; }\n",
+         macro_rules! nested_opaque { () => { opaque!(macro_rules! nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }); }; }\n\
+         opaque!(macro_rules! root_nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; });\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),
