@@ -134,7 +134,12 @@ fn separated_lint_level_repetitions_report_uncertainty() -> TestResult {
          macro_rules! split { ($($level:ident)= >+) => { #[$($level)= >+(clippy::disallowed_fields)] fn marker() {} }; }\n\
          macro_rules! compound { ($($level:ident)+=+) => { #[$($level)+=+(clippy::disallowed_fields)] fn marker() {} }; }\n\
          macro_rules! comment_split { ($($level:ident)=/* gap */>+) => { #[$($level)=/* gap */>+(clippy::disallowed_fields)] fn marker() {} }; }\n",
-        &[("C1", 1, "cannot be proven"), ("C1", 2, "cannot be proven"), ("C1", 5, "cannot be proven"), ("C1", 7, "cannot be proven")],
+        &[
+            ("C1", 1, "cannot be proven"),
+            ("C1", 2, "cannot be proven"),
+            ("C1", 5, "cannot be proven"),
+            ("C1", 7, "cannot be proven"),
+        ],
     )
 }
 
@@ -185,7 +190,11 @@ fn qualified_local_macro_reexports_preserve_receiver() -> TestResult {
          let _ = missing::matches!(self, Self { content, .. });\n\
          { mod facade { pub use crate::fixture_custom as matches; } let _ = facade::matches!(self, Self { content, .. }); }\n\
          } }\n",
-        &[("C1", 7, "destructures"), ("C1", 8, "destructures"), ("C1", 9, "destructures")],
+        &[
+            ("C1", 7, "destructures"),
+            ("C1", 8, "destructures"),
+            ("C1", 9, "destructures"),
+        ],
     )
 }
 

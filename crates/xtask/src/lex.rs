@@ -74,6 +74,7 @@ pub(crate) struct Token {
     pub(crate) kind: Tok,
     pub(crate) line: u32,
     pub(crate) joins_next_pipe: bool,
+    pub(crate) punct_offset: Option<usize>,
     pub(crate) ordinary_string: bool,
 }
 
@@ -190,10 +191,12 @@ impl Lexer {
 
     fn push(&mut self, kind: Tok, line: u32) {
         let joins_next_pipe = kind == Tok::Punct('|') && self.cur.peek(0) == Some('|');
+        let punct_offset = matches!(kind, Tok::Punct(_)).then(|| self.cur.pos - 1);
         self.out.tokens.push(Token {
             kind,
             line,
             joins_next_pipe,
+            punct_offset,
             ordinary_string: false,
         });
     }

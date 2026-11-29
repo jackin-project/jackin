@@ -2192,9 +2192,9 @@ enum ScopePosition {
 enum MatchesMacro {
     Prelude,
     Absolute(StandardMacroRoot),
-    Relative(StandardMacroRoot),
+    Relative(StandardMacroRoot, usize),
     Named(usize),
-    Aliased(usize, bool),
+    Qualified(usize, usize, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2311,24 +2311,35 @@ fn matches_macro(tokens: &[Token], bang: usize) -> Option<MatchesMacro> {
     if !tokens[bang].is_punct('!') {
         return None;
     }
-    if !tokens[name].is_ident("matches") {
+    if !is_path_separator(tokens, name.wrapping_sub(2)) {
+        if tokens[name].is_ident("matches") {
+            return Some(MatchesMacro::Prelude);
+        }
         return (!is_path_separator(tokens, name.wrapping_sub(2))
             && tokens[name].ident().is_some())
         .then_some(MatchesMacro::Named(name));
     }
-    if !is_path_separator(tokens, name.wrapping_sub(2)) {
-        return Some(MatchesMacro::Prelude);
+    let mut root_start = name.checked_sub(3)?;
+    tokens[root_start].ident()?;
+    while is_path_separator(tokens, root_start.wrapping_sub(2))
+        && tokens
+            .get(root_start.wrapping_sub(3))
+            .is_some_and(|token| !expression_path_boundary(Some(token)))
+    {
+        root_start -= 3;
     }
-    let root_start = name.checked_sub(3)?;
-    let name = tokens[root_start].ident()?;
+    let root = tokens[root_start].ident()?;
     let absolute = is_path_separator(tokens, root_start.wrapping_sub(2));
     if absolute && !expression_path_boundary(tokens.get(root_start.wrapping_sub(3))) {
         return None;
     }
-    Some(match (StandardMacroRoot::from_name(name), absolute) {
+    if root_start + 3 != name || !tokens[name].is_ident("matches") {
+        return Some(MatchesMacro::Qualified(root_start, name, absolute));
+    }
+    Some(match (StandardMacroRoot::from_name(root), absolute) {
         (Some(root), true) => MatchesMacro::Absolute(root),
-        (Some(root), false) => MatchesMacro::Relative(root),
-        (None, _) => MatchesMacro::Aliased(root_start, absolute),
+        (Some(root), false) => MatchesMacro::Relative(root, root_start),
+        (None, _) => MatchesMacro::Qualified(root_start, name, absolute),
     })
 }
 
@@ -3032,12 +3043,59 @@ fn macro_lint_transcribers(
     pending
 }
 
+fn adjacent_punctuation(first: &Token, second: &Token) -> bool {
+    first
+        .punct_offset
+        .zip(second.punct_offset)
+        .is_some_and(|(a, b)| a + 1 == b)
+}
+
 fn repetition_end(file: &ScreenFile<'_>, open: usize, limit: usize) -> Option<usize> {
-    macro_arm_group_end(file, open, limit).filter(|&end| {
-        file.tokens
-            .get(end)
-            .is_some_and(|token| token.is_punct('*') || token.is_punct('+') || token.is_punct('?'))
-    })
+    let end = macro_arm_group_end(file, open, limit)?;
+    let token = file.tokens.get(end).filter(|_| end < limit)?;
+    if matches!(token.kind, Tok::Punct('(' | ')' | '[' | ']' | '{' | '}')) {
+        return None;
+    }
+    let mut operator = end + 1;
+    if operator < limit && adjacent_punctuation(token, &file.tokens[operator]) {
+        let pair = match (&token.kind, &file.tokens[operator].kind) {
+            (Tok::Punct(a), Tok::Punct(b)) => Some((*a, *b)),
+            _ => None,
+        };
+        if matches!(
+            pair,
+            Some(
+                ('=' | '-' | '>', '>')
+                    | ('<', '-' | '=' | '<')
+                    | (':', ':')
+                    | ('.', '.')
+                    | (
+                        '=' | '!' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^',
+                        '='
+                    )
+                    | ('&', '&')
+                    | ('|', '|')
+            )
+        ) {
+            let second = operator;
+            operator += 1;
+            if matches!(pair, Some(('.', '.') | ('<', '<') | ('>', '>')))
+                && operator < limit
+                && adjacent_punctuation(&file.tokens[second], &file.tokens[operator])
+                && (file.tokens[operator].is_punct('=')
+                    || pair == Some(('.', '.')) && file.tokens[operator].is_punct('.'))
+            {
+                operator += 1;
+            }
+        }
+    }
+    if operator == end + 1 && (token.is_punct('*') || token.is_punct('+') || token.is_punct('?')) {
+        return Some(end);
+    }
+    file.tokens
+        .get(operator)
+        .filter(|token| operator < limit && (token.is_punct('*') || token.is_punct('+')))
+        .map(|_| operator)
 }
 
 fn uncertain_macro_lint(
@@ -3113,11 +3171,7 @@ fn uncertain_lint_meta(
         && tokens.get(open).is_some_and(|t| t.is_punct('$'))
         && tokens.get(open + 1).is_some_and(|t| t.is_punct('('))
     {
-        macro_arm_group_end(file, open + 1, limit).filter(|&end| {
-            tokens
-                .get(end)
-                .is_some_and(|t| t.is_punct('*') || t.is_punct('+') || t.is_punct('?'))
-        })
+        repetition_end(file, open + 1, limit)
     } else {
         None
     };
@@ -4175,12 +4229,12 @@ impl<'a> TypeScopes<'a> {
                 MatchesMacro::Absolute(root) => {
                     graph.matches_absolute_root_visible(origin, root, work)
                 }
-                MatchesMacro::Relative(root) => {
-                    graph.matches_standard_root_visible(origin, root, work)
+                MatchesMacro::Relative(root, start) => {
+                    graph.matches_relative_standard_or_local(origin, root, start, work)
                 }
                 MatchesMacro::Named(name) => graph.matches_named_visible(origin, name, work),
-                MatchesMacro::Aliased(name, absolute) => {
-                    graph.matches_aliased_root_at(origin, name, absolute, work)
+                MatchesMacro::Qualified(start, name, absolute) => {
+                    graph.matches_qualified_visible(origin, start, name, absolute, work)
                 }
             };
             let visible = match result {
@@ -6461,9 +6515,11 @@ impl<'a> TypeScopes<'a> {
             {
                 Some(scope)
             }
-            Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Relative(root)))
-                if self.matches_standard_root_visible(origin, root, work)? =>
-            {
+            Some(ScopePosition::MatchesPattern(
+                scope,
+                origin,
+                MatchesMacro::Relative(root, start),
+            )) if self.matches_relative_standard_or_local(origin, root, start, work)? => {
                 Some(scope)
             }
             Some(ScopePosition::MatchesPattern(scope, origin, MatchesMacro::Named(name)))
@@ -6474,8 +6530,10 @@ impl<'a> TypeScopes<'a> {
             Some(ScopePosition::MatchesPattern(
                 scope,
                 origin,
-                MatchesMacro::Aliased(name, absolute),
-            )) if self.matches_aliased_root_at(origin, name, absolute, work)? => Some(scope),
+                MatchesMacro::Qualified(start, name, absolute),
+            )) if self.matches_qualified_visible(origin, start, name, absolute, work)? => {
+                Some(scope)
+            }
             _ => None,
         })
     }
@@ -6513,8 +6571,9 @@ impl<'a> TypeScopes<'a> {
         name: &str,
         budget: &mut usize,
         work: &mut AliasWork,
+        qualified: bool,
     ) -> Result<MacroGlobLookup, AliasResolutionError> {
-        let mut pending = vec![MacroGlobVisit::Enter(scope, false, false)];
+        let mut pending = vec![MacroGlobVisit::Enter(scope, qualified, false)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
         let mut standard = false;
@@ -6552,7 +6611,7 @@ impl<'a> TypeScopes<'a> {
                 return Ok(MacroGlobLookup::Unknown);
             }
             let mut hidden_unclassified_import = tainted;
-            if current != scope {
+            if current != scope || qualified {
                 if let Some(visibility) = entry.standard_matches_visibility.get(name) {
                     match visibility {
                         Some(false) if !private_visible(budget, work)? => continue,
@@ -6633,7 +6692,14 @@ impl<'a> TypeScopes<'a> {
                 }
                 MatchesImport::Unknown => return Ok(false),
                 MatchesImport::Absent if current.glob_import => {
-                    match self.macro_glob_lookup(scope, requester, name, &mut glob_budget, work)? {
+                    match self.macro_glob_lookup(
+                        scope,
+                        requester,
+                        name,
+                        &mut glob_budget,
+                        work,
+                        false,
+                    )? {
                         MacroGlobLookup::Absent => {}
                         MacroGlobLookup::StandardMatches | MacroGlobLookup::Unknown => {
                             return Ok(false);
@@ -6716,7 +6782,14 @@ impl<'a> TypeScopes<'a> {
                 }
                 MatchesImport::Unknown => return Ok(false),
                 MatchesImport::Absent if current.glob_import => {
-                    match self.macro_glob_lookup(scope, requester, name, &mut glob_budget, work)? {
+                    match self.macro_glob_lookup(
+                        scope,
+                        requester,
+                        name,
+                        &mut glob_budget,
+                        work,
+                        false,
+                    )? {
                         MacroGlobLookup::Absent => {}
                         MacroGlobLookup::StandardMatches => {
                             return self.textual_name_visible(
@@ -6845,6 +6918,7 @@ impl<'a> TypeScopes<'a> {
                     "matches",
                     &mut glob_budget,
                     work,
+                    false,
                 )? {
                     MacroGlobLookup::Absent => {}
                     MacroGlobLookup::StandardMatches => return Ok(true),
@@ -6857,6 +6931,136 @@ impl<'a> TypeScopes<'a> {
             };
             scope = parent;
         }
+    }
+
+    fn matches_relative_standard_or_local(
+        &self,
+        scope: usize,
+        root: StandardMacroRoot,
+        start: usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        if self.matches_standard_root_visible(scope, root, work)? {
+            return Ok(true);
+        }
+        self.matches_local_qualified_bounded(scope, start, start + 3, work)
+    }
+
+    fn matches_qualified_visible(
+        &self,
+        scope: usize,
+        start: usize,
+        terminal: usize,
+        absolute: bool,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let file = &self.files[self.scopes[scope].source];
+        if terminal == start + 3
+            && file.tokens[terminal].is_ident("matches")
+            && self.matches_aliased_root_at(scope, start, absolute, work)?
+        {
+            return Ok(true);
+        }
+        if absolute {
+            return Ok(false);
+        }
+        self.matches_local_qualified_bounded(scope, start, terminal, work)
+    }
+
+    fn matches_local_qualified_bounded(
+        &self,
+        scope: usize,
+        start: usize,
+        terminal: usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let mut bounded = AliasWork::Limited(4096);
+        let result = self.matches_local_qualified(scope, start, terminal, &mut bounded);
+        if let AliasWork::Limited(remaining) = bounded {
+            work.charge(4096 - remaining)?;
+        }
+        result
+    }
+
+    fn matches_local_qualified(
+        &self,
+        scope: usize,
+        start: usize,
+        terminal: usize,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        let file = &self.files[self.scopes[scope].source];
+        let requester = self.scopes[scope].module;
+        let mut current = scope;
+        let mut first = true;
+        let mut prefix = true;
+        let mut budget = 4096usize;
+        for index in (start..terminal).step_by(3) {
+            let Some(name) = file.tokens[index].ident() else {
+                return Ok(false);
+            };
+            budget = budget
+                .checked_sub(name.len() + 1)
+                .ok_or(AliasResolutionError::WorkLimit)?;
+            work.charge_name(name)?;
+            if first && file.tokens[index].is_keyword("crate") {
+                let Some(root) = self
+                    .crate_root
+                    .filter(|_| self.sources[self.scopes[scope].source].connected)
+                else {
+                    return Ok(false);
+                };
+                current = root;
+            } else if first && file.tokens[index].is_keyword("self") {
+                current = self.scopes[current].module;
+            } else if prefix && file.tokens[index].is_keyword("super") {
+                let Some(parent) = self.super_module(current, &mut VecDeque::new(), work)? else {
+                    return Ok(false);
+                };
+                current = parent;
+            } else {
+                prefix = false;
+                let Some((owner, binding)) =
+                    self.glob_module_binding(current, name, first, &mut budget, work)?
+                else {
+                    return Ok(false);
+                };
+                let entry = &self.scopes[owner];
+                if entry.conditional_roots.contains(name)
+                    || entry.uncertain_visibility.contains(name)
+                    || !entry.public_bindings.contains(name)
+                        && !self.private_macro_visible(
+                            requester,
+                            entry.module,
+                            &mut budget,
+                            work,
+                        )?
+                {
+                    return Ok(false);
+                }
+                match binding {
+                    TypeBinding::InlineModule(child) => current = *child,
+                    TypeBinding::FileModule(child)
+                        if work.permits_file_modules()
+                            && self.scopes[child.source].module_parent == Some(owner)
+                            && self.scopes[child.source].directory == Some(child.directory)
+                            && self.scopes[child.source].textual_macros.parent
+                                == Some((owner, child.declaration)) =>
+                    {
+                        current = child.source;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            first = false;
+        }
+        let Some(name) = file.tokens[terminal].ident() else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.macro_glob_lookup(current, requester, name, &mut budget, work, true)?,
+            MacroGlobLookup::StandardMatches
+        ))
     }
 
     fn matches_aliased_root_at(
