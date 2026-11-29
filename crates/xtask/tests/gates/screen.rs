@@ -1401,6 +1401,34 @@ fn macro_globs_respect_macro_namespace() -> TestResult {
 }
 
 #[test]
+fn disabled_const_does_not_export_macros() -> TestResult {
+    expect(
+        "#[cfg(any())] const DISABLED: () = { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } };\n\
+         trait Inspect { fn view(&self); }\n\
+         mod builtin { use crate::*; impl Inspect for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+        &[("C1", 3, "destructures")],
+    )
+}
+
+#[test]
+fn disabled_module_owner_does_not_export_macros_from_attached_file() -> TestResult {
+    let workspace = tui(
+        "#[cfg(any())] fn disabled() { mod holder { #[path = \"exported.rs\"] mod exported; } }\n\
+         trait Inspect { fn view(&self); }\n\
+         mod builtin { use crate::*; impl Inspect for ratatui::buffer::Buffer { fn view(&self) { let _ = matches!(self, Self { content, .. }); } } }\n",
+    )?;
+    workspace.write(
+        "crates/jackin-tui/src/holder/exported.rs",
+        "mod nested { #[macro_export] macro_rules! matches { ($($tokens:tt)*) => { false }; } }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 3, "destructures")],
+    )
+}
+
+#[test]
 fn inert_attributes_preserve_inline_module_provenance() -> TestResult {
     expect(
         "#[allow(dead_code)] mod bridge { pub use ratatui::buffer::Buffer; }\n\
