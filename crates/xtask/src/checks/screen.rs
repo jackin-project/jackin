@@ -668,8 +668,30 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
     let path = file.path;
     let tokens = &file.tokens;
     let mut violations = Vec::new();
+    let mut reached = BTreeMap::new();
+    for &(index, _, scope, _) in &types.reached_paths[source] {
+        let Some(name) = tokens[index].ident() else {
+            continue;
+        };
+        let state = reached.entry(index).or_insert(0u8);
+        if *state == 2 {
+            continue;
+        }
+        let mut work = AliasWork::Limited(4096);
+        let conditional = types.conditional_root_in_scope(scope, name, false);
+        let visible = types.external_root_visible(scope, name, false, &mut work);
+        let candidate = if conditional || visible.is_err() {
+            1
+        } else if matches!(visible, Ok(true)) {
+            2
+        } else {
+            0
+        };
+        *state = (*state).max(candidate);
+    }
     for (index, token) in tokens.iter().enumerate() {
-        if types.sources[source].use_enclosing[index].is_some()
+        if reached.contains_key(&index)
+            || types.sources[source].use_enclosing[index].is_some()
             || !is_path_separator(tokens, index + 1)
         {
             continue;
@@ -733,52 +755,32 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
             }
         }
     }
-    let mut parsed = BTreeMap::new();
-    let mut reported: BTreeSet<_> = violations.iter().map(|(index, _)| *index).collect();
-    for &(index, _, scope, _) in &types.reached_paths[source] {
-        let Some(name) = tokens[index].ident() else {
-            continue;
-        };
-        let mut work = AliasWork::Limited(4096);
-        let conditional = types.conditional_root_in_scope(scope, name, false);
-        let visible = types.external_root_visible(scope, name, false, &mut work);
-        if !conditional && matches!(visible, Ok(false)) {
+    for (index, state) in reached {
+        if state == 0 {
             continue;
         }
-        let paths = parsed.entry(index).or_insert_with(|| {
-            let mut position = index;
-            let mut paths = Vec::new();
-            path_tree(tokens, &mut position, &[], None, false, &mut paths);
-            paths
-        });
-        for leaf in paths.iter() {
+        let mut position = index;
+        let mut paths = Vec::new();
+        path_tree(tokens, &mut position, &[], None, false, &mut paths);
+        for leaf in paths {
             if RATATUI_ALLOWED
                 .iter()
                 .any(|prefix| leaf.segments[1..].starts_with(prefix))
             {
                 continue;
             }
-            let (at, message) = if conditional || visible.is_err() {
-                (
-                    index,
-                    "C1: conditional declaration leaves ratatui root provenance uncertain"
-                        .to_owned(),
-                )
+            let message = if state == 1 {
+                "C1: conditional declaration leaves ratatui root provenance uncertain".to_owned()
             } else {
-                (
-                    leaf.terminal,
-                    format!(
-                        "C1: imports {}; jackin-tui may import only Frame, Rect, Buffer and crossterm::event from ratatui",
-                        leaf.segments.join("::")
-                    ),
+                format!(
+                    "C1: imports {}; jackin-tui may import only Frame, Rect, Buffer and crossterm::event from ratatui",
+                    leaf.segments.join("::")
                 )
             };
-            if reported.insert(at) {
-                violations.push((
-                    at,
-                    Violation::at_line(CiStep::Screen, path, tokens[index].line, message),
-                ));
-            }
+            violations.push((
+                leaf.terminal,
+                Violation::at_line(CiStep::Screen, path, tokens[index].line, message),
+            ));
         }
     }
     violations
@@ -2496,6 +2498,14 @@ fn local_path_sites(
     let mut result = Vec::new();
     let mut index = range.start;
     while index < range.end {
+        if tokens[index].is_keyword("let") && macro_item_disabled(tokens, index) {
+            index += 1;
+            while index < range.end && !tokens[index].is_punct(';') {
+                index = file.group_ends[index].unwrap_or(index + 1).min(range.end);
+            }
+            index = (index + 1).min(range.end);
+            continue;
+        }
         if [
             "macro_rules",
             "use",
@@ -2523,16 +2533,6 @@ fn local_path_sites(
         {
             result.push(index);
             index += 1;
-        } else if tokens[index].is_punct('{')
-            && !macro_item_disabled(tokens, index)
-            && (index == range.start
-                || tokens
-                    .get(index.wrapping_sub(1))
-                    .is_some_and(|token| matches!(token.kind, Tok::Punct('{' | '}' | ';'))))
-        {
-            index += 1;
-        } else if matches!(tokens[index].kind, Tok::Punct('(' | '[' | '{')) {
-            index = file.group_ends[index].unwrap_or(range.end).min(range.end);
         } else {
             index += 1;
         }
@@ -6270,6 +6270,7 @@ impl<'a> TypeScopes<'a> {
         if absolute {
             return self.matches_extern_alias_visible(source, scope, name, work);
         }
+        let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             visit(scope, name, work)?;
@@ -6299,7 +6300,12 @@ impl<'a> TypeScopes<'a> {
                 };
                 return self.matches_absolute_root_visible(scope, *root, work);
             }
-            if current.glob_import {
+            if current.glob_import
+                && !matches!(
+                    self.glob_binding_visiting(scope, name, false, &mut glob_budget, work, visit)?,
+                    GlobLookup::Absent
+                )
+            {
                 return Ok(false);
             }
             let Some(parent) = current.parent else {
