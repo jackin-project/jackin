@@ -57,12 +57,17 @@ pub(crate) fn install_pki(fs: &RegistryFs, home: &HostPath, pki: &Pki) {
 }
 
 pub(crate) async fn env() -> Env {
+    env_with_endpoint_suffix("").await
+}
+
+pub(crate) async fn env_with_endpoint_suffix(suffix: &str) -> Env {
     let pki = Pki::new();
     let server = start(&pki, &pki.ca_pem).await;
     let fs = Arc::new(RegistryFs::default());
     let home = host("/home/test/.config/openshell");
     install_pki(&fs, &home, &pki);
-    let list = list_json(&server.endpoint());
+    let endpoint = format!("{}{suffix}", server.endpoint());
+    let list = list_json(&endpoint);
     let runner = ScriptedRunner::always(exited(0, list.as_bytes(), b""));
     Env {
         server,

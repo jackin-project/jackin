@@ -162,7 +162,7 @@ fn omp_plan_has_no_system_config_entries() -> TestResult {
     assert_eq!(Agent::Omp.spec().install.system_config.as_str(), "");
     assert_eq!(
         Agent::Omp.spec().user_config.path.as_str(),
-        "/sandbox/.omp/config.toml"
+        "/sandbox/.omp/agent/config.yml"
     );
     let text = derived_dockerfile(Agent::Omp)?;
     assert!(!text.contains("/etc/codex"), "{text}");

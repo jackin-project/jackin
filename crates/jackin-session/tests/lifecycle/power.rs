@@ -10,9 +10,11 @@ use jackin_testkit::{Fault, Rig, TestResult, default_limits, guard, launch_id};
 use tokio_util::sync::CancellationToken;
 
 const READY_LIMIT: Duration = Duration::from_secs(3);
+const PREPARATION_LIMIT: Duration = Duration::from_secs(5);
 
 async fn rig() -> Result<Rig, Box<dyn std::error::Error>> {
     let limits = jackin_session::LaunchLimits {
+        preparation: PREPARATION_LIMIT,
         ready: READY_LIMIT,
         ..default_limits()
     };
@@ -90,10 +92,7 @@ async fn stop_and_start_keep_the_files_and_reset_the_supervisor_and_a_stuck_star
             return Err(format!("expected a timeout, saw {stuck:?}").into());
         };
         assert_eq!((sandbox, wanted), (name.clone(), Phase::Ready));
-        assert!(
-            (READY_LIMIT..=READY_LIMIT + Duration::from_secs(1)).contains(&after),
-            "{after:?}"
-        );
+        assert_eq!(after, PREPARATION_LIMIT);
         let slept: Duration = rig
             .world
             .clock
@@ -101,7 +100,7 @@ async fn stop_and_start_keep_the_files_and_reset_the_supervisor_and_a_stuck_star
             .iter()
             .sum::<Duration>()
             .saturating_sub(slept_before);
-        assert!(slept >= READY_LIMIT, "{slept:?}");
+        assert_eq!(slept, PREPARATION_LIMIT);
         assert_eq!(handle.phase(), Phase::Stopped);
 
         let absent = rig.sandbox_name(9)?;
