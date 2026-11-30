@@ -34,7 +34,7 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
 }
 
-fn map_argument(root: &Path, argument: &str) -> String {
+pub(super) fn map_argument(root: &Path, argument: &str) -> String {
     let bytes = argument.as_bytes();
     let target = root.to_string_lossy();
     let mut mapped = String::with_capacity(argument.len());
@@ -207,18 +207,13 @@ pub(super) async fn run_program(
     let finished = if let Some(script) = script {
         outcome(script.exit_code, script.stdout, script.stderr)
     } else {
-        match run.program.as_str() {
-            "/bin/sh" => run_host(HostProgram::Shell, cell, run, cancel).await?,
-            "/usr/bin/git" => run_host(HostProgram::Git, cell, run, cancel).await?,
-            "/usr/bin/printenv" => run_host(HostProgram::Printenv, cell, run, cancel).await?,
-            "/usr/bin/find" => run_host(HostProgram::Find, cell, run, cancel).await?,
-            "/usr/bin/mkdir" => run_host(HostProgram::Mkdir, cell, run, cancel).await?,
-            "/usr/bin/rm" => run_host(HostProgram::Rm, cell, run, cancel).await?,
-            "/usr/bin/sha256sum" => sha256sum(&root, run).await,
-            other => outcome(
+        match HostProgram::at(run.program.as_str()) {
+            Some(program) => run_host(program, cell, run, cancel).await?,
+            None if run.program.as_str() == "/usr/bin/sha256sum" => sha256sum(&root, run).await,
+            None => outcome(
                 127,
                 Vec::new(),
-                format!("{other}: not found\n").into_bytes(),
+                format!("{}: not found\n", run.program.as_str()).into_bytes(),
             ),
         }
     };

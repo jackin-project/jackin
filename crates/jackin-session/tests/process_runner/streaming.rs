@@ -3,6 +3,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -271,27 +272,55 @@ async fn resident_kib() -> Result<u64, Box<dyn Error + Send + Sync>> {
     Ok(String::from_utf8(output.stdout)?.trim().parse()?)
 }
 
+async fn sample_until_stopped(
+    root: &Path,
+    watching: &AtomicBool,
+) -> Result<(u64, bool), Box<dyn Error + Send + Sync>> {
+    let mut peak = 0;
+    let mut sampled_after_output = false;
+    while !watching.load(Ordering::SeqCst) {
+        let emitted = root.join("emitted").exists();
+        peak = peak.max(resident_kib().await?);
+        if emitted && !sampled_after_output {
+            sampled_after_output = true;
+            fs::write(root.join("release"), b"")?;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    Ok((peak, sampled_after_output))
+}
+
 #[tokio::test]
 async fn a_128_mib_line_does_not_grow_process_memory() -> TestResult {
     guarded_heavy(async {
         let scratch = Scratch::heavy()?;
-        let spec = scratch.spec("head -c 134217728 /dev/zero | tr '\\0' a\n", &[])?;
+        let payload = scratch.root().join("payload");
+        let mut file = fs::File::create(&payload)?;
+        let chunk = vec![b'a'; LINE_LIMIT];
+        for _ in 0..2048 {
+            file.write_all(&chunk)?;
+        }
+        drop(file);
+        assert_eq!(fs::metadata(&payload)?.len(), 134_217_728);
+        let spec = scratch.spec(
+            "set -e\ncat \"$1/payload\"\n: > \"$1/emitted\"\nwhile [ ! -e \"$1/release\" ]; do sleep 0.02; done\n",
+            &[],
+        )?;
         let baseline = resident_kib().await.map_err(|error| error.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let watching = Arc::clone(&stop);
-        let sampler = tokio::spawn(async move {
-            let mut peak = 0;
-            while !watching.load(Ordering::SeqCst) {
-                peak = peak.max(resident_kib().await?);
-                sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<u64, Box<dyn Error + Send + Sync>>(peak)
-        });
-        let (output, lines) = streamed(&spec).await?;
+        let root = scratch.root().to_owned();
+        let sampler = tokio::spawn(async move { sample_until_stopped(&root, &watching).await });
+        let result = streamed(&spec).await;
         stop.store(true, Ordering::SeqCst);
-        let peak = sampler.await?.map_err(|error| error.to_string())?;
+        let (peak, sampled_after_output) = sampler.await?.map_err(|error| error.to_string())?;
+        let (output, lines) = result?;
+        assert!(sampled_after_output, "no RSS sample after output");
         assert_eq!(output.status, ProcessStatus::Exited(0));
         assert_eq!(lines.len(), 1, "one cut line");
+        assert_eq!(lines[0].stream, OutputStream::Stdout);
+        assert_eq!(lines[0].text, format!("{}{MARK}", "a".repeat(LINE_LIMIT)));
+        assert_eq!(output.stdout, vec![b'a'; LINE_LIMIT]);
         let limit = baseline + 48 * 1024;
         assert!(
             peak <= limit,

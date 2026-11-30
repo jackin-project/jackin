@@ -12,14 +12,15 @@ use jackin_openshell::{
     TerminalKind, TerminalSession,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
 use super::ShellWitness;
+use super::exec::map_argument;
 use super::main_process::Seat;
-use super::state::Cell;
-use crate::exec::{HostProgram, status_of};
+use super::state::{Cell, Gate};
+use crate::exec::{HostProgram, SANDBOX_PATH, status_of};
 use crate::sync::locked;
 
 const CAPACITY: usize = 256;
@@ -106,27 +107,49 @@ pub(super) fn spawn_shell(
     kind: TerminalKind,
     workdir: PathBuf,
     size: TermSize,
+    gate: Option<Arc<Gate>>,
 ) -> Result<TerminalSession, GatewayError> {
-    let (sandbox_workdir, env) = match kind.clone() {
-        TerminalKind::Shell { workdir, env } => (workdir, env),
-        TerminalKind::Exec { workdir, env, .. } => (workdir, env),
+    let (sandbox_workdir, env, argv) = match kind.clone() {
+        TerminalKind::Shell { workdir, env } => (workdir, env, Vec::new()),
+        TerminalKind::Exec { workdir, env, argv } => (workdir, env, argv),
         TerminalKind::MainProcess { .. } => {
             return Err(GatewayError::Protocol {
                 message: "the fake attached the main process as a shell".to_owned(),
             });
         }
     };
-    let mut command = HostProgram::Shell.command();
+    let root = cell.root();
+    let path = if argv.is_empty() {
+        SANDBOX_PATH.to_owned()
+    } else {
+        format!("{}:/usr/bin:/bin", root.join("bin").display())
+    };
+    let mut command = match argv.split_first() {
+        Some((program, arguments)) => {
+            let host = HostProgram::at(program).ok_or_else(|| GatewayError::Protocol {
+                message: format!("the fake has no host program for {program}"),
+            })?;
+            let mut command = host.command();
+            command.args(arguments.iter().map(|arg| map_argument(&root, arg)));
+            command
+        }
+        None => HostProgram::Shell.command(),
+    };
     command
+        .env_clear()
+        .env("PATH", path)
         .current_dir(workdir)
         .envs(env.iter().map(|(name, value)| (name.as_str(), value)))
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = command.spawn().map_err(|error| GatewayError::Protocol {
-        message: format!("the fake cannot start /bin/sh: {error}"),
-    })?;
+    let child = match gate {
+        Some(_) => None,
+        None => Some(command.spawn().map_err(|error| GatewayError::Protocol {
+            message: format!("the fake cannot start /bin/sh: {error}"),
+        })?),
+    };
     let (session, driver) = TerminalSession::pair(CAPACITY, kind);
     let witness = Arc::new(Mutex::new(ShellWitness {
         workdir: sandbox_workdir,
@@ -136,7 +159,14 @@ pub(super) fn spawn_shell(
         closed: false,
     }));
     cell.state().shells.push(Arc::clone(&witness));
-    tokio::spawn(pump_shell(cell.closed.clone(), child, driver, witness));
+    tokio::spawn(pump_shell(
+        cell.closed.clone(),
+        command,
+        child,
+        gate,
+        driver,
+        witness,
+    ));
     Ok(session)
 }
 
@@ -155,13 +185,38 @@ async fn read_chunk<R: AsyncRead + Unpin>(pipe: &mut Option<R>, buffer: &mut [u8
     }
 }
 
+async fn start(
+    command: &mut Command,
+    child: Option<Child>,
+    gate: Option<Arc<Gate>>,
+) -> Option<Child> {
+    if child.is_some() {
+        return child;
+    }
+    if let Some(gate) = gate {
+        gate.wait().await;
+    }
+    command.spawn().ok()
+}
+
 async fn pump_shell(
     closed: CancellationToken,
-    mut child: Child,
+    mut command: Command,
+    child: Option<Child>,
+    gate: Option<Arc<Gate>>,
     driver: TerminalDriver,
     witness: Arc<Mutex<ShellWitness>>,
 ) {
     let _closed = Closed(Arc::clone(&witness));
+    let Some(mut child) = start(&mut command, child, gate).await else {
+        drop(
+            driver
+                .events
+                .send(TerminalEvent::Ended(EndReason::StreamClosed))
+                .await,
+        );
+        return;
+    };
     let TerminalDriver {
         mut commands,
         events,
