@@ -633,3 +633,197 @@ async fn claude_keeps_plan_after_failed_profile_refresh() -> Result<()> {
     assert!(server.mismatches().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn chatgpt_team_and_enterprise_credit_ledgers_survive_malformed_values() -> Result<()> {
+    let t0 = 1_767_225_600;
+    for (plan, credit_path) in [
+        (
+            "team",
+            "/backend-api/wham/usage/daily-workspace-user-token-usage-breakdown",
+        ),
+        (
+            "enterprise",
+            "/backend-api/wham/usage/daily-workspace-user-credit-usage",
+        ),
+    ] {
+        for malformed_kind in ["scalar", "null", "absent"] {
+            let server = UsageServer::start().await?;
+            let p = Provider::Codex;
+            let http = http(&server, p)?;
+            let counts_full = "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-03&end_date=2026-01-01&group_by=day&workspace_user=true";
+            let counts_recent = "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-31&end_date=2026-01-01&group_by=day&workspace_user=true";
+            let credit_full = format!(
+                "{credit_path}?start_date=2025-12-03&end_date=2026-01-01&{}",
+                if plan == "team" {
+                    "group_by=day"
+                } else {
+                    "breakdown=model"
+                }
+            );
+            let credit_recent = format!(
+                "{credit_path}?start_date=2025-12-31&end_date=2026-01-01&{}",
+                if plan == "team" {
+                    "group_by=day"
+                } else {
+                    "breakdown=model"
+                }
+            );
+            let counts = |today_turns| {
+                ok(json!({"data":[
+                    {"date":"2026-01-01","totals":{"turns":today_turns,"text_total_tokens":today_turns}},
+                    {"date":"2025-12-31","totals":{"turns":4,"text_total_tokens":4}}
+                ]}))
+            };
+            let credit_record = |date: &str, amount: Value| {
+                if plan == "team" {
+                    json!({"date":date,"premium_usage_values":{"credit_usage_credits":amount}})
+                } else {
+                    json!({"date":date,"values":amount})
+                }
+            };
+            let malformed_record = |date: &str| {
+                if malformed_kind == "scalar" {
+                    credit_record(date, json!("bad"))
+                } else if malformed_kind == "null" {
+                    credit_record(date, Value::Null)
+                } else if plan == "team" {
+                    json!({"date":date,"premium_usage_values":{}})
+                } else {
+                    json!({"date":date})
+                }
+            };
+            let credits = |today: Value, yesterday: Value| {
+                ok(json!({"data":[
+                    credit_record("2026-01-01", today),
+                    credit_record("2025-12-31", yesterday)
+                ]}))
+            };
+            let usage = |used| {
+                ok(
+                    json!({"plan_type":plan,"rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":used}}}),
+                )
+            };
+            server.serve(p, Method::Get, "/backend-api/wham/usage", usage(12));
+            server.serve(
+                p,
+                Method::Get,
+                "/backend-api/wham/rate-limit-reset-credits",
+                ok(json!({"available_count":0})),
+            );
+            server.serve(p, Method::Get, &counts_full, counts(1));
+            server.serve(
+                p,
+                Method::Get,
+                &credit_full,
+                credits(json!({"gpt-5":7}), json!({"gpt-5":4})),
+            );
+            let seeded = read(
+                UsageProvider::ChatGpt,
+                &http,
+                &key(),
+                None,
+                Timestamp(t0),
+                None,
+            )
+            .await?;
+            assert_eq!(
+                seeded["history"]["credits"]["days"]["2026-01-01"]["totals"]["credits"],
+                7.0
+            );
+            assert_eq!(
+                seeded["history"]["credits"]["days"]["2025-12-31"]["totals"]["credits"],
+                4.0
+            );
+            let seed_credit_day_today = seeded["history"]["credits"]["days"]["2026-01-01"].clone();
+            let seed_credit_day_yesterday =
+                seeded["history"]["credits"]["days"]["2025-12-31"].clone();
+            let seed_credit_range_today = seeded["history"]["ranges"]["today"].clone();
+            let seed_credit_range_yesterday = seeded["history"]["ranges"]["yesterday"].clone();
+            let seed_credit_meta = seeded["history"]["credits"]["readAt"].clone();
+            server.replace(p, Method::Get, "/backend-api/wham/usage", usage(38));
+            server.replace(p, Method::Get, &counts_recent, counts(8));
+            server.replace(
+                p,
+                Method::Get,
+                &credit_recent,
+                ok(json!({"data":[
+                    credit_record("2025-12-31", json!({"gpt-5":99})),
+                    malformed_record("2026-01-01")
+                ]})),
+            );
+            let refreshed = read(
+                UsageProvider::ChatGpt,
+                &http,
+                &key(),
+                None,
+                Timestamp(t0 + 3600),
+                Some(&seeded),
+            )
+            .await?;
+            assert_eq!(refreshed["resources"]["weekly"]["used"], 38.0);
+            assert_eq!(refreshed["history"]["counts"]["readAt"], t0 + 3600);
+            assert_eq!(
+                refreshed["history"]["counts"]["days"]["2026-01-01"]["totals"]["turns"],
+                8.0
+            );
+            if malformed_kind == "scalar" {
+                assert_eq!(
+                    refreshed["history"]["credits"]["days"]["2026-01-01"],
+                    seed_credit_day_today
+                );
+                assert_eq!(
+                    refreshed["history"]["credits"]["days"]["2025-12-31"],
+                    seed_credit_day_yesterday
+                );
+                assert_eq!(refreshed["history"]["credits"]["readAt"], seed_credit_meta);
+                assert_eq!(
+                    refreshed["history"]["ranges"]["today"]["totals"]["credits"],
+                    seed_credit_range_today["totals"]["credits"]
+                );
+                assert_eq!(
+                    refreshed["history"]["ranges"]["yesterday"]["totals"]["credits"],
+                    seed_credit_range_yesterday["totals"]["credits"]
+                );
+            } else {
+                assert_eq!(refreshed["history"]["credits"]["readAt"], t0 + 3600);
+                assert_eq!(
+                    refreshed["history"]["credits"]["days"]["2025-12-31"],
+                    json!({})
+                );
+                assert_eq!(
+                    refreshed["history"]["credits"]["days"]["2026-01-01"],
+                    json!({})
+                );
+            }
+            server.replace(p, Method::Get, &counts_recent, ok(json!({"data":[]})));
+            server.replace(p, Method::Get, &credit_recent, ok(json!({"data":[]})));
+            let empty = read(
+                UsageProvider::ChatGpt,
+                &http,
+                &key(),
+                None,
+                Timestamp(t0 + 7200),
+                Some(&refreshed),
+            )
+            .await?;
+            assert_eq!(empty["history"]["counts"]["readAt"], t0 + 7200);
+            assert_eq!(empty["history"]["credits"]["readAt"], t0 + 7200);
+            assert_eq!(
+                empty["history"]["credits"]["days"]["2026-01-01"]["totals"]["credits"],
+                0.0
+            );
+            assert_eq!(
+                empty["history"]["credits"]["days"]["2025-12-31"]["totals"]["credits"],
+                0.0
+            );
+            assert_eq!(empty["history"]["ranges"]["today"]["observedDays"], 1);
+            assert_eq!(
+                empty["history"]["ranges"]["today"]["totals"]["credits"],
+                0.0
+            );
+            assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+        }
+    }
+    Ok(())
+}
