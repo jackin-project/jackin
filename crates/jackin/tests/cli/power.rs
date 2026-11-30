@@ -21,8 +21,8 @@ fn production_launch_allows_gateway_preparation_beyond_the_readiness_limit() {
     let limits = launch_limits();
     assert_eq!(limits.ready, Duration::from_secs(120));
     assert!(
-        limits.preparation > Duration::from_secs(2100)
-            && limits.preparation <= Duration::from_secs(2160),
+        limits.preparation > Duration::from_mins(35)
+            && limits.preparation <= Duration::from_mins(36),
         "{:?}",
         limits.preparation
     );
