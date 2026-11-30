@@ -515,6 +515,123 @@ async fn every_supported_tuple_launches_with_explicit_and_default_models() -> Te
     .await
 }
 
+fn root_config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .map(str::trim)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(name, value)| (name.trim() == key).then_some(value.trim()))
+}
+
+#[tokio::test]
+async fn native_codex_writes_an_explicit_model_and_omits_the_unset_model() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Codex))?;
+        let config = jackin_core::SandboxPath::from_static("/sandbox/.codex/config.toml");
+        for (id, model, expected) in [
+            (1, &[][..], None),
+            (2, &["--model", "gpt-6.1-sol"], Some("\"gpt-6.1-sol\"")),
+        ] {
+            let launch = launch_id(id).to_string();
+            let mut args = vec![
+                "load",
+                "--agent",
+                "codex",
+                "--provider",
+                "codex",
+                "--account",
+                "tuple",
+                "--launch-id",
+                &launch,
+            ];
+            args.extend_from_slice(model);
+            harness.run(&args).await?.ok()?;
+            let text = rig.handle(id).await?.file(&config).ok_or("Codex config")?;
+            let text = String::from_utf8(text)?;
+            assert_eq!(root_config_value(&text, "model"), expected, "{text}");
+        }
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "codex",
+                "--provider",
+                "zai",
+                "--account",
+                "work",
+                "--launch-id",
+                &launch_id(3).to_string(),
+            ])
+            .await?
+            .ok()?;
+        let text = rig
+            .handle(3)
+            .await?
+            .file(&config)
+            .ok_or("Z.ai Codex config")?;
+        let text = String::from_utf8(text)?;
+        assert_eq!(root_config_value(&text, "model"), Some("\"glm-5.3\""));
+        assert_eq!(root_config_value(&text, "model_provider"), Some("\"zai\""));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_codex_secondary_writes_its_model_for_in_its_own_config() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Codex))?;
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "omp",
+                "--agent",
+                "codex",
+                "--provider",
+                "zai",
+                "--account-for",
+                "omp=work",
+                "--account-for",
+                "codex=tuple",
+                "--model-for",
+                "codex=gpt-6.1-sol",
+                "--launch-id",
+                &launch_id(1).to_string(),
+            ])
+            .await?
+            .ok()?;
+        let handle = only_sandbox(&rig)?;
+        let root = jackin_core::SandboxPath::from_static("/sandbox/.codex/config.toml");
+        assert!(handle.file(&root).is_none());
+        let lead = jackin_core::SandboxPath::from_static("/sandbox/.omp/config.toml");
+        let lead_config = String::from_utf8(handle.file(&lead).ok_or("omp config")?)?;
+        assert!(
+            lead_config
+                .lines()
+                .any(|line| line.trim() == "default: zai/glm-5.3"),
+            "{lead_config}"
+        );
+        let secondary = jackin_core::SandboxPath::from_static(
+            "/sandbox/.jackin/homes/codex/.codex/config.toml",
+        );
+        let text = String::from_utf8(handle.file(&secondary).ok_or("secondary Codex config")?)?;
+        assert_eq!(
+            root_config_value(&text, "model"),
+            Some("\"gpt-6.1-sol\""),
+            "{text}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn promoted_tuples_for_all_three_agents_share_one_exact_multi_instance_sandbox() -> TestResult
 {
