@@ -1804,12 +1804,12 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
         )?;
         workspace.write(
             &format!("crates/{name}/src/lib.rs"),
-            "pub mod buffer { pub struct Buffer; }\n",
+            "pub mod buffer { pub struct Buffer; }\npub struct Frame;\n",
         )?;
     }
     workspace.write(
         LIB,
-        "mod domain { pub struct Buffer; }\n\
+        "mod domain { pub struct Buffer; pub struct Imported; }\n\
          mod canonical { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!();\n\
          \x20   type Cells = Buffer; }\n\
          mod aliased { use crate::domain::*; macro_rules! install { () => { use ::rt::buffer::Buffer; }; } fn inspect() { install!();\n\
@@ -1824,7 +1824,12 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
          mod explicit { macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); fn inspect() { use crate::domain::Buffer; type Local = Buffer; } }\n\
          mod local_root { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); type Local = Buffer; }\n\
          mod qualified { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!();\n\
-         \x20   type Qualified = self::Buffer; }\n",
+         \x20   type Qualified = self::Buffer; }\n\
+         mod grouped { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!();\n\
+         \x20   type Grouped = Buffer; }\n\
+         mod grouped_alias { use crate::domain::*; macro_rules! install { () => { use {::rt::{buffer::{Buffer as Imported}, Frame}, ::core::marker::PhantomData}; }; } install!();\n\
+         \x20   type Renamed = Imported; }\n\
+         mod grouped_local { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!(); type Local = Buffer; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
@@ -1834,6 +1839,8 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
             ("C1", 5, "renames"),
             ("C1", 6, "renames"),
             ("C1", 16, "renames"),
+            ("C1", 18, "renames"),
+            ("C1", 20, "renames"),
         ],
     )
 }

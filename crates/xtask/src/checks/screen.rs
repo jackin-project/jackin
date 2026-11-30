@@ -62,6 +62,7 @@ const RATATUI_ALLOWED: [&[&str]; 4] = [
 
 const BUFFER_RENAME: &str = "C1: renames a ratatui Buffer; jackin-tui names the type as Buffer so the drawing gate can see it";
 const ALIAS_WORK_LIMIT: usize = 16_384;
+const GENERATED_USE_TOKEN_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScreenCheck {
@@ -2616,12 +2617,13 @@ enum LocalMacroSite {
         name: usize,
         absolute: bool,
     },
+    WorkLimit(usize),
 }
 
 impl LocalMacroSite {
     fn token(self) -> usize {
         match self {
-            Self::Reference(index) | Self::Extern(index) => index,
+            Self::Reference(index) | Self::Extern(index) | Self::WorkLimit(index) => index,
             Self::BufferImport { name, .. } => name,
         }
     }
@@ -2868,6 +2870,10 @@ fn local_macro_binding_sites(
     let mut sites = Vec::new();
     let mut index = range.start;
     while index < range.end {
+        if tokens[index].is_keyword("use") {
+            index = local_macro_use_sites(file, index, range.end, &mut sites);
+            continue;
+        }
         if let [external, krate, dependency, after, ..] = &tokens[index..range.end]
             && external.is_keyword("extern")
             && krate.is_keyword("crate")
@@ -2889,44 +2895,57 @@ fn local_macro_binding_sites(
                 sites.push(LocalMacroSite::Extern(name));
             }
         }
-        if let Some(site) = direct_macro_buffer_import(tokens, index, range.end) {
-            sites.push(site);
-        }
         index = file.group_ends[index].unwrap_or(index + 1);
     }
     sites
 }
 
-fn direct_macro_buffer_import(
-    tokens: &[Token],
+fn local_macro_use_sites(
+    file: &ScreenFile<'_>,
     index: usize,
     limit: usize,
-) -> Option<LocalMacroSite> {
-    if !tokens[index].is_keyword("use") || macro_item_disabled(tokens, index) {
-        return None;
+    sites: &mut Vec<LocalMacroSite>,
+) -> usize {
+    let tokens = &file.tokens;
+    let start = index + 1;
+    let mut end = start;
+    while end < limit && !tokens[end].is_punct(';') {
+        end = file.group_ends[end].unwrap_or(end + 1);
     }
-    let absolute = is_path_separator(tokens, index + 1);
-    let root = index + 1 + 2 * usize::from(absolute);
-    let [source, _, _, module, _, _, buffer, after, ..] = tokens.get(root..limit)? else {
-        return None;
-    };
-    if matches!(source.ident()?, "crate" | "self" | "super")
-        || !is_path_separator(tokens, root + 1)
-        || !module.is_ident("buffer")
-        || !is_path_separator(tokens, root + 4)
-        || !buffer.is_ident("Buffer")
-    {
-        return None;
+    if end >= limit {
+        return limit;
     }
-    let name = root + if after.is_keyword("as") { 8 } else { 6 };
-    (name + 1 < limit
-        && tokens[name].ident().is_some_and(|name| name != "_")
-        && tokens[name + 1].is_punct(';'))
-    .then_some(LocalMacroSite::BufferImport {
-        root,
-        name,
-        absolute,
-    })
+    if macro_item_disabled(tokens, index) {
+        return end + 1;
+    }
+    if end - start > GENERATED_USE_TOKEN_LIMIT {
+        sites.push(LocalMacroSite::WorkLimit(index));
+        return end + 1;
+    }
+    let mut position = start;
+    let mut paths = Vec::new();
+    path_tree(&tokens[..=end], &mut position, &[], None, false, &mut paths);
+    if position == end {
+        sites.extend(paths.into_iter().filter_map(|leaf| {
+            let [root, "buffer", "Buffer"] = leaf.segments.as_slice() else {
+                return None;
+            };
+            if matches!(*root, "crate" | "self" | "super") {
+                return None;
+            }
+            let name = match leaf.rename {
+                Some(("_", _)) => return None,
+                Some(_) => leaf.terminal + 2,
+                None => leaf.terminal,
+            };
+            Some(LocalMacroSite::BufferImport {
+                root: leaf.root,
+                name,
+                absolute: leaf.absolute,
+            })
+        }));
+    }
+    end + 1
 }
 
 impl<'a> LocalMacroTemplates<'a> {
@@ -5229,6 +5248,9 @@ impl<'a> TypeScopes<'a> {
                             invocation: index - 1,
                         });
                     }
+                }
+                LocalMacroSite::WorkLimit(_) if active => {
+                    tracking.local_paths.overflow_at.get_or_insert(index - 1);
                 }
                 _ => {}
             }
