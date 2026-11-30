@@ -7,7 +7,6 @@ use jackin_usage::view::{
 };
 use serde_json::json;
 use std::sync::Arc;
-use uuid::Uuid;
 
 use super::{RefreshOutcome, database, failure, providers, selected};
 use crate::app::App;
@@ -155,7 +154,13 @@ pub(super) fn snapshot(
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    emit(app, db.as_ref(), filter, provider, &[], None)
+    emit(
+        app,
+        db.as_ref(),
+        filter,
+        provider,
+        &mut RefreshOutcome::default(),
+    )
 }
 
 pub(super) fn emit(
@@ -163,8 +168,7 @@ pub(super) fn emit(
     db: Option<&AccountRegistry>,
     filter: &UsageFilter,
     provider: Option<UsageProvider>,
-    refresh_errors: &[(Uuid, String)],
-    first_error: Option<CommandError>,
+    outcome: &mut RefreshOutcome,
 ) -> Result<(), CommandError> {
     let mut rows = Vec::new();
     if let Some(db) = db {
@@ -177,16 +181,18 @@ pub(super) fn emit(
                     payload.as_ref(),
                     now,
                 );
-                if let Some(failure) = db.failure(account.id).map_err(failure)? {
+                if outcome.skipped(account.id) {
+                    row["skipped"] = true.into();
+                } else if let Some(failure) = db.failure(account.id).map_err(failure)? {
+                    row["stale"] = true.into();
+                    row["failure"] = jackin_usage::export::failure_json(&failure);
+                } else if let Some(message) = outcome.message(account.id) {
                     row["stale"] = true.into();
                     row["failure"] = json!({
-                        "message": failure.message,
-                        "retry_at": failure.retry_at
+                        "kind": null,
+                        "message": message,
+                        "retry_at": null
                     });
-                } else if let Some((_, message)) =
-                    refresh_errors.iter().find(|(id, _)| *id == account.id)
-                {
-                    row["failure"] = json!({"message": message});
                 }
                 rows.push(row);
             }
@@ -197,7 +203,7 @@ pub(super) fn emit(
     }
     app.io
         .json(&json!({"schema":1,"generated_at":app.deps.host.clock.now().0,"accounts":rows}))?;
-    if let Some(error) = first_error {
+    if let Some(error) = outcome.first_error.take() {
         return Err(error);
     }
     if rows.iter().all(|r| r["usage"].is_null()) {

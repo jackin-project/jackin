@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{amount, snapshot_account};
+use super::{amount, failure_json, snapshot_account};
 use crate::accounts::{RefreshFailure, StoredSnapshot};
 use crate::dashboard::DashboardSettings;
 use jackin_core::{Timestamp, plain};
@@ -339,7 +339,7 @@ pub fn details_account(
     let mut lines = detail.details;
     if let Some(f) = failure {
         out["stale"] = true.into();
-        out["failure"] = json!({"kind":f.kind,"retry_at":f.retry_at});
+        out["failure"] = failure_json(f);
         lines.insert(
             0,
             format!(

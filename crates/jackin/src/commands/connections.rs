@@ -393,19 +393,12 @@ async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), C
         .map(providers::connector)
         .transpose()?;
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
-    let outcome = refresh_selected(app, &db, &filter, provider, json).await?;
+    let mut outcome = refresh_selected(app, &db, &filter, provider, json).await?;
     if json {
-        return overview::emit(
-            app,
-            Some(&db),
-            &filter,
-            provider,
-            &outcome.messages,
-            outcome.first_error,
-        );
+        return overview::emit(app, Some(&db), &filter, provider, &mut outcome);
     }
     overview::refreshed(app, &db, &filter, provider, &outcome)?;
-    let accounts = outcome.messages.len() - outcome.skipped.len();
+    let accounts = outcome.failures.len();
     match outcome.first_error {
         None => Ok(()),
         Some(_) => Err(failure(failure_summary(accounts, outcome.hubs_failed))),
@@ -426,14 +419,14 @@ fn failure_summary(accounts: usize, hubs: usize) -> String {
 #[derive(Default)]
 pub(super) struct RefreshOutcome {
     first_error: Option<CommandError>,
-    messages: Vec<(Uuid, String)>,
+    failures: Vec<(Uuid, String)>,
     skipped: Vec<Uuid>,
     hubs_failed: usize,
 }
 
 impl RefreshOutcome {
     fn message(&self, id: Uuid) -> Option<&str> {
-        self.messages
+        self.failures
             .iter()
             .find(|(candidate, _)| *candidate == id)
             .map(|(_, message)| message.as_str())
@@ -444,7 +437,7 @@ impl RefreshOutcome {
     }
 
     fn failed(&self, id: Uuid) -> bool {
-        self.message(id).is_some() && !self.skipped(id)
+        self.message(id).is_some()
     }
 }
 
@@ -496,13 +489,13 @@ async fn refresh_selected(
         let Some(result) = next else { break };
         let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
         if let Err(error) = result {
-            outcome.messages.push((id, error.to_string()));
             if noisy {
                 app.io.note(&format!("{id}: {error}"));
             }
             if matches!(error, LoginError::NotDirect) {
                 outcome.skipped.push(id);
             } else {
+                outcome.failures.push((id, error.to_string()));
                 outcome.first_error.get_or_insert_with(|| failure(error));
             }
         }
