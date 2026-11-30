@@ -134,7 +134,7 @@ pub struct GrpcGateway {
 
 pub(crate) struct Inner {
     pub(crate) name: GatewayName,
-    pub(crate) endpoint: String,
+    pub(crate) endpoint_authority: String,
     pub(crate) workspace: OpenShellWorkspace,
     pub(crate) client: OpenShellClient,
     pub(crate) runner: Arc<dyn ProcessRunner>,
@@ -156,7 +156,7 @@ impl fmt::Debug for GrpcGateway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GrpcGateway")
             .field("name", &self.inner.name)
-            .field("endpoint", &endpoint_authority(&self.inner.endpoint))
+            .field("endpoint", &self.inner.endpoint_authority)
             .field("workspace", &self.inner.workspace)
             .finish_non_exhaustive()
     }
