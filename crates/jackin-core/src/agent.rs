@@ -177,8 +177,8 @@ impl AgentTuple {
         }
     }
 
-    pub fn omp_custom_model(&self) -> bool {
-        matches!(self.id, "T10")
+    pub fn omp_custom_model(&self, model: &str) -> bool {
+        matches!(self.id, "T10") || matches!((self.id, model), ("T09", "glm-5.3-flash"))
     }
 
     pub fn omp_model_api(&self) -> Option<&'static str> {
@@ -915,7 +915,7 @@ static OMP_SPEC: AgentSpec = agent_spec!(
     "/usr/local/bin/omp",
     "/sandbox/.omp",
     "/sandbox/.omp/auth.json",
-    "/sandbox/.omp/config.toml",
+    "/sandbox/.omp/agent/config.yml",
     &["omp"],
     "18.18.3",
     "https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-linux-{target}",
@@ -1042,7 +1042,7 @@ pub static TUPLES: [AgentTuple; 22] = [
         AuthClass::StaticKey,
         TupleState::Supported,
         None,
-        &["glm-5.3"],
+        &["glm-5.3", "glm-5.3-flash"],
         "glm-5.3"
     ),
     tuple!(

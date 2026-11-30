@@ -54,16 +54,12 @@ pub enum NativeCodexModel {
 impl NativeCodexModel {
     fn selected_name(
         self,
-        instances: Option<&jackin_core::AgentInstances>,
+        instance: Option<&jackin_core::AgentInstance>,
     ) -> Result<Option<ModelName>, PlanError> {
         if self == Self::RoleOrAccount {
             return Ok(None);
         }
-        let Some(instance) = instances.and_then(|instances| {
-            instances.iter().find(|instance| {
-                instance.agent == Agent::Codex && instance.provider == Provider::Codex
-            })
-        }) else {
+        let Some(instance) = instance else {
             return Ok(None);
         };
         ModelName::parse(&instance.model)
@@ -754,6 +750,12 @@ fn collect_instance_accounts(
             provider: instance.provider,
         })?;
         entry.check_credential_eligibility(instance.agent)?;
+        if let Some(mode) = entry.chatgpt_login_required_for(instance.agent) {
+            return Err(PlanError::Unsupported {
+                account: instance.account.clone(),
+                mode,
+            });
+        }
         entry.check_launchable()?;
         instance_accounts.push(entry.clone());
         if instance.agent == Agent::Codex
@@ -883,15 +885,28 @@ pub fn plan_launch(
         request.task.as_deref(),
         crate::multi::HeadState::Born,
     )?;
-    let selected_native_model = request
-        .native_codex_model
-        .selected_name(request.instances.as_ref())?;
-    let codex_model = selected_native_model.as_ref().or_else(|| {
-        role.manifest()
-            .agents
-            .get(&Agent::Codex)
-            .and_then(|section| section.model.as_ref())
-    });
+    let native_instance = instances
+        .iter()
+        .find(|instance| instance.agent == Agent::Codex && instance.provider == Provider::Codex);
+    let selected_native_model = if request.native_codex_model == NativeCodexModel::ExplicitInstance
+        || (request.instances.is_none() && request.model.is_some())
+    {
+        NativeCodexModel::ExplicitInstance.selected_name(native_instance)?
+    } else {
+        None
+    };
+    let role_codex_model = role
+        .manifest()
+        .agents
+        .get(&Agent::Codex)
+        .and_then(|section| section.model.as_ref());
+    if native_instance.is_some()
+        && selected_native_model.is_none()
+        && let Some(model) = role_codex_model
+    {
+        validate_tuple_selection(Agent::Codex, Provider::Codex, Some(model.as_str()))?;
+    }
+    let codex_model = selected_native_model.as_ref().or(role_codex_model);
     let mut static_files = Vec::new();
     for (index, (instance, exec)) in instances.iter().zip(&layout.exec).enumerate() {
         let home = if index == 0 {
