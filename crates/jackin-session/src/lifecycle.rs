@@ -507,9 +507,9 @@ impl Session {
                 phase: view.phase,
             });
         }
-        let wanted = match action {
-            PowerAction::Start => Phase::Ready,
-            PowerAction::Stop => Phase::Stopped,
+        let (wanted, limit) = match action {
+            PowerAction::Start => (Phase::Ready, self.deps.limits.preparation),
+            PowerAction::Stop => (Phase::Stopped, self.deps.limits.ready),
         };
         if cancel.is_cancelled() {
             return Err(LifecycleError::Cancelled);
@@ -523,7 +523,6 @@ impl Session {
                 wanted,
             }),
         };
-        let limit = self.deps.limits.ready;
         let mut waited = Duration::ZERO;
         while view.phase != wanted {
             if view.phase.main_process_ended() {

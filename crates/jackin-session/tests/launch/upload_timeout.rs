@@ -38,22 +38,37 @@ fn ready_outcome(
 async fn an_upload_that_exceeds_its_limit_fails_with_a_typed_timeout_and_a_retry_converges()
 -> TestResult {
     jackin_testkit::guard_within(Duration::from_secs(20), async {
-        let rig = with_limit(1).await?;
-        rig.world.gateway.inject(Fault::StallProgram {
-            program: sandbox_layout::GIT.clone(),
+        let rig = with_limit(600).await?;
+        let held = Trigger::Op(GatewayOp::UploadTree);
+        rig.gateway().inject(Fault::HoldAt {
+            trigger: held.clone(),
         });
-        let failed = rig
-            .launch_with(1, CancellationToken::new())
-            .await?
-            .err()
-            .ok_or("the stalled upload finished")?;
+        let (done, wait) = tokio::sync::oneshot::channel();
+        let peer = async {
+            assert!(
+                rig.gateway().until_held(&held).await,
+                "the upload was not held"
+            );
+            rig.world.clock.advance(Duration::from_secs(601));
+            wait.await?;
+            rig.gateway().release(&held);
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let launch = async {
+            let result = rig.launch_with(1, CancellationToken::new()).await;
+            done.send(()).unwrap_or_default();
+            result
+        };
+        let (failed, peer) = tokio::join!(launch, peer);
+        peer?;
+        let failed = failed?.err().ok_or("the held upload finished")?;
         assert_eq!(failed.step, LaunchStep::Upload);
         assert!(
             matches!(
                 *failed.error,
                 LaunchError::Gateway(GatewayError::Timeout {
                     op: GatewayOp::UploadTree,
-                    after, .. }) if after == Duration::from_secs(1)
+                    after, .. }) if after == Duration::from_secs(600)
             ),
             "{:?}",
             failed.error
@@ -70,7 +85,6 @@ async fn an_upload_that_exceeds_its_limit_fails_with_a_typed_timeout_and_a_retry
             .count();
         assert_eq!(staging, 0);
 
-        rig.world.gateway.release_stall(&sandbox_layout::GIT);
         let roomy = rig.session_with(limits(30, 20));
         ready_outcome(
             rig.run_on(&roomy, rig.request(1)?, CancellationToken::new())
