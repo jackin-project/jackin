@@ -1,3 +1,23 @@
+Latest Rex delivery and merge review
+The verification goal remains paused. This pass ported two previously delivered commits independently to Jackin main at bcd8a8b88dd0aae336d4e9e3f70aee2d58a30ecb. The ported patch IDs match the original changes, with no fresh implementation. Both are on durable draft PR branches. No merge resulted.
+
+https://github.com/jackin-project/jackin.git
+- https://github.com/jackin-project/jackin/pull/1381
+  refs/heads/fix/rex-openrouter-budget-reset-integration
+  Head 39919df97bb3fa46ab08a696d3b403467c272b7e, original ba5914e31deb49e5a98584389056462bce6d2574.
+  OpenRouter budget reset timestamp. Independent review found that converting a fractional reset to a whole second can hide a budget before the provider reset. Preserve timestamp precision through rollover or use a deadline representation that cannot mark it early, and add the at-second boundary regression.
+- https://github.com/jackin-project/jackin/pull/1382
+  refs/heads/fix/rex-native-codex-cli-model-integration
+  Head e12a6305a9796e450447bf72c6232a5190f9651e, original 7df88c42fb491be5e2d83639ace5532e25387ebd.
+  Explicit native Codex CLI model. Independent review found that an existing launch retry cannot distinguish automatic selection from a named model before changing config and reusing the existing process. Use the existing ModelSelection representation in persisted launch identity, reject mismatches before writes, and test two requests with the same launch ID.
+
+DCO passed on both PRs. Both were converted to draft when review found the behavioral blockers. Cancellation was requested for their exact PR CI runs because neither patch can merge as written. Neither had a Required pass before cancellation, and neither is queued for auto-merge.
+
+Jackin automatic source branch deletion is now disabled. The earlier integration assessment below records its prior setting. At the latest checked main revision, a three-way merge of the exact stopped integrated source (06ec710ab554387aaaa76975b1e71f6674b02751) conflicts in 11 paths across launch, attach, CLI shell and usage. Keep that bundle and its alternatives on their checkpoint refs. The companion Sentinel and Termrock refs retain the dispositions in the earlier assessment. No repository protections or settings were changed.
+
+First action on resume: choose one draft, fix its review blocker on that branch, obtain independent red/green and normal PR approval and checks, then use a branch-preserving merge. The full verification goal, original evidence, Mac/Rex requirements and exact checkpoint index remain in the sibling handoff files.
+
+Previous integration assessment (historical)
 Rex verification delivery and integration assessment
 The goal remains paused. The original goal was to verify Jackin on the operator's Mac through Rex and OpenShell, covering exact model selection, usage, profile custody, and all live journey steps. The stop checkpoints preserve the locally integrated candidate and useful alternatives. See HANDOFF.txt for the original plan, host evidence, setup, and unfinished verification, and DELIVERY.txt for source delivered from companion repositories.
 
