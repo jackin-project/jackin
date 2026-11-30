@@ -10,7 +10,7 @@ use thiserror::Error;
 use super::Boundaries;
 use super::a1::{A1Error, A1Lock, A1Login};
 use super::host::{HostCommand, HostError, HostOutput};
-use super::redact::Redactor;
+use super::redact::{Redactor, VALUE_MIN};
 use super::target::{E2eCredential, E2eTarget};
 
 #[derive(Debug, Error)]
@@ -31,6 +31,8 @@ pub enum CredentialError {
     File,
     #[error("the credential source produced an empty value")]
     Empty,
+    #[error("the credential value is shorter than {VALUE_MIN} bytes")]
+    TooShort,
 }
 
 pub enum ResolvedCredential {
@@ -189,11 +191,19 @@ impl CredentialSession {
             }
             E2eCredential::HostLogin { .. } => return Err(CredentialError::NotEnvironment),
         };
-        Ok(CredentialSession {
+        let session = CredentialSession {
             target,
             resolved,
             lock,
-        })
+        };
+        if session
+            .secrets()
+            .into_iter()
+            .any(|secret| !secret.is_empty() && secret.len() < VALUE_MIN)
+        {
+            return Err(CredentialError::TooShort);
+        }
+        Ok(session)
     }
 
     #[must_use]
