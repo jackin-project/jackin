@@ -48,6 +48,7 @@ struct Setup<'a> {
     args: Vec<&'a str>,
     slow_record: bool,
     missing_awk: bool,
+    gate_running_publication: bool,
 }
 
 impl<'a> Setup<'a> {
@@ -58,6 +59,7 @@ impl<'a> Setup<'a> {
             args: LAUNCH.to_vec(),
             slow_record: false,
             missing_awk: false,
+            gate_running_publication: false,
         }
     }
 }
@@ -121,16 +123,29 @@ impl Supervisor {
         if setup.missing_awk {
             replacements.push(("/usr/bin/awk", format!("{r}/no-such-awk")));
         }
+        if setup.gate_running_publication {
+            install(
+                &root.join("bin/mv"),
+                &format!(
+                    "#!/bin/sh\nif [ \"$#\" -eq 3 ] && [ \"$1\" = -f ] && [ \"$2\" = '{r}/sandbox/.jackin/run/state.tmp' ] && [ \"$3\" = '{r}/sandbox/.jackin/run/state' ] && [ \"$(cat \"$2\")\" = 'running 1' ] && [ ! -e '{r}/marks/running-1-published' ]; then\n  /bin/mv \"$@\" || exit $?\n  : > '{r}/marks/running-1-published'\n  n=0\n  while [ ! -e '{r}/marks/release-running-1' ] && [ \"$n\" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done\n  [ -e '{r}/marks/release-running-1' ] || exit 73\n  : > '{r}/marks/running-1-released'\n  exit 0\nfi\nexec /bin/mv \"$@\"\n"
+                ),
+            )?;
+        }
         for (from, to) in replacements {
             text = substitute(&text, from, &to)?;
         }
         fs::write(root.join("jackin-start"), text)?;
+        let path = if setup.gate_running_publication {
+            format!("{r}/bin:/usr/bin:/bin")
+        } else {
+            "/usr/bin:/bin".to_owned()
+        };
         let mut command = Command::new("/bin/sh");
         command
             .arg(root.join("jackin-start"))
             .args(&setup.args)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", path)
             .env("LC_ALL", "C")
             .env("JACKIN_LAUNCH_ID", "L1")
             .env("LOG", root.join("log"))
@@ -573,8 +588,6 @@ async fn a_stale_record_is_removed_when_the_classifier_fails() -> TestResult {
     Ok(())
 }
 
-const BIG_STEP: Duration = Duration::from_secs(150);
-
 fn replace_env_file(root: &Path, text: &str) -> TestResult {
     let dir = root.join("sandbox/.jackin");
     fs::write(dir.join("env-L1.tmp"), text)?;
@@ -599,77 +612,36 @@ fn marks(supervisor: &Supervisor) -> Result<Vec<String>, Box<dyn Error>> {
 
 #[tokio::test]
 async fn jackin_start_applies_only_the_bytes_it_validated() -> TestResult {
-    let big = "export V='x'\n".repeat(200_000);
+    let original = "export V='original'\n";
+    let replacement = "export V='replacement'\n";
     let mut setup = Setup::new();
-    setup.env_file = Some(&big);
-    let (dir, root) = Supervisor::prepare(&setup)?;
-    install(
-        &root.join("evil/prog"),
-        &format!("#!/bin/sh\n: > '{}/marks/evil'\n", root.display()),
-    )?;
-    let supervisor = Supervisor::spawn(setup, dir, root)?;
+    setup.env_file = Some(original);
+    setup.gate_running_publication = true;
+    let supervisor = Supervisor::start(setup)?;
     supervisor.wait_state("waiting").await?;
-    let started = Instant::now();
     supervisor.request("1")?;
-    supervisor
-        .wait_until(BIG_STEP, "exited 1 0", |state| state == "exited 1 0")
-        .await?;
-    let control = started.elapsed();
-    let swap_delay = (control / 10).clamp(Duration::from_millis(300), Duration::from_millis(1200));
+    let ready = supervisor.root.join("marks/running-1-published");
+    let deadline = Instant::now() + STEP;
+    while !ready.exists() {
+        if Instant::now() >= deadline {
+            return Err("the running 1 publication was not gated".into());
+        }
+        sleep(POLL).await;
+    }
+    assert_eq!(supervisor.state(), "running 1\n");
+    replace_env_file(&supervisor.root, replacement)?;
+    fs::write(supervisor.root.join("marks/release-running-1"), "")?;
+    supervisor.wait_state("exited 1 0").await?;
+    assert!(supervisor.root.join("marks/running-1-released").exists());
+    assert_eq!(supervisor.runs(), 1);
     assert_eq!(
         dump_value(&supervisor, "V")?.as_deref(),
-        Some("x"),
-        "control"
+        Some("original"),
+        "the validated bytes were not applied"
     );
-    let root = supervisor.root.display().to_string();
-    let swaps = [
-        format!("export V='second'\nexec {root}/evil/prog\n"),
-        format!("touch {root}/marks/touched\n"),
-    ];
-    let mut applied = 0;
-    for (index, swap) in swaps.iter().enumerate() {
-        let id = index + 2;
-        replace_env_file(&supervisor.root, &big)?;
-        let before = supervisor.state();
-        fs::write(supervisor.root.join("swap"), swap)?;
-        supervisor.request(&id.to_string())?;
-        sleep(swap_delay).await;
-        assert_eq!(
-            supervisor.state(),
-            before,
-            "invalid instrument: validation of attempt {id} ended before the swap ({control:?} per attempt)"
-        );
-        fs::rename(
-            supervisor.root.join("swap"),
-            supervisor.root.join("sandbox/.jackin/env-L1"),
-        )?;
-        let prefix = format!("exited {id} ");
-        supervisor
-            .wait_until(BIG_STEP, &prefix, |state| state.starts_with(&prefix))
-            .await?;
-        assert_eq!(
-            marks(&supervisor)?,
-            Vec::<String>::new(),
-            "attempt {id} ran a swapped byte"
-        );
-        if supervisor.state() == format!("exited {id} 0\n") {
-            applied += 1;
-            assert_eq!(
-                dump_value(&supervisor, "V")?.as_deref(),
-                Some("x"),
-                "attempt {id}"
-            );
-        } else {
-            assert_eq!(
-                supervisor.state(),
-                format!("exited {id} 65\n"),
-                "attempt {id}"
-            );
-        }
-    }
-    assert!(
-        applied >= 1,
-        "no swap attempt reached Codex with the validated file ({control:?} per attempt)"
+    assert_eq!(
+        fs::read_to_string(supervisor.root.join("sandbox/.jackin/env-L1"))?,
+        replacement
     );
     Ok(())
 }
