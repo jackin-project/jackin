@@ -10,9 +10,9 @@ use jackin_core::{
 };
 use jackin_openshell::{
     Gateway, GatewayError, GatewayOp, ProviderMaterial, ProviderProfile, ProviderSpec,
-    ProviderWriteEffect,
+    ProviderState, ProviderWriteEffect,
 };
-use jackin_session::{AccountError, LaunchError, LaunchStep, plan_launch};
+use jackin_session::{AccountError, LaunchError, LaunchStep, error_chain, plan_launch};
 use jackin_testkit::{Fault, Rig, Trigger, guard_within};
 use tokio_util::sync::CancellationToken;
 
@@ -224,8 +224,7 @@ async fn a_cancel_while_a_provider_write_is_lost_still_reports_the_uncertain_wri
 }
 
 #[tokio::test]
-async fn a_cancel_while_a_failed_provider_rollback_leaves_the_provider_is_still_reported()
--> TestResult {
+async fn a_cancelled_launch_reports_unconfirmed_rollback_after_provider_removal() -> TestResult {
     guard_within(WITHIN, async {
         let (rig, _key) = key_rig(b"KEY-ONE").await?;
         let hold = Trigger::Op(GatewayOp::Provider);
@@ -258,9 +257,23 @@ async fn a_cancel_while_a_failed_provider_rollback_leaves_the_provider_is_still_
             return Err(format!("{:?}", failed.error).into());
         };
         assert!(
-            matches!(&**source, AccountError::RollbackFailed { account, .. } if account.as_str() == ACCOUNT),
+            matches!(
+                &**source,
+                AccountError::RollbackFailed { account, original, rollback }
+                    if account.as_str() == ACCOUNT
+                        && matches!(&**original, AccountError::ProviderWrite(write) if write.effect() == ProviderWriteEffect::Created)
+                        && matches!(&**rollback, AccountError::Gateway(_))
+            ),
             "{source:?}"
         );
+        assert_eq!(
+            rig.gateway().provider_state(&provider_name()?).await?,
+            ProviderState::Absent
+        );
+        assert_eq!(rig.world.config.load().await?, config);
+        let diagnostic = error_chain(&*failed.error);
+        assert!(diagnostic.contains("could not confirm removal"), "{diagnostic}");
+        assert!(!diagnostic.contains("stays on the gateway"), "{diagnostic}");
         Ok(())
     })
     .await
