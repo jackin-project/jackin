@@ -11,7 +11,7 @@ use jackin_core::{
     ProcessStatus, ProcessStdin, Program, Provider, ProviderName,
 };
 use jackin_openshell::{
-    Gateway, GatewayError, PolicyError, ProfileSync, ProviderMaterial, ProviderProfile,
+    Gateway, GatewayError, GatewayOp, PolicyError, ProfileSync, ProviderMaterial, ProviderProfile,
     ProviderSpec, ProviderState, ProviderWriteEffect, ProviderWriteError,
 };
 use thiserror::Error;
@@ -28,7 +28,7 @@ use crate::credentials::{
 use crate::gateways::{Gateways, UnreachableGateway};
 use crate::lock::{self, LockError};
 use crate::report::error_chain;
-use crate::service::{HostPorts, Session};
+use crate::service::{HostPorts, Session, read_until_cancelled};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountSync {
@@ -38,6 +38,18 @@ pub enum AccountSync {
         profile: ProfileSync,
         write: ProviderWriteEffect,
     },
+}
+
+#[derive(Debug)]
+pub(crate) enum LaunchProviderError {
+    Inspect(GatewayError),
+    Prepare(AccountError),
+}
+
+impl From<AccountError> for LaunchProviderError {
+    fn from(error: AccountError) -> Self {
+        Self::Prepare(error)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -376,7 +388,13 @@ fn effects(
     };
     for name in &names {
         if let Some(account) = after.account(name) {
-            account.check_credential_eligibility(acting(name, account))?;
+            let agent = acting(name, account);
+            account.check_credential_eligibility(agent)?;
+            if account.chatgpt_login_required_for(agent).is_some() {
+                return Err(ConfigError::ChatgptLoginRequired {
+                    account: account.name().clone(),
+                });
+            }
         }
     }
     let mut forget = Vec::new();
@@ -1011,19 +1029,42 @@ impl Session {
         account: &Account,
         provider: &ProviderName,
         agent: Agent,
-        expected: Option<&KimiLoginMetadata>,
         cancel: &CancellationToken,
-    ) -> Result<bool, AccountError> {
-        account.check_credential_eligibility(agent)?;
+    ) -> Result<(bool, Option<KimiLoginMetadata>), LaunchProviderError> {
+        account
+            .check_credential_eligibility(agent)
+            .map_err(AccountError::from)?;
         let _held = self.hold_current(account, cancel).await?;
-        if self.deps.gateway.provider_state(provider).await? == ProviderState::Present
-            && !Self::holds_static_key(account, agent)
-        {
-            return Ok(false);
+        let metadata = self.launch_metadata(account, agent).await?;
+        let state = read_until_cancelled(
+            cancel,
+            GatewayOp::Provider,
+            self.deps.gateway.provider_state(provider),
+        )
+        .await
+        .map_err(LaunchProviderError::Inspect)?;
+        ConfigError::unless_cancelled(cancel).map_err(AccountError::from)?;
+        if state == ProviderState::Present && !Self::holds_static_key(account, agent) {
+            let changed = if let Some(asset) = launch_profile_asset(account, agent) {
+                let profile = ProviderProfile::parse(asset).map_err(AccountError::from)?;
+                let result = self
+                    .deps
+                    .gateway
+                    .ensure_profile(&profile)
+                    .await
+                    .map_err(AccountError::from)?;
+                result != ProfileSync::Unchanged
+            } else {
+                false
+            };
+            return Ok((changed, metadata));
         }
-        match self.sync_locked(account, agent, expected, cancel).await {
-            Ok(_) => Ok(true),
-            Err(original) => Err(self.compensate(account, provider, original).await),
+        match self
+            .sync_locked(account, agent, metadata.as_ref(), cancel)
+            .await
+        {
+            Ok(_) => Ok((true, metadata)),
+            Err(original) => Err(self.compensate(account, provider, original).await.into()),
         }
     }
 
@@ -1048,14 +1089,11 @@ impl Session {
         }
     }
 
-    pub(crate) async fn launch_metadata(
+    async fn launch_metadata(
         &self,
         account: &Account,
         agent: Agent,
-        cancel: &CancellationToken,
     ) -> Result<Option<KimiLoginMetadata>, AccountError> {
-        account.check_credential_eligibility(agent)?;
-        let _held = self.hold_current(account, cancel).await?;
         if agent != Agent::KimiCode {
             return Ok(None);
         }
@@ -1074,7 +1112,7 @@ impl Session {
         Ok(Some(current.metadata))
     }
 
-    pub(crate) fn holds_static_key(account: &Account, agent: Agent) -> bool {
+    fn holds_static_key(account: &Account, agent: Agent) -> bool {
         matches!(
             account.credential(),
             CredentialSource::Env { .. }
@@ -1143,6 +1181,19 @@ impl Session {
         )
         .await
     }
+}
+
+fn launch_profile_asset(
+    account: &Account,
+    agent: Agent,
+) -> Option<&'static jackin_core::ProfileAsset> {
+    let tuple = jackin_core::lookup_tuple(agent, account.provider()).ok()?;
+    let asset = match tuple.id {
+        "T01" => &Agent::Codex.spec().codex.openshell.chatgpt_profile,
+        "T03" | "T17" | "T18" | "T19" | "T20" => jackin_core::tuple_profile_asset(tuple),
+        _ => return None,
+    };
+    account.has_provider_for(agent).then_some(asset)
 }
 
 fn account_providers(account: &Account) -> impl Iterator<Item = (Agent, ProviderName)> + '_ {

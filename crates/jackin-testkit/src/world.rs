@@ -50,6 +50,7 @@ pub struct WorldBuilder {
 
 pub fn default_limits() -> LaunchLimits {
     LaunchLimits {
+        preparation: Duration::from_secs(30),
         ready: Duration::from_secs(30),
         supervisor: Duration::from_secs(20),
         attempt: Duration::from_secs(20),
