@@ -54,6 +54,64 @@ async fn standard_key_sees_own_spend_and_resets_at_monday_utc() -> Result<(), Bo
 }
 
 #[tokio::test]
+async fn standard_key_uses_provider_monthly_reset_after_client_month_boundary()
+-> Result<(), Box<dyn Error>> {
+    let server = UsageServer::start().await?;
+    let body = r#"{"data":{"is_management_key":false,"usage_daily":1,"usage_weekly":2,"usage_monthly":3,"effective_budget":{"limit_usd":4,"spend_usd":1,"reset_interval":"monthly","resets_at":"2025-08-01T00:00:00.000Z"}}}"#;
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(200, body).requires_header("authorization", "Bearer fixture"),
+    );
+    let snapshot = KeyConnection::OpenRouter
+        .read_with_policy(
+            &server.endpoints(),
+            &Secret::new("fixture".into()),
+            Timestamp(1751327999),
+            None,
+            false,
+        )
+        .await?;
+    assert_eq!(
+        (
+            snapshot["resources"]["budget"]["resets_at"].as_i64(),
+            snapshot["resources"]["budget"]["window_seconds"].as_i64(),
+        ),
+        (Some(1754006400), Some(2678400))
+    );
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn standard_key_preserves_fractional_provider_reset_without_inferred_window()
+-> Result<(), Box<dyn Error>> {
+    let server = UsageServer::start().await?;
+    let body = r#"{"data":{"is_management_key":false,"usage_daily":1,"usage_weekly":2,"usage_monthly":3,"effective_budget":{"limit_usd":4,"spend_usd":1,"reset_interval":"monthly","resets_at":"2025-08-01T00:00:00.001Z"}}}"#;
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(200, body).requires_header("authorization", "Bearer fixture"),
+    );
+    let snapshot = KeyConnection::OpenRouter
+        .read_with_policy(
+            &server.endpoints(),
+            &Secret::new("fixture".into()),
+            Timestamp(1751327999),
+            None,
+            false,
+        )
+        .await?;
+    let budget = &snapshot["resources"]["budget"];
+    assert_eq!(budget["resets_at"].as_i64(), Some(1754006400));
+    assert!(budget.get("window_seconds").is_none());
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn management_preserves_workspace_visibility_and_observed_history()
 -> Result<(), Box<dyn Error>> {
     let server = UsageServer::start().await?;
