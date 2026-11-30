@@ -411,7 +411,7 @@ async fn blocked_vendor_agent_is_refused_before_any_stage() -> TestResult {
 async fn an_out_of_catalog_agent_is_refused_before_any_stage() -> TestResult {
     guard(async {
         let rig = Rig::new().await?;
-        let console = console(&rig).await?;
+        let mut console = console(&rig).await?;
         let world = &console.console().app().world;
         let workspace = world
             .workspaces
