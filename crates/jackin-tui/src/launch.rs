@@ -12,6 +12,7 @@ use jackin_console::domain::agent::Agent;
 use jackin_console::domain::docker::DockerCapability;
 use jackin_console::domain::instance::InstanceEntry;
 use jackin_console::domain::launch::{LaunchContent, LaunchFailure, NextStep, RefusalReason};
+use jackin_console::domain::tuple::ModelChoice;
 use jackin_console::launch::{
     EnvAnswer, EnvQuestion, FailedLaunch, LaunchEvent, LaunchFeed, LaunchTarget, ReadyInstance,
     TypedKey,
@@ -19,17 +20,17 @@ use jackin_console::launch::{
 use jackin_console::world::{LaunchLeft, Msg, World};
 use jackin_core::{
     AccountName, Config, ConfigEdit, ConfigError, EntropyError, EnvName, GatewayName, HostPath,
-    IdError, LaunchId, PathError, PlainEnvValue, ProjectRoot, RoleName, SandboxName, Workspace,
-    WorkspaceName,
+    IdError, LaunchId, ModelName, PathError, PlainEnvValue, ProjectRoot, RoleName, SandboxName,
+    Workspace, WorkspaceName,
 };
 use jackin_image::ImageEvent;
 use jackin_openshell::GatewayError;
 use jackin_session::{
     AccountError, LaunchError, LaunchEvent as SessionEvent, LaunchFailure as SessionFailure,
     LaunchNextStep, LaunchOutcome, LaunchPlan, LaunchRequest, LaunchStep, LaunchWarning,
-    LineDelivery, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate, RestoreFinding,
-    RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name, error_chain,
-    launch_events, lookup_workspace, plan_launch,
+    LineDelivery, NativeCodexModel, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate,
+    RestoreFinding, RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name,
+    error_chain, launch_events, lookup_workspace, plan_launch,
 };
 use termrock::widgets::steps::StepState;
 use thiserror::Error;
@@ -171,6 +172,25 @@ enum Unlaunchable {
     Path(#[from] PathError),
     #[error("the workspace is no longer in the config")]
     WorkspaceGone,
+}
+
+#[derive(Debug, Error)]
+enum InstanceSelectionError {
+    #[error(
+        "no account is selected for agent {} with provider {}",
+        .agent.as_str(),
+        .provider.as_str()
+    )]
+    MissingAccount {
+        agent: jackin_core::Agent,
+        provider: jackin_core::Provider,
+    },
+    #[error(transparent)]
+    Catalog(#[from] jackin_core::CatalogError),
+    #[error(transparent)]
+    Instances(#[from] jackin_core::AgentInstanceError),
+    #[error(transparent)]
+    Model(#[from] IdError),
 }
 
 #[derive(Debug)]
@@ -380,7 +400,7 @@ type Choice = (
     jackin_core::Agent,
     jackin_core::Provider,
     Option<AccountName>,
-    String,
+    ModelChoice,
 );
 
 fn resolve_choices(
@@ -421,23 +441,29 @@ fn resolve_choices(
             jackin_core::Agent::Codex,
             jackin_core::Provider::Codex,
             None,
-            String::new(),
+            ModelChoice::Automatic(String::new()),
         ));
     }
     Ok(choices)
 }
 
-fn instances_of(choices: &[Choice]) -> Option<jackin_core::AgentInstances> {
+fn instances_of(choices: &[Choice]) -> Result<jackin_core::AgentInstances, InstanceSelectionError> {
     let mut items = Vec::new();
     for (core, core_provider, account, model) in choices {
-        let account = account.clone()?;
-        let model = if model.is_empty() {
-            jackin_core::lookup_tuple(*core, *core_provider)
-                .ok()?
-                .default_model
-                .to_owned()
-        } else {
-            model.clone()
+        let account = account
+            .clone()
+            .ok_or(InstanceSelectionError::MissingAccount {
+                agent: *core,
+                provider: *core_provider,
+            })?;
+        let model = match model {
+            ModelChoice::Automatic(model) if model.is_empty() => {
+                jackin_core::lookup_tuple(*core, *core_provider)?
+                    .default_model
+                    .to_owned()
+            }
+            ModelChoice::Automatic(model) => model.clone(),
+            ModelChoice::Explicit(model) => ModelName::parse(model)?.as_str().to_owned(),
         };
         items.push(jackin_core::AgentInstance::new(
             *core,
@@ -446,7 +472,7 @@ fn instances_of(choices: &[Choice]) -> Option<jackin_core::AgentInstances> {
             model,
         ));
     }
-    jackin_core::AgentInstances::new(items).ok()
+    Ok(jackin_core::AgentInstances::new(items)?)
 }
 
 impl Run {
@@ -577,10 +603,17 @@ impl Run {
             let first_has_account = choices
                 .first()
                 .is_some_and(|(_, _, account, _)| account.is_some());
-            if (self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account)
-                && let Some(instances) = instances_of(&choices)
-            {
+            if self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account {
+                let instances =
+                    instances_of(&choices).map_err(|error| Stop::at(Stage::Credentials, &error))?;
                 request = request.instances(instances);
+                if choices.iter().any(|(agent, provider, _, model)| {
+                    *agent == jackin_core::Agent::Codex
+                        && *provider == jackin_core::Provider::Codex
+                        && matches!(model, ModelChoice::Explicit(_))
+                }) {
+                    request = request.native_codex_model(NativeCodexModel::ExplicitInstance);
+                }
             }
             match plan_launch(&config, &role, request) {
                 Ok(plan) => {

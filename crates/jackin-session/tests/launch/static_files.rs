@@ -122,9 +122,9 @@ async fn claude_lead_and_omp_secondary_receive_equivalent_static_files() -> Test
         );
         let config = String::from_utf8(assert_file(
             &handle,
-            "/sandbox/.jackin/homes/omp/.omp/config.toml",
+            "/sandbox/.jackin/homes/omp/.omp/agent/config.yml",
         )?)?;
-        assert!(config.contains("baseUrl: https://api.z.ai/api/anthropic"));
+        assert_eq!(config, "modelRoles:\n  default: zai/glm-5.3\n");
         assert_file(&handle, "/sandbox/.jackin/homes/omp/.omp/auth.json")?;
         let models = String::from_utf8(assert_file(
             &handle,
@@ -135,6 +135,8 @@ async fn claude_lead_and_omp_secondary_receive_equivalent_static_files() -> Test
             "/sandbox/.omp/config.toml",
             "/sandbox/.omp/auth.json",
             "/sandbox/.omp/agent/models.yml",
+            "/sandbox/.omp/agent/config.yml",
+            "/sandbox/.jackin/homes/omp/.omp/config.toml",
             "/sandbox/.jackin/homes/claude/.claude/settings.json",
             "/sandbox/.jackin/homes/claude/.claude/.credentials.json",
             "/sandbox/.codex/config.toml",
@@ -170,7 +172,9 @@ async fn claude_lead_and_codex_secondary_receive_equivalent_static_files() -> Te
             "/sandbox/.jackin/homes/claude/.claude/settings.json",
             "/sandbox/.jackin/homes/claude/.claude/.credentials.json",
             "/sandbox/.omp/config.toml",
+            "/sandbox/.omp/agent/config.yml",
             "/sandbox/.jackin/homes/omp/.omp/config.toml",
+            "/sandbox/.jackin/homes/omp/.omp/agent/config.yml",
         ] {
             assert_absent(&handle, path)?;
         }
@@ -183,7 +187,10 @@ async fn claude_lead_and_codex_secondary_receive_equivalent_static_files() -> Te
 async fn omp_lead_and_claude_secondary_receive_equivalent_static_files() -> TestResult {
     guard(async {
         let (_rig, handle) = launch_pair(33, Agent::Omp, Agent::ClaudeCode).await?;
-        assert_file(&handle, "/sandbox/.omp/config.toml")?;
+        assert_eq!(
+            assert_file(&handle, "/sandbox/.omp/agent/config.yml")?,
+            b"modelRoles:\n  default: zai/glm-5.3\n"
+        );
         assert_file(&handle, "/sandbox/.omp/auth.json")?;
         assert_file(&handle, "/sandbox/.omp/agent/models.yml")?;
         assert_file(
@@ -198,9 +205,11 @@ async fn omp_lead_and_claude_secondary_receive_equivalent_static_files() -> Test
             b"{}"
         );
         for path in [
+            "/sandbox/.omp/config.toml",
             "/sandbox/.claude/settings.json",
             "/sandbox/.claude/.credentials.json",
             "/sandbox/.jackin/homes/omp/.omp/config.toml",
+            "/sandbox/.jackin/homes/omp/.omp/agent/config.yml",
             "/sandbox/.jackin/homes/omp/.omp/auth.json",
             "/sandbox/.jackin/homes/omp/.omp/agent/models.yml",
             "/sandbox/.codex/config.toml",

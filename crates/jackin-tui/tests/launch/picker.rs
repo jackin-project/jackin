@@ -7,11 +7,12 @@ use jackin_console::app::Route;
 use jackin_console::domain::agent::{Agent as ConsoleAgent, Provider as ConsoleProvider};
 use jackin_console::domain::launch::{LaunchContent, RefusalReason};
 use jackin_console::domain::role::{NO_DEFAULT_ROLE, NO_SAVED_WORKSPACE};
-use jackin_console::domain::tuple::{InstanceChoice, TupleState as ConsoleTupleState};
+use jackin_console::domain::tuple::{InstanceChoice, ModelChoice, TupleState as ConsoleTupleState};
 use jackin_console::launch::{EnvAnswer, LaunchEvent, LaunchTarget};
+use jackin_console::screens::Go;
 use jackin_core::{
     Account, AccountName, AllowedRoles, ConfigEdit, CredentialSource, EnvName, OpReference,
-    Program, Provider, RoleName, RoleSource, RoleUrl, WorkspaceName,
+    Program, Provider, RoleName, RoleSource, RoleUrl, SandboxPath, WorkspaceName,
 };
 use jackin_testkit::{ConsoleRig, FsFault, RepoFixture, Rig, RoleFixture, TestResult, guard};
 
@@ -97,7 +98,7 @@ async fn only_a_local_codex_login_is_offered() -> TestResult {
                     agent: ConsoleAgent::Codex,
                     provider: ConsoleProvider::OpenAi,
                     account: Some("codex-local".to_owned()),
-                    model: "gpt-6.1-sol".to_owned(),
+                    model: ModelChoice::Explicit("gpt-6.1-sol".to_owned()),
                 }],
                 task: None,
             },
@@ -220,7 +221,7 @@ async fn a_credential_changed_under_the_picker_is_refused_typed() -> TestResult 
                     agent: ConsoleAgent::Codex,
                     provider: ConsoleProvider::Zai,
                     account: Some("work".to_owned()),
-                    model: "glm-5.3".to_owned(),
+                    model: ModelChoice::Explicit("glm-5.3".to_owned()),
                 }],
                 task: None,
             },
@@ -381,7 +382,7 @@ async fn blocked_vendor_agent_is_refused_before_any_stage() -> TestResult {
                     agent: ConsoleAgent::ClaudeCode,
                     provider: ConsoleAgent::ClaudeCode.provider(),
                     account: None,
-                    model: String::new(),
+                    model: ModelChoice::Automatic(String::new()),
                 }],
                 task: None,
             },
@@ -497,7 +498,7 @@ fn adhoc_target() -> LaunchTarget {
             agent: ConsoleAgent::Codex,
             provider: ConsoleProvider::Zai,
             account: Some("work".to_owned()),
-            model: "glm-5.3".to_owned(),
+            model: ModelChoice::Explicit("glm-5.3".to_owned()),
         }],
         task: None,
     }
@@ -738,12 +739,12 @@ async fn tuple_offers_match_the_complete_supported_matrix_and_remaining_controls
             };
             assert_eq!(offer.state, expected_state, "{}", tuple.id);
             assert_eq!(offer.reason.as_deref(), expected_reason, "{}", tuple.id);
-            assert_eq!(
-                offer.allowed_models,
-                [tuple.default_model.to_owned()],
-                "{}",
-                tuple.id
-            );
+            let allowed_models = if tuple.id == "T12" {
+                vec![tuple.default_model.to_owned(), "mimo-v2.6-flash".to_owned()]
+            } else {
+                vec![tuple.default_model.to_owned()]
+            };
+            assert_eq!(offer.allowed_models, allowed_models, "{}", tuple.id);
             assert_eq!(offer.default_model, tuple.default_model, "{}", tuple.id);
         }
         Ok(())
@@ -792,7 +793,10 @@ async fn promoted_console_launch(
                 agent: console_agent(agent).ok_or("unsupported console agent")?,
                 provider: console_provider(provider),
                 account: Some(account.to_owned()),
-                model: model.unwrap_or_default().to_owned(),
+                model: model.map_or_else(
+                    || ModelChoice::Automatic(String::new()),
+                    |model| ModelChoice::Explicit(model.to_owned()),
+                ),
             }],
             task: None,
         },
@@ -825,6 +829,109 @@ async fn t01_console_launch_is_ready_with_exact_chatgpt_labels() -> TestResult {
         "picker-codex",
         Some("gpt-6.1-sol"),
     ))
+    .await
+}
+
+async fn native_codex_config(
+    role_model: Option<&str>,
+    via_manager: bool,
+) -> Result<String, Failure> {
+    let role = match role_model {
+        Some(model) => RoleFixture::new("sentinel")?.model(model),
+        None => RoleFixture::new("sentinel")?,
+    };
+    let rig = Rig::builder().role(role).build().await?;
+    picker_account(&rig).await?;
+    let mut console = console(&rig).await?;
+    if via_manager {
+        console.keys("down enter")?;
+        until_shows(&mut console, "Launch · choose Agent").await?;
+        console.keys("space enter")?;
+    } else {
+        let app = console.console().app();
+        let workspace = app
+            .world
+            .workspaces
+            .iter()
+            .find(|found| found.name == "platform-backend")
+            .map(|found| found.id)
+            .ok_or("no platform-backend workspace")?;
+        app.go(Go::LaunchMany {
+            workspace: Some(workspace),
+            role: "sentinel".to_owned(),
+            instances: vec![InstanceChoice {
+                agent: ConsoleAgent::Codex,
+                provider: ConsoleProvider::OpenAi,
+                account: Some("picker-codex".to_owned()),
+                model: ModelChoice::Explicit("gpt-6.1-sol".to_owned()),
+            }],
+            task: None,
+        });
+    }
+    until_route(&mut console, Route::Capsule).await?;
+    let bytes = only(&rig)?
+        .file(&SandboxPath::from_static("/sandbox/.codex/config.toml"))
+        .ok_or("the sandbox has no native Codex config")?;
+    Ok(String::from_utf8(bytes)?)
+}
+
+#[tokio::test]
+async fn native_codex_config_uses_explicit_model_and_automatic_role_fallback() -> TestResult {
+    guard(async {
+        let explicit = native_codex_config(None, false).await?;
+        assert!(
+            explicit
+                .lines()
+                .any(|line| line == "model = \"gpt-6.1-sol\"")
+        );
+
+        let automatic = native_codex_config(None, true).await?;
+        assert!(!automatic.lines().any(|line| line.starts_with("model = ")));
+
+        let role_fallback = native_codex_config(Some("gpt-6.1-sol"), true).await?;
+        assert!(
+            role_fallback
+                .lines()
+                .any(|line| line == "model = \"gpt-6.1-sol\"")
+        );
+
+        let rig = Rig::builder()
+            .role(RoleFixture::new("sentinel")?)
+            .build()
+            .await?;
+        picker_account(&rig).await?;
+        let mut console = console(&rig).await?;
+        let app = console.console().app();
+        let workspace = app
+            .world
+            .workspaces
+            .iter()
+            .find(|found| found.name == "platform-backend")
+            .map(|found| found.id)
+            .ok_or("no platform-backend workspace")?;
+        app.go(Go::LaunchMany {
+            workspace: Some(workspace),
+            role: "sentinel".to_owned(),
+            instances: vec![InstanceChoice {
+                agent: ConsoleAgent::Codex,
+                provider: ConsoleProvider::OpenAi,
+                account: Some("picker-codex".to_owned()),
+                model: ModelChoice::Explicit(String::new()),
+            }],
+            task: None,
+        });
+        until(&mut console, "explicit empty model result", |console| {
+            console.console().app().route() == Route::Capsule
+                || console.screen().contains("model name is empty")
+        })
+        .await?;
+        let screen = console.screen();
+        assert!(screen.contains("model name is empty"), "{screen}");
+        assert!(rig.gateway().sandboxes().is_empty());
+        assert!(rig.gateway().providers().is_empty());
+        assert!(rig.world.engine.builds().is_empty());
+        Ok(())
+    })
     .await
 }
 
@@ -876,7 +983,7 @@ async fn unavailable_launch(
                     agent,
                     provider,
                     account: None,
-                    model: String::new(),
+                    model: ModelChoice::Automatic(String::new()),
                 }],
                 task: None,
             },
@@ -944,7 +1051,7 @@ async fn t18_console_launch_is_the_positive_control() -> TestResult {
                     agent: ConsoleAgent::Codex,
                     provider: ConsoleProvider::Zai,
                     account: Some("work".to_owned()),
-                    model: "glm-5.3".to_owned(),
+                    model: ModelChoice::Explicit("glm-5.3".to_owned()),
                 }],
                 task: None,
             },
