@@ -1,5 +1,6 @@
 Destination: https://github.com/jackin-project/jackin.git
 Primary checkpoint ref: refs/heads/checkpoint/codex-integrated-candidate-20261130
+The latest merge assessment and integration blockers are in INTEGRATION.txt beside this handoff.
 Latest companion repository receipts and additional Jackin checkpoints are in DELIVERY.txt beside this handoff.
 Exact code checkpoint (ancestor of the handoff tip): 06ec710ab554387aaaa76975b1e71f6674b02751
 All Jackin code snapshots, source bases and notes are indexed in the sibling CHECKPOINTS.tsv.

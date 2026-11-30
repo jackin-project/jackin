@@ -1,0 +1,28 @@
+Rex verification delivery and integration assessment
+The goal remains paused. The original goal was to verify Jackin on the operator's Mac through Rex and OpenShell, covering exact model selection, usage, profile custody, and all live journey steps. The stop checkpoints preserve the locally integrated candidate and useful alternatives. See HANDOFF.txt for the original plan, host evidence, setup, and unfinished verification, and DELIVERY.txt for source delivered from companion repositories.
+
+No merge or new pull request was created in this integration pass. Exact remote source refs were fetched into independent temporary repositories. The comparison below held against the advertised main tips and source checkpoints. The named feature/openshell-native branch did not advertise a ref on Jackin or Sentinel.
+
+Jackin
+  Destination: https://github.com/jackin-project/jackin.git
+  Handoff ref: refs/heads/checkpoint/codex-integrated-candidate-20261130
+  Exact stopped code SHA: 06ec710ab554387aaaa76975b1e71f6674b02751
+  Observed main: ed5c2980908045adbb6c4752c9cbd0e8278fc68e
+  Compared the delivered branch with main using Git merge-tree. The four conflicts are crates/jackin-session/src/launch/run.rs, crates/jackin/tests/cli/shell.rs, crates/usage/jackin-usage/src/connected/openrouter.rs, and crates/usage/jackin-usage/tests/openrouter_connection.rs. The bundle contains overlapping launch and usage behavior, incomplete regression work, an interrupted Nextest gate, and actionable review findings. A textual conflict resolution would not establish which behavior should land. Keep the integrated checkpoint intact and select coherent reviewed units for PRs after resolving the behavior differences, witnessing the regression results, and passing DCO and Required. Automatic source-branch deletion is enabled, and the checkpoint branch has no deletion protection. A branch-preserving merge path is also needed.
+  Earlier upstream #1350 was already merged at 71b0b37612f6b2dfced038819f4817db2e8a9c3f. Its SHA is an ancestor of observed main. It was not merged by this pass.
+
+Sentinel
+  Destination: https://github.com/jackin-project/jackin-sentinel.git
+  Source-only stdin/J08: refs/heads/checkpoint/codex-rex-sentinel-20261130, 28e9413ca37dba38048b036ba4727333e33421cf
+  Isolated Grok role: refs/heads/checkpoint/codex-rex-grok-role-20261130, e004e64e08d02a2943b4d9b3f2903f114968762a
+  Observed main: 170545c27d03a0d55ce8904d7dbd896cdc9962c2
+  Both source refs apply without text conflicts. The stdin/J08 source checkpoint omits the retained local egress test variant and has no required CI receipts. A successor can review the source-only scope, pass the supported role gate, and open a narrowly scoped PR once DCO, Required and branch preservation can be satisfied. Repository-wide automatic deletion is enabled, and neither source ref is deletion protected. The separate Grok branch intentionally changes the role name to sentinel-grok. Treat it as an isolated test role. Merging it into main as-is would replace the normal sentinel role name.
+
+Termrock
+  Destination: https://github.com/tailrocks/termrock.git
+  Model provenance WIP: refs/heads/checkpoint/codex-rex-termrock-20261130, 12872538964b4e877b504550fcbb1351fbc2dfdc
+  Observed main: c9894a23d0373bbb8c2701f754ad3da9836f2299
+  The draft applies without text conflicts and automatic source-branch deletion is disabled. It changes the public InstanceChoice.model type, but the real picker still emits Automatic and does not provide explicit selection. The paired Jackin consumer and keyboard-level regression still need review, and Required has no result for this draft. Keep it as WIP until those pieces are coherent; do not float the Jackin dependency pin to it.
+
+Successor first step
+  Fetch checkpoint/codex-integrated-candidate-20261130, read this file and HANDOFF.txt, and create a local branch at the exact stopped code SHA. Compare one selected launch or usage fix with current main rather than merging the full candidate. Read CHECKPOINTS.tsv for all 79 Jackin code snapshots and their bases. Preserve every remote checkpoint throughout PR review and merging. No new gate or prohibited probe was run in this pass. Required Mac/Rex, grant custody, local evidence, and the historical Sentinel fixture exceptions are described in the previous handoff and delivery notes.
