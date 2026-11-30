@@ -86,7 +86,7 @@ pub fn grant_usable(grant: &Value) -> bool {
 }
 
 fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError> {
-    if !grant_usable(grant) {
+    if grant.get("paused").and_then(Value::as_bool) != Some(false) {
         return Ok(None);
     }
     let Some(left) = grant
