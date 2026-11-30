@@ -163,29 +163,26 @@ fn omp_models_file_pins_the_omp_agent_path_mode_and_text() -> TestResult {
 #[test]
 fn omp_config_and_auth_goldens_match_production_for_every_omp_tuple() -> TestResult {
     let goldens = [
-        (
-            Provider::Zai,
-            "providers:\n  zai:\n    baseUrl: https://api.z.ai/api/anthropic\n    apiKey: placeholder\ncredentialEnv: ZAI_API_KEY\nmodelRoles:\n  default: zai/glm-5.3\n",
-        ),
+        (Provider::Zai, "modelRoles:\n  default: zai/glm-5.3\n"),
         (
             Provider::Kimi,
-            "providers:\n  moonshot:\n    baseUrl: https://api.kimi.com/coding/v1\n    apiKey: placeholder\ncredentialEnv: KIMI_API_KEY\nmodelRoles:\n  default: moonshot/kimi-for-coding\n",
+            "modelRoles:\n  default: moonshot/kimi-for-coding\n",
         ),
         (
             Provider::Minimax,
-            "providers:\n  minimax-code:\n    apiKey: placeholder\ncredentialEnv: MINIMAX_CODE_API_KEY\nmodelRoles:\n  default: minimax-code/minimax-m3\n",
+            "modelRoles:\n  default: minimax-code/minimax-m3\n",
         ),
         (
             Provider::Mimo,
-            "providers:\n  xiaomi-token-plan-sgp:\n    baseUrl: https://token-plan-sgp.xiaomimimo.com/v1\n    apiKey: placeholder\ncredentialEnv: XIAOMI_TOKEN_PLAN_SGP_API_KEY\nmodelRoles:\n  default: xiaomi-token-plan-sgp/mimo-v2.6-pro\n",
+            "modelRoles:\n  default: xiaomi-token-plan-sgp/mimo-v2.6-pro\n",
         ),
         (
             Provider::Claude,
-            "providers:\n  anthropic:\n    apiKey: placeholder\ncredentialEnv: ANTHROPIC_API_KEY\nmodelRoles:\n  default: anthropic/claude-haiku-5-5\n",
+            "modelRoles:\n  default: anthropic/claude-haiku-5-5\n",
         ),
         (
             Provider::Codex,
-            "providers:\n  openai:\n    apiKey: placeholder\ncredentialEnv: OPENAI_API_KEY\nmodelRoles:\n  default: openai/gpt-5.1-codex\n",
+            "modelRoles:\n  default: openai/gpt-5.1-codex\n",
         ),
     ];
     for (provider, config) in goldens {

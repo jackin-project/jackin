@@ -480,13 +480,9 @@ pub fn t09_behavior() -> AgentBehaviorSpec {
             },
             config_files: vec![
                 config(
-                    "/sandbox/.omp/config.toml",
-                    &[
-                        "baseUrl: https://api.z.ai/api/anthropic",
-                        "credentialEnv: ZAI_API_KEY",
-                        "default: zai/glm-5.3",
-                    ],
-                    &["https://api.z.ai/api/coding/paas/v4"],
+                    "/sandbox/.omp/agent/config.yml",
+                    &["modelRoles:", "default: zai/glm-5.3"],
+                    &["placeholder", "https://api.z.ai/api/anthropic"],
                 ),
                 config(
                     "/sandbox/.omp/agent/models.yml",
