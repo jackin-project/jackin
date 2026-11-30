@@ -1,0 +1,24 @@
+1380	fix/tui-usage-operations-keep-sign-in	e374fad6d5576e9e9f87668c58cb17e114a6c1fa	main	ed5c2980908045adbb6c4752c9cbd0e8278fc68e	false	fix(tui): keep an in-flight usage sign-in alive across other account actions
+1379	fix/grok-on-demand-used-missing	fce11a9bbdc94ba9e7661b28bd600d05f36bb013	main	ed5c2980908045adbb6c4752c9cbd0e8278fc68e	false	fix(usage): show no Grok on-demand window when the used amount is missing
+1378	fix/openshell-watch-closing-and-revoke	971f1bb2900dc85085af29c4e590e9bbc70f584c	main	4e6fe8c72390112e1418597666ff55c390b4cdbc	false	fix(openshell): expire a stale detach expectation and report SSH revocation failures
+1377	fix/readme-agent-catalog	f52c5193e7e55fd725f35a6d3ca026854ec3f8d2	main	4e6fe8c72390112e1418597666ff55c390b4cdbc	false	docs(readme): name the agent catalog instead of claiming Codex only
+1376	fix/usage-card-note-alignment	76b8abc44aea36958b0eaa6291dfae88b3a05a13	main	4e6fe8c72390112e1418597666ff55c390b4cdbc	false	fix(usage): align card note labels by display width and compact quota counts
+1375	fix/tui-role-check-manifest-changed	19c78d0ebce922d8327b63e6495da443a86adaa3	main	4e6fe8c72390112e1418597666ff55c390b4cdbc	false	fix(tui): refuse a role check when the manifest changed while it ran
+1374	fix/launch-retry-deleting-sandbox	b8149d47955a24279987b7acba55073b7372d0a4	main	71b0b37612f6b2dfced038819f4817db2e8a9c3f	false	fix(session): let a launch retry wait for or name the sandbox it inherits
+1373	fix/tui-keep-confirmed-supervisor	f1a691d032ad19b1084904bf9f95af2312f4df52	main	71b0b37612f6b2dfced038819f4817db2e8a9c3f	false	fix(tui): keep a confirmed supervisor reading when a re-read misses
+1372	fix/claude-credential-file-error	5b4975070cc23773b16347e9fee1c6aba495fc64	main	71b0b37612f6b2dfced038819f4817db2e8a9c3f	false	fix(session): surface a broken Claude credentials file instead of the keychain error
+1371	fix/xtask-containers-alias-and-shell	7ea3b6d5bcd0a7441b4866abe86fc1c932b055bf	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(xtask): catch aliased and shell-wrapped container programs in the D01 gate
+1370	fix/tui-refresh-outage-stales-console	3e6e3910641ac7e006018adabe7c40264234e605	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(tui): deliver an outage snapshot as a refresh result instead of an error
+1369	fix/openshell-gateway-list-skip-malformed	1d5edba11c30e848121047f5498a586d5d2e69de	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(openshell): skip a malformed gateway entry instead of aborting resolution
+1368	fix/xtask-layers-import-aliases	1570aa2eb2ea24ddff48e619e047fa6cc6b643f4	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(xtask): detect aliased and extern crate imports in the layers scan
+1367	fix/e2e-redact-short-credentials	1fcb946725f61c9b3459fabadbdb32d551f8423f	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(xtask): scrub and scan short e2e credentials
+1366	fix/usage-refresh-json-skipped	b41df3ee9c0bb7cd9fa0e1c8dd3b44e7ba99d8d0	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(usage): report skipped accounts as skipped in refresh --json
+1365	fix/gate-generated-header-comments-only	4d22d7fa10547b1050145ff6fa9a7168b6c1e797	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(xtask): exempt Velnor-generated files from the comment step only
+1364	fix/hist-ledger-keep-days	fbd2954b4612c54e32ca881834c5fa9edf4cc3bd	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(usage): keep stored Codex history when a ledger fetch fails
+1363	fix/usage-exact-percent-below-full	97d9f51c80636c0932cd517a9c1c9bccb3dc2d72	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(usage): keep the console exact percent below 100 for near-full meters
+1361	fix/session-secondary-attach-instance-lock	850682806b3d09e009a5057d2604e4fee6d8f2ec	main	ed5c2980908045adbb6c4752c9cbd0e8278fc68e	false	fix(session): serialize secondary attach and stop per agent instance
+1360	fix/tui-session-row-lead-label	dfd561e0595b11cae40b13581d2074d70f08e28e	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(tui): label session rows with the lead agent instead of Codex
+1359	fix/usage-antigravity-disabled-shared-buckets	07af334d15668884f199d64d155fa6d30847fec1	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(usage): ignore disabled Antigravity shared buckets when merging quota
+1358	fix/usage-codex-resets-survive-failed-fetch	d90e8d5237851bd1a31c899d6044477bb51b8045	main	828027e9d772338cba2de398705b9737a37d3612	false	fix(usage): keep Codex reset credits when the hourly fetch fails
+1326	fix/p03-residuals	1d0ef275bceeff3d3ffa2f6bf52e9527fc5694d4	main	f151478146fb335ab4540ed058e3c430464335aa	false	fix(session): close the P03 residuals (honest lookups, second signal, rollback ownership, console notice)
+1322	fix/deferred-review-followups	2838f476d3c77f166f6c11c058020b25d5318b6c	main	ed5c2980908045adbb6c4752c9cbd0e8278fc68e	false	fix: address every deferred review comment of #1299-#1321
