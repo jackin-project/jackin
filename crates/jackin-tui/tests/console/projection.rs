@@ -5,8 +5,9 @@ use jackin_console::domain::instance::{ID_PREFIX, InstanceStatus};
 use std::collections::BTreeMap;
 
 use jackin_core::{
-    AttemptId, ConfigEdit, Labels, Phase, SandboxName, SupervisorReading, SupervisorState,
-    TerminalText, WorkspaceName,
+    AccountName, AgentInstance, AgentInstances, AttemptId, ConfigEdit, DockerLabel, ImageId,
+    Labels, LaunchId, Phase, PlannedLabels, PolicyLabel, RoleName, SandboxLabels, SandboxName,
+    SandboxSummary, SupervisorReading, SupervisorState, TerminalText, WorkspaceName,
 };
 use jackin_openshell::{Gateway, GatewayError, GatewayOp, PowerAction};
 use jackin_session::{Unexported, WorkState};
@@ -83,7 +84,7 @@ async fn the_console_projection_never_shows_the_agents_digest_as_an_account() ->
         let rig = Rig::new().await?;
         rig.launch(1).await?;
         let handle = rig.handle(1).await?;
-        let labels = jackin_core::SandboxLabels::from_labels(&handle.labels())?;
+        let labels = SandboxLabels::from_labels(&handle.labels())?;
         let digest = labels.planned.agents.agents_label();
         let mut console = ConsoleRig::seeded(&rig).await?;
         let world = &console.console().app().world;
@@ -456,6 +457,89 @@ async fn work_that_cannot_be_exported_keeps_the_sandbox_marked_as_preserved() ->
                 .collect();
             assert_eq!(statuses, vec![expected], "{work:?}");
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_projection_labels_the_lead_agent() -> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        let config = rig.world.config.load().await?;
+        let digits = "a".repeat(64);
+        let labels = SandboxLabels {
+            planned: PlannedLabels {
+                workspace: WorkspaceName::parse("work")?,
+                role: RoleName::parse("lead")?,
+                agents: AgentInstances::new(vec![AgentInstance::new(
+                    jackin_core::Agent::ClaudeCode,
+                    jackin_core::Provider::Claude,
+                    AccountName::parse("work")?,
+                    "claude".to_owned(),
+                )])?,
+                policy: PolicyLabel::of("policy"),
+                launch: LaunchId::generate()?,
+            },
+            image: ImageId::parse(&format!("sha256:{digits}"))?.label_value(),
+            docker: DockerLabel::Off,
+        };
+        let summary = SandboxSummary {
+            name: SandboxName::parse("jackin-test-0000")?,
+            labels,
+            phase: Phase::Ready,
+            created_at: None,
+        };
+        let fleet = Fleet {
+            sandboxes: vec![ObservedSandbox {
+                gateway: rig.world.gateway.name().clone(),
+                summary: summary.clone(),
+                supervisor: Some(SupervisorReading::Reported(SupervisorState::Running {
+                    attempt: AttemptId::FIRST,
+                })),
+                work: None,
+                task: None,
+            }],
+            unreadable: Vec::new(),
+            gateways: Vec::new(),
+        };
+        let facts = Facts {
+            version: "test".to_owned(),
+            config_path: "config.toml".to_owned(),
+            home: "/home/test".to_owned(),
+            now_secs: 0,
+        };
+        let snapshot = project(
+            &ProjectInput {
+                config: &config,
+                fleet: &fleet,
+                facts: &facts,
+                roles: &BTreeMap::new(),
+                checks: &BTreeMap::new(),
+                origins: &BTreeMap::new(),
+            },
+            &mut IdTable::new(),
+        );
+        let instances: Vec<_> = snapshot
+            .instances
+            .iter()
+            .filter_map(|entry| entry.as_available())
+            .collect();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(
+            instances[0].agent,
+            jackin_console::domain::agent::Agent::ClaudeCode
+        );
+        let sessions = instances[0]
+            .sessions
+            .as_ref()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions[0].label,
+            jackin_console::domain::agent::Agent::ClaudeCode.label()
+        );
+        assert_ne!(sessions[0].label, "Codex");
         Ok(())
     })
     .await

@@ -160,12 +160,12 @@ async fn management_preserves_workspace_visibility_and_observed_history()
         "/api/v1/activity?date=2025-01-05",
         Route::json(503, "{}"),
     );
+    let history = snapshot["activity"].clone();
     let snapshot = KeyConnection::OpenRouter
         .read_with_policy(&server.endpoints(), &secret, NOW, Some(&snapshot), true)
         .await?;
     assert_eq!(snapshot["resources"]["balance"]["available"], "0");
-    assert_eq!(snapshot["activity"]["observed_days"], 29);
-    assert!(snapshot["activity"]["yesterday"].is_null());
+    assert_eq!(snapshot["activity"], history);
     server.replace(P, Method::Get, "/api/v1/credits", Route::json(503, "{}"));
     assert_eq!(
         KeyConnection::OpenRouter
@@ -173,6 +173,52 @@ async fn management_preserves_workspace_visibility_and_observed_history()
             .await,
         Err(ProviderError::Status(503))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_activity_fetch_keeps_stored_days_and_read_at() -> Result<(), Box<dyn Error>> {
+    let server = UsageServer::start().await?;
+    let secret = Secret::new("fixture".into());
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(200, &key(true).to_string()),
+    );
+    server.serve(P, Method::Get, "/api/v1/credits", Route::json(403, "{}"));
+    server.serve(P, Method::Get, KEYS, Route::json(200, r#"{"data":[]}"#));
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/activity",
+        Route::json(
+            200,
+            &format!("{{\"data\":[{}]}}", beta("2025-01-05", "0.5")),
+        ),
+    );
+    let stored = KeyConnection::OpenRouter
+        .read_with_policy(&server.endpoints(), &secret, NOW, None, false)
+        .await?;
+    assert_eq!(stored["activity"]["observed_days"], 30);
+    assert_eq!(stored["activity"]["read_at"], NOW.0);
+    assert_eq!(stored["activity"]["prior30Days"]["spend"], "0.5");
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/activity?date=2025-01-05",
+        Route::json(503, "{}"),
+    );
+    let refreshed = KeyConnection::OpenRouter
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(NOW.0 + 5000),
+            Some(&stored),
+            true,
+        )
+        .await?;
+    assert_eq!(refreshed["activity"], stored["activity"]);
     Ok(())
 }
 
@@ -499,9 +545,7 @@ async fn an_activity_row_that_is_negative_unreadable_or_too_large_rejects_the_wh
     ] {
         let activity = format!("{{\"data\":[{},{bad}]}}", beta("2025-01-05", "0.1"));
         let snapshot = activity_read(&activity, None, true).await?;
-        assert_eq!(snapshot["activity"]["observed_days"], 0, "{bad}");
-        assert!(snapshot["activity"]["prior30Days"].is_null(), "{bad}");
-        assert!(snapshot["activity"]["yesterday"].is_null(), "{bad}");
+        assert!(snapshot["activity"].is_null(), "{bad}");
     }
     let merged = format!(
         "{{\"data\":[{},{}]}}",
@@ -509,14 +553,14 @@ async fn an_activity_row_that_is_negative_unreadable_or_too_large_rejects_the_wh
         beta("2025-01-05", widest)
     );
     let snapshot = activity_read(&merged, None, true).await?;
-    assert_eq!(snapshot["activity"]["observed_days"], 0);
+    assert!(snapshot["activity"].is_null());
     let models = format!(
         "{{\"data\":[{},{}]}}",
         beta("2025-01-05", widest),
         beta("2025-01-05", widest).replace("beta", "gamma")
     );
     let snapshot = activity_read(&models, None, true).await?;
-    assert_eq!(snapshot["activity"]["observed_days"], 0);
+    assert!(snapshot["activity"].is_null());
     let across = format!(
         "{{\"data\":[{},{}]}}",
         beta("2025-01-05", widest),
