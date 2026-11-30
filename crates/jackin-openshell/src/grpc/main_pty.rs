@@ -37,6 +37,7 @@ const READ_ONLY_ENV: &str = "OPENSHELL_MAIN_READ_ONLY";
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_MAX: usize = 3;
 const LEASE_WINDOW: Duration = Duration::from_millis(250);
+pub(crate) const DETACH_REACTION: Duration = Duration::from_secs(2);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DUPLEX_BYTES: usize = 64 * 1024;
 const FRAME_BYTES: usize = 16 * 1024;
@@ -44,6 +45,8 @@ const FRAME_CAPACITY: usize = 16;
 const READ_ONLY_NOTICE: &str = "attached read-only";
 const INPUT_ENABLED_NOTICE: &str = "input enabled";
 const REFUSED_NOTICE: &str = "cannot connect to the canonical main process";
+const REVOKE_UNCONFIRMED: &str =
+    "the SSH session token revocation was not confirmed; the token may stay valid until it expires";
 const CTRL_C: u8 = 0x03;
 const CTRL_D: u8 = 0x04;
 const DETACH_PREFIX: u8 = 0x10;
@@ -160,6 +163,12 @@ struct Watch {
     lease: InputLease,
     prefix_pending: bool,
     closing: Option<EndReason>,
+    closing_until: Option<Instant>,
+}
+
+struct Arrived {
+    message: Option<ChannelMsg>,
+    at: Instant,
 }
 
 impl Watch {
@@ -168,6 +177,7 @@ impl Watch {
             lease,
             prefix_pending: false,
             closing: None,
+            closing_until: None,
         }
     }
 
@@ -178,24 +188,42 @@ impl Watch {
         }
     }
 
+    fn lapse(&mut self, at: Instant) {
+        if self.closing_until.is_some_and(|until| at >= until) {
+            self.closing = None;
+            self.closing_until = None;
+        }
+    }
+
+    fn arm(&mut self, reason: EndReason) {
+        self.closing = Some(reason);
+        self.closing_until = Some(Instant::now() + DETACH_REACTION);
+    }
+
+    fn take_closing(&mut self) -> Option<EndReason> {
+        self.closing_until = None;
+        self.closing.take()
+    }
+
     fn sent(&mut self, bytes: &[u8]) {
+        self.lapse(Instant::now());
         if self.closing.is_some() {
             return;
         }
         if self.lease == InputLease::ReadOnly && bytes.contains(&CTRL_C) {
-            self.closing = Some(EndReason::StreamClosed);
+            self.arm(EndReason::StreamClosed);
             return;
         }
         for &byte in bytes {
             if self.prefix_pending {
                 self.prefix_pending = false;
                 if byte == DETACH_KEY {
-                    self.closing = Some(EndReason::Detached);
+                    self.arm(EndReason::Detached);
                     return;
                 }
             }
             if byte == CTRL_D {
-                self.closing = Some(EndReason::Detached);
+                self.arm(EndReason::Detached);
                 return;
             }
             self.prefix_pending = byte == DETACH_PREFIX;
@@ -207,11 +235,13 @@ fn translate(
     message: Option<ChannelMsg>,
     queue: &mut VecDeque<TerminalEvent>,
     watch: &mut Watch,
-) -> bool {
+    at: Instant,
+) -> Option<EndReason> {
+    watch.lapse(at);
     match message {
         Some(ChannelMsg::Data { data }) => {
             queue.push_back(TerminalEvent::Output(data.to_vec()));
-            false
+            None
         }
         Some(ChannelMsg::ExtendedData { data, .. }) => {
             let text = notice_text(&data);
@@ -221,26 +251,26 @@ fn translate(
                 watch.grant(InputLease::ReadOnly, queue);
             }
             queue.push_back(TerminalEvent::Notice(text));
-            false
+            None
         }
-        Some(ChannelMsg::ExitStatus { exit_status: 0 }) if watch.closing.is_some() => false,
+        Some(ChannelMsg::ExitStatus { exit_status: 0 }) if watch.closing.is_some() => {
+            watch.closing_until = None;
+            None
+        }
         Some(ChannelMsg::ExitStatus { exit_status }) => {
             queue.push_back(TerminalEvent::Exited(Some(
                 i32::try_from(exit_status).unwrap_or(i32::MAX),
             )));
-            false
+            None
         }
         Some(ChannelMsg::ExitSignal { .. }) => {
             queue.push_back(TerminalEvent::Exited(None));
-            false
+            None
         }
         Some(ChannelMsg::Close) | None => {
-            queue.push_back(TerminalEvent::Ended(
-                watch.closing.take().unwrap_or(EndReason::StreamClosed),
-            ));
-            true
+            Some(watch.take_closing().unwrap_or(EndReason::StreamClosed))
         }
-        Some(_) => false,
+        Some(_) => None,
     }
 }
 
@@ -277,31 +307,36 @@ impl Inner {
             Err(error) => {
                 let revoked = self.revoke(&session.token).await;
                 guard.disarm();
-                if matches!(error, GatewayError::Cancelled { .. }) {
-                    return Err(if revoked {
-                        error
-                    } else {
-                        GatewayError::TerminalCleanupUnconfirmed
-                    });
-                }
-                return Err(self.refine_not_ready(&request.sandbox, error).await);
+                let cause = if matches!(error, GatewayError::Cancelled { .. }) {
+                    error
+                } else {
+                    self.refine_not_ready(&request.sandbox, error).await
+                };
+                return Err(if revoked {
+                    cause
+                } else {
+                    GatewayError::CleanupUnconfirmed {
+                        cause: Box::new(cause),
+                    }
+                });
             }
         };
         guard.disarm();
         let mut queue = VecDeque::from([TerminalEvent::Attached]);
-        let mut ended = false;
+        let mut final_reason = None;
         let mut watch = Watch::new(InputLease::ReadOnly);
         match decide_lease(*input, &early) {
             Lease::Refused(text) => {
-                queue.push_back(TerminalEvent::Ended(EndReason::Refused(text)));
-                ended = true;
+                final_reason = Some(EndReason::Refused(text));
             }
             Lease::Granted(lease) => {
                 watch.lease = lease;
                 queue.push_back(TerminalEvent::Lease(lease));
                 for message in early {
-                    if translate(Some(message), &mut queue, &mut watch) {
-                        ended = true;
+                    if let Some(reason) =
+                        translate(Some(message), &mut queue, &mut watch, Instant::now())
+                    {
+                        final_reason = Some(reason);
                         break;
                     }
                 }
@@ -315,7 +350,7 @@ impl Inner {
             driver,
             queue,
             watch,
-            ended,
+            final_reason,
             size: request.size,
             input: *input,
             repaint: *repaint,
@@ -557,7 +592,7 @@ struct Pump {
     driver: TerminalDriver,
     queue: VecDeque<TerminalEvent>,
     watch: Watch,
-    ended: bool,
+    final_reason: Option<EndReason>,
     size: TermSize,
     input: InputMode,
     repaint: RepaintPolicy,
@@ -572,7 +607,7 @@ impl Pump {
             driver,
             mut queue,
             mut watch,
-            mut ended,
+            mut final_reason,
             mut size,
             input,
             repaint,
@@ -585,50 +620,77 @@ impl Pump {
             RepaintPolicy::Never => None,
             RepaintPolicy::NudgeAfter(delay) => Some(Instant::now() + delay),
         };
+        let mut inbound: Option<Arrived> = None;
+        let mut ended = false;
+        let mut consumer_gone = false;
         loop {
-            if ended && queue.is_empty() {
+            if !ended
+                && queue.is_empty()
+                && final_reason.is_none()
+                && let Some(arrived) = inbound.take()
+                && let Some(reason) = translate(arrived.message, &mut queue, &mut watch, arrived.at)
+            {
+                final_reason = Some(reason);
+            }
+            if consumer_gone {
+                final_reason.get_or_insert(EndReason::StreamClosed);
+            }
+            if let Some(reason) = final_reason.take_if(|_| consumer_gone || queue.is_empty()) {
+                drop(
+                    attach
+                        .handle
+                        .disconnect(Disconnect::ByApplication, "done", "en")
+                        .await,
+                );
+                attach.bridge.abort_all();
+                if !inner.revoke(&token).await {
+                    queue.push_back(TerminalEvent::Notice(REVOKE_UNCONFIRMED.to_owned()));
+                }
+                queue.push_back(TerminalEvent::Ended(reason));
+                ended = true;
+            }
+            if ended && (consumer_gone || queue.is_empty()) {
                 break;
             }
             tokio::select! {
                 permit = events.reserve(), if !queue.is_empty() => {
-                    let Ok(permit) = permit else { break };
+                    let Ok(permit) = permit else {
+                        consumer_gone = true;
+                        continue;
+                    };
                     if let Some(event) = queue.pop_front() {
                         permit.send(event);
                     }
                 }
-                command = commands.recv(), if !ended => match command {
+                command = commands.recv(), if !ended && final_reason.is_none() => match command {
                     None => {
                         close_channel(&attach.channel).await;
-                        break;
+                        consumer_gone = true;
                     }
                     Some(TerminalCommand::Input(bytes)) => {
                         watch.sent(&bytes);
                         if input == InputMode::Viewer {
-                            if let Some(reason) = watch.closing.take() {
+                            if let Some(reason) = watch.take_closing() {
                                 close_channel(&attach.channel).await;
-                                queue.push_back(TerminalEvent::Ended(reason));
-                                ended = true;
+                                final_reason = Some(reason);
                             }
                         } else if let Err(error) = attach.channel.data_bytes(bytes).await {
-                            queue.push_back(TerminalEvent::Ended(EndReason::Failed(error.to_string())));
-                            ended = true;
+                            final_reason = Some(EndReason::Failed(error.to_string()));
                         }
                     }
                     Some(TerminalCommand::Resize(new_size)) => {
                         size = new_size;
                         let (cols, rows) = dims(size);
                         if let Err(error) = attach.channel.window_change(cols, rows, 0, 0).await {
-                            queue.push_back(TerminalEvent::Ended(EndReason::Failed(error.to_string())));
-                            ended = true;
+                            final_reason = Some(EndReason::Failed(error.to_string()));
                         }
                     }
                     Some(TerminalCommand::Detach) => {
                         close_channel(&attach.channel).await;
-                        queue.push_back(TerminalEvent::Ended(EndReason::Detached));
-                        ended = true;
+                        final_reason = Some(EndReason::Detached);
                     }
                 },
-                () = tokio::time::sleep_until(nudge_at.unwrap_or_else(Instant::now)), if nudge_at.is_some() && !ended => {
+                () = tokio::time::sleep_until(nudge_at.unwrap_or_else(Instant::now)), if nudge_at.is_some() && !ended && final_reason.is_none() => {
                     nudge_at = None;
                     let (cols, rows) = dims(size);
                     if rows > 1 {
@@ -639,21 +701,14 @@ impl Pump {
                         }
                     }
                 }
-                message = attach.channel.wait(), if queue.is_empty() && !ended => {
-                    if translate(message, &mut queue, &mut watch) {
-                        ended = true;
-                    }
+                message = attach.channel.wait(), if inbound.is_none() && !ended && final_reason.is_none() => {
+                    inbound = Some(Arrived {
+                        message,
+                        at: Instant::now(),
+                    });
                 }
             }
         }
-        drop(
-            attach
-                .handle
-                .disconnect(Disconnect::ByApplication, "done", "en")
-                .await,
-        );
-        attach.bridge.abort_all();
-        let _revoked = inner.revoke(&token).await;
     }
 }
 
