@@ -100,11 +100,6 @@ pub(super) async fn read(
     } else {
         periods(data)?
     };
-    let history = if management {
-        Some(activity(http, key, today, now, previous, manual).await)
-    } else {
-        None
-    };
     for (name, interval, reset_at) in [
         ("freeRequests", Some("daily"), None),
         ("keyLimit", data["limit_reset"].as_str(), None),
@@ -138,9 +133,13 @@ pub(super) async fn read(
             }
         }
     }
-    Ok(
-        json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":history}),
-    )
+    let mut snapshot = json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":null});
+    if management {
+        let previous = previous.unwrap_or(&Value::Null);
+        let result = activity(http, key, today, now, &previous["activity"], manual).await;
+        result.record(&mut snapshot, previous, now);
+    }
+    Ok(snapshot)
 }
 
 fn bounds(today: Date, interval: &str) -> Option<(i64, i64)> {
@@ -359,21 +358,56 @@ fn total_of(days: &Map<String, Value>) -> Option<Measures> {
     Some(totals)
 }
 
+enum ActivityRead {
+    Refreshed(Value),
+    Cached,
+    Failed,
+}
+
+impl ActivityRead {
+    fn record(self, snapshot: &mut Value, previous: &Value, now: i64) {
+        let prior = &previous["activity"];
+        let freshness = &previous["activity_freshness"];
+        let prior_read_at = freshness["read_at"]
+            .as_i64()
+            .filter(|at| prior["read_at"].as_i64() == Some(*at));
+        let (history, outcome, read_at, last_failed_at) = match self {
+            Self::Refreshed(history) => (history, "refreshed", Some(now), None),
+            Self::Cached => (
+                prior.clone(),
+                "cached",
+                prior_read_at,
+                freshness["last_failed_at"].as_i64(),
+            ),
+            Self::Failed => (prior.clone(), "failed", prior_read_at, Some(now)),
+        };
+        snapshot["activity"] = history;
+        if read_at.is_none() && last_failed_at.is_none() {
+            return;
+        }
+        let mut freshness = json!({"outcome":outcome});
+        if let Some(at) = read_at {
+            freshness["read_at"] = at.into();
+        }
+        if let Some(at) = last_failed_at {
+            freshness["last_failed_at"] = at.into();
+        }
+        snapshot["activity_freshness"] = freshness;
+    }
+}
+
 async fn activity(
     http: &Http,
     key: &str,
     today: Date,
     now: i64,
-    previous: Option<&Value>,
+    prior: &Value,
     manual: bool,
-) -> Value {
+) -> ActivityRead {
     let span: Vec<_> = (1..=30)
         .filter_map(|d| today.checked_sub(Duration::days(d)))
         .map(|d| d.to_string())
         .collect();
-    let prior = previous
-        .and_then(|v| v.get("activity"))
-        .unwrap_or(&Value::Null);
     let mut days = prior["days"].as_object().cloned().unwrap_or_default();
     days.retain(|day, stored| span.contains(day) && exact_day(stored));
     let stored_exactly = prior["days"]
@@ -388,7 +422,7 @@ async fn activity(
             .as_i64()
             .is_some_and(|at| at <= now && now < at.saturating_add(3600))
     {
-        return prior.clone();
+        return ActivityRead::Cached;
     }
     let due: Vec<_> = span
         .iter()
@@ -400,18 +434,19 @@ async fn activity(
     if let [date] = due.as_slice() {
         url.push_str(&format!("?date={date}"));
     }
-    let data = http
+    let Some(data) = http
         .get_exact(&url, Auth::Bearer(key), &[])
         .await
         .ok()
-        .and_then(|v| parse_activity(&v));
+        .and_then(|v| parse_activity(&v))
+    else {
+        return ActivityRead::Failed;
+    };
     for date in &due {
         days.remove(*date);
-        if let Some(data) = &data {
-            let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
-                |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
-            days.insert((*date).clone(), payload);
-        }
+        let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
+            |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
+        days.insert((*date).clone(), payload);
     }
     let totals = if days.is_empty() {
         None
@@ -419,5 +454,7 @@ async fn activity(
         total_of(&days).map(|totals| measures_json(&totals))
     };
     let yesterday = span.first().and_then(|d| days.get(d));
-    json!({"as_of":today.to_string(),"read_at":now,"expected_days":span.len(),"observed_days":days.len(),"prior30Days":totals,"yesterday":yesterday,"days":days})
+    ActivityRead::Refreshed(
+        json!({"as_of":today.to_string(),"read_at":now,"expected_days":span.len(),"observed_days":days.len(),"prior30Days":totals,"yesterday":yesterday,"days":days}),
+    )
 }

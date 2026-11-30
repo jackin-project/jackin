@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jackin_core::{
-    CommitId, EnvName, FileMode, ImageId, LabelError, Labels, Phase, SandboxName, SandboxPath,
-    SupervisorState, Timestamp, sandbox_layout,
+    CommitId, EnvName, FileMode, ImageId, LabelError, Labels, Phase, ProviderName, SandboxName,
+    SandboxPath, SupervisorState, Timestamp, sandbox_layout,
 };
 use jackin_openshell::{MainProcess, TermSize};
 
@@ -76,6 +76,10 @@ impl SandboxHandle {
 
     pub fn environment(&self) -> BTreeMap<EnvName, String> {
         self.cell.state().spec.environment()
+    }
+
+    pub fn providers(&self) -> Vec<ProviderName> {
+        self.cell.state().spec.providers().to_vec()
     }
 
     pub fn main(&self) -> MainProcess {

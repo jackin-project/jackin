@@ -597,6 +597,20 @@ async fn fake_clock_sleep_advances_time_records_each_sleep_and_yields() -> TestR
     Ok(())
 }
 
+#[tokio::test]
+async fn fake_clock_timeout_max_does_not_overflow_or_advance_pending_work() {
+    let clock = FakeClock::new();
+    clock.advance(Duration::from_nanos(1));
+    let stamp = clock.stamp();
+    assert!(clock.timeout(Duration::MAX, Box::pin(async {})).await);
+
+    let mut timeout = clock.timeout(Duration::MAX, Box::pin(std::future::pending::<()>()));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(timeout.as_mut().poll(&mut context).is_pending());
+    assert_eq!(clock.stamp(), stamp);
+    assert!(clock.slept().is_empty());
+}
+
 fn spec(program: Program, args: &[&str]) -> ProcessSpec {
     ProcessSpec {
         program,

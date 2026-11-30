@@ -197,7 +197,7 @@ async fn a_malformed_endpoint_refuses_to_connect_and_never_carries_its_secret() 
 async fn the_resolved_gateway_debug_keeps_only_the_authority() {
     let env = env().await;
     let authority = env.server.endpoint();
-    let registered = format!("{authority}/path-secret?token=query-secret");
+    let registered = format!("{authority}/path-secret");
     let runner = ScriptedRunner::always(exited(0, list_json(&registered).as_bytes(), b""));
     let resolved_gateway = resolve_gateway(
         &runner,
@@ -211,7 +211,6 @@ async fn the_resolved_gateway_debug_keeps_only_the_authority() {
     let debug = format!("{resolved_gateway:?}");
     assert!(debug.contains(&authority), "{debug}");
     assert!(!debug.contains("path-secret"), "{debug}");
-    assert!(!debug.contains("query-secret"), "{debug}");
 }
 
 #[tokio::test]

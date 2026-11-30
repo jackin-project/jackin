@@ -200,6 +200,11 @@ pub enum Fact {
     GoogleProject(String),
     KeyType(String),
     PeriodStart(Timestamp),
+    ActivityFailure {
+        failed_at: Timestamp,
+        as_of: Option<time::Date>,
+        read_at: Option<Timestamp>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -184,12 +184,7 @@ impl E2eTarget {
     }
 
     pub fn resolve(args: &E2eArgs, home: Option<&Path>) -> Result<E2eTarget, TargetError> {
-        let agent = args.agent.as_deref().map(parse_agent).transpose()?;
-        let provider = args.provider.as_deref().map(parse_provider).transpose()?;
-        let agent = agent.unwrap_or(Agent::Codex);
-        let provider = provider.unwrap_or_else(|| agent.provider());
-        let behavior = specify(lookup_tuple(agent, provider)?);
-        Self::resolve_with_behavior(args, home, behavior)
+        Self::resolve_target(args, home, specify, None)
     }
 
     pub fn resolve_with_behavior(
@@ -204,6 +199,15 @@ impl E2eTarget {
         args: &E2eArgs,
         home: Option<&Path>,
         behavior: Option<AgentBehaviorSpec>,
+        parsed_profile_hosts: Option<Vec<String>>,
+    ) -> Result<E2eTarget, TargetError> {
+        Self::resolve_target(args, home, |_, _| behavior, parsed_profile_hosts)
+    }
+
+    fn resolve_target(
+        args: &E2eArgs,
+        home: Option<&Path>,
+        make_behavior: impl FnOnce(&AgentTuple, &ModelName) -> Option<AgentBehaviorSpec>,
         parsed_profile_hosts: Option<Vec<String>>,
     ) -> Result<E2eTarget, TargetError> {
         let agent = args.agent.as_deref().map(parse_agent).transpose()?;
@@ -222,9 +226,10 @@ impl E2eTarget {
         let adapter = adapter_id(tuple).ok_or_else(|| TargetError::AdapterUnavailable {
             id: tuple.id.to_owned(),
         })?;
-        let behavior = behavior.ok_or_else(|| TargetError::AdapterUnavailable {
-            id: tuple.id.to_owned(),
-        })?;
+        let behavior =
+            make_behavior(tuple, &model).ok_or_else(|| TargetError::AdapterUnavailable {
+                id: tuple.id.to_owned(),
+            })?;
         let behavior = complete(tuple, behavior)?;
         let expected_class = match tuple.auth_class {
             AuthClass::OAuth => CredentialClassification::OauthLogin,

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +23,7 @@ pub struct FakeClock {
     state: Mutex<ClockState>,
     working: AtomicUsize,
     quiet: Notify,
+    advanced: Notify,
 }
 
 #[derive(Debug)]
@@ -62,6 +65,7 @@ impl FakeClock {
             state: Mutex::new(ClockState::default()),
             working: AtomicUsize::new(0),
             quiet: Notify::new(),
+            advanced: Notify::new(),
         }
     }
 
@@ -84,8 +88,21 @@ impl FakeClock {
         }
     }
 
+    async fn expired(&self, deadline: Duration) {
+        loop {
+            let advanced = self.advanced.notified();
+            let mut advanced = std::pin::pin!(advanced);
+            advanced.as_mut().enable();
+            if locked(&self.state).elapsed >= deadline {
+                return;
+            }
+            advanced.await;
+        }
+    }
+
     pub fn advance(&self, by: Duration) {
         locked(&self.state).elapsed += by;
+        self.advanced.notify_waiters();
     }
 
     pub fn stamp(&self) -> SandboxStamp {
@@ -169,11 +186,32 @@ impl Clock for FakeClock {
             if state.elapsed >= deadline || (quiet && yields >= WAKE_YIELDS && earliest) {
                 state.elapsed = state.elapsed.max(deadline);
                 state.slept.push(duration);
+                drop(state);
+                self.advanced.notify_waiters();
                 return;
             }
             if !quiet {
                 yields = 0;
             }
         }
+    }
+
+    fn timeout<'a>(
+        &'a self,
+        duration: Duration,
+        mut work: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let deadline = locked(&self.state).elapsed.checked_add(duration);
+            let Some(deadline) = deadline else {
+                work.await;
+                return true;
+            };
+            tokio::select! {
+                biased;
+                () = work.as_mut() => true,
+                () = self.expired(deadline) => false,
+            }
+        })
     }
 }
