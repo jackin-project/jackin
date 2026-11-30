@@ -1105,6 +1105,10 @@ fn buffer_aliases_inspect_only_type_positions() -> TestResult {
          \x20   use ratatui::buffer::Buffer;\n\
          \x20   type Array = [Buffer; 4];\n\
          \x20   type Generic = Option<Buffer>;\n\
+         \x20   macro_rules! keep_type { ($value:ty) => { $value }; }\n\
+         \x20   type Forwarded = keep_type!(Buffer);\n\
+         \x20   macro_rules! discard_type { ($value:ty) => { $value }; }\n\
+         \x20   type Shadowed = discard_type!(Buffer);\n\
          }\n")?;
     workspace.write(
         "Cargo.toml",
@@ -1125,7 +1129,12 @@ fn buffer_aliases_inspect_only_type_positions() -> TestResult {
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 9, "renames"), ("C1", 10, "renames")],
+        &[
+            ("C1", 9, "renames"),
+            ("C1", 10, "renames"),
+            ("C1", 12, "renames"),
+            ("C1", 14, "renames"),
+        ],
     )
 }
 

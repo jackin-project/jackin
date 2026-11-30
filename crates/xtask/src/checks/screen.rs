@@ -992,7 +992,7 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
         .filter(|(_, token)| token.is_ident("type"))
         .filter_map(|(index, token)| {
             let alias = TypeAlias::parse(tokens, index, source)?;
-            let message = alias_type_positions(file, alias.value.clone()).find_map(|target| {
+            let message = alias_type_positions(source, types, alias.value.clone()).find_map(|target| {
                 let message = match types.may_be_ratatui_buffer(
                     source,
                     target,
@@ -1032,11 +1032,14 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
 }
 
 fn alias_type_positions<'a>(
-    file: &'a ScreenFile<'_>,
+    source: usize,
+    types: &'a TypeScopes<'_>,
     value: Range<usize>,
 ) -> impl Iterator<Item = usize> + 'a {
+    let file = &types.files[source];
     let tokens = &file.tokens;
     let mut pending = vec![value];
+    let mut opaque_end = 0;
     std::iter::from_fn(move || {
         loop {
             let range = pending.last_mut()?;
@@ -1046,19 +1049,19 @@ fn alias_type_positions<'a>(
             }
             let index = range.start;
             range.start += 1;
+            if index < opaque_end {
+                return Some(index);
+            }
             let token = &tokens[index];
-            let group = if token.ident().is_some()
-                && tokens
-                    .get(index + 1)
-                    .is_some_and(|token| token.is_punct('!'))
+            if let Some(open) = opaque_group_open(tokens, index)
+                && let Some(end) = file.group_ends[open].filter(|&end| end <= range.end)
             {
-                opaque_group_open(tokens, index + 1)
-            } else {
-                opaque_group_open(tokens, index)
-            };
-            if let Some(open) = group {
-                range.start = file.group_ends[open].unwrap_or(range.end).min(range.end);
-                continue;
+                if token.is_punct('#') || types.alias_macro_input_is_inert(source, index, range.end)
+                {
+                    range.start = end;
+                    continue;
+                }
+                opaque_end = end;
             }
             if let Some(end) = file.group_ends[index].filter(|&end| end <= range.end) {
                 if token.is_punct('{') {
@@ -3234,12 +3237,31 @@ fn macro_arm_group_end(file: &ScreenFile<'_>, open: usize, limit: usize) -> Opti
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ForwardedFragment {
     Other,
+    Discarded,
     Meta,
     Pattern,
 }
 
 fn forwarded_fragment(file: &ScreenFile<'_>, definition: Range<usize>) -> ForwardedFragment {
-    let Some((name, kind, body)) = single_fragment_arm(file, definition) else {
+    let Some((matcher, body)) = single_macro_arm(file, definition) else {
+        return ForwardedFragment::Other;
+    };
+    let tokens = &file.tokens;
+    if matches!(&tokens[matcher.clone()], [repeat, open, dollar, name, colon, kind, close, star]
+        if repeat.is_punct('$') && open.is_punct('(') && dollar.is_punct('$')
+            && name.ident().is_some() && colon.is_punct(':') && kind.is_ident("tt")
+            && close.is_punct(')') && star.is_punct('*'))
+        && matches!(&tokens[body.clone()], [output] if output.ident().is_some())
+    {
+        return ForwardedFragment::Discarded;
+    }
+    let [dollar, name, colon, kind] = &tokens[matcher] else {
+        return ForwardedFragment::Other;
+    };
+    if !dollar.is_punct('$') || !colon.is_punct(':') {
+        return ForwardedFragment::Other;
+    }
+    let (Some(name), Some(kind)) = (name.ident(), kind.ident()) else {
         return ForwardedFragment::Other;
     };
     match kind {
@@ -3252,19 +3274,14 @@ fn forwarded_fragment(file: &ScreenFile<'_>, definition: Range<usize>) -> Forwar
     .unwrap_or(ForwardedFragment::Other)
 }
 
-fn single_fragment_arm<'a>(
-    file: &'a ScreenFile<'_>,
+fn single_macro_arm(
+    file: &ScreenFile<'_>,
     definition: Range<usize>,
-) -> Option<(&'a str, &'a str, Range<usize>)> {
+) -> Option<(Range<usize>, Range<usize>)> {
     let tokens = &file.tokens;
     let matcher = definition.start + 1;
     let arrow = macro_arm_group_end(file, matcher, definition.end - 1)?;
-    let [dollar, name, colon, kind] = &tokens[matcher + 1..arrow - 1] else {
-        return None;
-    };
-    if !dollar.is_punct('$')
-        || !colon.is_punct(':')
-        || !tokens.get(arrow).is_some_and(|token| token.is_punct('='))
+    if !tokens.get(arrow).is_some_and(|token| token.is_punct('='))
         || !tokens
             .get(arrow + 1)
             .is_some_and(|token| token.is_punct('>'))
@@ -3279,7 +3296,7 @@ fn single_fragment_arm<'a>(
                 .get(end)
                 .is_some_and(|token| token.is_punct(';') || token.is_punct(',')),
         );
-    (after == definition.end - 1).then_some((name.ident()?, kind.ident()?, open + 1..end - 1))
+    (after == definition.end - 1).then_some((matcher + 1..arrow - 1, open + 1..end - 1))
 }
 
 fn forwards_attribute(file: &ScreenFile<'_>, body: Range<usize>, name: &str) -> bool {
@@ -6521,6 +6538,31 @@ impl<'a> TypeScopes<'a> {
             return None;
         }
         macro_arm_group_end(file, bang + 1, limit)
+    }
+
+    fn alias_macro_input_is_inert(&self, source: usize, bang: usize, limit: usize) -> bool {
+        if self.proven_stringify_end(source, bang, limit).is_some() {
+            return true;
+        }
+        let tokens = &self.files[source].tokens;
+        let Some(name) = bang.checked_sub(1) else {
+            return false;
+        };
+        if is_path_separator(tokens, name.wrapping_sub(2))
+            || tokens
+                .get(name.wrapping_sub(1))
+                .is_some_and(|token| token.is_punct('$'))
+        {
+            return false;
+        }
+        let Some(ScopePosition::Opaque(scope) | ScopePosition::Rust(scope)) =
+            self.sources[source].enclosing[bang]
+        else {
+            return false;
+        };
+        tokens[name].ident().is_some_and(|ident| {
+            self.forwarded_fragment_at(scope, name, ident) == Some(ForwardedFragment::Discarded)
+        })
     }
 
     fn conditional_root_at(&self, source: usize, index: usize, name: &str) -> bool {
