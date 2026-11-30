@@ -1560,6 +1560,7 @@ struct TypeScope<'a> {
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
+    aliased_matches_imports: BTreeMap<&'a str, (&'a str, bool)>,
     aliased_include_imports: BTreeMap<&'a str, (&'a str, bool)>,
     deferred_macro_imports: Vec<DeferredMacroImport<'a>>,
     unknown_macro_imports: BTreeSet<&'a str>,
@@ -1704,7 +1705,7 @@ impl<'a> TypeScope<'a> {
             }
             if !macro_attributed
                 && (matches!(segments, ["std" | "core", "matches" | "include"])
-                    || matches!(segments, [_, "include"]))
+                    || matches!(segments, [_, "matches" | "include"]))
             {
                 self.deferred_macro_imports.push(DeferredMacroImport {
                     name,
@@ -4345,10 +4346,19 @@ impl<'a> TypeScopes<'a> {
             }
             let root = StandardMacroRoot::from_name(deferred.leaf.segments[0]);
             let Some(root) = root else {
-                self.scopes[*scope].aliased_include_imports.insert(
-                    deferred.name,
-                    (deferred.leaf.segments[0], deferred.leaf.absolute),
-                );
+                let origin = (deferred.leaf.segments[0], deferred.leaf.absolute);
+                if deferred.leaf.segments[1] == "matches" {
+                    self.scopes[*scope]
+                        .standard_matches_visibility
+                        .insert(deferred.name, deferred.visibility);
+                    self.scopes[*scope]
+                        .aliased_matches_imports
+                        .insert(deferred.name, origin);
+                } else {
+                    self.scopes[*scope]
+                        .aliased_include_imports
+                        .insert(deferred.name, origin);
+                }
                 continue;
             };
             let proof = if deferred.leaf.absolute {
@@ -4499,6 +4509,12 @@ impl<'a> TypeScopes<'a> {
         let mut budget = 4096usize;
         let mut work = AliasWork::Unlimited;
         candidates.iter().all(|path| {
+            let standard_crate = path.absolute
+                && matches!(path.segments.as_slice(), ["std" | "core"])
+                && StandardMacroRoot::from_name(path.segments[0]).is_some_and(|root| {
+                    self.matches_absolute_root_visible(scope, root, &mut work)
+                        .unwrap_or(false)
+                });
             let direct_buffer = path.segments.len() == 3
                 && path.segments[1..] == ["buffer", "Buffer"]
                 && self
@@ -4510,7 +4526,8 @@ impl<'a> TypeScopes<'a> {
                         &mut work,
                     )
                     .unwrap_or(false);
-            direct_buffer
+            standard_crate
+                || direct_buffer
                 || self
                     .explicit_type_shadow(scope, path, &mut budget, &mut work)
                     .unwrap_or(false)
@@ -6831,6 +6848,10 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
+            if let Some(&(root, absolute)) = current.aliased_matches_imports.get(name) {
+                return Ok(self.matches_aliased_root_visible(scope, root, absolute, work)?
+                    && self.textual_name_visible(invocation_scope, invocation, name, work)?);
+            }
             match current
                 .named_matches_imports
                 .get(name)
@@ -6969,6 +6990,9 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge(1)?;
             let current = &self.scopes[scope];
+            if let Some(&(root, absolute)) = current.aliased_matches_imports.get("matches") {
+                return self.matches_aliased_root_visible(scope, root, absolute, work);
+            }
             match current.matches_imported {
                 MatchesImport::Standard(root) => {
                     return self.matches_absolute_root_visible(scope, root, work);
@@ -7166,7 +7190,7 @@ impl<'a> TypeScopes<'a> {
     fn matches_aliased_root_bounded(
         &self,
         mut scope: usize,
-        name: &str,
+        mut name: &str,
         absolute: bool,
         work: &mut AliasWork,
         visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
@@ -7176,8 +7200,12 @@ impl<'a> TypeScopes<'a> {
             return self.matches_extern_alias_visible(source, scope, name, work);
         }
         let mut glob_budget = 4096usize;
+        let mut visited = BTreeSet::new();
         loop {
             work.charge_name(name)?;
+            if !visited.insert((scope, name)) {
+                return Ok(false);
+            }
             visit(scope, name, work)?;
             let current = &self.scopes[scope];
             if current.conditional_roots.contains(name) {
@@ -7190,14 +7218,18 @@ impl<'a> TypeScopes<'a> {
                 let [original] = import.segments.as_slice() else {
                     return Ok(false);
                 };
-                let Some(root) = StandardMacroRoot::from_name(original) else {
-                    return Ok(false);
-                };
-                return if import.absolute {
-                    self.matches_absolute_root_visible(scope, root, work)
-                } else {
-                    self.matches_standard_root_visiting(scope, root, work, visit)
-                };
+                if let Some(root) = StandardMacroRoot::from_name(original) {
+                    return if import.absolute {
+                        self.matches_absolute_root_visible(scope, root, work)
+                    } else {
+                        self.matches_standard_root_visiting(scope, root, work, visit)
+                    };
+                }
+                if import.absolute {
+                    return self.matches_extern_alias_visible(source, scope, original, work);
+                }
+                name = original;
+                continue;
             }
             if let Some(root) = current.standard_extern_aliases.get(name) {
                 let Some(root) = root else {

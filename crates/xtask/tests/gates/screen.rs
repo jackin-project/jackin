@@ -2126,6 +2126,28 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
 }
 
 #[test]
+fn chained_standard_aliases_preserve_matches_provenance() -> TestResult {
+    expect(
+        "use std as standard; use standard as system; use ::std as is_match; use standard::matches as is_match;\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = standard::matches!(self, Self { content, .. });\n\
+         let _ = system::matches!(self, Self { content, .. });\n\
+         let _ = is_match!(self, Self { content, .. });\n\
+         } }\n\
+         mod local { pub use crate::custom as matches; }\n\
+         mod shadowed { trait Inspect { fn inspect(&self); } use crate::local as standard; use standard as system; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = system::matches!(self, Self { content, .. }); } } }\n\
+         mod uncertain { trait Inspect { fn inspect(&self); } #[cfg(windows)] use std as standard; #[cfg(not(windows))] use crate::local as standard; use standard as system; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = system::matches!(self, Self { content, .. }); } } }\n\
+         #[macro_export] macro_rules! custom { ($($tokens:tt)*) => { false }; }\n",
+        &[
+            ("C1", 4, "destructures"),
+            ("C1", 5, "destructures"),
+            ("C1", 6, "destructures"),
+        ],
+    )
+}
+
+#[test]
 fn standard_extern_alias_preserves_macro_provenance() -> TestResult {
     expect(
         "extern crate std as rt;\n\
