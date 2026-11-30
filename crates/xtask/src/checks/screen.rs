@@ -7290,7 +7290,7 @@ impl<'a> TypeScopes<'a> {
     fn matches_aliased_root_bounded(
         &self,
         mut scope: usize,
-        mut name: &str,
+        mut name: &'a str,
         absolute: bool,
         work: &mut AliasWork,
         visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
