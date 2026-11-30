@@ -2150,6 +2150,54 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
 }
 
 #[test]
+fn numeric_macro_literal_preserves_reached_path_scope() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write(
+        "crates/ratatui/src/lib.rs",
+        "pub mod widgets { pub struct Block; }\n",
+    )?;
+    workspace.write(
+        LIB,
+        "mod definition {\n\
+         mod ratatui { pub mod widgets { pub struct Block; } }\n\
+         macro_rules! selected {\n\
+         \x20   (1) => {};\n\
+         \x20   (0) => { let _: Option<ratatui::widgets::Block> = None; };\n\
+         }\n\
+         macro_rules! separate {\n\
+         \x20   (0) => { let _: Option<ratatui::widgets::Block> = None; };\n\
+         \x20   (1) => {};\n\
+         \x20   (0u8) => {};\n\
+         \x20   (0x0) => {};\n\
+         }\n\
+         macro_rules! local { (0) => { let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         fn local_scope() { local!(0); }\n\
+         mod consumer {\n\
+         \x20   fn reached() { selected!(0); }\n\
+         \x20   fn harmless() { separate!(1); separate!(0u8); separate!(0x0); }\n\
+         }\n\
+         }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 5, "widgets")],
+    )
+}
+
+#[test]
 fn exported_macro_paths_cannot_rely_on_definition_scope() -> TestResult {
     let workspace = Workspace::empty()?;
     workspace.write(

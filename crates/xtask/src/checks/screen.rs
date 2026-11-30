@@ -2600,6 +2600,7 @@ struct ImplReceiver {
 enum MacroLiteral<'a> {
     Empty,
     Identifier(Cow<'a, str>),
+    Number(&'a str),
 }
 
 fn macro_identifier(name: &str) -> Cow<'_, str> {
@@ -2615,6 +2616,7 @@ fn macro_literal(tokens: &[Token]) -> Option<MacroLiteral<'_>> {
                 ..
             },
         ] => Some(MacroLiteral::Identifier(macro_identifier(name))),
+        [number] => number.number().map(MacroLiteral::Number),
         _ => None,
     }
 }
