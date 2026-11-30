@@ -1,0 +1,57 @@
+Work only in your current directory (your private worktree); never cd into or edit ~/Projects/jackin or any other checkout. Read AGENTS.md and CLAUDE.md first: Conventional Commits, NO code comments of any kind (D17), clippy excessive-nesting-threshold 5. Run cargo fmt before finishing. Your diff is exported as a patch; do not push or comment on GitHub. Do not start sandboxes, gateways or model requests. Never print secrets. Run ONLY the focused commands given; never xtask ci or the workspace gate (the host is heavily loaded). Do not leave helper files in the worktree.
+Bug T6 (High, crates/jackin-testkit/src/engine.rs, FakeEngine::inspect): it fabricates a successful ImageInspect (a construct layer) for ANY unknown image id instead of failing. The real engine (crates/jackin-image/src/buildx.rs:285-311) returns EngineError::InspectUnreadable for an image it cannot inspect. Fix: an id the fake never held must return InspectUnreadable; ids with a registered inspect result, built images (state.images) and ids tests planted keep working.
+A previous round (diff inline below; do not apply it, re-create what you need) FAILED review on one blocking point: it counted ids that appear only in the `pinned` map (set by pin_id) or the `attested` map (set by attest) as "held", but those are metadata, not proof an image exists, so an unknown id passed to pin_id or attest still got a fabricated inspect. Define "held" as: a registered inspect result, or an id present in state.images (built or planted). Then find every test in the workspace that relied on the lax behavior and fix THEM in this change (do not weaken assertions): grep for FakeEngine, pin_id, attest, ensure_image and inspect in crates/jackin-image/tests, crates/jackin-session/tests and examples, crates/jackin/tests and crates/jackin-testkit/tests; for each test that pins or attests a hard-coded id and later has the code under test inspect it, make the test register a real image or inspect result for that id through the fake's existing public helpers (plant, a registered inspect, etc.). Keep the scripted EngineMoment::InspectFails(ImageId) the previous round added if you need it for the test, but keep the single regression test small: unknown id -> InspectUnreadable; a pinned-only id and an attested-only id -> InspectUnreadable; a planted/built id stays inspectable; and ensure_image with a scripted construct inspect failure yields no StageCached(Derived). The test must fail on origin/main (temporarily revert only the src fix, then restore it).
+Focused commands: mise exec -- cargo nextest run -p jackin-testkit -p jackin-image -p jackin-session ; mise exec -- cargo clippy -p jackin-testkit -p jackin-image -p jackin-session --all-targets -- -D warnings
+Note: some process-group, unix-socket and xcrun tests fail in the sandbox regardless (compare to a baseline run on unmodified code).
+Return: root cause, diff summary (including every other-crate test you had to fix and why), test and clippy summaries, red-on-main evidence.
+Previous diff, for reference only:
+diff --git a/crates/jackin-testkit/src/engine.rs b/crates/jackin-testkit/src/engine.rs
+index 44f2cebea..88526655b 100644
+--- a/crates/jackin-testkit/src/engine.rs
++++ b/crates/jackin-testkit/src/engine.rs
+@@ -145,6 +145,7 @@ pub enum EngineMoment {
+     },
+     FindFails(ImageTag),
+     CheckBuilderFails,
++    InspectFails(ImageId),
+     BuildFinished {
+         stage: BuildStage,
+         effect: BuildEffect,
+@@ -360,15 +361,33 @@ impl ImageEngine for FakeEngine {
+         id: &ImageId,
+         _cancel: &CancellationToken,
+     ) -> Result<ImageInspect, EngineError> {
+-        Ok(locked(&self.state)
+-            .inspects
+-            .get(id)
+-            .cloned()
+-            .unwrap_or_else(|| ImageInspect {
++        let mut state = locked(&self.state);
++        let fails = state
++            .take(|moment| matches!(moment, EngineMoment::InspectFails(found) if found == id))
++            .is_some();
++        if fails {
++            return Err(EngineError::InspectUnreadable {
++                id: id.clone(),
++                output: TerminalText::sanitize(b"the fake engine was told to fail this inspect"),
++            });
++        }
++        if let Some(inspect) = state.inspects.get(id) {
++            return Ok(inspect.clone());
++        }
++        let held = state.images.values().any(|known| known == id)
++            || state.pinned.values().any(|known| known == id)
++            || state.attested.values().any(|known| known == id);
++        if held {
++            return Ok(ImageInspect {
+                 layers: vec![construct_layer()],
+                 env: Vec::new(),
+                 on_build: Vec::new(),
+-            }))
++            });
++        }
++        Err(EngineError::InspectUnreadable {
++            id: id.clone(),
++            output: TerminalText::sanitize(b"the fake engine holds no image with this ID"),
++        })
+     }

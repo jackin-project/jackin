@@ -1,0 +1,97 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug P2 (Medium): crates/usage/jackin-usage-provider-mimo/src/lib.rs:35-40,80-89: the quota triple (total_credits, used_credits, remaining_credits) was deserialized without checking total == used + remaining. Fix: reject an inconsistent triple (and u64 overflow) with the provider Decode error; a consistent exact u64 triple (e.g. 9007199254740993) must still parse exactly. Judge whether the serde try_from conversion actually maps to ProviderError::Decode on the real fetch path (read how fetch/Response deserialization errors are turned into ProviderError), and whether the new test genuinely exercises that path: the test's decode_credit_quota helper maps ANY serde error to Decode itself, so check whether it is vacuous or could pass for the wrong reason; sibling tests drive fetch through UsageServer with a body, and a stronger test would feed {total:100,used:70,remaining:20} through fetch and assert the Decode error. Also check for unwrap in test code against the workspace lints (clippy unwrap_used etc. apply to tests?), and that the CreditQuota public type change (serde try_from) does not break its other users.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/crates/usage/jackin-usage-provider-mimo/src/lib.rs b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+index 0efa37bab..9103b66e0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+@@ -33,12 +33,39 @@ pub struct TokenPlan {
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
++#[serde(try_from = "CreditQuotaWire")]
+ pub struct CreditQuota {
+     pub total_credits: u64,
+     pub used_credits: u64,
+     pub remaining_credits: u64,
+ }
+ 
++#[derive(Deserialize)]
++struct CreditQuotaWire {
++    total_credits: u64,
++    used_credits: u64,
++    remaining_credits: u64,
++}
++
++impl TryFrom<CreditQuotaWire> for CreditQuota {
++    type Error = &'static str;
++
++    fn try_from(quota: CreditQuotaWire) -> Result<Self, Self::Error> {
++        let calculated_total_credits = quota
++            .used_credits
++            .checked_add(quota.remaining_credits)
++            .ok_or("credit quota overflow")?;
++        if calculated_total_credits != quota.total_credits {
++            return Err("inconsistent credit quota");
++        }
++        Ok(Self {
++            total_credits: quota.total_credits,
++            used_credits: quota.used_credits,
++            remaining_credits: quota.remaining_credits,
++        })
++    }
++}
++
+ #[derive(Deserialize)]
+ struct Response {
+     object: String,
+diff --git a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+index 8b79bde4f..1b8726cc0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
++++ b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+@@ -22,6 +22,11 @@ fn plan() -> Value {
+     })
+ }
+ 
++fn decode_credit_quota(value: Value) -> Result<CreditQuota, ProviderError> {
++    serde_json::from_value(value)
++        .map_err(|_| ProviderError::Decode("invalid MiMo Token Plan response"))
++}
++
+ #[tokio::test]
+ async fn reads_exact_credit_counts_and_utc_period() -> Result<(), Box<dyn Error>> {
+     let server = UsageServer::start().await?;
+@@ -121,3 +126,31 @@ async fn reads_currency_decimals_and_refuses_token_plan_keys_for_cash_balance()
+     ));
+     Ok(())
+ }
++
++#[test]
++fn rejects_inconsistent_credit_quota_and_preserves_exact_counts() {
++    let mut body = plan();
++    body["quota"] = json!({"total_credits": 100, "used_credits": 70, "remaining_credits": 20});
++    assert!(matches!(
++        decode_credit_quota(body["quota"].clone()),
++        Err(ProviderError::Decode(_))
++    ));
++    body["quota"] = json!({
++        "total_credits": u64::MAX,
++        "used_credits": u64::MAX,
++        "remaining_credits": 1
++    });
++    assert!(matches!(
++        decode_credit_quota(body["quota"].clone()),
++        Err(ProviderError::Decode(_))
++    ));
++    let quota = decode_credit_quota(plan()["quota"].clone()).unwrap();
++    assert_eq!(
++        quota,
++        CreditQuota {
++            total_credits: 9007199254740993,
++            used_credits: 9007199254740993,
++            remaining_credits: 0
++        }
++    );
++}

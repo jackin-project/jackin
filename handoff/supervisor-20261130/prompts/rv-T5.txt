@@ -1,0 +1,155 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug T5 (High, jackin-testkit): the fake gateway ignored TerminalKind::Exec { argv }; spawn_shell always ran /bin/sh, so a wrong launch argv was invisible to tests. The real gateway (crates/jackin-openshell/src/grpc/shell.rs:27,56-59) runs the requested argv. The fix makes the fake execute the argv (resolved through the fake's HostProgram table) inside the fake sandbox workdir/env, while Shell keeps /bin/sh, and records argv in ShellWitness. Testkit fakes becoming stricter can break other crates' tests that relied on the lax fake: grep every caller that opens TerminalKind::Exec (crates/jackin-session/src/attach.rs and others, tests in jackin-session, jackin-openshell, jackin, jackin-tui) and check each argv[0] is one of the six programs terminal_command resolves (/bin/sh, /usr/bin/git, printenv, find, mkdir, rm), or whether real callers use other programs (bash, a jackin start binary, env) that would now fail with a Protocol error; check how the existing run_program fake resolves programs and whether the new code duplicates that table instead of reusing it (one source of truth); check the public ShellWitness field addition for struct-literal users; and that argv[0] indexing cannot panic (empty argv is rejected earlier?). The author reports one failure jackin-session process_runner streaming a_128_mib_line_does_not_grow_process_memory, a known load-only flake on clean main.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/crates/jackin-testkit/src/gateway.rs b/crates/jackin-testkit/src/gateway.rs
+index 6542cee4c..3d07f4a5c 100644
+--- a/crates/jackin-testkit/src/gateway.rs
++++ b/crates/jackin-testkit/src/gateway.rs
+@@ -67,6 +67,7 @@ pub struct RunRecord {
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct ShellWitness {
++    pub argv: Vec<String>,
+     pub workdir: SandboxPath,
+     pub env: BTreeMap<EnvName, String>,
+     pub input: Vec<u8>,
+diff --git a/crates/jackin-testkit/src/gateway/exec.rs b/crates/jackin-testkit/src/gateway/exec.rs
+index 315ef621a..611e02f7b 100644
+--- a/crates/jackin-testkit/src/gateway/exec.rs
++++ b/crates/jackin-testkit/src/gateway/exec.rs
+@@ -6,6 +6,7 @@ use std::sync::Arc;
+ 
+ use jackin_core::{OutputStream, ProcessStatus, Sha256};
+ use jackin_openshell::{GatewayError, GatewayOp, ProgramOutcome, ProgramRun, ProgramStdin};
++use tokio::process::Command;
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::state::{Cell, SANDBOX_ROOT};
+@@ -30,6 +31,29 @@ pub(super) fn workdir_path(cell: &Cell, workdir: &str) -> Result<PathBuf, std::i
+     Ok(path)
+ }
+ 
++pub(super) fn terminal_command(root: &Path, argv: &[String]) -> Result<Command, GatewayError> {
++    let Some((program, args)) = argv.split_first() else {
++        return Err(GatewayError::Protocol {
++            message: "the fake received an empty terminal argv".to_owned(),
++        });
++    };
++    let mut command = match program.as_str() {
++        "/bin/sh" => HostProgram::Shell.command(),
++        "/usr/bin/git" => HostProgram::Git.command(),
++        "/usr/bin/printenv" => HostProgram::Printenv.command(),
++        "/usr/bin/find" => HostProgram::Find.command(),
++        "/usr/bin/mkdir" => HostProgram::Mkdir.command(),
++        "/usr/bin/rm" => HostProgram::Rm.command(),
++        other => {
++            return Err(GatewayError::Protocol {
++                message: format!("the fake cannot start {other}: not a host program"),
++            });
++        }
++    };
++    command.args(args.iter().map(|argument| map_argument(root, argument)));
++    Ok(command)
++}
++
+ fn is_name_byte(byte: u8) -> bool {
+     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+ }
+diff --git a/crates/jackin-testkit/src/gateway/terminal.rs b/crates/jackin-testkit/src/gateway/terminal.rs
+index 11ca54520..983b2b57a 100644
+--- a/crates/jackin-testkit/src/gateway/terminal.rs
++++ b/crates/jackin-testkit/src/gateway/terminal.rs
+@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
+ use super::ShellWitness;
+ use super::main_process::Seat;
+ use super::state::Cell;
+-use crate::exec::{HostProgram, status_of};
++use crate::exec::status_of;
+ use crate::sync::locked;
+ 
+ const CAPACITY: usize = 256;
+@@ -107,16 +107,17 @@ pub(super) fn spawn_shell(
+     workdir: PathBuf,
+     size: TermSize,
+ ) -> Result<TerminalSession, GatewayError> {
+-    let (sandbox_workdir, env) = match kind.clone() {
+-        TerminalKind::Shell { workdir, env } => (workdir, env),
+-        TerminalKind::Exec { workdir, env, .. } => (workdir, env),
++    let (argv, sandbox_workdir, env) = match kind.clone() {
++        TerminalKind::Shell { workdir, env } => (vec!["/bin/sh".to_owned()], workdir, env),
++        TerminalKind::Exec { argv, workdir, env } => (argv, workdir, env),
+         TerminalKind::MainProcess { .. } => {
+             return Err(GatewayError::Protocol {
+                 message: "the fake attached the main process as a shell".to_owned(),
+             });
+         }
+     };
+-    let mut command = HostProgram::Shell.command();
++    let root = cell.root();
++    let mut command = super::exec::terminal_command(root.as_path(), &argv)?;
+     command
+         .current_dir(workdir)
+         .envs(env.iter().map(|(name, value)| (name.as_str(), value)))
+@@ -125,10 +126,11 @@ pub(super) fn spawn_shell(
+         .stdout(Stdio::piped())
+         .stderr(Stdio::piped());
+     let child = command.spawn().map_err(|error| GatewayError::Protocol {
+-        message: format!("the fake cannot start /bin/sh: {error}"),
++        message: format!("the fake cannot start {}: {error}", argv[0]),
+     })?;
+     let (session, driver) = TerminalSession::pair(CAPACITY, kind);
+     let witness = Arc::new(Mutex::new(ShellWitness {
++        argv,
+         workdir: sandbox_workdir,
+         env,
+         input: Vec::new(),
+diff --git a/crates/jackin-testkit/tests/gateway/witnesses.rs b/crates/jackin-testkit/tests/gateway/witnesses.rs
+index bb41fefcd..b7f2e4a7d 100644
+--- a/crates/jackin-testkit/tests/gateway/witnesses.rs
++++ b/crates/jackin-testkit/tests/gateway/witnesses.rs
+@@ -406,3 +406,43 @@ async fn closing_the_main_streams_ends_every_attachment_without_an_exit() -> Tes
+     })
+     .await
+ }
++
++#[tokio::test]
++async fn an_exec_terminal_runs_the_requested_argv_inside_the_sandbox() -> TestResult {
++    guard(async {
++        let fake = fake()?;
++        let handle = banner(&fake).await?;
++        let argv = vec![
++            "/bin/sh".to_owned(),
++            "-c".to_owned(),
++            "mkdir -p /sandbox/.jackin && printf exec > /sandbox/.jackin/exec-arg".to_owned(),
++        ];
++        let mut shell = fake
++            .open_terminal(
++                &TerminalRequest {
++                    sandbox: handle.name(),
++                    kind: TerminalKind::Exec {
++                        argv: argv.clone(),
++                        workdir: path("/sandbox")?,
++                        env: BTreeMap::new(),
++                    },
++                    size: size(100, 30)?,
++                },
++                &CancellationToken::new(),
++            )
++            .await?;
++        let marker = path("/sandbox/.jackin/exec-arg")?;
++        eventually(
++            "the exec argv marker",
++            || handle.file(&marker),
++            Some(b"exec".to_vec()),
++        )
++        .await?;
++        drain("the exec terminal", &mut shell).await?;
++        let witness = handle.shells().remove(0);
++        assert_eq!(witness.argv, argv);
++        assert_eq!(witness.workdir, path("/sandbox")?);
++        Ok(())
++    })
++    .await
++}

@@ -1,0 +1,66 @@
+Work only in your current directory (your private worktree); never cd into or edit ~/Projects/jackin or any other checkout. Read AGENTS.md and CLAUDE.md first: Conventional Commits, NO code comments of any kind (D17), clippy excessive-nesting-threshold 5. Run cargo fmt before finishing. Your diff is exported as a patch; do not push or comment on GitHub. Do not start sandboxes, gateways or model requests. Never print secrets. Keep the change small. Run ONLY the focused commands given; never xtask ci or the workspace gate (the host is heavily loaded). Do not leave helper files in the worktree.
+Bug P1 (Medium, crates/usage/jackin-usage-provider-claude/src/lib.rs:94-105, fn grant_bucket): a positive grant (resets_left > 0) with a malformed ends_at is silently dropped (empty grant list) instead of being reported as malformed data (ProviderError::Decode, like spend.rs does for malformed fields). Semantics that MUST be preserved: an absent or null ends_at keeps the grant with no reset time; a VALID ends_at in the past (expired grant) drops the grant entirely (the original control flow returns Ok(None) from grant_bucket); a valid future ends_at keeps the grant with that reset time.
+A previous round FAILED review for two reasons. (1) Its helper `ends_at(grant, now) -> Result<Option<i64>, _>` returned Ok(None) for BOTH "absent" and "expired", so an expired grant was kept with no reset time instead of being dropped; keep the expired-drop decision in grant_bucket (for example parse to a Result<Option<i64>> for absent/valid/malformed and compare with now in grant_bucket, or use a small enum), and add test coverage for the expired and the absent/null cases. (2) It added a new public `pub fn buckets` to the crate only as a test seam; do NOT add any public API. Test through the existing public path instead: the existing hermetic Claude provider tests in crates/usage/jackin-usage/tests/usage/providers/claude.rs drive `fetch` against the fake UsageServer with fixtures from crates/usage/jackin-usage/tests/usage/fixtures/claude/ (see the test `the_grants_of_the_cedar_ember_block_are_windows_port_fidelity` and fixture oauth_usage_grants.json, and how `a_403_is_a_provider_error` asserts an UnavailableReason). Add ONE new test there (plus a small new fixture file, or reuse GRANTS with a modified body) asserting that a positive grant with ends_at "not-a-date" makes the account outcome Unavailable with the provider's decode reason (find the exact reason text a Decode error maps to by reading the code), and in the same test or a second one that an expired grant is dropped and a grant without ends_at is kept. The new test(s) must fail on origin/main for the malformed case (temporarily revert only the src fix, then restore it). No Cargo.toml, Cargo.lock or xtask change should be needed.
+Focused commands: mise exec -- cargo nextest run -p jackin-usage-provider-claude -p jackin-usage ; mise exec -- cargo clippy -p jackin-usage-provider-claude -p jackin-usage --all-targets -- -D warnings
+Return: root cause, diff summary, test and clippy summaries, red-on-main evidence.
+Previous (failed) diff, for reference only (do not apply it):
+diff --git a/crates/usage/jackin-usage-provider-claude/src/lib.rs b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+index a8da41591..25f7e0de5 100644
+--- a/crates/usage/jackin-usage-provider-claude/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+@@ -34,9 +34,13 @@ pub async fn fetch(
+             &[("anthropic-beta", "oauth-2025-04-20")],
+         )
+         .await?;
+-    let mut buckets = windows::buckets(&body);
+-    buckets.extend(spend::bucket(&body)?);
+-    buckets.extend(grants(&body, now)?);
++    buckets(&body, now)
++}
++
++pub fn buckets(body: &Value, now: i64) -> Result<Vec<Bucket>, ProviderError> {
++    let mut buckets = windows::buckets(body);
++    buckets.extend(spend::bucket(body)?);
++    buckets.extend(grants(body, now)?);
+     Ok(buckets)
+ }
+ 
+@@ -91,20 +95,7 @@ fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError
+     else {
+         return Ok(None);
+     };
+-    let ends_at = match grant.get("ends_at").filter(|value| !value.is_null()) {
+-        Some(value) => match value
+-            .as_str()
+-            .map(str::trim)
+-            .filter(|text| !text.is_empty())
+-        {
+-            Some(text) => match parse_iso_epoch(text) {
+-                Some(at) if at > now => Some(at),
+-                _ => return Ok(None),
+-            },
+-            None => return Ok(None),
+-        },
+-        None => None,
+-    };
++    let ends_at = ends_at(grant, now)?;
+     let resets = Money::new(left, 0, "resets").ok_or(ProviderError::OUT_OF_RANGE)?;
+     Ok(Some(
+         Bucket::named(BucketKind::Other, format!("{} resets", scope(grant)))
+@@ -113,6 +104,19 @@ fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError
+     ))
+ }
+ 
++fn ends_at(grant: &Value, now: i64) -> Result<Option<i64>, ProviderError> {
++    let Some(value) = grant.get("ends_at").filter(|value| !value.is_null()) else {
++        return Ok(None);
++    };
++    let at = value
++        .as_str()
++        .and_then(parse_iso_epoch)
++        .ok_or(ProviderError::Decode(
++            "a Claude grant ends_at is not a valid timestamp",
++        ))?;
++    Ok((at > now).then_some(at))
++}
++

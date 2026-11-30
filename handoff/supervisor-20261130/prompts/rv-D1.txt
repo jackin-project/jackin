@@ -1,0 +1,29 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the README diff below; edit nothing. Read AGENTS.md.
+Context: Bug D1: README.md lines 8 and 10 say jackin runs only the Codex coding agent and 'starts Codex', while the agent catalog in crates/jackin-core/src/agent.rs defines nine agents (Agent::ALL: codex, claude, grok, muse, agy, minimax-code, mimo, kimi, omp). The fix is README.md only (no .mdx). Questions: (1) Are all Codex-only claims in README.md fixed (grep the whole README for Codex)? Remaining intentional Codex mentions are fine if accurate. (2) Is every new claim true per the code: in particular the line 'For OAuth-based agents, gives each sandbox a placeholder instead of your agent login. The gateway holds the real token.' - check crates/jackin-core/src/agent.rs (AuthClass, specs) and where placeholders are used, and decide whether the claim is accurate or should be generalized differently. (3) Does the README now name the agent catalog (the bug's test idea: 'the README names the agent catalog and no longer claims Codex-only') or is 'a supported catalog' too vague to a reader? If vague, say exactly what sentence to write, naming the agents by display name per the code. (4) Style: short plain sentences, no marketing words. Return findings tagged Blocking or Non-blocking with file:line, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/README.md b/README.md
+index c40c1d10a..94cf4dda2 100644
+--- a/README.md
++++ b/README.md
+@@ -5,9 +5,9 @@
+ > [!WARNING]
+ > jackin❯ is in active early development and is not production-ready. Expect breaking changes. Do not treat the current feature set as a compatibility promise.
+ 
+-Jackin is a command-line tool and a terminal console. It runs the Codex coding agent in [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes.
++Jackin is a command-line tool and a terminal console. It runs coding agents from a supported catalog in [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes.
+ 
+-Jackin builds a container image for each role. It creates one sandbox for each launch, uploads your project into it, starts Codex, and attaches your terminal. OpenShell runs the sandbox and enforces the isolation. Sandbox execution credentials stay on the OpenShell gateway. Jackin stores usage-account sign-ins in the host credential store.
++Jackin builds a container image for each role. It creates one sandbox for each launch, uploads your project into it, starts the selected agent, and attaches your terminal. OpenShell runs the sandbox and enforces the isolation. Sandbox execution credentials stay on the OpenShell gateway. Jackin stores usage-account sign-ins in the host credential store.
+ 
+ Documentation: <https://jackin.tailrocks.com/>
+ 
+@@ -15,7 +15,7 @@ Documentation: <https://jackin.tailrocks.com/>
+ 
+ - Builds a role image with Docker BuildKit from a role repository: a `Dockerfile`, a `jackin.role.toml` manifest, and an OpenShell `policy.yaml`.
+ - Uploads your project as a working tree and a git bundle. Your host `.git` directory and your working tree stay untouched.
+-- Gives each sandbox a placeholder instead of your Codex login. The gateway holds the real token.
++- For OAuth-based agents, gives each sandbox a placeholder instead of your agent login. The gateway holds the real token.
+ - Fetches the work of a sandbox back into your repository as git branches with `jackin export`.
+ - Connects subscription and coding-plan accounts from Accounts → Add Account. Read their cached limits with `jackin usage` or contact the providers with `jackin usage refresh`. [Usage accounts and CLI](docs/usage/cli.md)
+ - Gives a sandbox access to a Docker engine only when a role or a workspace turns on the Docker capability.

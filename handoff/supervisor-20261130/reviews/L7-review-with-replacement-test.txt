@@ -1,0 +1,60 @@
+I have everything needed. Here's the review.
+
+**Findings**
+
+- **Test does not compile** — the new module does `use crate::dashboard::reading::decode;`, but `mod reading;` is private (`crates/usage/jackin-usage/src/dashboard.rs:6`) and both `decode` and `Measure` are `pub(super)` (`crates/usage/jackin-usage/src/dashboard/reading.rs:328`, `crates/usage/jackin-usage/src/dashboard/reading.rs:13`). E0603/E0624 from `view::build`. So "does the test fail on origin/main" is moot — it fails on the fixed tree too.
+- **Wrong assertion even if it compiled** — `assert_eq!(measure.unit, "percent")` is false for this resource: with `used` and `limit` both present, the fraction path is filtered out (`crates/usage/jackin-usage/src/dashboard/reading.rs:382` requires `used.is_none() || limit.is_none()`), so `unit` stays `"count"`. The test fails on fixed code.
+- **Violates the Tests section** — it calls private `used_of` directly. AGENTS.md requires testing through public interfaces; the established pattern is `jackin_usage::view::build` (`crates/usage/jackin-usage/tests/view/rows.rs:36`) and `jackin_usage::dashboard::Dashboard::load` (`crates/usage/jackin-usage/tests/openrouter_connection.rs:570`).
+- **Shape concern is unfounded** — `remaining_percent: 150` is real: `crates/usage/jackin-usage/src/connected/extensions.rs:96` computes effective percent as `base × boost_permille/1000` (75 × 2000/1000 = 150), and emits `unit:"count"`, `status:"limited"`, `limit/remaining/used` exactly as the test JSON (`crates/usage/jackin-usage/src/connected/extensions.rs:98`). The seeded shape is faithful; not fabricated.
+- **Production fix is correct and in scope** — moving `remaining_fraction`/`remaining_percent` to the fallback arm aligns the CLI with the dashboard's used/limit priority; `used_of` is the single CLI call site, nothing outside scope. Minor residual note (not blocking): the view derives `used` from `limit − remaining` while `decode` only reads explicit `used`, but real MiniMax always emits `used`, so unreachable for this bug.
+- **Clippy is fine on its own** — `expect`/`panic!` are allowed in tests (`clippy.toml:5-7`), epsilon subtraction doesn't trip `float_cmp`, nesting ≤ 5. Moot given the compile failure.
+
+**Replacement test** (goes in `crates/usage/jackin-usage/tests/view/rows.rs`, which already has `row()`, `Rows`, `NOW`, `OFFSET`; fails on origin/main because the CLI side yields clamped `0.0` from `1 − 150/100` instead of `0.25`):
+
+```rust
+#[test]
+fn a_boosted_minimax_window_reads_the_same_used_fraction_on_both_surfaces() -> Result<()> {
+    use jackin_usage::dashboard::{Dashboard, DashboardMemory};
+
+    let rows = Rows::new(vec![row(
+        UsageProvider::MiniMax,
+        json!({"label":"MiniMax Token Plan","resources":{
+            "MiniMax-Text-01/weekly":{"kind":"consumption","model":"MiniMax-Text-01","window":"weekly",
+                "unit":"count","status":"limited","limit":1000,"remaining":750,"remaining_percent":150.0,
+                "base_remaining_percent":75.0,"boost_permille":2000,"used":250,
+                "starts_at":1700000000,"resets_at":1700604800,"remaining_ms":604800000}}}),
+    )])?;
+    let registry = AccountRegistry::open_read_only_with_vault(
+        &rows.dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("the usage registry is missing")?;
+
+    let view = build(&registry, &ViewFilter::default(), NOW, OFFSET)?;
+    let (_, account) = view.account(rows.ids[0]).ok_or("the account is missing")?;
+    let weekly = account
+        .main
+        .iter()
+        .chain(account.secondary.iter())
+        .find(|meter| meter.window_secs == Some(604_800))
+        .ok_or("no weekly meter")?;
+    assert!((weekly.fraction().get() - 0.25).abs() < 1e-9);
+
+    let board = Dashboard::load(&registry, &mut DashboardMemory::default(), NOW.0)?;
+    let weekly_row = board
+        .all
+        .iter()
+        .find(|r| r.metric == "MiniMax-Text-01/weekly")
+        .ok_or("no weekly dashboard row")?;
+    assert!(
+        weekly_row
+            .display_fraction(false)
+            .is_some_and(|used| (used - 0.25).abs() < 1e-9)
+    );
+    Ok(())
+}
+```
+
+Keep the production diff in `crates/usage/jackin-usage/src/view/build.rs:406` as-is; drop the entire `#[cfg(test)] mod tests` block.
+
+VERDICT: FAIL

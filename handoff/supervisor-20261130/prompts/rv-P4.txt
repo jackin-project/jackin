@@ -1,0 +1,128 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug P4 (Low): in crates/usage/jackin-usage-provider-grok/src/lib.rs:160-171 a missing onDemandUsed defaulted to zero, so an active on-demand cap (on_demand_enabled true, positive cap) was shown as 0 used / full balance. Fix: when onDemandUsed is absent the usage is unknown, so no on-demand window is produced; present values (including an explicit 0) behave as before. The diff adds dev-dependencies (jackin-core, jackin-testkit, tokio, all workspace-inherited) plus the Cargo.lock entries; check they match how sibling provider crates (e.g. crates/usage/jackin-usage-provider-cursor or -zai tests) declare them, that Cargo.lock edits are exactly what cargo would write, and that the layering rules (xtask layers) allow a provider crate to dev-depend on jackin-testkit as siblings do.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/Cargo.lock b/Cargo.lock
+index 7b8991d70..14adef33c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3006,8 +3006,11 @@ dependencies = [
+ name = "jackin-usage-provider-grok"
+ version = "0.1.0"
+ dependencies = [
++ "jackin-core",
++ "jackin-testkit",
+  "jackin-usage-provider-core",
+  "serde_json",
++ "tokio",
+ ]
+ 
+ [[package]]
+diff --git a/crates/usage/jackin-usage-provider-grok/Cargo.toml b/crates/usage/jackin-usage-provider-grok/Cargo.toml
+index 8972d2300..4cd139de1 100644
+--- a/crates/usage/jackin-usage-provider-grok/Cargo.toml
++++ b/crates/usage/jackin-usage-provider-grok/Cargo.toml
+@@ -15,5 +15,10 @@ publish = false
+ jackin-usage-provider-core = { workspace = true }
+ serde_json = { workspace = true }
+ 
++[dev-dependencies]
++jackin-core = { workspace = true }
++jackin-testkit = { workspace = true }
++tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
++
+ [lints]
+ workspace = true
+diff --git a/crates/usage/jackin-usage-provider-grok/src/lib.rs b/crates/usage/jackin-usage-provider-grok/src/lib.rs
+index f00b6fe4a..a694e3f91 100644
+--- a/crates/usage/jackin-usage-provider-grok/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-grok/src/lib.rs
+@@ -161,7 +161,9 @@ fn on_demand_window(config: &Value) -> Result<Option<Bucket>, ProviderError> {
+     let Some(cap) = cents(config.get("onDemandCap"))?.filter(Money::is_positive) else {
+         return Ok(None);
+     };
+-    let spent = cents(config.get("onDemandUsed"))?.unwrap_or_else(|| Money::cents(0, UNIT));
++    let Some(spent) = cents(config.get("onDemandUsed"))? else {
++        return Ok(None);
++    };
+     let used = spent.percent_of(&cap).ok_or(ProviderError::OUT_OF_RANGE)?;
+     let left = cap.minus(&spent).ok_or(ProviderError::OUT_OF_RANGE)?;
+     Ok(Some(
+diff --git a/crates/usage/jackin-usage-provider-grok/tests/on_demand.rs b/crates/usage/jackin-usage-provider-grok/tests/on_demand.rs
+new file mode 100644
+index 000000000..c52ff5695
+--- /dev/null
++++ b/crates/usage/jackin-usage-provider-grok/tests/on_demand.rs
+@@ -0,0 +1,71 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::error::Error;
++use std::time::Duration;
++
++use jackin_core::Provider;
++use jackin_testkit::{Method, Route, UsageServer};
++use jackin_usage_provider_core::{Bucket, BucketKind, Credential, Http, Money, Remaining};
++use jackin_usage_provider_grok::fetch;
++
++const PATH: &str = "/v1/billing?format=credits";
++
++async fn windows(body: &str) -> Result<Vec<Bucket>, Box<dyn Error>> {
++    let server = UsageServer::start().await?;
++    let http =
++        Http::new(Duration::from_secs(4)).with_base(&server.provider_base(Provider::Grok))?;
++    server.serve(
++        Provider::Grok,
++        Method::Get,
++        PATH,
++        Route::json(200, body)
++            .requires_header("authorization", "Bearer fixture")
++            .requires_header("x-xai-token-auth", "xai-grok-cli"),
++    );
++    let buckets = fetch(&http, Credential::Token("fixture"), 0).await?;
++    server.shutdown().await;
++    Ok(buckets)
++}
++
++fn on_demand(buckets: &[Bucket]) -> Option<&Bucket> {
++    buckets
++        .iter()
++        .find(|bucket| bucket.kind == BucketKind::Spend || bucket.label == "On-demand")
++}
++
++fn shows_zero_of_fifty(bucket: &Bucket) -> bool {
++    let unused = bucket.used_percent == Some(0.0);
++    let full = matches!(
++        &bucket.remaining,
++        Some(Remaining::Amount(money)) if money.text() == "50.00" && money.unit() == "USD"
++    );
++    unused && full
++}
++
++#[tokio::test]
++async fn omitted_on_demand_used_produces_no_on_demand_window() -> Result<(), Box<dyn Error>> {
++    let omitted =
++        windows(r#"{"on_demand_enabled":true,"config":{"onDemandCap":{"val":5000}}}"#).await?;
++    assert!(
++        on_demand(&omitted).is_none(),
++        "missing onDemandUsed produced {omitted:?}"
++    );
++    assert!(
++        omitted.iter().all(|bucket| !shows_zero_of_fifty(bucket)),
++        "missing onDemandUsed showed 0 used of $50: {omitted:?}"
++    );
++    let present = windows(
++        r#"{"on_demand_enabled":true,"config":{"onDemandCap":{"val":5000},"onDemandUsed":{"val":300}}}"#,
++    )
++    .await?;
++    let window = on_demand(&present).ok_or("present onDemandUsed produced no on-demand window")?;
++    assert_eq!(window.kind, BucketKind::Spend);
++    assert_eq!(window.label, "On-demand");
++    assert_eq!(window.used_percent, Some(6.0));
++    assert_eq!(
++        window.remaining,
++        Some(Remaining::Amount(Money::cents(4700, "USD")))
++    );
++    Ok(())
++}

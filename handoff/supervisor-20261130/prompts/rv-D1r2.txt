@@ -1,0 +1,30 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug D1 (Low, README only, no .mdx): README.md lines 8, 10, 18 claimed jackin runs only the Codex coding agent while crates/jackin-core/src/agent.rs defines nine agents. A previous review round required: name the catalog (display names per the code), do not narrow the placeholder claim to OAuth agents (the placeholder mechanism applies to every tuple), and keep availability claims honest. Verify every sentence of the new README text against the code (display names in crates/jackin-core/src/assets/*.yaml, Agent::ALL, TupleState::Unavailable/BlockedVendor existing so 'Not every catalog entry can launch yet' is true), check there are no remaining Codex-only claims in README.md, and that nothing but README.md changed.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/README.md b/README.md
+index c40c1d10a..e78d37916 100644
+--- a/README.md
++++ b/README.md
+@@ -5,9 +5,9 @@
+ > [!WARNING]
+ > jackin❯ is in active early development and is not production-ready. Expect breaking changes. Do not treat the current feature set as a compatibility promise.
+ 
+-Jackin is a command-line tool and a terminal console. It runs the Codex coding agent in [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes.
++Jackin is a command-line tool and a terminal console. It runs coding agents in [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes. The agent catalog lists Codex, Claude Code, Grok Build, Muse Code, Antigravity, MiniMax Code, MiMo Code, Kimi Code, and omp. Not every catalog entry can launch yet.
+ 
+-Jackin builds a container image for each role. It creates one sandbox for each launch, uploads your project into it, starts Codex, and attaches your terminal. OpenShell runs the sandbox and enforces the isolation. Sandbox execution credentials stay on the OpenShell gateway. Jackin stores usage-account sign-ins in the host credential store.
++Jackin builds a container image for each role. It creates one sandbox for each launch, uploads your project into it, starts each selected agent, and attaches your terminal. OpenShell runs the sandbox and enforces the isolation. Sandbox execution credentials stay on the OpenShell gateway. Jackin stores usage-account sign-ins in the host credential store.
+ 
+ Documentation: <https://jackin.tailrocks.com/>
+ 
+@@ -15,7 +15,7 @@ Documentation: <https://jackin.tailrocks.com/>
+ 
+ - Builds a role image with Docker BuildKit from a role repository: a `Dockerfile`, a `jackin.role.toml` manifest, and an OpenShell `policy.yaml`.
+ - Uploads your project as a working tree and a git bundle. Your host `.git` directory and your working tree stay untouched.
+-- Gives each sandbox a placeholder instead of your Codex login. The gateway holds the real token.
++- Gives each sandbox a placeholder instead of your real agent credential. The gateway holds the real credential.
+ - Fetches the work of a sandbox back into your repository as git branches with `jackin export`.
+ - Connects subscription and coding-plan accounts from Accounts → Add Account. Read their cached limits with `jackin usage` or contact the providers with `jackin usage refresh`. [Usage accounts and CLI](docs/usage/cli.md)
+ - Gives a sandbox access to a Docker engine only when a role or a workspace turns on the Docker capability.

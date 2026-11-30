@@ -1,0 +1,675 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: the bug: in crates/jackin-openshell/src/grpc/main_pty.rs a stale watch.closing (set by Watch::sent on Ctrl-D / Ctrl-P Ctrl-Q or the read-only Ctrl-C path) was never invalidated, so it poisoned an Owner attachment and could swallow a genuine ExitStatus (a program that ignored the key and later exited 7 was reported as a clean detach); and SSH session-token revocation failures were silently dropped (let _revoked = ...). The diff adds a DETACH_REACTION timer that clears closing, surfaces a revocation failure as a Notice before Ended and as CleanupUnconfirmed { cause } from open_main. The previous review (round 2) found: Medium crates/jackin-tui/src/panes.rs gateway_down() is a top-level matches! so CleanupUnconfirmed { cause } never matches, hiding Unreachable from the classifier (fix: delegate to the cause); Low TerminalCleanupUnconfirmed and CleanupUnconfirmed{Cancelled} are the same condition with two wordings and arms, collapse them; Low Ended is emitted only after disconnect+revoke (5 s REVOKE_TIMEOUT) - should be deliberate/documented; Low the closing deadline is wall-clock from the keypress while channel.wait() is only polled when the queue is empty, so a stalled consumer could see a genuine detach shown as Exited(Some(0)) + StreamClosed (suggested: check the deadline when ExitStatus/Close is translated); Gap: no non-zero-exit case after a stale key. Review whether those findings are addressed and whether the diff introduces new defects. Is it fixed at the root, are all call sites covered (callers of CleanupUnconfirmed, TerminalCleanupUnconfirmed, is_retryable, outcome_unknown, support::kind, status.rs, other crates such as jackin-session, jackin-tui, jackin, jackin-testkit), do the new tests fail on origin/main, is anything outside scope, any concurrency/cancellation hazard (locks across await, select cancel safety, timers)? Return findings with file:line, each tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/crates/jackin-openshell/src/contract.rs b/crates/jackin-openshell/src/contract.rs
+index c18c128fa..7793db4e0 100644
+--- a/crates/jackin-openshell/src/contract.rs
++++ b/crates/jackin-openshell/src/contract.rs
+@@ -111,6 +111,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
+ const POLL_ATTEMPTS: usize = 240;
+ const PROGRAM_TIMEOUT: Duration = Duration::from_secs(60);
+ pub const SHELL_END_TIMEOUT: Duration = Duration::from_secs(60);
++pub const DETACH_REACTION: Duration = crate::grpc::main_pty::DETACH_REACTION;
+ const MISSING_IMAGE: &str = "jackin.invalid/contract-missing:0000000000000000";
+ const BANNER: &str = "contract-banner";
+ const CTRL_C: u8 = 0x03;
+diff --git a/crates/jackin-openshell/src/error.rs b/crates/jackin-openshell/src/error.rs
+index d3279053a..c4098eb55 100644
+--- a/crates/jackin-openshell/src/error.rs
++++ b/crates/jackin-openshell/src/error.rs
+@@ -75,8 +75,8 @@ pub enum GatewayError {
+     HostKeyMismatch,
+     #[error("the terminal was refused: {}", plain(.reason))]
+     TerminalRefused { reason: String },
+-    #[error("terminal attach was cancelled, but SSH session revocation was not confirmed")]
+-    TerminalCleanupUnconfirmed,
++    #[error("{cause}; the SSH session token revocation was not confirmed")]
++    CleanupUnconfirmed { cause: Box<GatewayError> },
+     #[error("refused to write {}: a directory on its path below /sandbox is a symlink, or the target is a directory", plain(.path.as_str()))]
+     UnsafePath { path: SandboxPath },
+     #[error("the write of {} may have taken effect, its outcome is unknown: {cause}", plain(.path.as_str()))]
+@@ -284,10 +284,10 @@ impl GatewayError {
+             | GatewayError::NotRegularFile { .. }
+             | GatewayError::HostKeyMismatch
+             | GatewayError::TerminalRefused { .. }
+-            | GatewayError::TerminalCleanupUnconfirmed
+             | GatewayError::UnsafePath { .. }
+             | GatewayError::WriteNotDurable { .. }
+             | GatewayError::Protocol { .. } => false,
++            GatewayError::CleanupUnconfirmed { cause } => cause.is_retryable(),
+         }
+     }
+ }
+diff --git a/crates/jackin-openshell/src/gateway.rs b/crates/jackin-openshell/src/gateway.rs
+index 9378a5435..8dce09e62 100644
+--- a/crates/jackin-openshell/src/gateway.rs
++++ b/crates/jackin-openshell/src/gateway.rs
+@@ -183,10 +183,10 @@ impl GatewayError {
+             | GatewayError::OutputTooLarge { .. }
+             | GatewayError::HostKeyMismatch
+             | GatewayError::TerminalRefused { .. }
+-            | GatewayError::TerminalCleanupUnconfirmed
+             | GatewayError::WriteUnconfirmed { .. }
+             | GatewayError::WriteNotDurable { .. }
+             | GatewayError::Protocol { .. } => true,
++            GatewayError::CleanupUnconfirmed { cause } => cause.outcome_unknown(),
+             GatewayError::Unauthenticated
+             | GatewayError::PermissionDenied { .. }
+             | GatewayError::NotFound { .. }
+diff --git a/crates/jackin-openshell/src/grpc.rs b/crates/jackin-openshell/src/grpc.rs
+index a90ec5094..dbaf9c431 100644
+--- a/crates/jackin-openshell/src/grpc.rs
++++ b/crates/jackin-openshell/src/grpc.rs
+@@ -28,7 +28,7 @@ use crate::policy::ProviderProfile;
+ use crate::terminal::{TerminalRequest, TerminalSession};
+ 
+ mod connect;
+-mod main_pty;
++pub(crate) mod main_pty;
+ mod program;
+ mod provider;
+ mod sandbox;
+diff --git a/crates/jackin-openshell/src/grpc/main_pty.rs b/crates/jackin-openshell/src/grpc/main_pty.rs
+index 2858a2e5e..e92dc7039 100644
+--- a/crates/jackin-openshell/src/grpc/main_pty.rs
++++ b/crates/jackin-openshell/src/grpc/main_pty.rs
+@@ -37,6 +37,7 @@ const READ_ONLY_ENV: &str = "OPENSHELL_MAIN_READ_ONLY";
+ const KEEPALIVE: Duration = Duration::from_secs(15);
+ const KEEPALIVE_MAX: usize = 3;
+ const LEASE_WINDOW: Duration = Duration::from_millis(250);
++pub(crate) const DETACH_REACTION: Duration = Duration::from_secs(2);
+ const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+ const DUPLEX_BYTES: usize = 64 * 1024;
+ const FRAME_BYTES: usize = 16 * 1024;
+@@ -44,6 +45,8 @@ const FRAME_CAPACITY: usize = 16;
+ const READ_ONLY_NOTICE: &str = "attached read-only";
+ const INPUT_ENABLED_NOTICE: &str = "input enabled";
+ const REFUSED_NOTICE: &str = "cannot connect to the canonical main process";
++const REVOKE_UNCONFIRMED: &str =
++    "the SSH session token revocation was not confirmed; the token may stay valid until it expires";
+ const CTRL_C: u8 = 0x03;
+ const CTRL_D: u8 = 0x04;
+ const DETACH_PREFIX: u8 = 0x10;
+@@ -160,6 +163,12 @@ struct Watch {
+     lease: InputLease,
+     prefix_pending: bool,
+     closing: Option<EndReason>,
++    closing_until: Option<Instant>,
++}
++
++struct Arrived {
++    message: Option<ChannelMsg>,
++    at: Instant,
+ }
+ 
+ impl Watch {
+@@ -168,6 +177,7 @@ impl Watch {
+             lease,
+             prefix_pending: false,
+             closing: None,
++            closing_until: None,
+         }
+     }
+ 
+@@ -178,24 +188,42 @@ impl Watch {
+         }
+     }
+ 
++    fn lapse(&mut self, at: Instant) {
++        if self.closing_until.is_some_and(|until| at >= until) {
++            self.closing = None;
++            self.closing_until = None;
++        }
++    }
++
++    fn arm(&mut self, reason: EndReason) {
++        self.closing = Some(reason);
++        self.closing_until = Some(Instant::now() + DETACH_REACTION);
++    }
++
++    fn take_closing(&mut self) -> Option<EndReason> {
++        self.closing_until = None;
++        self.closing.take()
++    }
++
+     fn sent(&mut self, bytes: &[u8]) {
++        self.lapse(Instant::now());
+         if self.closing.is_some() {
+             return;
+         }
+         if self.lease == InputLease::ReadOnly && bytes.contains(&CTRL_C) {
+-            self.closing = Some(EndReason::StreamClosed);
++            self.arm(EndReason::StreamClosed);
+             return;
+         }
+         for &byte in bytes {
+             if self.prefix_pending {
+                 self.prefix_pending = false;
+                 if byte == DETACH_KEY {
+-                    self.closing = Some(EndReason::Detached);
++                    self.arm(EndReason::Detached);
+                     return;
+                 }
+             }
+             if byte == CTRL_D {
+-                self.closing = Some(EndReason::Detached);
++                self.arm(EndReason::Detached);
+                 return;
+             }
+             self.prefix_pending = byte == DETACH_PREFIX;
+@@ -207,11 +235,13 @@ fn translate(
+     message: Option<ChannelMsg>,
+     queue: &mut VecDeque<TerminalEvent>,
+     watch: &mut Watch,
+-) -> bool {
++    at: Instant,
++) -> Option<EndReason> {
++    watch.lapse(at);
+     match message {
+         Some(ChannelMsg::Data { data }) => {
+             queue.push_back(TerminalEvent::Output(data.to_vec()));
+-            false
++            None
+         }
+         Some(ChannelMsg::ExtendedData { data, .. }) => {
+             let text = notice_text(&data);
+@@ -221,26 +251,26 @@ fn translate(
+                 watch.grant(InputLease::ReadOnly, queue);
+             }
+             queue.push_back(TerminalEvent::Notice(text));
+-            false
++            None
++        }
++        Some(ChannelMsg::ExitStatus { exit_status: 0 }) if watch.closing.is_some() => {
++            watch.closing_until = None;
++            None
+         }
+-        Some(ChannelMsg::ExitStatus { exit_status: 0 }) if watch.closing.is_some() => false,
+         Some(ChannelMsg::ExitStatus { exit_status }) => {
+             queue.push_back(TerminalEvent::Exited(Some(
+                 i32::try_from(exit_status).unwrap_or(i32::MAX),
+             )));
+-            false
++            None
+         }
+         Some(ChannelMsg::ExitSignal { .. }) => {
+             queue.push_back(TerminalEvent::Exited(None));
+-            false
++            None
+         }
+         Some(ChannelMsg::Close) | None => {
+-            queue.push_back(TerminalEvent::Ended(
+-                watch.closing.take().unwrap_or(EndReason::StreamClosed),
+-            ));
+-            true
++            Some(watch.take_closing().unwrap_or(EndReason::StreamClosed))
+         }
+-        Some(_) => false,
++        Some(_) => None,
+     }
+ }
+ 
+@@ -277,31 +307,36 @@ impl Inner {
+             Err(error) => {
+                 let revoked = self.revoke(&session.token).await;
+                 guard.disarm();
+-                if matches!(error, GatewayError::Cancelled { .. }) {
+-                    return Err(if revoked {
+-                        error
+-                    } else {
+-                        GatewayError::TerminalCleanupUnconfirmed
+-                    });
+-                }
+-                return Err(self.refine_not_ready(&request.sandbox, error).await);
++                let cause = if matches!(error, GatewayError::Cancelled { .. }) {
++                    error
++                } else {
++                    self.refine_not_ready(&request.sandbox, error).await
++                };
++                return Err(if revoked {
++                    cause
++                } else {
++                    GatewayError::CleanupUnconfirmed {
++                        cause: Box::new(cause),
++                    }
++                });
+             }
+         };
+         guard.disarm();
+         let mut queue = VecDeque::from([TerminalEvent::Attached]);
+-        let mut ended = false;
++        let mut final_reason = None;
+         let mut watch = Watch::new(InputLease::ReadOnly);
+         match decide_lease(*input, &early) {
+             Lease::Refused(text) => {
+-                queue.push_back(TerminalEvent::Ended(EndReason::Refused(text)));
+-                ended = true;
++                final_reason = Some(EndReason::Refused(text));
+             }
+             Lease::Granted(lease) => {
+                 watch.lease = lease;
+                 queue.push_back(TerminalEvent::Lease(lease));
+                 for message in early {
+-                    if translate(Some(message), &mut queue, &mut watch) {
+-                        ended = true;
++                    if let Some(reason) =
++                        translate(Some(message), &mut queue, &mut watch, Instant::now())
++                    {
++                        final_reason = Some(reason);
+                         break;
+                     }
+                 }
+@@ -315,7 +350,7 @@ impl Inner {
+             driver,
+             queue,
+             watch,
+-            ended,
++            final_reason,
+             size: request.size,
+             input: *input,
+             repaint: *repaint,
+@@ -557,7 +592,7 @@ struct Pump {
+     driver: TerminalDriver,
+     queue: VecDeque<TerminalEvent>,
+     watch: Watch,
+-    ended: bool,
++    final_reason: Option<EndReason>,
+     size: TermSize,
+     input: InputMode,
+     repaint: RepaintPolicy,
+@@ -572,7 +607,7 @@ impl Pump {
+             driver,
+             mut queue,
+             mut watch,
+-            mut ended,
++            mut final_reason,
+             mut size,
+             input,
+             repaint,
+@@ -585,50 +620,77 @@ impl Pump {
+             RepaintPolicy::Never => None,
+             RepaintPolicy::NudgeAfter(delay) => Some(Instant::now() + delay),
+         };
++        let mut inbound: Option<Arrived> = None;
++        let mut ended = false;
++        let mut consumer_gone = false;
+         loop {
+-            if ended && queue.is_empty() {
++            if !ended
++                && queue.is_empty()
++                && final_reason.is_none()
++                && let Some(arrived) = inbound.take()
++                && let Some(reason) = translate(arrived.message, &mut queue, &mut watch, arrived.at)
++            {
++                final_reason = Some(reason);
++            }
++            if consumer_gone {
++                final_reason.get_or_insert(EndReason::StreamClosed);
++            }
++            if let Some(reason) = final_reason.take_if(|_| consumer_gone || queue.is_empty()) {
++                drop(
++                    attach
++                        .handle
++                        .disconnect(Disconnect::ByApplication, "done", "en")
++                        .await,
++                );
++                attach.bridge.abort_all();
++                if !inner.revoke(&token).await {
++                    queue.push_back(TerminalEvent::Notice(REVOKE_UNCONFIRMED.to_owned()));
++                }
++                queue.push_back(TerminalEvent::Ended(reason));
++                ended = true;
++            }
++            if ended && (consumer_gone || queue.is_empty()) {
+                 break;
+             }
+             tokio::select! {
+                 permit = events.reserve(), if !queue.is_empty() => {
+-                    let Ok(permit) = permit else { break };
++                    let Ok(permit) = permit else {
++                        consumer_gone = true;
++                        continue;
++                    };
+                     if let Some(event) = queue.pop_front() {
+                         permit.send(event);
+                     }
+                 }
+-                command = commands.recv(), if !ended => match command {
++                command = commands.recv(), if !ended && final_reason.is_none() => match command {
+                     None => {
+                         close_channel(&attach.channel).await;
+-                        break;
++                        consumer_gone = true;
+                     }
+                     Some(TerminalCommand::Input(bytes)) => {
+                         watch.sent(&bytes);
+                         if input == InputMode::Viewer {
+-                            if let Some(reason) = watch.closing.take() {
++                            if let Some(reason) = watch.take_closing() {
+                                 close_channel(&attach.channel).await;
+-                                queue.push_back(TerminalEvent::Ended(reason));
+-                                ended = true;
++                                final_reason = Some(reason);
+                             }
+                         } else if let Err(error) = attach.channel.data_bytes(bytes).await {
+-                            queue.push_back(TerminalEvent::Ended(EndReason::Failed(error.to_string())));
+-                            ended = true;
++                            final_reason = Some(EndReason::Failed(error.to_string()));
+                         }
+                     }
+                     Some(TerminalCommand::Resize(new_size)) => {
+                         size = new_size;
+                         let (cols, rows) = dims(size);
+                         if let Err(error) = attach.channel.window_change(cols, rows, 0, 0).await {
+-                            queue.push_back(TerminalEvent::Ended(EndReason::Failed(error.to_string())));
+-                            ended = true;
++                            final_reason = Some(EndReason::Failed(error.to_string()));
+                         }
+                     }
+                     Some(TerminalCommand::Detach) => {
+                         close_channel(&attach.channel).await;
+-                        queue.push_back(TerminalEvent::Ended(EndReason::Detached));
+-                        ended = true;
++                        final_reason = Some(EndReason::Detached);
+                     }
+                 },
+-                () = tokio::time::sleep_until(nudge_at.unwrap_or_else(Instant::now)), if nudge_at.is_some() && !ended => {
++                () = tokio::time::sleep_until(nudge_at.unwrap_or_else(Instant::now)), if nudge_at.is_some() && !ended && final_reason.is_none() => {
+                     nudge_at = None;
+                     let (cols, rows) = dims(size);
+                     if rows > 1 {
+@@ -639,21 +701,14 @@ impl Pump {
+                         }
+                     }
+                 }
+-                message = attach.channel.wait(), if queue.is_empty() && !ended => {
+-                    if translate(message, &mut queue, &mut watch) {
+-                        ended = true;
+-                    }
++                message = attach.channel.wait(), if inbound.is_none() && !ended && final_reason.is_none() => {
++                    inbound = Some(Arrived {
++                        message,
++                        at: Instant::now(),
++                    });
+                 }
+             }
+         }
+-        drop(
+-            attach
+-                .handle
+-                .disconnect(Disconnect::ByApplication, "done", "en")
+-                .await,
+-        );
+-        attach.bridge.abort_all();
+-        let _revoked = inner.revoke(&token).await;
+     }
+ }
+ 
+diff --git a/crates/jackin-openshell/tests/gateway/attach_ssh.rs b/crates/jackin-openshell/tests/gateway/attach_ssh.rs
+index f3114218b..e0712ed89 100644
+--- a/crates/jackin-openshell/tests/gateway/attach_ssh.rs
++++ b/crates/jackin-openshell/tests/gateway/attach_ssh.rs
+@@ -5,7 +5,7 @@ use std::num::NonZeroU16;
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+-use jackin_openshell::contract::NUDGE_CASES;
++use jackin_openshell::contract::{DETACH_REACTION, NUDGE_CASES};
+ use jackin_openshell::{
+     EndReason, Gateway, GatewayError, GatewayOp, GrpcGateway, InputLease, InputMode, RepaintPolicy,
+     TermSize, TerminalEvent, TerminalKind, TerminalRequest, TerminalSession,
+@@ -356,6 +356,123 @@ async fn the_detach_keys_end_the_session_without_an_exit_status() {
+     }
+ }
+ 
++#[tokio::test]
++async fn a_detach_key_the_supervisor_ignores_does_not_disguise_a_later_exit() {
++    let ignored = good(Script {
++        reactions: vec![reaction(&[0x04], vec![])],
++        ..Script::default()
++    })
++    .await;
++    let mut session = ignored.open(InputMode::Owner).await;
++    take(&mut session, 2).await;
++    session.input(vec![0x04]).await.unwrap();
++    eventually("the detach key never reached the server", || {
++        ignored.model.log().data == b"\x04"
++    })
++    .await;
++    quiet(&mut session).await;
++    tokio::time::pause();
++    tokio::time::advance(DETACH_REACTION + Duration::from_millis(10)).await;
++    settled().await;
++    tokio::time::resume();
++    ignored
++        .model
++        .push(&[Action::ExitStatus(7), Action::Eof, Action::Close])
++        .await;
++    assert_eq!(
++        drain(&mut session).await,
++        vec![
++            TerminalEvent::Exited(Some(7)),
++            TerminalEvent::Ended(EndReason::StreamClosed),
++        ]
++    );
++
++    let resumed = good(Script {
++        reactions: vec![reaction(&[0x04], vec![]), reaction(&[0x03], then_end(0))],
++        ..Script::default()
++    })
++    .await;
++    let mut session = resumed.open(InputMode::Owner).await;
++    take(&mut session, 2).await;
++    session.input(vec![0x04]).await.unwrap();
++    eventually("the detach key never reached the server", || {
++        resumed.model.log().data == b"\x04"
++    })
++    .await;
++    quiet(&mut session).await;
++    tokio::time::pause();
++    tokio::time::advance(DETACH_REACTION + Duration::from_millis(10)).await;
++    settled().await;
++    tokio::time::resume();
++    resumed
++        .model
++        .push(&[Action::Notice(READ_ONLY_NOTICE)])
++        .await;
++    assert_eq!(
++        take(&mut session, 2).await,
++        vec![
++            TerminalEvent::Lease(InputLease::ReadOnly),
++            notice(READ_ONLY_NOTICE),
++        ]
++    );
++    session.input(vec![0x03]).await.unwrap();
++    assert_eq!(
++        drain(&mut session).await,
++        vec![TerminalEvent::Ended(EndReason::StreamClosed)]
++    );
++}
++
++#[tokio::test]
++async fn an_unconfirmed_session_revocation_is_surfaced_before_the_end() {
++    let rig = good(Script {
++        reactions: vec![reaction(b"go", then_end(0))],
++        ..Script::default()
++    })
++    .await;
++    rig.env.server.state().faults.insert(
++        "revoke_ssh_session",
++        Fault::Status(Code::Unavailable, "revoke was unavailable".to_owned()),
++    );
++    let mut session = rig.open(InputMode::Owner).await;
++    session.input(b"go".to_vec()).await.unwrap();
++    assert_eq!(
++        drain(&mut session).await,
++        vec![
++            TerminalEvent::Attached,
++            TerminalEvent::Lease(InputLease::Owner),
++            TerminalEvent::Exited(Some(0)),
++            TerminalEvent::Notice(
++                "the SSH session token revocation was not confirmed; the token may stay valid until it expires"
++                    .to_owned(),
++            ),
++            TerminalEvent::Ended(EndReason::StreamClosed),
++        ]
++    );
++    assert!(rig.model.revoked().is_empty());
++}
++
++#[tokio::test]
++async fn an_open_whose_revocation_is_unconfirmed_names_it_in_the_error() {
++    let refused = rig(&WRONG_SEED, RIGHT_FINGERPRINT, Script::default()).await;
++    refused.env.server.state().faults.insert(
++        "revoke_ssh_session",
++        Fault::Status(Code::Unavailable, "revoke was unavailable".to_owned()),
++    );
++    let error = refused
++        .try_open(InputMode::Owner, RepaintPolicy::Never, size(100, 30))
++        .await
++        .unwrap_err();
++    assert!(
++        matches!(
++            &error,
++            GatewayError::CleanupUnconfirmed { cause }
++                if matches!(cause.as_ref(), GatewayError::HostKeyMismatch)
++        ),
++        "{error:?}"
++    );
++    assert!(refused.model.revoked().is_empty());
++}
++
+ #[tokio::test]
+ async fn exit_statuses_and_ctrl_c_under_a_read_only_lease_are_reported_as_sent() {
+     let mut script = read_only();
+@@ -693,7 +810,14 @@ async fn cancelling_the_main_handshake_reports_unconfirmed_revocation() {
+     cancel.cancel();
+     assert!(matches!(
+         guard(open).await,
+-        Err(GatewayError::TerminalCleanupUnconfirmed)
++        Err(GatewayError::CleanupUnconfirmed { cause })
++            if matches!(
++                cause.as_ref(),
++                GatewayError::Cancelled {
++                    op: GatewayOp::Terminal,
++                    group: None,
++                }
++            )
+     ));
+     assert!(stalled.model.revoked().is_empty());
+ }
+diff --git a/crates/jackin-openshell/tests/gateway/error_text.rs b/crates/jackin-openshell/tests/gateway/error_text.rs
+index 5468813ac..2193f041e 100644
+--- a/crates/jackin-openshell/tests/gateway/error_text.rs
++++ b/crates/jackin-openshell/tests/gateway/error_text.rs
+@@ -327,6 +327,12 @@ fn text_supplied_by_the_gateway_is_shown_without_control_characters() {
+             },
+             "/sandbox/x\\u{1b}[2J\\ny was replaced, but its directory could not be synced",
+         ),
++        (
++            GatewayError::CleanupUnconfirmed {
++                cause: Box::new(GatewayError::Protocol { message: hostile() }),
++            },
++            "protocol error: x\\u{1b}[2J\\ny; the SSH session token revocation was not confirmed",
++        ),
+         (
+             GatewayError::Protocol { message: hostile() },
+             "protocol error: x\\u{1b}[2J\\ny",
+diff --git a/crates/jackin-openshell/tests/gateway/status.rs b/crates/jackin-openshell/tests/gateway/status.rs
+index fad6f6e74..8c72128b9 100644
+--- a/crates/jackin-openshell/tests/gateway/status.rs
++++ b/crates/jackin-openshell/tests/gateway/status.rs
+@@ -456,6 +456,17 @@ fn is_retryable_is_true_only_for_unreachable_timeout_and_resource_exhausted() {
+                 message: String::new(),
+             }),
+         },
++        GatewayError::CleanupUnconfirmed {
++            cause: Box::new(GatewayError::Unreachable {
++                endpoint: String::new(),
++                message: String::new(),
++            }),
++        },
++        GatewayError::CleanupUnconfirmed {
++            cause: Box::new(GatewayError::Protocol {
++                message: String::new(),
++            }),
++        },
+         GatewayError::WriteNotDurable {
+             path: SandboxPath::parse("/sandbox/a").unwrap(),
+         },
+@@ -488,11 +499,11 @@ fn is_retryable_is_true_only_for_unreachable_timeout_and_resource_exhausted() {
+             | GatewayError::TerminalRefused { .. }
+             | GatewayError::UnsafePath { .. }
+             | GatewayError::WriteNotDurable { .. }
+-            | GatewayError::TerminalCleanupUnconfirmed
+             | GatewayError::Protocol { .. } => false,
+-            GatewayError::WriteUnconfirmed { cause, .. } => cause.is_retryable(),
++            GatewayError::WriteUnconfirmed { cause, .. }
++            | GatewayError::CleanupUnconfirmed { cause } => cause.is_retryable(),
+         };
+         assert_eq!(error.is_retryable(), expected, "{}", kind(error));
+     }
+-    assert_eq!(errors.len(), 26);
++    assert_eq!(errors.len(), 28);
+ }
+diff --git a/crates/jackin-openshell/tests/gateway/support.rs b/crates/jackin-openshell/tests/gateway/support.rs
+index 19e697301..f34b4cb8a 100644
+--- a/crates/jackin-openshell/tests/gateway/support.rs
++++ b/crates/jackin-openshell/tests/gateway/support.rs
+@@ -187,7 +187,7 @@ pub(crate) fn kind(error: &GatewayError) -> &'static str {
+         GatewayError::NotRegularFile { .. } => "NotRegularFile",
+         GatewayError::HostKeyMismatch => "HostKeyMismatch",
+         GatewayError::TerminalRefused { .. } => "TerminalRefused",
+-        GatewayError::TerminalCleanupUnconfirmed => "TerminalCleanupUnconfirmed",
++        GatewayError::CleanupUnconfirmed { .. } => "CleanupUnconfirmed",
+         GatewayError::UnsafePath { .. } => "UnsafePath",
+         GatewayError::WriteUnconfirmed { .. } => "WriteUnconfirmed",
+         GatewayError::WriteNotDurable { .. } => "WriteNotDurable",
+diff --git a/crates/jackin-tui/src/panes.rs b/crates/jackin-tui/src/panes.rs
+index d693e53b2..c5ef6d731 100644
+--- a/crates/jackin-tui/src/panes.rs
++++ b/crates/jackin-tui/src/panes.rs
+@@ -395,13 +395,14 @@ impl Terminal {
+ }
+ 
+ fn gateway_down(error: &GatewayError) -> bool {
+-    matches!(
+-        error,
++    match error {
+         GatewayError::Unreachable { .. }
+-            | GatewayError::SandboxUnreachable { .. }
+-            | GatewayError::Tls { .. }
+-            | GatewayError::Unauthenticated
+-    )
++        | GatewayError::SandboxUnreachable { .. }
++        | GatewayError::Tls { .. }
++        | GatewayError::Unauthenticated => true,
++        GatewayError::CleanupUnconfirmed { cause } => gateway_down(cause),
++        _ => false,
++    }
+ }
+ 
+ fn fault(error: &dyn std::error::Error, gateway: Option<&GatewayError>) -> LinkFault {
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..cb6346193 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -1773,7 +1773,7 @@ pub enum GatewayError {
+     OutputTooLarge { op: GatewayOp, stream: OutputStream, limit: usize },
+     HostKeyMismatch,
+     TerminalRefused { reason: String },
+-    TerminalCleanupUnconfirmed,
++    CleanupUnconfirmed { cause: Box<GatewayError> },
+     Protocol { message: String },
+ }
+ pub enum Missing { Sandbox(SandboxName), Provider(ProviderName), Profile(ProfileId), Workspace(OpenShellWorkspace) }
+@@ -2274,7 +2274,7 @@ pub enum RestartError {
+ 
+ `attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
+ 
+-`sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::TerminalCleanupUnconfirmed`. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
++`sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::CleanupUnconfirmed` carrying that open error. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
+ 
+ `AttachedTerminal` wraps the `TerminalSession` and is the only handle that `attach` returns, so the CLI pump and every pane send input through `AttachedTerminal::input`. `input` splits each chunk with the pure function `split_replies` into plain bytes and terminal replies: cursor position reports (`ESC [ <row> ; <col> R`), device attribute replies (`ESC [ ? ... c` and `ESC [ > ... c`), and OSC 10 and 11 color replies (`ESC ] 10 ;` and `ESC ] 11 ;`, ended by BEL or `ESC \`). Plain bytes always go through. Only when the chunk holds a reply does `input` read `RUN_STATE` once through the gateway: the replies go through only for `Reported(Running)`, and they are dropped for `Waiting`, `Exited`, `Unreadable`, and `Invalid`. Reading at the moment of the reply sees every change, including a restart after `Exited`. A reply split across two chunks is not recognized (terminals write a reply in one chunk; inferred). Replayed queries make the terminal answer them again on every attach, and those answers would sit in the PTY queue while `jackin-start` waits (D09, P7.4 F3).
+ 

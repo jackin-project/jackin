@@ -1,0 +1,132 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug P1 (Medium): in crates/usage/jackin-usage-provider-claude/src/lib.rs grant_bucket, a positive grant (resets_left > 0) with a malformed ends_at was silently dropped instead of reported as malformed data (ProviderError::Decode). Semantics that must be preserved: absent or null ends_at keeps the grant with no reset time; a valid past ends_at drops the grant; a valid future ends_at keeps the grant with that reset time. A previous round failed review for dropping expired grants wrongly and for adding a public test seam; this round uses json_epoch (check exactly what json_epoch in jackin-usage-provider-core accepts: ISO strings, numbers, trimmed or blank strings, what it returns for them, and whether it differs from the old trim + parse_iso_epoch path in a way that regresses valid inputs seen in real responses, e.g. fractional seconds, offsets, epoch millis vs seconds), and the tests go through the hermetic fake-server path in crates/usage/jackin-usage/tests/usage/providers/claude.rs. Verify the string replacements in the tests really match the fixture text (crates/usage/jackin-usage/tests/usage/fixtures/claude/oauth_usage_grants.json) so the tests are not vacuous, that the expected windows (order, reset values, now) are right, and how a Decode ProviderError maps to UnavailableReason::Provider (is the text exactly the Decode message?). The author could not run the tests in its sandbox.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/crates/usage/jackin-usage-provider-claude/src/lib.rs b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+index a8da41591..efbc7fd3e 100644
+--- a/crates/usage/jackin-usage-provider-claude/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+@@ -6,12 +6,15 @@ mod windows;
+ 
+ use jackin_usage_provider_core::{
+     Auth, Bucket, BucketKind, Credential, Http, Money, ProviderError, Remaining, json_epoch,
+-    json_integer, json_text, parse_iso_epoch,
++    json_integer, json_text,
+ };
+ use serde_json::Value;
+ 
+ pub const API_KEY_REASON: &str = "Anthropic API keys have no subscription quota";
+ 
++const BAD_ENDS_AT: ProviderError =
++    ProviderError::Decode("a Claude grant ends_at is not a valid timestamp");
++
+ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
+ const API_KEY_PREFIX: &str = "sk-ant-api";
+ 
+@@ -92,18 +95,14 @@ fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError
+         return Ok(None);
+     };
+     let ends_at = match grant.get("ends_at").filter(|value| !value.is_null()) {
+-        Some(value) => match value
+-            .as_str()
+-            .map(str::trim)
+-            .filter(|text| !text.is_empty())
+-        {
+-            Some(text) => match parse_iso_epoch(text) {
+-                Some(at) if at > now => Some(at),
+-                _ => return Ok(None),
+-            },
+-            None => return Ok(None),
+-        },
+         None => None,
++        Some(value) => {
++            let at = json_epoch(value).ok_or(BAD_ENDS_AT)?;
++            if at <= now {
++                return Ok(None);
++            }
++            Some(at)
++        }
+     };
+     let resets = Money::new(left, 0, "resets").ok_or(ProviderError::OUT_OF_RANGE)?;
+     Ok(Some(
+diff --git a/crates/usage/jackin-usage/tests/usage/providers/claude.rs b/crates/usage/jackin-usage/tests/usage/providers/claude.rs
+index 72573c835..fb7b1315c 100644
+--- a/crates/usage/jackin-usage/tests/usage/providers/claude.rs
++++ b/crates/usage/jackin-usage/tests/usage/providers/claude.rs
+@@ -26,6 +26,7 @@ const ROUTINES: &str = include_str!("../fixtures/claude/oauth_usage_routines.jso
+ const CREDENTIALS: &str = include_str!("../fixtures/claude/credentials.json");
+ const NO_OAUTH: &str = include_str!("../fixtures/claude/credentials_no_oauth.json");
+ const GRANTS: &str = include_str!("../fixtures/claude/oauth_usage_grants.json");
++const BAD_ENDS_AT: &str = "a Claude grant ends_at is not a valid timestamp";
+ 
+ const FIVE: Want = want(
+     WindowKind::FiveHour,
+@@ -340,6 +341,67 @@ async fn the_grants_of_the_cedar_ember_block_are_windows_port_fidelity() -> Test
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_malformed_grant_ends_at_is_a_provider_error_port_fidelity() -> TestResult {
++    guard(async {
++        let body = GRANTS.replace("2026-01-02T00:00:00Z", "not-a-date");
++        let outcome = windows_for(&body).await?;
++        assert_eq!(
++            unavailable(&outcome),
++            &UnavailableReason::Provider(BAD_ENDS_AT.to_owned())
++        );
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn an_expired_grant_is_dropped_and_a_grant_without_ends_at_is_kept_port_fidelity()
++-> TestResult {
++    guard(async {
++        let fable = want(
++            WindowKind::Other,
++            "fable resets",
++            None,
++            Left::Amount("2", "resets"),
++            Some(1_767_830_400),
++        );
++        let session = want(
++            WindowKind::Other,
++            "session resets",
++            None,
++            Left::Amount("3", "resets"),
++            None,
++        );
++        let expired = GRANTS.replace("2026-01-02T00:00:00Z", "2025-12-01T00:00:00Z");
++        assert_windows(&windows_for(&expired).await?, &[fable]);
++
++        let ending_now = GRANTS.replace("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z");
++        assert_windows(&windows_for(&ending_now).await?, &[fable]);
++
++        let absent = GRANTS.replace("\"ends_at\":\"2026-01-02T00:00:00Z\",", "");
++        assert_windows(&windows_for(&absent).await?, &[session, fable]);
++
++        let null = GRANTS.replace("\"ends_at\":\"2026-01-02T00:00:00Z\"", "\"ends_at\":null");
++        assert_windows(&windows_for(&null).await?, &[session, fable]);
++
++        let epoch = GRANTS.replace(
++            "\"ends_at\":\"2026-01-02T00:00:00Z\"",
++            "\"ends_at\":1767312000",
++        );
++        let reset = want(
++            WindowKind::Other,
++            "session resets",
++            None,
++            Left::Amount("3", "resets"),
++            Some(1_767_312_000),
++        );
++        assert_windows(&windows_for(&epoch).await?, &[reset, fable]);
++        Ok(())
++    })
++    .await
++}
++
+ fn used_first(usage: &jackin_usage::AccountUsage) -> f64 {
+     windows_of(&usage.outcome)[0]
+         .used

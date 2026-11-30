@@ -1,0 +1,66 @@
+Work only in your current directory (your private worktree); never cd into or edit ~/Projects/jackin or any other checkout. Read AGENTS.md and CLAUDE.md first: Conventional Commits, NO code comments of any kind (D17), clippy excessive-nesting-threshold 5, workspace lint clippy::unwrap_used = deny (also in tests: use Result and `?`). Run cargo fmt before finishing. Your diff is exported as a patch; do not push or comment on GitHub. Do not start sandboxes, gateways or model requests. Never print secrets. Keep the change small. Run ONLY the focused commands given; never xtask ci or the workspace gate (the host is heavily loaded). Do not leave helper files in the worktree.
+Bug P2 (Medium, crates/usage/jackin-usage-provider-mimo/src/lib.rs:35-40,80-89): the quota triple (total_credits, used_credits, remaining_credits) is deserialized without checking total == used + remaining, so an inconsistent triple is accepted. Fix: reject an inconsistent triple, and u64 overflow of used + remaining, with the provider's Decode error; a consistent exact u64 triple (for example 9007199254740993, 9007199254740993, 0) must still parse exactly.
+A previous round's source change (serde try_from on CreditQuota via a CreditQuotaWire struct and checked_add; diff inline below) was judged correct, but FAILED review on the test: it called `.unwrap()` (denied by clippy::unwrap_used), and its helper decode_credit_quota re-implemented the fetch error mapping locally instead of driving the public fetch path. Keep the source fix (you may re-create it yourself from the inline diff) and replace the test with ONE test in crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs that follows the sibling tests there: start the UsageServer, serve a body whose quota is {total_credits:100, used_credits:70, remaining_credits:20}, call the public fetch function the sibling tests call, and assert the result is Err(ProviderError::Decode(_)); in the same test also serve the u64::MAX overflow triple {u64::MAX, u64::MAX, 1} and assert Decode, and serve a consistent exact triple and assert it still parses with the exact counts (reuse the existing exact-count assertions of `reads_exact_credit_counts_and_utc_period` if convenient). Use `Result<(), Box<dyn Error>>` and `?`, no unwrap/expect/panic. If the sandbox cannot bind sockets so UsageServer tests cannot run, say so, still make clippy and fmt pass, and give red-on-main evidence by reasoning. The test must fail on origin/main (temporarily revert only the src fix, then restore it).
+Focused commands: mise exec -- cargo nextest run -p jackin-usage-provider-mimo ; mise exec -- cargo clippy -p jackin-usage-provider-mimo --all-targets -- -D warnings
+Return: diff summary, test and clippy summaries, red-on-main evidence.
+Previous diff, for reference only:
+diff --git a/crates/usage/jackin-usage-provider-mimo/src/lib.rs b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+index 0efa37bab..9103b66e0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+@@ -33,12 +33,39 @@ pub struct TokenPlan {
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
++#[serde(try_from = "CreditQuotaWire")]
+ pub struct CreditQuota {
+     pub total_credits: u64,
+     pub used_credits: u64,
+     pub remaining_credits: u64,
+ }
+ 
++#[derive(Deserialize)]
++struct CreditQuotaWire {
++    total_credits: u64,
++    used_credits: u64,
++    remaining_credits: u64,
++}
++
++impl TryFrom<CreditQuotaWire> for CreditQuota {
++    type Error = &'static str;
++
++    fn try_from(quota: CreditQuotaWire) -> Result<Self, Self::Error> {
++        let calculated_total_credits = quota
++            .used_credits
++            .checked_add(quota.remaining_credits)
++            .ok_or("credit quota overflow")?;
++        if calculated_total_credits != quota.total_credits {
++            return Err("inconsistent credit quota");
++        }
++        Ok(Self {
++            total_credits: quota.total_credits,
++            used_credits: quota.used_credits,
++            remaining_credits: quota.remaining_credits,
++        })
++    }
++}
++
+ #[derive(Deserialize)]
+ struct Response {
+     object: String,
+diff --git a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+index 8b79bde4f..1b8726cc0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
++++ b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+@@ -22,6 +22,11 @@ fn plan() -> Value {
+     })
+ }
+ 
++fn decode_credit_quota(value: Value) -> Result<CreditQuota, ProviderError> {
++    serde_json::from_value(value)
++        .map_err(|_| ProviderError::Decode("invalid MiMo Token Plan response"))
++}
++
+ #[tokio::test]
+ async fn reads_exact_credit_counts_and_utc_period() -> Result<(), Box<dyn Error>> {
+     let server = UsageServer::start().await?;

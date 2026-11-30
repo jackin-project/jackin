@@ -1,0 +1,107 @@
+Repo (read-only reference): ~/Projects/jackin at origin/main. Read-only review of the diff below; edit nothing. Read AGENTS.md (D17 no comments; nesting limit 5).
+Context: Bug P3 (Low): in crates/usage/jackin-usage-provider-cursor/src/lib.rs:26-31, reversed billing bounds (billingCycleEnd < billingCycleStart) were accepted: i64::checked_sub only catches overflow, not a negative result, so a negative window length and a reset in the past were produced. The fix must reject reversed bounds with ProviderError::OUT_OF_RANGE; when only one bound is present there is still no window length. The test idea: end < start returns OUT_OF_RANGE; either bound absent alone still yields no length. Also check: the new tests/fetch.rs uses jackin_core, jackin_testkit and tokio; confirm the crate's Cargo.toml declares them as dev-dependencies (the diff changes no Cargo.toml / Cargo.lock) and whether the xtask LAYERS row (crates/xtask/src/checks/layers.rs) for the cursor crate allows those dev-dependencies (compare sibling provider crates that have tests); check bucket.kind / BucketKind::Other really exist and the single-bound assertions are meaningful.
+Is it fixed at the root, are all call sites covered, does the new test fail on origin/main (reason it out, the author could not always run it), will it compile (check Cargo.toml dev-dependencies and every helper name/signature it uses exist and are public), is anything outside the bug's scope? Return findings with file:line tagged Blocking or Non-blocking, last line exactly VERDICT: PASS or VERDICT: FAIL (only Blocking findings justify FAIL).
+
+DIFF:
+diff --git a/crates/usage/jackin-usage-provider-cursor/src/lib.rs b/crates/usage/jackin-usage-provider-cursor/src/lib.rs
+index 2c679cc8f..6fd600212 100644
+--- a/crates/usage/jackin-usage-provider-cursor/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-cursor/src/lib.rs
+@@ -26,7 +26,12 @@ pub async fn fetch(http: &Http, credential: Credential<'_>) -> Result<Vec<Bucket
+     let start = body.get("billingCycleStart").and_then(seconds);
+     let end = body.get("billingCycleEnd").and_then(seconds);
+     let length = match start.zip(end) {
+-        Some((start, end)) => Some(end.checked_sub(start).ok_or(ProviderError::OUT_OF_RANGE)?),
++        Some((start, end)) => {
++            if end < start {
++                return Err(ProviderError::OUT_OF_RANGE);
++            }
++            Some(end - start)
++        }
+         None => None,
+     };
+     Ok([
+diff --git a/crates/usage/jackin-usage-provider-cursor/tests/fetch.rs b/crates/usage/jackin-usage-provider-cursor/tests/fetch.rs
+new file mode 100644
+index 000000000..2504b7744
+--- /dev/null
++++ b/crates/usage/jackin-usage-provider-cursor/tests/fetch.rs
+@@ -0,0 +1,78 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::error::Error;
++use std::time::Duration;
++
++use jackin_core::Provider;
++use jackin_testkit::{Method, Route, UsageServer};
++use jackin_usage_provider_core::{Credential, Http, ProviderError};
++use jackin_usage_provider_cursor::fetch;
++
++#[tokio::test]
++async fn fetch_rejects_reversed_billing_bounds() -> Result<(), Box<dyn Error>> {
++    let server = UsageServer::start().await?;
++    let http =
++        Http::new(Duration::from_secs(4)).with_base(&server.provider_base(Provider::Cursor))?;
++    let path = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
++    let body = r#"{"planUsage":{"totalPercentUsed":50,"autoPercentUsed":30,"apiPercentUsed":20},"billingCycleStart":1700000000,"billingCycleEnd":1600000000}"#;
++    server.serve(
++        Provider::Cursor,
++        Method::Post,
++        path,
++        Route::json(200, body).requires_header("authorization", "Bearer fixture"),
++    );
++    let err = fetch(&http, Credential::Token("fixture"))
++        .await
++        .unwrap_err();
++    assert_eq!(err, ProviderError::OUT_OF_RANGE);
++    Ok(())
++}
++
++#[tokio::test]
++async fn fetch_single_start_bound_yields_no_length() -> Result<(), Box<dyn Error>> {
++    let server = UsageServer::start().await?;
++    let http =
++        Http::new(Duration::from_secs(4)).with_base(&server.provider_base(Provider::Cursor))?;
++    let path = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
++    let body = r#"{"planUsage":{"totalPercentUsed":50,"autoPercentUsed":30,"apiPercentUsed":20},"billingCycleStart":1700000000}"#;
++    server.serve(
++        Provider::Cursor,
++        Method::Post,
++        path,
++        Route::json(200, body).requires_header("authorization", "Bearer fixture"),
++    );
++    let buckets = fetch(&http, Credential::Token("fixture")).await?;
++    for bucket in &buckets {
++        assert_eq!(
++            bucket.kind,
++            jackin_usage_provider_core::BucketKind::Other,
++            "expected Other kind when only start present"
++        );
++    }
++    Ok(())
++}
++
++#[tokio::test]
++async fn fetch_single_end_bound_yields_no_length() -> Result<(), Box<dyn Error>> {
++    let server = UsageServer::start().await?;
++    let http =
++        Http::new(Duration::from_secs(4)).with_base(&server.provider_base(Provider::Cursor))?;
++    let path = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
++    let body = r#"{"planUsage":{"totalPercentUsed":50,"autoPercentUsed":30,"apiPercentUsed":20},"billingCycleEnd":1700000000}"#;
++    server.serve(
++        Provider::Cursor,
++        Method::Post,
++        path,
++        Route::json(200, body).requires_header("authorization", "Bearer fixture"),
++    );
++    let buckets = fetch(&http, Credential::Token("fixture")).await?;
++    for bucket in &buckets {
++        assert_eq!(
++            bucket.kind,
++            jackin_usage_provider_core::BucketKind::Other,
++            "expected Other kind when only end present"
++        );
++    }
++    Ok(())
++}
