@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::exec_rpc::{Step, scripted};
 use super::fakes::{Recorded, ScriptedRunner, exited};
-use super::harness::{Env, config, env, guard, resolved};
+use super::harness::{Env, config, env, env_with_endpoint_suffix, guard, resolved};
 use super::support::{add_sandbox, sandbox_name};
 
 pub(super) const TRANSFER_WORKSPACE: &str = "jackin-ws";
@@ -136,7 +136,7 @@ fn sums_reply(
 
 #[tokio::test]
 async fn upload_tree_and_upload_file_run_one_scoped_call_each_and_compare_the_file_digest() {
-    let env = env().await;
+    let env = env_with_endpoint_suffix("/gateway/api/v1").await;
     add_sandbox(
         &mut env.server.state(),
         TRANSFER_WORKSPACE,
@@ -471,7 +471,7 @@ async fn failed_tree_and_file_uploads_name_their_own_step_and_never_ask_for_a_di
 
 #[tokio::test]
 async fn download_names_the_targets_and_verifies_the_digest() {
-    let env = env().await;
+    let env = env_with_endpoint_suffix("/gateway/api/v1").await;
     add_sandbox(
         &mut env.server.state(),
         TRANSFER_WORKSPACE,
