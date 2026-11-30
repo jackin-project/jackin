@@ -816,13 +816,13 @@ fn resolve_instances(
     }
 }
 
-pub fn plan_launch(
+fn validate_launch_request(
     config: &Config,
     role: &LoadedRole,
-    request: LaunchRequest,
-) -> Result<LaunchPlan, PlanError> {
-    let (gateway, entry) = config.resolve_gateway(Some(&request.gateway))?;
-    let (workspace_name, workspace) = config.workspace_for(request.project.path())?;
+    workspace_name: &WorkspaceName,
+    workspace: &Workspace,
+    request: &LaunchRequest,
+) -> Result<(), PlanError> {
     if &request.role != role.name() {
         return Err(PlanError::RoleMismatch {
             requested: request.role.clone(),
@@ -842,6 +842,17 @@ pub fn plan_launch(
             }
         }
     }
+    Ok(())
+}
+
+pub fn plan_launch(
+    config: &Config,
+    role: &LoadedRole,
+    request: LaunchRequest,
+) -> Result<LaunchPlan, PlanError> {
+    let (gateway, entry) = config.resolve_gateway(Some(&request.gateway))?;
+    let (workspace_name, workspace) = config.workspace_for(request.project.path())?;
+    validate_launch_request(config, role, workspace_name, workspace, &request)?;
     let (agent, provider) = lead_agent_provider(&request);
     let lead_flag = match request
         .instances
