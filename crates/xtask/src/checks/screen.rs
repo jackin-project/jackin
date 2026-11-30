@@ -3681,9 +3681,13 @@ fn uncertain_lint_meta(
                 .is_some_and(|name| name != "crate");
         let dynamic_tool = simple_tool || repeated_tool.is_some();
         let tool_end = repeated_tool.map_or(position + 1 + usize::from(simple_tool), |end| end + 1);
+        let whole_repetition = repeated_tool.is_some()
+            && matches!(tokens.get(position + 2..position + 5), Some([dollar, name, close])
+                if dollar.is_punct('$') && name.ident().is_some_and(|name| name != "crate")
+                    && close.is_punct(')'));
         if start
             && dual_eligible
-            && simple_tool
+            && (simple_tool || whole_repetition)
             && (tool_end == end - 1
                 || tokens
                     .get(tool_end)

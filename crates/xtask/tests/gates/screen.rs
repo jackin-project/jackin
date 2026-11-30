@@ -497,7 +497,13 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! forwarded_path { ($lint:path) => { attribute!(r#expect($lint)); }; }\n\
          macro_rules! strict_path { ($lint:path) => { #[deny($lint)] fn marker() {} }; }\n\
          macro_rules! inert_path { ($lint:path) => { ::core::stringify!(#[allow($lint)] fn marker() {}); }; }\n\
-         macro_rules! opaque_path { ($lint:path) => { discard_tokens!(#[allow($lint)] fn marker() {}); }; }\n",
+         macro_rules! opaque_path { ($lint:path) => { discard_tokens!(#[allow($lint)] fn marker() {}); }; }\n\
+         macro_rules! repeated_path { ($($lint:path),+ $(,)?) => { #[allow($($lint),+)] fn marker() {} }; }\n\
+         macro_rules! forwarded_repeated_path { ($($lint:path),+ $(,)?) => { attribute!(r#expect($($lint),+)); }; }\n\
+         macro_rules! strict_repeated_path { ($($lint:path),+ $(,)?) => { #[deny($($lint),+)] fn marker() {} }; }\n\
+         macro_rules! inert_repeated_path { ($($lint:path),+ $(,)?) => { ::core::stringify!(#[allow($($lint),+)] fn marker() {}); }; }\n\
+         macro_rules! disabled_repeated_path { ($($lint:path),+ $(,)?) => { #[cfg_attr(any(), allow($($lint),+))] fn marker() {} }; }\n\
+         macro_rules! opaque_repeated_path { ($($lint:path),+ $(,)?) => { discard_tokens!(#[allow($($lint),+)] fn marker() {}); }; }\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),
@@ -506,6 +512,8 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
             ("C1", 16, "uncertain"),
             ("C1", 25, "cannot be proven"),
             ("C1", 26, "uncertain"),
+            ("C1", 30, "cannot be proven"),
+            ("C1", 31, "uncertain"),
         ],
     )
 }
