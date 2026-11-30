@@ -318,10 +318,10 @@ impl Run<'_> {
         LaunchOutcome::Ready(finish.target)
     }
 
-    async fn enter(&mut self, step: LaunchStep) {
+    async fn enter(&mut self, step: LaunchStep) -> bool {
         self.tracker
             .enter(self.events, step, self.known.as_ref())
-            .await;
+            .await
     }
 
     fn live(&self) -> Result<(), Stop> {
@@ -411,7 +411,7 @@ impl Run<'_> {
     }
 
     async fn image(&mut self) -> Result<(), Stop> {
-        self.enter(LaunchStep::Image).await;
+        let announced = self.enter(LaunchStep::Image).await;
         let (events, plan, cancel) = (self.events, self.plan, self.cancel);
         let engine = self.session.deps.engine.as_ref();
         let (sender, mut receiver) = mpsc::channel(IMAGE_PROGRESS);
@@ -422,13 +422,16 @@ impl Run<'_> {
         };
         let forward = async {
             while let Some(event) = receiver.recv().await {
-                events.emit(LaunchEvent::Image(event)).await;
+                if announced {
+                    events.emit(LaunchEvent::Image(event)).await;
+                }
             }
         };
         let (result, ()) = tokio::join!(work, forward);
         let held = result.map_err(|error| failed(LaunchStep::Image, error))?;
-        if held.image.source == ImageSource::Cache {
-            self.tracker.skip(SkipReason::ImageCached);
+        if announced && held.image.source == ImageSource::Cache {
+            self.tracker
+                .skip(LaunchStep::Image, SkipReason::ImageCached);
         }
         self.done.image = Some(held.image);
         self.image_hold = Some(held.hold);
@@ -436,7 +439,7 @@ impl Run<'_> {
     }
 
     async fn provider(&mut self) -> Result<(), Stop> {
-        self.enter(LaunchStep::Provider).await;
+        let announced = self.enter(LaunchStep::Provider).await;
         let providers: Vec<_> = self.plan.draft().providers().to_vec();
         let accounts: Vec<_> = self.plan.instance_accounts().to_vec();
         let agents: Vec<_> = self
@@ -486,7 +489,10 @@ impl Run<'_> {
             .map_err(|error| failed(LaunchStep::Provider, error))?;
             self.live()?;
             if state == ProviderState::Present && !Session::holds_static_key(account, *agent) {
-                self.tracker.skip(SkipReason::ProviderPresent);
+                if announced {
+                    self.tracker
+                        .skip(LaunchStep::Provider, SkipReason::ProviderPresent);
+                }
                 continue;
             }
             let synced = self
@@ -503,8 +509,9 @@ impl Run<'_> {
                         },
                     ),
                 })?;
-            if !synced {
-                self.tracker.skip(SkipReason::ProviderPresent);
+            if !synced && announced {
+                self.tracker
+                    .skip(LaunchStep::Provider, SkipReason::ProviderPresent);
             }
         }
         self.done.steps.insert(LaunchStep::Provider);
@@ -942,7 +949,7 @@ impl Run<'_> {
 
     async fn upload(&mut self, sandbox: &SandboxName) -> Result<(), Stop> {
         const STEP: LaunchStep = LaunchStep::Upload;
-        self.enter(STEP).await;
+        let announced = self.enter(STEP).await;
         let deps = &self.session.deps;
         let launch = self.plan.launch_id();
         let _held = project::hold(deps, launch, self.cancel)
@@ -950,16 +957,39 @@ impl Run<'_> {
             .map_err(|error| failed(STEP, error))?;
         let dir = project::staging_dir(deps, launch).map_err(|error| failed(STEP, error))?;
         let limit = deps.limits.upload;
-        let timed = tokio::time::timeout(limit, self.upload_once(sandbox, &dir)).await;
+        let mut upload = None;
+        let completed = deps
+            .host
+            .clock
+            .timeout(
+                limit,
+                Box::pin(async {
+                    upload = Some(self.upload_once(sandbox, &dir).await);
+                }),
+            )
+            .await;
         project::release(deps, &dir).await;
-        match timed {
-            Ok(Ok(Uploaded::Done)) => Ok(()),
-            Ok(Ok(Uploaded::ByPeer)) => {
-                self.tracker.skip(SkipReason::AlreadyUploaded);
+        if !completed {
+            return Err(failed(
+                STEP,
+                GatewayError::Timeout {
+                    op: GatewayOp::UploadTree,
+                    after: limit,
+                    group: None,
+                },
+            ));
+        }
+        match upload {
+            Some(Ok(Uploaded::Done)) => Ok(()),
+            Some(Ok(Uploaded::ByPeer)) => {
+                if announced {
+                    self.tracker
+                        .skip(LaunchStep::Upload, SkipReason::AlreadyUploaded);
+                }
                 Ok(())
             }
-            Ok(Err(stop)) => Err(stop),
-            Err(_) => Err(failed(
+            Some(Err(stop)) => Err(stop),
+            None => Err(failed(
                 STEP,
                 GatewayError::Timeout {
                     op: GatewayOp::UploadTree,
@@ -1004,16 +1034,20 @@ impl Run<'_> {
 
     async fn hooks(&mut self, sandbox: &SandboxName, plan: HookPlan) -> Result<(), Stop> {
         const STEP: LaunchStep = LaunchStep::Hooks;
-        self.enter(STEP).await;
-        if plan.setup_done {
-            self.tracker.skip(SkipReason::SetupAlreadyDone);
+        let announced = self.enter(STEP).await;
+        if announced && plan.setup_done {
+            self.tracker
+                .skip(LaunchStep::Hooks, SkipReason::SetupAlreadyDone);
         }
         if plan.setup || plan.preflight {
             let _held = self.hold_hooks().await?;
             let gateway = self.session.deps.gateway.as_ref();
             let mut setup = plan.setup;
             if setup && self.setup_done(sandbox).await? {
-                self.tracker.skip(SkipReason::SetupAlreadyDone);
+                if announced {
+                    self.tracker
+                        .skip(LaunchStep::Hooks, SkipReason::SetupAlreadyDone);
+                }
                 setup = false;
             }
             let env = read_until_cancelled(

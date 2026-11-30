@@ -19,6 +19,15 @@ use super::support::{TestResult, fake, guard, path, program_run, ready, sh};
 
 const HOLD: &str = "alias.hold=!f() { while [ ! -e \"$1\" ]; do sleep 0.02; done; }; f";
 
+#[tokio::test]
+async fn unrepresentable_timeout_waits_for_work() {
+    let clock = FakeClock::new();
+    clock.advance(Duration::from_secs(1));
+    assert!(clock.timeout(Duration::MAX, Box::pin(async {})).await);
+    let mut pending = clock.timeout(Duration::MAX, Box::pin(std::future::pending()));
+    assert!(poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
+}
+
 struct Sleeper {
     future: Pin<Box<dyn Future<Output = ()> + Send>>,
     finished: bool,

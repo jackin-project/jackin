@@ -30,3 +30,8 @@ pub use deps::*;
 pub use host::*;
 pub use model::*;
 pub use request::*;
+
+fn current_activity(activity: &serde_json::Value, now: i64) -> bool {
+    time::OffsetDateTime::from_unix_timestamp(now)
+        .is_ok_and(|date| activity["as_of"].as_str() == Some(date.date().to_string().as_str()))
+}
