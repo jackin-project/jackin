@@ -20,7 +20,7 @@ async fn the_provider_is_synced_once_and_a_missing_key_stops_before_the_sandbox(
         let rig = launch_rig().await?;
         ready(rig.launch_observed(1).await?)?;
 
-        let tuple = jackin_core::lookup_tuple(Agent::Codex, Provider::Zai)?;
+        let tuple = lookup_tuple(Agent::Codex, Provider::Zai)?;
         let canonical = ProviderProfile::parse(tuple_profile_asset(tuple))?;
         let drifted = ProviderProfile {
             yaml: T18_DRIFTED_PROFILE,
@@ -318,41 +318,41 @@ async fn oauth_profiles_converge_without_republishing_present_providers() -> Tes
 #[tokio::test]
 async fn a_wrong_provider_secondary_refuses_the_public_launch_path_without_effects() -> TestResult {
     guard(async {
-        let role = jackin_testkit::RoleFixture::new("sentinel")?.manifest_text(
+        let role = RoleFixture::new("sentinel")?.manifest_text(
             "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.codex]\ninstructions = \"instructions/codex.md\"\n\n[agents.claude]\ninstructions = \"instructions/claude.md\"\n\n[docker]\nenabled = false\n".to_owned(),
         );
         let mut rig = jackin_testkit::Rig::builder().role(role).build().await?;
         rig.world
             .config
             .edit(vec![
-                jackin_core::ConfigEdit::AddAccount(jackin_core::Account::new(
-                    jackin_core::AccountName::parse("zai-lead")?,
-                    jackin_core::Provider::Zai,
-                    jackin_core::CredentialSource::Env {
+                ConfigEdit::AddAccount(Account::new(
+                    AccountName::parse("zai-lead")?,
+                    Provider::Zai,
+                    CredentialSource::Env {
                         var: jackin_core::EnvName::parse("ZAI_TEST_PLACEHOLDER")?,
                     },
                 )?),
-                jackin_core::ConfigEdit::AddAccount(jackin_core::Account::new(
-                    jackin_core::AccountName::parse("not-zai")?,
-                    jackin_core::Provider::Kimi,
-                    jackin_core::CredentialSource::Env {
+                ConfigEdit::AddAccount(Account::new(
+                    AccountName::parse("not-zai")?,
+                    Provider::Kimi,
+                    CredentialSource::Env {
                         var: jackin_core::EnvName::parse("KIMI_TEST_PLACEHOLDER")?,
                     },
                 )?),
             ], &CancellationToken::new())
             .await?;
         rig.config = rig.world.config.load().await?;
-        let instances = jackin_core::AgentInstances::new(vec![
-            jackin_core::AgentInstance::new(
-                jackin_core::Agent::ClaudeCode,
-                jackin_core::Provider::Zai,
-                jackin_core::AccountName::parse("zai-lead")?,
+        let instances = AgentInstances::new(vec![
+            AgentInstance::new(
+                Agent::ClaudeCode,
+                Provider::Zai,
+                AccountName::parse("zai-lead")?,
                 "glm-5.3".to_owned(),
             ),
-            jackin_core::AgentInstance::new(
-                jackin_core::Agent::Codex,
-                jackin_core::Provider::Zai,
-                jackin_core::AccountName::parse("not-zai")?,
+            AgentInstance::new(
+                Agent::Codex,
+                Provider::Zai,
+                AccountName::parse("not-zai")?,
                 "glm-5.3".to_owned(),
             ),
         ])?;
@@ -373,7 +373,7 @@ async fn a_wrong_provider_secondary_refuses_the_public_launch_path_without_effec
                 jackin_session::PlanError::Selection(
                     jackin_core::SelectionError::FlagProviderMismatch {
                         account,
-                        expected: jackin_core::Provider::Zai,
+                        expected: Provider::Zai,
                     }
                 ) if account.as_str() == "not-zai"
             ),
