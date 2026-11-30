@@ -692,7 +692,11 @@ fn reached_path_states(source: usize, types: &TypeScopes<'_>) -> BTreeMap<usize,
             3
         } else if conditional {
             2
-        } else if matches!(visible, Err(AliasResolutionError::UncertainGlobRoot)) {
+        } else if matches!(
+            visible,
+            Err(AliasResolutionError::UncertainGlobRoot
+                | AliasResolutionError::UncertainGeneratedExternRoot)
+        ) {
             1
         } else if matches!(visible, Err(AliasResolutionError::AmbiguousCargoRoot)) {
             4
@@ -812,6 +816,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
         if !continues_path
             && let Some(Err(
                 error @ (AliasResolutionError::UncertainGlobRoot
+                | AliasResolutionError::UncertainGeneratedExternRoot
                 | AliasResolutionError::AmbiguousCargoRoot
                 | AliasResolutionError::UncertainExportRoot),
             )) = root
@@ -967,9 +972,10 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
                     Err(AliasResolutionError::ConditionalRoot) => {
                         "C1: conditional declaration leaves ratatui root provenance uncertain"
                     }
-                    Err(AliasResolutionError::UncertainGlobRoot) => {
-                        "C1: wildcard import leaves ratatui root provenance uncertain"
-                    }
+                    Err(
+                        AliasResolutionError::UncertainGlobRoot
+                        | AliasResolutionError::UncertainGeneratedExternRoot,
+                    ) => "C1: wildcard import leaves ratatui root provenance uncertain",
                     Err(AliasResolutionError::AmbiguousCargoRoot) => {
                         "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain"
                     }
@@ -1280,6 +1286,7 @@ enum AliasResolutionError {
     ConditionalParameters,
     ConditionalRoot,
     UncertainGlobRoot,
+    UncertainGeneratedExternRoot,
     UncertainExportRoot,
     AmbiguousCargoRoot,
     ConditionalMacro,
@@ -1287,7 +1294,7 @@ enum AliasResolutionError {
 
 fn glob_shadow(generated_extern: bool) -> Result<bool, AliasResolutionError> {
     if generated_extern {
-        Err(AliasResolutionError::UncertainGlobRoot)
+        Err(AliasResolutionError::UncertainGeneratedExternRoot)
     } else {
         Ok(false)
     }
@@ -5831,11 +5838,12 @@ impl<'a> TypeScopes<'a> {
                     return glob_shadow(generated_extern);
                 }
             }
-            if current.glob_import && !ignore_globs && name != "ratatui" {
+            if current.glob_import && (!ignore_globs || generated_extern) && name != "ratatui" {
                 let binding = self.root_glob_binding(scope, name, &mut glob_budget, work)?;
                 match binding {
                     GlobLookup::Found(..) => return glob_shadow(generated_extern),
-                    GlobLookup::Unknown => unknown_glob = true,
+                    GlobLookup::Unknown if !ignore_globs => unknown_glob = true,
+                    GlobLookup::Unknown => {}
                     GlobLookup::Absent => {}
                 }
             }
@@ -7586,6 +7594,7 @@ impl<'a> TypeScopes<'a> {
         &self,
         source: usize,
         leaf: &PathLeaf<'_>,
+        error: AliasResolutionError,
     ) -> Option<(usize, Violation)> {
         let rest = leaf.segments.get(1..).unwrap_or_default();
         if RATATUI_ALLOWED
@@ -7596,13 +7605,18 @@ impl<'a> TypeScopes<'a> {
             return None;
         }
         let file = &self.files[source];
+        let message = if matches!(error, AliasResolutionError::UncertainGeneratedExternRoot) {
+            "C1: macro-generated extern binding leaves ratatui root provenance uncertain"
+        } else {
+            "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain"
+        };
         Some((
             leaf.terminal,
             Violation::at_line(
                 CiStep::Screen,
                 file.path,
                 file.tokens[leaf.root].line,
-                "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain",
+                message,
             ),
         ))
     }
@@ -7637,8 +7651,11 @@ impl<'a> TypeScopes<'a> {
                     continue;
                 }
                 match self.direct_import_is_ratatui(scope, leaf) {
-                    Err(AliasResolutionError::AmbiguousCargoRoot) => {
-                        violations.extend(self.ambiguous_import_violation(source, leaf));
+                    Err(
+                        error @ (AliasResolutionError::AmbiguousCargoRoot
+                        | AliasResolutionError::UncertainGeneratedExternRoot),
+                    ) => {
+                        violations.extend(self.ambiguous_import_violation(source, leaf, error));
                         continue;
                     }
                     Ok(true) => {}
@@ -7678,7 +7695,7 @@ impl<'a> TypeScopes<'a> {
                                     .segments
                                     .get(1..)
                                     .is_some_and(|rest| rest == ["buffer", "Buffer"])
-                                && matches!(self.direct_import_is_ratatui(scope, leaf), Ok(true) | Err(AliasResolutionError::AmbiguousCargoRoot))
+                                && matches!(self.direct_import_is_ratatui(scope, leaf), Ok(true) | Err(AliasResolutionError::AmbiguousCargoRoot | AliasResolutionError::UncertainGeneratedExternRoot))
                         }) {
                             return None;
                         }
@@ -7822,7 +7839,7 @@ fn pattern_violations(
                 Err(AliasResolutionError::WorkLimit) => "C1: Screen alias resolution exceeded its work limit for this pattern",
                 Err(AliasResolutionError::ConditionalParameters) => "C1: conditional alias parameters leave Buffer provenance unresolved for this pattern",
                 Err(AliasResolutionError::ConditionalRoot) => "C1: conditional declaration leaves ratatui root provenance uncertain",
-                Err(AliasResolutionError::UncertainGlobRoot) => "C1: wildcard import leaves ratatui root provenance uncertain",
+                Err(AliasResolutionError::UncertainGlobRoot | AliasResolutionError::UncertainGeneratedExternRoot) => "C1: wildcard import leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::UncertainExportRoot) => "C1: exported macro invocation leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::AmbiguousCargoRoot) => "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::ConditionalMacro) => "C1: conditional macro shadow leaves matches provenance uncertain",

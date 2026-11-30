@@ -1703,7 +1703,7 @@ fn reached_macro_binding_prevents_a_definite_glob_shadow() -> TestResult {
     workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
     workspace.write(
         "crates/ratatui/src/lib.rs",
-        "pub mod widgets { pub struct Block; }\n",
+        "pub mod widgets { pub struct Block; }\npub mod buffer { pub struct Buffer; }\n",
     )?;
     workspace.write(
         LIB,
@@ -1723,12 +1723,24 @@ fn reached_macro_binding_prevents_a_definite_glob_shadow() -> TestResult {
          mod separate { use crate::provider::*; fn inspect() { let _: Option<(ratatui::widgets::Block, rt::widgets::Block)> = None; } }\n\
          mod opaque { use crate::provider::*; fn inspect() { let _ = ::core::stringify!(macro_rules! bind { () => { extern crate ratatui; }; } bind!()); let _: Option<ratatui::widgets::Block> = None; } }\n\
          mod explicit { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui; }; } bind!();\n\
-         \x20   fn inspect() { mod ratatui { pub mod widgets { pub struct Block; } } let _: Option<ratatui::widgets::Block> = None; } }\n",
+         \x20   fn inspect() { mod ratatui { pub mod widgets { pub struct Block; } } let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod canonical_import { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui; }; } bind!();\n\
+         \x20   use ratatui::widgets::Block;\n\
+         \x20   use ratatui::buffer::Buffer; }\n\
+         mod alias_import { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui as rt; }; } fn inspect() { bind!();\n\
+         \x20   use rt::widgets::Block;\n\
+         \x20   use rt::buffer::Buffer; } }\n\
+         mod local_rename { mod ratatui { pub mod buffer { pub struct Buffer; } } use ratatui::buffer::Buffer as Cells; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
         &workspace,
-        &[("C1", 6, "uncertain"), ("C1", 8, "uncertain")],
+        &[
+            ("C1", 6, "uncertain"),
+            ("C1", 8, "uncertain"),
+            ("C1", 19, "macro-generated extern"),
+            ("C1", 22, "macro-generated extern"),
+        ],
     )
 }
 
