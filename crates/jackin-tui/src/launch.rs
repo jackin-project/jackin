@@ -29,7 +29,7 @@ use jackin_session::{
     LaunchNextStep, LaunchOutcome, LaunchPlan, LaunchRequest, LaunchStep, LaunchWarning,
     LineDelivery, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate, RestoreFinding,
     RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name, error_chain,
-    launch_events, lookup_workspace, plan_launch,
+    launch_events, lookup_workspace, plan_launch, validate_tuple_selection,
 };
 use termrock::widgets::steps::StepState;
 use thiserror::Error;
@@ -453,14 +453,12 @@ fn instances_of(choices: &[Choice]) -> Result<jackin_core::AgentInstances, Insta
                 provider: *core_provider,
             })?;
         let model = if model.is_empty() {
-            jackin_core::lookup_tuple(*core, *core_provider)
-                .map_err(|_| PlanError::TupleNotSupported {
-                    agent: *core,
-                    provider: *core_provider,
-                    reason: "unknown tuple".to_owned(),
-                })?
-                .default_model
-                .to_owned()
+            match jackin_core::lookup_tuple(*core, *core_provider) {
+                Ok(tuple) => tuple,
+                Err(_) => validate_tuple_selection(*core, *core_provider, None)?,
+            }
+            .default_model
+            .to_owned()
         } else {
             model.clone()
         };
