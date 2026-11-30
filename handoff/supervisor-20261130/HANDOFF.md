@@ -84,8 +84,10 @@ git checkout -b work origin/main
 # tooling: mise (pins in mise.toml) and the repo's Rust toolchain
 mise install
 mise exec -- cargo xtask ci --fast          # the repo's fast gate (see AGENTS.md)
-# apply an unfinished unit:
-git apply handoff/supervisor-20261130/diffs/P1r2.diff   # from the handoff branch checkout
+# apply an unfinished unit at its recorded base (diffs/BASES.tsv; all are eb4d6b8), then bring it forward:
+git switch -c unit-p1 eb4d6b8aaaedf83afd596bf87122ac0bc154399a
+git show origin/checkpoint/supervisor-handoff-20261130:handoff/supervisor-20261130/diffs/P1r2.diff | git apply --index
+git commit -s -m "fix(usage): …" && git merge origin/main   # resolve conflicts, then gate
 ```
 
 Read `AGENTS.md`, `CONTRIBUTING.md` and `BRANCHING.md` first: Conventional Commits, `git commit -s`, no code comments (D17), clippy `excessive-nesting-threshold = 5`, the operator merges PRs, no force pushes.
@@ -96,3 +98,4 @@ Read `AGENTS.md`, `CONTRIBUTING.md` and `BRANCHING.md` first: Conventional Commi
 - Load-only flakes seen on a heavily loaded host and also failing on clean `main`: `a_128_mib_line_does_not_grow_process_memory`, and a SIGKILL of `omp_host_launch_uses_the_injected_world_home_instead_of_the_ambient_home` (passes in isolation).
 - The full workspace gate was never run by the supervisor (host load); CI is the gate of record for each PR.
 - Unknown: why #1352/#1355/#1356 were closed.
+- The unfinished diffs were made against `eb4d6b8` (recorded per diff in `diffs/BASES.tsv`); verified from a fresh clone that P1r2, P3r2 and T5 apply cleanly there. They do not all apply to current `main` directly.
