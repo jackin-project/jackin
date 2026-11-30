@@ -47,6 +47,24 @@ async fn a_shell_runs_in_the_project_with_the_launched_env_and_leaves_the_main_p
 }
 
 #[tokio::test]
+async fn a_shell_that_exits_with_a_non_zero_code_fails_like_attach() -> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        rig.launch(1).await?;
+        let (harness, handle) = prepared(&rig).await?;
+        let name = handle.name();
+        let ran = harness
+            .command(&["shell", name.as_str()])
+            .terminal(typed(b"exit 3\n")?)
+            .run()
+            .await?;
+        failed(&ran, ExitClass::Failure, &["exited with code 3"])?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_shell_needs_a_terminal_an_env_file_and_a_ready_sandbox() -> TestResult {
     guard(async {
         let rig = Rig::new().await?;

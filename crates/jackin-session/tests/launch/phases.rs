@@ -78,6 +78,104 @@ async fn a_settling_sandbox_is_waited_for_on_the_clock_until_ready() -> TestResu
 }
 
 #[tokio::test]
+async fn slow_provisioning_becomes_ready_in_the_original_sandbox() -> TestResult {
+    guard(async {
+        let limits = jackin_session::LaunchLimits {
+            preparation: Duration::from_secs(30),
+            ..limits(3, 20)
+        };
+        let rig = builder().await?.limits(limits).build().await?;
+        rig.gateway().inject(Fault::ProvisionFor { polls: 40 });
+        let name = rig.sandbox_name(1)?;
+        let original = async {
+            while rig.world.clock.slept().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let handle = rig.gateway().sandbox(&name).ok_or("sandbox missing")?;
+            assert_eq!(handle.phase(), Phase::Provisioning);
+            Ok::<_, Box<dyn std::error::Error>>((handle.root(), handle.labels()))
+        };
+        let launch = rig.launch_observed(1);
+        tokio::pin!(launch);
+        let (root, labels) = tokio::select! {
+            original = original => original?,
+            outcome = &mut launch => {
+                return Err(format!("launch finished before provisioning: {:?}", outcome?.result).into());
+            }
+        };
+        let target = ready(launch.await?)?;
+        let slept: Duration = rig.world.clock.slept().iter().sum();
+        assert!(slept > limits.ready && slept < limits.preparation, "{slept:?}");
+        assert_eq!(target.sandbox, name);
+        let handle = rig.handle(1).await?;
+        assert_eq!(handle.phase(), Phase::Ready);
+        assert_eq!((handle.root(), handle.labels()), (root, labels));
+        assert_eq!(rig.gateway().sandboxes().len(), 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_phase_after_slow_provisioning_gets_the_full_readiness_limit() -> TestResult {
+    guard(async {
+        let limits = jackin_session::LaunchLimits {
+            preparation: Duration::from_secs(20),
+            ..limits(3, 20)
+        };
+        let rig = builder().await?.limits(limits).build().await?;
+        ready(rig.launch_observed(1).await?)?;
+        let handle = rig.handle(1).await?;
+        let name = handle.name();
+        let labels = handle.labels();
+        let before = rig.world.clock.slept().len();
+        let elapsed = || {
+            rig.world
+                .clock
+                .slept()
+                .iter()
+                .skip(before)
+                .sum::<Duration>()
+        };
+        rig.gateway().force_phase(&name, Phase::Provisioning);
+        let transition = async {
+            while elapsed() <= limits.ready {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(handle.phase(), Phase::Provisioning);
+            rig.gateway().force_phase(&name, Phase::Unknown);
+            elapsed()
+        };
+        let launch = rig.launch_observed(1);
+        tokio::pin!(launch);
+        let (outcome, prepared) = tokio::select! {
+            biased;
+            prepared = transition => (launch.await?, Some(prepared)),
+            outcome = &mut launch => (outcome?, None),
+        };
+        let failed = failure(outcome)?;
+        assert_eq!(failed.step, LaunchStep::Ready);
+        let LaunchError::ReadyTimeout {
+            sandbox,
+            phase: Phase::Unknown,
+            after,
+        } = &*failed.error
+        else {
+            return Err(format!("expected an Unknown timeout, saw {:?}", failed.error).into());
+        };
+        let prepared = prepared.ok_or("launch finished before the phase changed")?;
+        assert!(prepared < limits.preparation, "{prepared:?}");
+        assert_eq!(sandbox, &name);
+        assert_eq!(*after, limits.ready);
+        assert_eq!(elapsed(), prepared + limits.ready);
+        assert_eq!((handle.phase(), handle.labels()), (Phase::Unknown, labels));
+        assert_eq!(rig.gateway().sandboxes().len(), 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_sandbox_that_settles_too_slowly_times_out_on_the_clock_and_a_patient_launch_joins_it()
 -> TestResult {
     guard(async {

@@ -652,7 +652,7 @@ pub struct LoadArgs {
         help = "Model for one instance"
     )]
     pub model_for: Vec<String>,
-    #[arg(long, help = "Model to use for this launch")]
+    #[arg(long, help = "Model for the lead agent; --model-for takes precedence")]
     pub model: Option<String>,
     #[arg(long, help = "Task text for the instances")]
     pub task: Option<String>,
