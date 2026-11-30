@@ -3,7 +3,9 @@
 
 use jackin_core::{Provider, Secret, Timestamp};
 use jackin_testkit::{Method, Route, UsageServer};
+use jackin_usage::accounts::{AccountPreferences, ConnectedAccount, UsageProvider};
 use jackin_usage::connected::KeyConnection;
+use jackin_usage::export::snapshot_account;
 use jackin_usage_provider_core::ProviderError;
 use serde_json::{Value, json};
 use std::error::Error;
@@ -17,6 +19,17 @@ fn key(management: bool) -> Value {
     json!({"data":{"is_management_key":management,"usage_daily":1.25,"usage_weekly":2.5,"usage_monthly":5.0,"byok_usage_daily":0.75,
     "effective_budget":{"limit_usd":4.0,"spend_usd":1.0,"reset_interval":"weekly"},
     "free_model_daily_requests":{"used":1,"limit":2}}})
+}
+
+fn public_snapshot(snapshot: &Value, fetched_at: Timestamp) -> Value {
+    let account = ConnectedAccount {
+        id: uuid::Uuid::nil(),
+        provider: UsageProvider::OpenRouter,
+        label: "Router".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+    };
+    snapshot_account(&account, Some(fetched_at.0), Some(snapshot), fetched_at.0)
 }
 
 #[tokio::test]
@@ -44,6 +57,11 @@ async fn standard_key_sees_own_spend_and_resets_at_monday_utc() -> Result<(), Bo
     assert_eq!(snapshot["resources"]["freeRequests"]["limit"], 2.0);
     assert!(snapshot["resources"].get("balance").is_none());
     assert!(snapshot["activity"].is_null());
+    assert!(
+        public_snapshot(&snapshot, NOW)["usage"]
+            .get("activity_freshness")
+            .is_none()
+    );
     assert!(server.mismatches().is_empty());
     Ok(())
 }
@@ -177,17 +195,13 @@ async fn management_preserves_workspace_visibility_and_observed_history()
 }
 
 #[tokio::test]
-async fn a_failed_activity_fetch_keeps_stored_days_and_read_at() -> Result<(), Box<dyn Error>> {
-    let server = UsageServer::start().await?;
+async fn activity_freshness_follows_the_last_attempt_and_preserves_the_observation()
+-> Result<(), Box<dyn Error>> {
+    let server = management_server().await?;
+    let endpoints = server.endpoints();
     let secret = Secret::new("fixture".into());
-    server.serve(
-        P,
-        Method::Get,
-        "/api/v1/key",
-        Route::json(200, &key(true).to_string()),
-    );
-    server.serve(P, Method::Get, "/api/v1/credits", Route::json(403, "{}"));
-    server.serve(P, Method::Get, KEYS, Route::json(200, r#"{"data":[]}"#));
+    let method = KeyConnection::OpenRouter;
+    let recent = "/api/v1/activity?date=2025-01-05";
     server.serve(
         P,
         Method::Get,
@@ -197,28 +211,166 @@ async fn a_failed_activity_fetch_keeps_stored_days_and_read_at() -> Result<(), B
             &format!("{{\"data\":[{}]}}", beta("2025-01-05", "0.5")),
         ),
     );
-    let stored = KeyConnection::OpenRouter
-        .read_with_policy(&server.endpoints(), &secret, NOW, None, false)
+    let first = method
+        .read_with_policy(&endpoints, &secret, NOW, None, false)
         .await?;
-    assert_eq!(stored["activity"]["observed_days"], 30);
-    assert_eq!(stored["activity"]["read_at"], NOW.0);
-    assert_eq!(stored["activity"]["prior30Days"]["spend"], "0.5");
+    let observed = &first["activity"];
+    assert_eq!(observed["observed_days"], 30);
+    assert_eq!(observed["read_at"], NOW.0);
+    assert_eq!(observed["as_of"], "2025-01-06");
+    assert_eq!(observed["prior30Days"]["spend"], "0.5");
+    assert_eq!(first["period_spend"], json!({}));
+    assert_eq!(
+        public_snapshot(&first, NOW)["usage"]["activity_freshness"],
+        json!({"outcome":"refreshed","read_at":NOW.0})
+    );
+
+    let different_activity = Route::json(
+        200,
+        &format!("{{\"data\":[{}]}}", beta("2025-01-05", "0.75")),
+    );
+    server.serve(P, Method::Get, recent, different_activity.clone());
+    let cached_at = Timestamp(NOW.0 + 300);
+    let cached = method
+        .read_with_policy(&endpoints, &secret, cached_at, Some(&first), false)
+        .await?;
+    assert_eq!(&cached["activity"], observed);
+    assert_eq!(
+        public_snapshot(&cached, cached_at)["usage"]["activity_freshness"],
+        json!({"outcome":"cached","read_at":NOW.0})
+    );
+
+    server.replace(P, Method::Get, recent, Route::json(503, "{}"));
+    server.replace(
+        P,
+        Method::Get,
+        KEYS,
+        Route::json(200, &json!({"data":[key(false)["data"]]}).to_string()),
+    );
+    let failed_at = Timestamp(NOW.0 + 600);
+    let failed = method
+        .read_with_policy(&endpoints, &secret, failed_at, Some(&cached), true)
+        .await?;
+    assert_eq!(&failed["activity"], observed);
+    assert_eq!(failed["period_spend"]["today"]["spend"], "1.25");
+    let public = public_snapshot(&failed, failed_at);
+    assert_eq!(public["fetched_at"], failed_at.0);
+    assert_eq!(public["stale"], false);
+    assert_eq!(
+        public["usage"]["activity_freshness"],
+        json!({"outcome":"failed","read_at":NOW.0,"last_failed_at":failed_at.0})
+    );
+
+    server.replace(P, Method::Get, recent, different_activity);
+    let reused_at = Timestamp(NOW.0 + 900);
+    let reused = method
+        .read_with_policy(&endpoints, &secret, reused_at, Some(&failed), false)
+        .await?;
+    assert_eq!(&reused["activity"], observed);
+    assert_eq!(
+        public_snapshot(&reused, reused_at)["usage"]["activity_freshness"],
+        json!({"outcome":"cached","read_at":NOW.0,"last_failed_at":failed_at.0})
+    );
+
+    let recovered_at = Timestamp(NOW.0 + 3600);
+    let recovered = method
+        .read_with_policy(&endpoints, &secret, recovered_at, Some(&reused), false)
+        .await?;
+    assert_eq!(recovered["activity"]["as_of"], observed["as_of"]);
+    assert_eq!(recovered["activity"]["read_at"], recovered_at.0);
+    assert_eq!(recovered["activity"]["prior30Days"]["spend"], "0.75");
+    assert_eq!(
+        public_snapshot(&recovered, recovered_at)["usage"]["activity_freshness"],
+        json!({"outcome":"refreshed","read_at":recovered_at.0})
+    );
+
+    server.replace(P, Method::Get, recent, Route::json(200, r#"{"data":[]}"#));
+    let empty_at = Timestamp(NOW.0 + 7200);
+    let empty = method
+        .read_with_policy(&endpoints, &secret, empty_at, Some(&recovered), false)
+        .await?;
+    assert_eq!(empty["activity"]["observed_days"], 30);
+    assert_eq!(empty["activity"]["yesterday"]["totals"]["spend"], "0");
+    assert_eq!(empty["activity"]["prior30Days"]["spend"], "0");
+    assert_eq!(
+        public_snapshot(&empty, empty_at)["usage"]["activity_freshness"],
+        json!({"outcome":"refreshed","read_at":empty_at.0})
+    );
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_activity_failure_at_utc_rollover_keeps_the_previous_window()
+-> Result<(), Box<dyn Error>> {
+    let server = management_server().await?;
+    let endpoints = server.endpoints();
+    let secret = Secret::new("fixture".into());
+    let method = KeyConnection::OpenRouter;
+    let midnight = time::macros::datetime!(2026-01-01 0:00 UTC).unix_timestamp();
+    let observed_at = Timestamp(midnight - 600);
     server.serve(
         P,
         Method::Get,
-        "/api/v1/activity?date=2025-01-05",
-        Route::json(503, "{}"),
+        "/api/v1/activity",
+        Route::json(
+            200,
+            &format!("{{\"data\":[{}]}}", beta("2025-12-30", "0.5")),
+        ),
     );
-    let refreshed = KeyConnection::OpenRouter
+    let first = method
+        .read_with_policy(&endpoints, &secret, observed_at, None, false)
+        .await?;
+    assert_eq!(first["activity"]["as_of"], "2025-12-31");
+    assert_eq!(first["activity"]["prior30Days"]["spend"], "0.5");
+    let recent = "/api/v1/activity?date=2025-12-31";
+    server.serve(P, Method::Get, recent, Route::json(503, "{}"));
+    server.replace(
+        P,
+        Method::Get,
+        KEYS,
+        Route::json(200, &json!({"data":[key(false)["data"]]}).to_string()),
+    );
+    let failed = method
         .read_with_policy(
-            &server.endpoints(),
+            &endpoints,
             &secret,
-            Timestamp(NOW.0 + 5000),
-            Some(&stored),
-            true,
+            Timestamp(midnight),
+            Some(&first),
+            false,
         )
         .await?;
-    assert_eq!(refreshed["activity"], stored["activity"]);
+    assert_eq!(failed["activity"], first["activity"]);
+    assert_eq!(failed["period_spend"]["today"]["spend"], "1.25");
+    assert_eq!(
+        public_snapshot(&failed, Timestamp(midnight))["usage"]["activity_freshness"],
+        json!({"outcome":"failed","read_at":observed_at.0,"last_failed_at":midnight})
+    );
+
+    server.replace(
+        P,
+        Method::Get,
+        recent,
+        Route::json(
+            200,
+            &format!("{{\"data\":[{}]}}", beta("2025-12-31", "0.75")),
+        ),
+    );
+    let recovered_at = Timestamp(midnight + 300);
+    let recovered = method
+        .read_with_policy(&endpoints, &secret, recovered_at, Some(&failed), false)
+        .await?;
+    assert_eq!(recovered["activity"]["as_of"], "2026-01-01");
+    assert_eq!(
+        recovered["activity"]["yesterday"]["totals"]["spend"],
+        "0.75"
+    );
+    assert_eq!(recovered["activity"]["prior30Days"]["spend"], "1.25");
+    assert_eq!(
+        public_snapshot(&recovered, recovered_at)["usage"]["activity_freshness"],
+        json!({"outcome":"refreshed","read_at":recovered_at.0})
+    );
+    assert!(server.mismatches().is_empty());
     Ok(())
 }
 
@@ -503,11 +655,7 @@ async fn management_sums_and_activity_stay_exact() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-async fn activity_read(
-    activity: &str,
-    previous: Option<&Value>,
-    manual: bool,
-) -> Result<Value, Box<dyn Error>> {
+async fn management_server() -> Result<UsageServer, Box<dyn Error>> {
     let server = UsageServer::start().await?;
     server.serve(
         P,
@@ -515,8 +663,22 @@ async fn activity_read(
         "/api/v1/key",
         Route::json(200, &key(true).to_string()),
     );
-    server.serve(P, Method::Get, "/api/v1/credits", Route::json(403, "{}"));
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/credits",
+        Route::json(200, r#"{"data":{"total_credits":3,"total_usage":2}}"#),
+    );
     server.serve(P, Method::Get, KEYS, Route::json(200, r#"{"data":[]}"#));
+    Ok(server)
+}
+
+async fn activity_read(
+    activity: &str,
+    previous: Option<&Value>,
+    manual: bool,
+) -> Result<Value, Box<dyn Error>> {
+    let server = management_server().await?;
     server.serve(
         P,
         Method::Get,
@@ -546,6 +708,13 @@ async fn an_activity_row_that_is_negative_unreadable_or_too_large_rejects_the_wh
         let activity = format!("{{\"data\":[{},{bad}]}}", beta("2025-01-05", "0.1"));
         let snapshot = activity_read(&activity, None, true).await?;
         assert!(snapshot["activity"].is_null(), "{bad}");
+        let public = public_snapshot(&snapshot, NOW);
+        assert_eq!(public["usage"]["resources"]["balance"]["available"], "1");
+        assert_eq!(
+            public["usage"]["activity_freshness"],
+            json!({"outcome":"failed","last_failed_at":NOW.0}),
+            "{bad}"
+        );
     }
     let merged = format!(
         "{{\"data\":[{},{}]}}",
@@ -604,7 +773,7 @@ async fn a_fresh_stored_activity_with_numeric_amounts_is_read_again() -> Result<
     let exact_day = json!({"totals":{"spend":"0.1"},"by_model":{}});
     let legacy_day = json!({"totals":{"spend":0.1,"tokens":0},"by_model":{}});
     let stored = |days: Value, yesterday: Value, prior: Value| {
-        json!({"activity":{
+        json!({"key_type":"management","activity":{
             "as_of":"2025-01-06","read_at":NOW.0 - 60,"expected_days":30,"observed_days":1,
             "prior30Days":prior,"yesterday":yesterday,"days":days}})
     };
@@ -656,9 +825,24 @@ async fn a_fresh_stored_activity_with_numeric_amounts_is_read_again() -> Result<
     );
     let kept = activity_read(&row, Some(&exact), false).await?;
     assert_eq!(kept["activity"], exact["activity"]);
+    assert_eq!(kept["activity"]["as_of"], "2025-01-06");
+    assert_eq!(kept["activity"]["prior30Days"]["spend"], "0.1");
+    for snapshot in [&exact, &kept] {
+        assert!(
+            public_snapshot(snapshot, NOW)["usage"]
+                .get("activity_freshness")
+                .is_none()
+        );
+    }
     let empty = stored(Value::Null, Value::Null, Value::Null);
     let kept = activity_read(&row, Some(&empty), false).await?;
     assert_eq!(kept["activity"], empty["activity"]);
+    let observed = activity_read(&row, Some(&exact), true).await?;
+    assert_eq!(observed["activity"]["prior30Days"]["spend"], "0.5");
+    assert_eq!(
+        public_snapshot(&observed, NOW)["usage"]["activity_freshness"],
+        json!({"outcome":"refreshed","read_at":NOW.0})
+    );
     Ok(())
 }
 
