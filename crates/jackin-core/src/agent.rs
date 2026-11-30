@@ -177,8 +177,8 @@ impl AgentTuple {
         }
     }
 
-    pub fn omp_custom_model(&self) -> bool {
-        matches!(self.id, "T10")
+    pub fn omp_custom_model(&self, model: &str) -> bool {
+        matches!(self.id, "T10") || matches!((self.id, model), ("T09", "glm-5.3-flash"))
     }
 
     pub fn omp_model_api(&self) -> Option<&'static str> {
@@ -1042,7 +1042,7 @@ pub static TUPLES: [AgentTuple; 22] = [
         AuthClass::StaticKey,
         TupleState::Supported,
         None,
-        &["glm-5.3"],
+        &["glm-5.3", "glm-5.3-flash"],
         "glm-5.3"
     ),
     tuple!(

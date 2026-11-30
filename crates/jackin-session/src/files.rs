@@ -186,7 +186,10 @@ pub fn render_omp_models(
     if tuple.omp_auth_header() {
         text.push_str("    authHeader: true\n");
     }
-    if tuple.omp_custom_model() {
+    if tuple.omp_custom_model(model) {
+        if tuple.omp_model_api() == Some("anthropic-messages") {
+            text.push_str("    auth: apiKey\n");
+        }
         text.push_str("    models:\n      - id: ");
         text.push_str(model);
         text.push('\n');
