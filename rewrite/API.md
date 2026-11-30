@@ -1031,7 +1031,13 @@ impl EnvSnapshot {
 pub trait Clock: Send + Sync + Debug {
     fn now(&self) -> Timestamp;
     fn utc_offset_secs(&self) -> i32;
+    fn monotonic(&self) -> Duration;
     async fn sleep(&self, duration: Duration);
+    fn timeout<'a>(
+        &'a self,
+        duration: Duration,
+        work: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
 #[async_trait]
@@ -2202,7 +2208,7 @@ The delete in the recreate row is safe because this run created the sandbox and 
 
 A run that knew a sandbox and then sees none, or sees one whose probe answers `NotFound`, treats the sandbox as deleted. `Done::forget_sandbox` keeps `Provider` in `steps` and resets `boot` and `started`, because `Ready`, `Credentials`, and `Hooks` belonged to the old sandbox, and the run creates again.
 
-The Upload act runs in this order. It takes the host lock `upload-<launch>.lock` under `cache_dir`. It reads the uploaded marker, and a marker written by a peer ends the act with `AlreadyUploaded`. Then `stage` runs, then the project directory is emptied, `upload_tree` and the bundle upload run, the sandbox repository is built, and the tree-id gate runs, and the marker is written last. `precheck` runs the same `stage` into a throwaway staging directory before the image build and removes it, so a partial clone is refused before any gateway call. The limit `limits.upload` is a real-time `tokio::time::timeout` that starts after the lock is held. It covers the marker read, the refusals, the bundle, the upload, and the gate, and it ends the act with `Gateway(Timeout { op: UploadTree })`. It is not a `Clock::sleep` race, because `FakeClock` fires a lone sleeper after 64 yields, which would fire during any real git call.
+The Upload act runs in this order. It takes the host lock `upload-<launch>.lock` under `cache_dir`. It reads the uploaded marker, and a marker written by a peer ends the act with `AlreadyUploaded`. Then `stage` runs, then the project directory is emptied, `upload_tree` and the bundle upload run, the sandbox repository is built, and the tree-id gate runs, and the marker is written last. `precheck` runs the same `stage` into a throwaway staging directory before the image build and removes it, so a partial clone is refused before any gateway call. The limit `limits.upload` uses `Clock::timeout` and starts after the lock is held. The production default uses Tokio's real-time deadline; a test clock can use an injected deadline. It covers the marker read, the refusals, the bundle, the upload, and the gate, and it ends the act with `Gateway(Timeout { op: UploadTree })`.
 
 In `jackin-session` every host git call goes through `HostGit`. The one other `Program::Git` call is the `git --version` probe, which reads no repository. `HostGit` puts `-c core.fsmonitor=false -c core.hooksPath=/dev/null` before the subcommand, sets `GIT_NO_LAZY_FETCH=1` and `GIT_OPTIONAL_LOCKS=0`, and removes every `GIT_` variable, so a repository's own configuration cannot run a program. The version floor is data (`GIT_FLOORS`): 2.45.4, 2.46.4, 2.47.3, 2.48.2, 2.49.1, 2.50.1, and 2.51.0. A release on a listed line must reach that line's floor. A release on no listed line passes only above 2.51.0, and `HostGitError::TooOld` names the first floor above it.
 
@@ -4045,7 +4051,7 @@ This file records where U8 (`jackin-session` planner, role catalog, account sync
 - `render_codex_config` serializes a typed table with the `toml` crate (the workspace dependency has the `display` feature). The text is `[projects."/sandbox/project"]` with `trust_level = "trusted"`, preceded by `model = "<name>"` and a blank line when the manifest names a model.
 - A `Powered` boot accepts only a `waiting` reading. The API.md table names only `Running`; a stale `exited` file of an earlier boot has the same race (the start request would be removed by the restart), so it waits too.
 - The step event tracker moves forward only. A step that the run has already passed is not announced again, for example the recreate of a failed provisioning, so a run that returns `Ready` still emits nine pairs. A failure whose step lies before the open step adds no event.
-- Quick execs (`printenv`) use a 30 s timeout constant; `limits.hook` bounds the hooks and `limits.upload` bounds the upload (a real `tokio` timeout, not the injected clock, because the fake clock sleeps instantly).
+- Quick execs (`printenv`) use a 30 s timeout constant; `limits.hook` bounds the hooks and `limits.upload` bounds the upload through `Clock::timeout`, whose production default uses Tokio and whose test implementation can use an injected deadline.
 - The plan R5 row B names `hooks.setpu` as the first finding. The landed `RoleManifest::findings` reports section by section (`docker` before `hooks`), so the test compares the three finding kinds and compares each item with `RoleManifest::findings(text)` in order instead of naming the first key.
 - The `RoleSource::Git` branch of `RoleCatalog::load` (`git clone`, `git fetch`, `git checkout --detach`) is untested, as the gap plan declares.
 - `FakeGateway::release_stall(&SandboxPath)` is a testkit addition (the plan L7 retry needs the stall removed on the same gateway).

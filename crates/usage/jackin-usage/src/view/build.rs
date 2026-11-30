@@ -457,7 +457,7 @@ fn notes(
     if !hidden.contains("rateLimitResets") {
         notes.extend(resets(body, provider, now));
     }
-    notes.extend(tokens(body, hidden));
+    notes.extend(tokens(body, hidden, now));
     notes.extend(spend(body, hidden));
     notes
 }
@@ -690,7 +690,7 @@ fn activity(range: &Value) -> Option<Activity> {
     })
 }
 
-fn tokens(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
+fn tokens(body: &Value, hidden: &BTreeSet<String>, now: Timestamp) -> Option<Note> {
     let ranges = &body["history"]["ranges"];
     let shown = |key: &str| !hidden.contains(key);
     let (today, yesterday, last30) = if ranges.is_object() {
@@ -701,6 +701,9 @@ fn tokens(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         )
     } else {
         let log = &body["activity"];
+        if !crate::current_activity(log, now.0) {
+            return None;
+        }
         let prior = json!({
             "totals": log["prior30Days"],
             "observedDays": log["observed_days"],
