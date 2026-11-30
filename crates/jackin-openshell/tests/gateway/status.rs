@@ -456,6 +456,17 @@ fn is_retryable_is_true_only_for_unreachable_timeout_and_resource_exhausted() {
                 message: String::new(),
             }),
         },
+        GatewayError::CleanupUnconfirmed {
+            cause: Box::new(GatewayError::Unreachable {
+                endpoint: String::new(),
+                message: String::new(),
+            }),
+        },
+        GatewayError::CleanupUnconfirmed {
+            cause: Box::new(GatewayError::Protocol {
+                message: String::new(),
+            }),
+        },
         GatewayError::WriteNotDurable {
             path: SandboxPath::parse("/sandbox/a").unwrap(),
         },
@@ -488,11 +499,11 @@ fn is_retryable_is_true_only_for_unreachable_timeout_and_resource_exhausted() {
             | GatewayError::TerminalRefused { .. }
             | GatewayError::UnsafePath { .. }
             | GatewayError::WriteNotDurable { .. }
-            | GatewayError::TerminalCleanupUnconfirmed
             | GatewayError::Protocol { .. } => false,
-            GatewayError::WriteUnconfirmed { cause, .. } => cause.is_retryable(),
+            GatewayError::WriteUnconfirmed { cause, .. }
+            | GatewayError::CleanupUnconfirmed { cause } => cause.is_retryable(),
         };
         assert_eq!(error.is_retryable(), expected, "{}", kind(error));
     }
-    assert_eq!(errors.len(), 26);
+    assert_eq!(errors.len(), 28);
 }

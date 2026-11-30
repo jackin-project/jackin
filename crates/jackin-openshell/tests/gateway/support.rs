@@ -187,7 +187,7 @@ pub(crate) fn kind(error: &GatewayError) -> &'static str {
         GatewayError::NotRegularFile { .. } => "NotRegularFile",
         GatewayError::HostKeyMismatch => "HostKeyMismatch",
         GatewayError::TerminalRefused { .. } => "TerminalRefused",
-        GatewayError::TerminalCleanupUnconfirmed => "TerminalCleanupUnconfirmed",
+        GatewayError::CleanupUnconfirmed { .. } => "CleanupUnconfirmed",
         GatewayError::UnsafePath { .. } => "UnsafePath",
         GatewayError::WriteUnconfirmed { .. } => "WriteUnconfirmed",
         GatewayError::WriteNotDurable { .. } => "WriteNotDurable",
