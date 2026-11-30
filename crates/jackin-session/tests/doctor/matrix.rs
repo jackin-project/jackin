@@ -62,7 +62,7 @@ async fn registration_distinguishes_missing_and_unusable_entries() -> TestResult
             if let Some(fix) = expected_fix {
                 assert!(check.fix.contains(fix), "{check:?}");
             }
-            if check.detail.contains("unusable") {
+            if expected_detail == Some("no string field auth") {
                 assert!(!check.detail.contains("not registered"));
                 assert!(!check.fix.contains("gateway add"));
             }
