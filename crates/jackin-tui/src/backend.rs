@@ -35,6 +35,7 @@ pub(crate) struct JackinBackend {
     pub(crate) usage_schedule: Arc<crate::connections::Schedule>,
     pub(crate) dashboard: Arc<std::sync::Mutex<jackin_usage::dashboard::DashboardMemory>>,
     pub(crate) usage_attempt: Arc<std::sync::Mutex<Option<crate::connections::Attempt>>>,
+    pub(crate) usage_operations: crate::connections::UsageOperations,
     refreshed_at: Arc<AtomicI64>,
 }
 
@@ -57,6 +58,7 @@ impl JackinBackend {
             words,
             panes,
             usage_attempt: Arc::default(),
+            usage_operations: Arc::default(),
             dashboard: Arc::default(),
             usage_schedule: Arc::default(),
             refreshed_at: Arc::new(AtomicI64::new(NEVER)),

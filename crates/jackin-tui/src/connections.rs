@@ -4,6 +4,7 @@
 mod board;
 
 use futures::{StreamExt, stream};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -66,6 +67,19 @@ pub(crate) struct Attempt {
 impl Drop for Attempt {
     fn drop(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+pub(crate) type UsageOperations = Arc<std::sync::Mutex<HashMap<Uuid, (Ticket, CancellationToken)>>>;
+
+struct OperationGuard {
+    operations: UsageOperations,
+    id: Uuid,
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        locked(&self.operations).remove(&self.id);
     }
 }
 
@@ -364,24 +378,32 @@ impl UsageConnections for JackinBackend {
                 );
             }
             UsageAction::Submit(_) | UsageAction::Skip => {
-                let mut active = locked(&self.usage_attempt);
-                if let Some(reply) = active
+                let reply = locked(&self.usage_attempt)
                     .as_mut()
                     .filter(|a| a.ticket == ticket)
-                    .and_then(|a| a.reply.take())
-                {
+                    .and_then(|a| a.reply.take());
+                let delivered = reply.is_some_and(|reply| {
                     let value = if let UsageAction::Submit(key) = action {
                         key.expose().to_owned()
                     } else {
                         String::new()
                     };
-                    let _sent = reply.send(Secret::new(value));
+                    reply.send(Secret::new(value)).is_ok()
+                });
+                if !delivered {
+                    self.bridge.send(failure(ticket, AdapterError::SignIn));
                 }
             }
             UsageAction::Cancel => {
                 let mut active = locked(&self.usage_attempt);
                 if active.as_ref().is_some_and(|a| a.ticket == ticket) {
                     *active = None;
+                }
+                drop(active);
+                for (operation_ticket, cancel) in locked(&self.usage_operations).values() {
+                    if *operation_ticket == ticket {
+                        cancel.cancel();
+                    }
                 }
             }
             UsageAction::OpenBrowser => {
@@ -396,16 +418,13 @@ impl UsageConnections for JackinBackend {
             }
             action => {
                 let cancel = self.inputs.cancel.child_token();
-                *locked(&self.usage_attempt) = Some(Attempt {
-                    ticket,
-                    cancel: cancel.clone(),
-                    reply: None,
-                    url: None,
-                });
-
+                let id = Uuid::new_v4();
+                locked(&self.usage_operations).insert(id, (ticket, cancel.clone()));
+                let operations = Arc::clone(&self.usage_operations);
                 self.bridge.spawn(
                     failure(ticket, AdapterError::Operation.to_string()),
                     async move {
+                        let _registered = OperationGuard { operations, id };
                         let result = account_action(&service, action, &cancel).await;
                         match result {
                             Ok(update) => message(ticket, update),
