@@ -1,5 +1,7 @@
 # Jackin consolidation handoff
 
+See the [latest integration delivery](MERGE-DELIVERY.md) for the final merge and cleanup results.
+
 Stopped on 2026-11-30 in Asia/Ho_Chi_Minh (UTC+07:00). The repository is [jackin-project/jackin](https://github.com/jackin-project/jackin). Production target is `refs/heads/main`; the stop-time main SHA was `ed5c2980908045adbb6c4752c9cbd0e8278fc68e`. The last pre-checkpoint read found 30 branch heads and 24 open pull requests. The new checkpoint refs are deliberately outside the production integration flow.
 
 ## Goal and decisions
