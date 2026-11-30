@@ -225,6 +225,7 @@ impl Live {
                 HostPath::parse(&work.join("config.toml"))?,
             ),
             limits: LaunchLimits {
+                preparation: Duration::from_secs(120),
                 ready: Duration::from_secs(120),
                 supervisor: Duration::from_secs(60),
                 attempt: Duration::from_secs(60),

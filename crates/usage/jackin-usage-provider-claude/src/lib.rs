@@ -80,8 +80,13 @@ fn grants(body: &Value, now: i64) -> Result<Vec<Bucket>, ProviderError> {
     Ok(out)
 }
 
+pub fn grant_usable(grant: &Value) -> bool {
+    grant.get("usable_now").and_then(Value::as_bool) == Some(true)
+        && grant.get("paused").and_then(Value::as_bool) != Some(true)
+}
+
 fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError> {
-    if grant.get("paused").and_then(Value::as_bool) != Some(false) {
+    if !grant_usable(grant) {
         return Ok(None);
     }
     let Some(left) = grant
@@ -147,4 +152,45 @@ fn clears(grant: &Value) -> (bool, bool) {
         }
     }
     (five_hour, weekly)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use serde_json::json;
+
+    use super::{Bucket, BucketKind, Money, Remaining, grants};
+
+    const NOW: i64 = 1_767_000_000;
+    const RESETS_AT: i64 = 1_767_830_400;
+    const ENDS_AT: &str = "2026-01-08T00:00:00Z";
+
+    #[test]
+    fn only_grants_that_are_usable_now_become_reset_windows() -> Result<(), Box<dyn Error>> {
+        let body = json!({"cedar_ember": {"eligible": true, "grants": [
+            {"type": "weekly", "paused": false, "usable_now": true, "resets_left": 2, "ends_at": ENDS_AT},
+            {"type": "session", "paused": false, "usable_now": false, "resets_left": 2, "ends_at": ENDS_AT},
+            {"type": "full", "paused": true, "usable_now": true, "resets_left": 2, "ends_at": ENDS_AT},
+            {"type": "session", "usable_now": true, "resets_left": 3, "ends_at": ENDS_AT},
+            {"type": "full", "paused": false, "resets_left": 4, "ends_at": ENDS_AT}
+        ]}});
+        let buckets = grants(&body, NOW)?;
+        assert_eq!(
+            buckets,
+            vec![
+                Bucket::named(BucketKind::Other, "weekly resets")
+                    .left(Some(Remaining::Amount(
+                        Money::new(2, 0, "resets").ok_or("the resets money")?,
+                    )))
+                    .resets(Some(RESETS_AT)),
+                Bucket::named(BucketKind::Other, "session resets")
+                    .left(Some(Remaining::Amount(
+                        Money::new(3, 0, "resets").ok_or("the resets money")?,
+                    )))
+                    .resets(Some(RESETS_AT))
+            ]
+        );
+        Ok(())
+    }
 }

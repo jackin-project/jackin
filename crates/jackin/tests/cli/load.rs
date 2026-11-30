@@ -420,6 +420,12 @@ fn all_agent_role() -> Result<jackin_testkit::RoleFixture, Failure> {
     ))
 }
 
+fn codex_role_with_an_incompatible_model() -> Result<jackin_testkit::RoleFixture, Failure> {
+    Ok(jackin_testkit::RoleFixture::new("sentinel")?.manifest_text(
+        "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.codex]\nmodel = \"glm-5.3\"\ninstructions = \"instructions/codex.md\"\n\n[agents.omp]\ninstructions = \"instructions/omp.md\"\n".to_owned(),
+    ))
+}
+
 fn tuple_account_config(rig: &Rig, provider: jackin_core::Provider) -> String {
     let credential = if provider == jackin_core::Provider::Codex {
         format!(
@@ -561,32 +567,142 @@ async fn omp_default_zai_model_reaches_the_gateway_main_argv() -> TestResult {
 }
 
 #[tokio::test]
-async fn every_supported_tuple_launches_with_explicit_and_default_models() -> TestResult {
+async fn omp_explicit_zai_flash_preserves_the_t09_coding_route() -> TestResult {
     guard(async {
-        for (agent, provider) in [
-            (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Zai),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Minimax),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Zai),
-            (
-                jackin_core::Agent::ClaudeCode,
-                jackin_core::Provider::Minimax,
-            ),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Zai),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Minimax),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Claude),
-        ] {
-            supported_tuple_launch(agent, provider, None).await?;
-        }
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Zai))?;
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "omp",
+                "--provider",
+                "zai",
+                "--account",
+                "tuple",
+                "--model",
+                "glm-5.3-flash",
+                "--launch-id",
+                &launch_id(7).to_string(),
+            ])
+            .await?
+            .ok()?;
+        let handle = rig.handle(7).await?;
+        assert_eq!(
+            handle.main().args,
+            ["omp", "--model", "zai/glm-5.3-flash"]
+        );
+        let path = jackin_core::SandboxPath::from_static("/sandbox/.omp/agent/models.yml");
+        let models = handle.file(&path).ok_or("no OMP models file")?;
+        assert_eq!(
+            models,
+            b"providers:\n  zai:\n    baseUrl: https://api.z.ai/api/anthropic\n    api: anthropic-messages\n    apiKey: ZAI_API_KEY\n    auth: apiKey\n    models:\n      - id: glm-5.3-flash\n"
+        );
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn claude_explicit_zai_flash_is_written_to_settings() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Zai))?;
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "claude",
+                "--provider",
+                "zai",
+                "--account",
+                "tuple",
+                "--model",
+                "glm-5.3-flash",
+                "--launch-id",
+                &launch_id(13).to_string(),
+            ])
+            .await?
+            .ok()?;
+        let handle = rig.handle(13).await?;
+        assert_eq!(handle.main().args, ["claude"]);
+        let path = jackin_core::SandboxPath::from_static("/sandbox/.claude/settings.json");
+        let bytes = handle.file(&path).ok_or("no Claude settings file")?;
+        let settings: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(settings["model"], "glm-5.3-flash");
+        assert_eq!(
+            settings["env"]["ANTHROPIC_BASE_URL"],
+            "https://api.z.ai/api/anthropic"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn omp_explicit_mimo_flash_reaches_the_gateway_main_argv() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Mimo))?;
+        let id = launch_id(9).to_string();
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "omp",
+                "--provider",
+                "mimo",
+                "--account",
+                "tuple",
+                "--model",
+                "mimo-v2.6-flash",
+                "--launch-id",
+                &id,
+            ])
+            .await?
+            .ok()?;
+        let handle = rig.handle(9).await?;
+        assert_eq!(
+            handle.main().args,
+            ["omp", "--model", "xiaomi-token-plan-sgp/mimo-v2.6-flash"]
+        );
+        Ok(())
+    })
+    .await
+}
+
+macro_rules! supported_tuple_launch_tests {
+    ($($name:ident => ($agent:expr, $provider:expr)),+ $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $name() -> TestResult {
+                guard(supported_tuple_launch($agent, $provider, None)).await
+            }
+        )+
+    };
+}
+
+supported_tuple_launch_tests! {
+    supported_tuple_launch_t01_codex_codex => (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
+    supported_tuple_launch_t09_omp_zai => (jackin_core::Agent::Omp, jackin_core::Provider::Zai),
+    supported_tuple_launch_t10_omp_kimi => (jackin_core::Agent::Omp, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t11_omp_minimax => (jackin_core::Agent::Omp, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t12_omp_mimo => (jackin_core::Agent::Omp, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t13_claude_code_kimi => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t14_claude_code_zai => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Zai),
+    supported_tuple_launch_t15_claude_code_minimax => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t16_claude_code_mimo => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t17_codex_kimi => (jackin_core::Agent::Codex, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t18_codex_zai => (jackin_core::Agent::Codex, jackin_core::Provider::Zai),
+    supported_tuple_launch_t19_codex_minimax => (jackin_core::Agent::Codex, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t20_codex_mimo => (jackin_core::Agent::Codex, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t21_omp_claude => (jackin_core::Agent::Omp, jackin_core::Provider::Claude),
 }
 
 fn root_config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -595,6 +711,111 @@ fn root_config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .take_while(|line| !line.starts_with('['))
         .filter_map(|line| line.split_once('='))
         .find_map(|(name, value)| (name.trim() == key).then_some(value.trim()))
+}
+
+#[tokio::test]
+async fn native_codex_multi_lead_uses_explicit_model_precedence() -> TestResult {
+    guard(async {
+        let rig = Rig::builder()
+            .role(codex_role_with_an_incompatible_model()?)
+            .build()
+            .await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Codex))?;
+        let explicit = ["--model", "gpt-6.1-sol"];
+        let shadowed = ["--model", "glm-5.3", "--model-for", "codex=gpt-6.1-sol"];
+        let cases = [(10, explicit.as_slice()), (11, shadowed.as_slice())];
+        for (id, model_flags) in cases {
+            let launch = launch_id(id).to_string();
+            let mut args = vec![
+                "load",
+                "--agent",
+                "codex",
+                "--agent",
+                "omp",
+                "--provider",
+                "codex",
+                "--provider-for",
+                "omp=zai",
+                "--account-for",
+                "codex=tuple",
+                "--account-for",
+                "omp=work",
+            ];
+            args.extend_from_slice(model_flags);
+            args.extend(["--launch-id", &launch]);
+            harness.run(&args).await?.ok()?;
+
+            let handle = rig.handle(id).await?;
+            let config = String::from_utf8(
+                handle
+                    .file(&jackin_core::SandboxPath::from_static(
+                        "/sandbox/.codex/config.toml",
+                    ))
+                    .ok_or("native Codex config")?,
+            )?;
+            assert_eq!(root_config_value(&config, "model"), Some("\"gpt-6.1-sol\""));
+            let labels = SandboxLabels::from_labels(&handle.labels())?;
+            assert_eq!(
+                labels.planned.agents,
+                jackin_core::AgentInstances::new(vec![
+                    jackin_core::AgentInstance::new(
+                        jackin_core::Agent::Codex,
+                        jackin_core::Provider::Codex,
+                        AccountName::parse("tuple")?,
+                        "gpt-6.1-sol".to_owned(),
+                    ),
+                    jackin_core::AgentInstance::new(
+                        jackin_core::Agent::Omp,
+                        jackin_core::Provider::Zai,
+                        AccountName::parse("work")?,
+                        "glm-5.3".to_owned(),
+                    ),
+                ])?
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_codex_rejects_an_incompatible_role_model_before_provisioning() -> TestResult {
+    guard(async {
+        let rig = Rig::builder()
+            .role(codex_role_with_an_incompatible_model()?)
+            .build()
+            .await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Codex))?;
+        let ran = harness
+            .run(&[
+                "load",
+                "--agent",
+                "codex",
+                "--agent",
+                "omp",
+                "--provider",
+                "codex",
+                "--provider-for",
+                "omp=zai",
+                "--account-for",
+                "codex=tuple",
+                "--account-for",
+                "omp=work",
+                "--launch-id",
+                &launch_id(12).to_string(),
+            ])
+            .await?;
+        failed(&ran, ExitClass::Failure, &["codex", "glm-5.3"])?;
+        assert!(rig.world.engine.builds().is_empty());
+        assert!(rig.world.gateway.providers().is_empty());
+        assert!(rig.world.gateway.sandboxes().is_empty());
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -684,14 +905,9 @@ async fn native_codex_secondary_writes_its_model_for_in_its_own_config() -> Test
         let handle = only_sandbox(&rig)?;
         let root = jackin_core::SandboxPath::from_static("/sandbox/.codex/config.toml");
         assert!(handle.file(&root).is_none());
-        let lead = jackin_core::SandboxPath::from_static("/sandbox/.omp/config.toml");
+        let lead = jackin_core::SandboxPath::from_static("/sandbox/.omp/agent/config.yml");
         let lead_config = String::from_utf8(handle.file(&lead).ok_or("omp config")?)?;
-        assert!(
-            lead_config
-                .lines()
-                .any(|line| line.trim() == "default: zai/glm-5.3"),
-            "{lead_config}"
-        );
+        assert_eq!(lead_config, "modelRoles:\n  default: zai/glm-5.3\n");
         let secondary = jackin_core::SandboxPath::from_static(
             "/sandbox/.jackin/homes/codex/.codex/config.toml",
         );
