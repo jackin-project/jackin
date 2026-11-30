@@ -265,6 +265,18 @@ async fn plan_model_selection_allows_explicit_refuses_outside_and_defaults_witho
         assert_eq!(lead.provider, Provider::Codex);
         assert_eq!(lead.model, "gpt-6.1-sol");
 
+        let config = plan
+            .files()
+            .static_files
+            .iter()
+            .find(|file| file.path.as_str() == "/sandbox/.codex/config.toml")
+            .ok_or("no native Codex config")?;
+        let config: toml::Table = toml::from_str(&config.text)?;
+        assert_eq!(
+            config.get("model").and_then(toml::Value::as_str),
+            Some("gpt-6.1-sol")
+        );
+
         for model in ["no-such-model", "gpt-5.1-codex"] {
             let err = setup
                 .plan(
@@ -295,6 +307,14 @@ async fn plan_model_selection_allows_explicit_refuses_outside_and_defaults_witho
                 .model(None),
         )?;
         assert_eq!(plan.instances().lead().model, "gpt-6.1-sol");
+        let config = plan
+            .files()
+            .static_files
+            .iter()
+            .find(|file| file.path.as_str() == "/sandbox/.codex/config.toml")
+            .ok_or("no native Codex config")?;
+        let config: toml::Table = toml::from_str(&config.text)?;
+        assert!(!config.contains_key("model"), "{config:?}");
         Ok(())
     })
     .await
