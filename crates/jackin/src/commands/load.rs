@@ -191,7 +191,7 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
     let providers_for = parse_for(&args.provider_for, "provider-for", &agents)?;
     let accounts_for = parse_for(&args.account_for, "account-for", &agents)?;
     let models_for = parse_for(&args.model_for, "model-for", &agents)?;
-    let single_model = args.model.as_ref().filter(|_| agents.len() == 1);
+    let lead_model = models_for.get(agent.as_str()).or(args.model.as_ref());
     let mut instances = Vec::new();
     let mut native_codex_model = NativeCodexModel::RoleOrAccount;
     for (index, instance_agent) in agents.iter().enumerate() {
@@ -237,7 +237,11 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
             })
             .map_err(|error| CommandError::Argument(error.to_string()))?
             .account;
-        let explicit_model = models_for.get(instance_agent.as_str()).or(single_model);
+        let explicit_model = if index == 0 {
+            lead_model
+        } else {
+            models_for.get(instance_agent.as_str())
+        };
         let instance_model = explicit_model.map_or(tuple.default_model, String::as_str);
         tuple
             .check_model(instance_model)
@@ -266,7 +270,7 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
         .tuple(agent, lead_provider)
         .instances(instances)
         .task(task)
-        .model(args.model)
+        .model(lead_model.cloned())
         .native_codex_model(native_codex_model)
         .account(args.account)
         .rebuild(Rebuild::from(args.rebuild))
