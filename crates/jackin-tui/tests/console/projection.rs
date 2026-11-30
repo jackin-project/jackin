@@ -338,6 +338,42 @@ async fn list_failure_on_every_gateway() -> TestResult {
 }
 
 #[tokio::test]
+async fn list_failure_on_every_gateway_during_a_refresh_stales_discovery() -> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        let mut console = ConsoleRig::seeded(&rig).await?;
+        console.skip_intro();
+        let world = &console.console().app().world;
+        assert_eq!(
+            world.daemon_health,
+            jackin_console::world::DaemonHealth::Healthy
+        );
+        assert_eq!(world.arbiter.discovery, Ok(0));
+        rig.world.gateway.inject(Fault::FailNext {
+            op: GatewayOp::Find,
+            error: GatewayError::Unreachable {
+                endpoint: "10.0.0.9:8080".to_owned(),
+                message: "connection refused".to_owned(),
+            },
+        });
+        console.elapse(5);
+        console.tick(5);
+        console.settle().await?;
+        let world = &console.console().app().world;
+        assert_eq!(
+            world.daemon_health,
+            jackin_console::world::DaemonHealth::Stale
+        );
+        assert_eq!(
+            world.arbiter.discovery,
+            Err(jackin_console::arbiter::DiscoveryError::IndexUnreadable)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn empty_config_and_fleet() -> TestResult {
     guard(async {
         let world = World::builder().build()?;
