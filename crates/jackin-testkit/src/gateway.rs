@@ -441,6 +441,10 @@ impl FakeGateway {
         self.registry().profiles.keys().cloned().collect()
     }
 
+    pub fn profile(&self, id: &ProfileId) -> Option<ProviderProfile> {
+        self.registry().profiles.get(id).cloned()
+    }
+
     fn registry(&self) -> MutexGuard<'_, Registry> {
         locked(&self.registry)
     }
