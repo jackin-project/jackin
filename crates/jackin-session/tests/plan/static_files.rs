@@ -45,12 +45,9 @@ fn lead_static_files_pin_t09_t14_and_t18_paths_modes_and_bytes() -> TestResult {
         None,
     )?;
     assert_eq!(t09.len(), 3);
-    let config = file(&t09, "/sandbox/.omp/config.toml")?;
+    let config = file(&t09, "/sandbox/.omp/agent/config.yml")?;
     assert_eq!(config.mode, FileMode(0o600));
-    assert_eq!(
-        config.text,
-        "providers:\n  zai:\n    baseUrl: https://api.z.ai/api/anthropic\n    apiKey: placeholder\ncredentialEnv: ZAI_API_KEY\nmodelRoles:\n  default: zai/glm-5.3\n"
-    );
+    assert_eq!(config.text, "modelRoles:\n  default: zai/glm-5.3\n");
     let auth = file(&t09, "/sandbox/.omp/auth.json")?;
     assert_eq!(auth.mode, FileMode(0o600));
     assert_eq!(

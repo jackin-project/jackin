@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use jackin::ExitClass;
+use jackin::{ExitClass, launch_limits};
 use jackin_core::{Labels, Phase, SandboxName, SandboxPath, SupervisorState};
 use jackin_openshell::GatewayOp;
 use jackin_testkit::{FakeGateway, Fault, Rig, TestResult, Trigger, guard};
@@ -14,6 +14,18 @@ use super::support::{Failure, Harness, Ran, failed};
 
 fn project_file(path: &str) -> Result<SandboxPath, Failure> {
     Ok(SandboxPath::parse(path)?)
+}
+
+#[test]
+fn production_launch_allows_gateway_preparation_beyond_the_readiness_limit() {
+    let limits = launch_limits();
+    assert_eq!(limits.ready, Duration::from_secs(120));
+    assert!(
+        limits.preparation > Duration::from_mins(35)
+            && limits.preparation <= Duration::from_mins(36),
+        "{:?}",
+        limits.preparation
+    );
 }
 
 #[tokio::test]
