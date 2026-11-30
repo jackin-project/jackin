@@ -3001,10 +3001,13 @@ fn forwarded_fragment(file: &ScreenFile<'_>, definition: Range<usize>) -> Forwar
         return ForwardedFragment::Other;
     };
     match kind {
-        "meta" if forwards_attribute(file, body, name) => ForwardedFragment::Meta,
-        "pat" | "pat_param" if forwards_pattern(file, body, name) => ForwardedFragment::Pattern,
-        _ => ForwardedFragment::Other,
+        "meta" => forwards_attribute(file, body, name).then_some(ForwardedFragment::Meta),
+        "pat" | "pat_param" => {
+            forwards_pattern(file, body, name).then_some(ForwardedFragment::Pattern)
+        }
+        _ => None,
     }
+    .unwrap_or(ForwardedFragment::Other)
 }
 
 fn single_fragment_arm<'a>(
