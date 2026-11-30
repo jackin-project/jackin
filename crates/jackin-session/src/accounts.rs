@@ -376,7 +376,13 @@ fn effects(
     };
     for name in &names {
         if let Some(account) = after.account(name) {
-            account.check_credential_eligibility(acting(name, account))?;
+            let agent = acting(name, account);
+            account.check_credential_eligibility(agent)?;
+            if account.chatgpt_login_required_for(agent).is_some() {
+                return Err(ConfigError::ChatgptLoginRequired {
+                    account: account.name().clone(),
+                });
+            }
         }
     }
     let mut forget = Vec::new();
