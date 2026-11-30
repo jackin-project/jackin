@@ -164,6 +164,97 @@ async fn a_failed_activity_fetch_keeps_stored_days_and_read_at() -> Result<(), B
     Ok(())
 }
 
+async fn failed_activity_read(
+    server: &UsageServer,
+    secret: &Secret,
+    later: Timestamp,
+    previous: Option<&Value>,
+) -> Result<Value, ProviderError> {
+    KeyConnection::OpenRouter
+        .read_with_policy(&server.endpoints(), secret, later, previous, true)
+        .await
+}
+
+#[tokio::test]
+async fn failed_activity_fetch_preserves_only_valid_prior_history() -> Result<(), Box<dyn Error>> {
+    let server = UsageServer::start().await?;
+    let secret = Secret::new("fixture".into());
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(200, &key(true).to_string()),
+    );
+    server.serve(P, Method::Get, "/api/v1/credits", Route::json(403, "{}"));
+    server.serve(
+        P,
+        Method::Get,
+        KEYS,
+        Route::json(
+            200,
+            &json!({"data":[key(false)["data"].clone()]}).to_string(),
+        ),
+    );
+    let huge = "99999999999999999999999999999999999999";
+    let row = |date: &str| {
+        format!(
+            r#"{{"date":"{date}","model":"large","usage":60000000000000000000000000000000000000,"prompt_tokens":{huge},"completion_tokens":0}}"#
+        )
+    };
+    server.serve(
+        P,
+        Method::Get,
+        "/api/v1/activity",
+        Route::json(
+            200,
+            &format!("{{\"data\":[{},{}]}}", row("2025-01-05"), row("2025-01-04")),
+        ),
+    );
+    let stored = KeyConnection::OpenRouter
+        .read_with_policy(&server.endpoints(), &secret, NOW, None, false)
+        .await?;
+    assert!(stored["activity"]["prior30Days"].is_null());
+    assert!(stored["activity"]["days"]["2025-01-05"]["totals"]["tokens"].is_number());
+    server.replace(
+        P,
+        Method::Get,
+        "/api/v1/credits",
+        Route::json(200, r#"{"data":{"total_credits":3,"total_usage":1}}"#),
+    );
+    server.replace(P, Method::Get, "/api/v1/activity", Route::json(503, "{}"));
+    let later = Timestamp(NOW.0 + 31 * 86400);
+    let refreshed = failed_activity_read(&server, &secret, later, Some(&stored)).await?;
+    assert_eq!(refreshed["activity"], stored["activity"]);
+    assert_eq!(refreshed["resources"]["balance"]["available"], "2");
+    assert_eq!(refreshed["period_spend"]["today"]["spend"], "1.25");
+
+    let mut outside = stored.clone();
+    outside["activity"]["days"]["2024-01-01"] = stored["activity"]["days"]["2025-01-05"].clone();
+    outside["activity"]["observed_days"] = json!(31);
+    let mut inexact = stored.clone();
+    inexact["activity"]["days"]["2025-01-05"]["totals"]["spend"] = json!(0.5);
+    let mut invalid_count = stored.clone();
+    invalid_count["activity"]["days"]["2025-01-05"]["totals"]["tokens"] = json!(-1);
+    let mut nonnumeric_count = stored.clone();
+    nonnumeric_count["activity"]["days"]["2025-01-05"]["totals"]["tokens"] = json!("invalid");
+    let mut future = stored.clone();
+    future["activity"]["read_at"] = json!(later.0 + 1);
+    for previous in [
+        Some(outside),
+        Some(inexact),
+        Some(invalid_count),
+        Some(nonnumeric_count),
+        Some(future),
+        None,
+    ] {
+        let refreshed = failed_activity_read(&server, &secret, later, previous.as_ref()).await?;
+        assert!(refreshed["activity"].is_null(), "{refreshed}");
+        assert_eq!(refreshed["resources"]["balance"]["available"], "2");
+        assert_eq!(refreshed["period_spend"]["today"]["spend"], "1.25");
+    }
+    Ok(())
+}
+
 async fn standard(server: &UsageServer, data: &str) -> Result<Value, ProviderError> {
     server.replace(
         P,
