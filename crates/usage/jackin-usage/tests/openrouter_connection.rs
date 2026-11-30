@@ -38,6 +38,11 @@ async fn standard_key_sees_own_spend_and_resets_at_monday_utc() -> Result<(), Bo
             false,
         )
         .await?;
+    assert_eq!(
+        snapshot.get("plan"),
+        Some(&Value::Null),
+        "an omitted OpenRouter tier has an explicit null plan"
+    );
     assert_eq!(snapshot["period_spend"]["today"]["spend"], "1.25");
     assert_eq!(snapshot["period_spend"]["today"]["byokSpend"], "0.75");
     assert_eq!(snapshot["resources"]["budget"]["resets_at"], NOW.0 + 604800);
