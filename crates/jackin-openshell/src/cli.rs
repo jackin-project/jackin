@@ -16,7 +16,7 @@ pub(crate) fn upload_env_prefixes() -> Vec<String> {
 
 pub(crate) struct Scope<'a> {
     pub(crate) gateway: &'a GatewayName,
-    pub(crate) endpoint: &'a str,
+    pub(crate) endpoint_authority: &'a str,
     pub(crate) workspace: &'a OpenShellWorkspace,
 }
 
@@ -26,7 +26,7 @@ impl Scope<'_> {
             "-g".to_owned(),
             self.gateway.to_string(),
             "--gateway-endpoint".to_owned(),
-            self.endpoint.to_owned(),
+            self.endpoint_authority.to_owned(),
             "--workspace".to_owned(),
             self.workspace.to_string(),
             "sandbox".to_owned(),
