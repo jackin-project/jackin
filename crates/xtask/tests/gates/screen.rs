@@ -124,6 +124,21 @@ fn nested_cfg_attr_lint_level_reports_uncertainty() -> TestResult {
 }
 
 #[test]
+fn separated_lint_level_repetitions_report_uncertainty() -> TestResult {
+    expect(
+        "macro_rules! plus { ($($level:ident),+) => { #[$($level),+(clippy::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! star { ($($level:ident);*) => { #[$($level);*(clippy::disallowed_methods)] fn marker() {} }; }\n\
+         macro_rules! unrelated { ($($level:ident),+) => { #[$($level),+(unused)] fn marker() {} }; }\n\
+         macro_rules! inert { ($($level:ident),+) => { ::core::stringify!(#[$($level),+(clippy::disallowed_fields)]) }; }\n\
+         macro_rules! joint { ($($level:ident)=>+) => { #[$($level)=>+(clippy::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! split { ($($level:ident)= >+) => { #[$($level)= >+(clippy::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! compound { ($($level:ident)+=+) => { #[$($level)+=+(clippy::disallowed_fields)] fn marker() {} }; }\n\
+         macro_rules! comment_split { ($($level:ident)=/* gap */>+) => { #[$($level)=/* gap */>+(clippy::disallowed_fields)] fn marker() {} }; }\n",
+        &[("C1", 1, "cannot be proven"), ("C1", 2, "cannot be proven"), ("C1", 5, "cannot be proven"), ("C1", 7, "cannot be proven")],
+    )
+}
+
+#[test]
 fn nested_cfg_attr_dynamic_lint_target_reports_uncertainty() -> TestResult {
     expect(
         "macro_rules! nested { ($lint:ident) => { #[cfg_attr(windows, cfg_attr(debug_assertions, allow(clippy::$lint)))] fn marker() {} }; }\n\
@@ -150,6 +165,37 @@ fn standard_matches_reexported_through_glob_preserves_receiver() -> TestResult {
          impl Missing for ratatui::buffer::Buffer { fn inspect(&self) { use external_or_unresolved::*; let _ = matches!(self, Self { content, .. }); } }\n\
          impl Shadow for ratatui::buffer::Buffer { fn inspect(&self) { use crate::standard::*; macro_rules! matches { ($($tt:tt)*) => { false }; } let _ = matches!(self, Self { content, .. }); } }\n",
         &[("C1", 4, "destructures")],
+    )
+}
+
+#[test]
+fn qualified_local_macro_reexports_preserve_receiver() -> TestResult {
+    expect(
+        "mod facade { pub use ::std::matches; }\n\
+         mod layer { pub mod facade { pub use ::std::matches; } }\n\
+         mod custom { #[macro_export] macro_rules! fixture_custom { ($($tt:tt)*) => { false }; } pub use crate::fixture_custom as matches; }\n\
+         mod private { use ::std::matches; }\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = facade::matches!(self, Self { content, .. });\n\
+         let _ = crate::layer::facade::matches!(self, Self { content, .. });\n\
+         let _ = ::std::matches!(self, Self { content, .. });\n\
+         let _ = custom::matches!(self, Self { content, .. });\n\
+         let _ = private::matches!(self, Self { content, .. });\n\
+         let _ = missing::matches!(self, Self { content, .. });\n\
+         { mod facade { pub use crate::fixture_custom as matches; } let _ = facade::matches!(self, Self { content, .. }); }\n\
+         } }\n",
+        &[("C1", 7, "destructures"), ("C1", 8, "destructures"), ("C1", 9, "destructures")],
+    )
+}
+
+#[test]
+fn local_std_module_macro_reexport_preserves_receiver() -> TestResult {
+    expect(
+        "mod actual { mod std { pub use ::std::matches; } trait Inspect { fn inspect(&self); } impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = std::matches!(self, Self { content, .. }); } } }\n\
+         mod other { mod std { pub use crate::custom as matches; } trait Inspect { fn inspect(&self); } impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = std::matches!(self, Self { content, .. }); } } }\n\
+         #[macro_export] macro_rules! custom { ($($tt:tt)*) => { false }; }\n",
+        &[("C1", 1, "destructures")],
     )
 }
 
