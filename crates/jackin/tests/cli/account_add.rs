@@ -232,6 +232,47 @@ async fn a_codex_api_key_account_requires_agent_omp_and_a_refusal_touches_nothin
 }
 
 #[tokio::test]
+async fn a_native_codex_account_requires_chatgpt_login_for_explicit_agent() -> TestResult {
+    guard(async {
+        let (rig, mut harness, _home) = rigged().await?;
+        let credential = rig.home.as_path().join("codex.key");
+        std::fs::write(&credential, "fake-value")?;
+        let credential = credential.display().to_string();
+        let file = format!("file:{credential}");
+        harness.connector = FixedConnector::empty();
+        harness
+            .env
+            .push(("OPENAI_KEY".to_owned(), "fake-value".to_owned()));
+        let before = harness.config_bytes()?;
+        let cases = [("api-ref", "env:OPENAI_KEY"), ("file-ref", file.as_str())];
+        for (name, source) in cases {
+            let refused = harness
+                .run(&[
+                    "account",
+                    "add",
+                    "codex",
+                    "--name",
+                    name,
+                    "--agent",
+                    "codex",
+                    "--credential",
+                    source,
+                ])
+                .await?;
+            failed(&refused, ExitClass::Failure, &[name, "--chatgpt-from"])?;
+            assert_eq!(harness.config_bytes()?, before, "{name}");
+        }
+        assert!(harness.stored().await?.accounts().next().is_none());
+        assert!(rig.world.engine.builds().is_empty());
+        assert!(rig.gateway().profiles().is_empty());
+        assert!(rig.gateway().providers().is_empty());
+        assert!(rig.gateway().sandboxes().is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn adding_the_same_account_twice_fails_before_the_gateway_is_touched() -> TestResult {
     guard(async {
         let (rig, harness, home) = rigged().await?;
