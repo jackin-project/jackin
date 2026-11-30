@@ -36,6 +36,12 @@ pub(super) struct Expected<'a> {
     pub(super) absent: &'a [&'a str],
 }
 
+pub(super) struct ExpectedMetric<'a> {
+    pub(super) name: &'a str,
+    pub(super) present: &'a [&'a str],
+    pub(super) absent: &'a [&'a str],
+}
+
 pub(super) async fn focus(lab: &mut Lab, dialog: &str, action: &str) -> TestResult {
     let button = WidgetId::of(dialog).sub(action);
     for _ in 0..24 {
@@ -77,6 +83,20 @@ pub(super) async fn journey(
     snapshot: Value,
     expected: Expected<'_>,
     metric: Option<(&str, &[&str])>,
+) -> TestResult {
+    let metric = metric.map(|(name, present)| ExpectedMetric {
+        name,
+        present,
+        absent: &[],
+    });
+    journey_metrics(provider, snapshot, expected, metric.as_slice()).await
+}
+
+pub(super) async fn journey_metrics(
+    provider: UsageProvider,
+    snapshot: Value,
+    expected: Expected<'_>,
+    metrics: &[ExpectedMetric<'_>],
 ) -> TestResult {
     let mut lab = Lab::open().await?;
     let path = lab
@@ -159,26 +179,41 @@ pub(super) async fn journey(
             "unexpected {text:?}\n{account}\n{board}"
         );
     }
-    if let Some((name, details)) = metric {
-        for index in 0..total {
-            if total > 1 {
-                select_reading(&mut lab, index).await?;
-            } else {
-                activate(&mut lab, BOARD, "save").await?;
-            }
-            let view = lab.console.screen_at(180, 100);
-            if view.contains(&format!("{label} · {name}")) {
-                for value in details {
-                    assert!(
-                        view.contains(value),
-                        "missing metric detail {value:?}\n{view}"
-                    );
-                }
-                return Ok(());
-            }
+    let mut remaining: Vec<_> = metrics.iter().collect();
+    for index in 0..total {
+        if remaining.is_empty() {
+            return Ok(());
+        }
+        if total > 1 {
+            select_reading(&mut lab, index).await?;
+        } else {
             activate(&mut lab, BOARD, "save").await?;
         }
-        return Err(format!("metric {name} unavailable").into());
+        let view = lab.console.screen_at(180, 100);
+        if let Some(position) = remaining
+            .iter()
+            .position(|metric| view.contains(&format!("{label} · {}", metric.name)))
+        {
+            let metric = remaining.remove(position);
+            for value in metric.present {
+                assert!(
+                    view.contains(value),
+                    "missing metric detail {value:?}\n{view}"
+                );
+            }
+            for value in metric.absent {
+                assert!(
+                    !view.contains(value),
+                    "unexpected metric detail {value:?}\n{view}"
+                );
+            }
+        }
+        if !remaining.is_empty() {
+            activate(&mut lab, BOARD, "save").await?;
+        }
+    }
+    if let Some(metric) = remaining.first() {
+        return Err(format!("metric {} unavailable", metric.name).into());
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::owned_usage::{Expected, journey};
+use super::owned_usage::{Expected, ExpectedMetric, journey, journey_metrics};
 use jackin_core::{Provider, Secret, Timestamp};
 use jackin_testkit::{Method, Route, TestResult, UsageServer, guard};
 use jackin_usage::{accounts::UsageProvider as U, connected::KeyConnection, quota};
@@ -329,79 +329,122 @@ async fn zai_token_limit_and_search_allowance_are_distinct() -> TestResult {
 
 #[tokio::test]
 async fn openrouter_separates_period_spend_and_management_activity() -> TestResult {
-    check(
-        U::OpenRouter,
-        Provider::Openrouter,
-        &[
-            (
+    guard(async {
+        const PUBLIC: Provider = Provider::Openrouter;
+        const KEYS: &str = "/api/v1/keys?include_disabled=true&include_expired=true&offset=0";
+        const RECENT: &str = "/api/v1/activity?date=2025-12-31";
+        const FAILURE: &str = "Activity refresh failed";
+        const OLD_WINDOW: &str = "Activity as of 2025-12-31";
+        const OLD_READ: &str = "2025-12-31T23:50:00Z";
+        const FAILED_AT: &str = "2026-01-01T00:00:00Z";
+        const CURRENT_SPEND: &str = "today 4.75 USD";
+        const CURRENT_BYOK: &str = "BYOK spend 0.75 USD this month";
+        let server = UsageServer::start().await?;
+        let endpoints = server.endpoints();
+        let key = Secret::new("synthetic-access".into());
+        let method = KeyConnection::OpenRouter;
+        let later = Timestamp(1_767_225_600);
+        for (path, body) in [
+            ("/api/v1/key", r#"{"data":{"is_management_key":true}}"#),
+            ("/api/v1/credits", r#"{"data":{"total_credits":30,"total_usage":10}}"#),
+            (KEYS, r#"{"data":[{"usage_daily":3.25,"usage_weekly":9,"usage_monthly":11}]}"#),
+            ("/api/v1/activity", r#"{"data":[{"date":"2025-12-30","model":"router-model","usage":7.5,"prompt_tokens":13,"completion_tokens":17}]}"#),
+        ] {
+            server.serve(
+                PUBLIC,
                 Method::Get,
-                "/api/v1/key",
-                json!({"data": {"is_management_key": true}}),
+                path,
+                Route::json(200, body).requires_header("authorization", "Bearer synthetic-access"),
+            );
+        }
+        let first = method
+            .read_with_policy(&endpoints, &key, Timestamp(later.0 - 600), None, false)
+            .await?;
+        server.replace(
+            PUBLIC,
+            Method::Get,
+            KEYS,
+            Route::json(
+                200,
+                r#"{"data":[{"usage_daily":4.75,"usage_weekly":9,"usage_monthly":11,"byok_usage_monthly":0.75}]}"#,
             ),
-            (
-                Method::Get,
-                "/api/v1/credits",
-                json!({
-                    "data": {
-                        "total_credits": 30.0,
-                        "total_usage": 10.0
-                    }
-                }),
-            ),
-            (
-                Method::Get,
-                "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
-                json!({
-                    "data": [
-                        {
-                            "usage_daily": 3.25,
-                            "usage_weekly": 9,
-                            "usage_monthly": 11,
-                            "byok_usage_daily": 0.5
-                        }
-                    ]
-                }),
-            ),
-            (
-                Method::Get,
-                "/api/v1/activity",
-                json!({
-                    "data": [
-                        {
-                            "date": "2025-12-31",
-                            "model": "router-model",
-                            "usage": 7.5,
-                            "byok_usage_inference": 1,
-                            "prompt_tokens": 13,
-                            "completion_tokens": 17
-                        }
-                    ]
-                }),
-            ),
-        ],
-        Expected {
-            account: &[
-                "Spend",
-                "today 3.25 USD",
-                "week 9 USD",
-                "yesterday 30",
-                "13 in",
-                "17 out",
-            ],
-            board: &["Spend", "today 3.25 USD", "Tokens", "yesterday 30"],
-            absent: &["synthetic-access"],
-        },
-        Some((
-            "Tokens",
+        );
+        server.serve(PUBLIC, Method::Get, RECENT, Route::status(503));
+        let retained = method
+            .read_with_policy(&endpoints, &key, later, Some(&first), false)
+            .await?;
+        journey_metrics(
+            U::OpenRouter,
+            retained.clone(),
+            Expected {
+                account: &[
+                    "Spend",
+                    CURRENT_SPEND,
+                    "week 9 USD",
+                    "yesterday 30",
+                    "13 in",
+                    "17 out",
+                    FAILURE,
+                    OLD_WINDOW,
+                    OLD_READ,
+                    FAILED_AT,
+                ],
+                board: &["Spend", CURRENT_SPEND, "Tokens", "yesterday 30"],
+                absent: &["synthetic-access"],
+            },
             &[
-                "yesterday: 30 tokens",
-                "13 in",
-                "17 out",
-                "30 days: 30 tokens",
-                "30/30 days",
+                ExpectedMetric {
+                    name: "Tokens",
+                    present: &[
+                        "yesterday: 30 tokens",
+                        "13 in",
+                        "17 out",
+                        "30 days: 30 tokens",
+                        "30/30 days",
+                        FAILURE,
+                        OLD_WINDOW,
+                        OLD_READ,
+                        FAILED_AT,
+                    ],
+                    absent: &[CURRENT_SPEND, CURRENT_BYOK],
+                },
+                ExpectedMetric {
+                    name: "Spend",
+                    present: &[CURRENT_SPEND, CURRENT_BYOK],
+                    absent: &[FAILURE, OLD_WINDOW],
+                },
             ],
-        )),
-    )
+        )
+        .await?;
+        server.replace(
+            PUBLIC,
+            Method::Get,
+            RECENT,
+            Route::json(
+                200,
+                r#"{"data":[{"date":"2025-12-31","model":"router-model","usage":2,"prompt_tokens":23,"completion_tokens":27}]}"#,
+            ),
+        );
+        let recovered = method
+            .read_with_policy(&endpoints, &key, later, Some(&retained), false)
+            .await?;
+        assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+        journey_metrics(
+            U::OpenRouter,
+            recovered,
+            Expected {
+                account: &[CURRENT_SPEND, "yesterday 50"],
+                board: &["Tokens", "yesterday 50"],
+                absent: &[FAILURE, OLD_WINDOW],
+            },
+            &[ExpectedMetric {
+                name: "Tokens",
+                present: &["yesterday: 50 tokens", "30 days: 80 tokens"],
+                absent: &[FAILURE, OLD_WINDOW],
+            }],
+        )
+        .await
+    })
     .await?;
     check(
         U::OpenRouter,
@@ -417,7 +460,12 @@ async fn openrouter_separates_period_spend_and_management_activity() -> TestResu
         Expected {
             account: &["Free", "Spend", "today 0 USD", "week 1.25 USD"],
             board: &["Spend", "today 0 USD", "week 1.25 USD"],
-            absent: &["Prior 30 days", "Yesterday", "BYOK spend"],
+            absent: &[
+                "Prior 30 days",
+                "Yesterday",
+                "BYOK spend",
+                "Activity refresh failed",
+            ],
         },
         Some(("Spend", &["today 0 USD", "month 2.50 USD"])),
     )

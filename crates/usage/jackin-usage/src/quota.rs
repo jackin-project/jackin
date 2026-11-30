@@ -91,6 +91,43 @@ impl Read<'_> {
             }
         }
     }
+
+    async fn refresh_plan<F>(
+        &self,
+        result: &mut Value,
+        url: &str,
+        headers: &[(&str, &str)],
+        parse: F,
+    ) where
+        F: FnOnce(&Value) -> Option<String>,
+    {
+        let has_plan = self.prior["plan"]
+            .as_str()
+            .is_some_and(|plan| !plan.trim().is_empty());
+        let fresh_plan = has_plan && !self.due("planReadAt", 3600, 0);
+        let attempt_clock = if self.prior["planAttemptAt"].as_i64().is_some() {
+            "planAttemptAt"
+        } else {
+            "planReadAt"
+        };
+        let fresh_attempt = !self.due(attempt_clock, 3600, 0);
+        if fresh_plan || fresh_attempt {
+            self.restore(result, &["plan", "planReadAt", "planAttemptAt"]);
+            return;
+        }
+        if let Ok(body) = self.get(url, headers).await
+            && let Some(plan) = parse(&body)
+        {
+            result["plan"] = json!(plan);
+            result["planReadAt"] = json!(self.now);
+            if let Some(object) = result.as_object_mut() {
+                object.remove("planAttemptAt");
+            }
+        } else {
+            self.restore(result, &["plan", "planReadAt"]);
+            result["planAttemptAt"] = json!(self.now);
+        }
+    }
 }
 
 fn consumption(
@@ -213,28 +250,18 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             id == "session" && used == 0.0 && reset.abs_diff(captured.saturating_add(period)) <= 2;
         out["resources"][id] = percent(used, (!placeholder).then_some(reset), period);
     }
-    if ctx.due("planReadAt", 3600, 0) {
-        if let Ok(plan) = ctx
-            .get(
-                "https://opencode.ai/console/api/go/status",
-                &[("x-org-id", org)],
-            )
-            .await
-        {
-            let name = match plan["product"].as_str() {
-                Some("go") => Some("Go"),
-                Some("go-plus") => Some("Go Plus"),
-                Some("go-teams") => Some("Go Teams"),
-                _ => None,
-            };
-            if let Some(name) = name {
-                out["plan"] = json!(name);
-            }
-        }
-        out["planReadAt"] = json!(ctx.now);
-    } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
-    }
+    ctx.refresh_plan(
+        &mut out,
+        "https://opencode.ai/console/api/go/status",
+        &[("x-org-id", org)],
+        |body| match body["product"].as_str() {
+            Some("go") => Some("Go".into()),
+            Some("go-plus") => Some("Go Plus".into()),
+            Some("go-teams") => Some("Go Teams".into()),
+            _ => None,
+        },
+    )
+    .await;
     Ok(out)
 }
 
@@ -288,21 +315,19 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             }
         }
     }
-    if ctx.due("planReadAt", 3600, 0) {
-        if let Ok(settings) = ctx
-            .get("https://cli-chat-proxy.grok.com/v1/settings", &headers)
-            .await
-            && let Some(plan) = settings["subscription_tier_display"]
+    ctx.refresh_plan(
+        &mut out,
+        "https://cli-chat-proxy.grok.com/v1/settings",
+        &headers,
+        |body| {
+            body["subscription_tier_display"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-        {
-            out["plan"] = json!(plan);
-        }
-        out["planReadAt"] = json!(ctx.now);
-    } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
-    }
+                .map(str::to_owned)
+        },
+    )
+    .await;
     Ok(out)
 }
 

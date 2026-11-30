@@ -643,6 +643,8 @@ mod antigravity_direct;
 mod leases;
 #[path = "connected_accounts/stalled_store.rs"]
 mod stalled_store;
+#[path = "connected_accounts/zai_quota.rs"]
+mod zai_quota;
 
 #[path = "connected_accounts/claude_budget.rs"]
 mod claude_budget_tests;

@@ -4,7 +4,7 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::ConnectedAccount;
+use crate::accounts::{ConnectedAccount, UsageProvider};
 use jackin_usage_provider_core::Decimal;
 use serde_json::{Map, Value, json};
 
@@ -34,7 +34,7 @@ pub fn snapshot_account(
     let mut row = json!({
         "account":{"id":account.id,"provider":account.provider,"label":account.label},
         "stale":true,
-        "usage":snapshot.map(public_usage)
+        "usage":snapshot.map(|data| public_usage(account.provider, data))
     });
     if let Some(at) = fetched_at {
         let expires = at.saturating_add(600);
@@ -45,7 +45,7 @@ pub fn snapshot_account(
     row
 }
 
-fn public_usage(snapshot: &Value) -> Value {
+fn public_usage(provider: UsageProvider, snapshot: &Value) -> Value {
     let mut resources = Map::new();
     for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
         if let Some(reading) = public_resource(resource) {
@@ -68,7 +68,26 @@ fn public_usage(snapshot: &Value) -> Value {
     if let Some(plan) = snapshot["plan"].as_str() {
         usage["plan"] = plan.into();
     }
+    if provider == UsageProvider::OpenRouter
+        && snapshot["key_type"] == "management"
+        && let Some(freshness) = public_activity_freshness(&snapshot["activity_freshness"])
+    {
+        usage["activity_freshness"] = freshness;
+    }
     usage
+}
+
+fn public_activity_freshness(source: &Value) -> Option<Value> {
+    let outcome @ ("refreshed" | "cached" | "failed") = source["outcome"].as_str()? else {
+        return None;
+    };
+    let mut freshness = json!({"outcome":outcome});
+    for field in ["read_at", "last_failed_at"] {
+        if let Some(at) = source[field].as_i64() {
+            freshness[field] = at.into();
+        }
+    }
+    Some(freshness)
 }
 
 fn public_resource(resource: &Value) -> Option<Value> {
