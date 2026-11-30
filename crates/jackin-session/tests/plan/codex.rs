@@ -238,11 +238,30 @@ fn t01_pure_rendering_stays_trust_only_with_no_model_provider() -> TestResult {
 fn t20_pure_rendering_disables_web_search() -> TestResult {
     let tuple = lookup_tuple(Agent::Codex, Provider::Mimo)?;
     let workdir = SandboxPath::parse("/sandbox/work/codex/project")?;
-    let text = render_codex_config(tuple, None, Some("mimo-v2.6-pro"), &workdir)?;
     let expected: toml::Table = toml::from_str(
         "model = \"mimo-v2.6-pro\"\nmodel_provider = \"mimo\"\nweb_search = \"disabled\"\n\n[model_providers.mimo]\nname = \"MiMo\"\nbase_url = \"https://token-plan-sgp.xiaomimimo.com/v1\"\nenv_key = \"XIAOMI_TOKEN_PLAN_SGP_API_KEY\"\nwire_api = \"responses\"\n\n[projects.\"/sandbox/work/codex/project\"]\ntrust_level = \"trusted\"\n",
     )?;
-    assert_eq!(toml::from_str::<toml::Table>(&text)?, expected);
+    for model in [None, Some("mimo-v2.6-pro")] {
+        let text = render_codex_config(tuple, None, model, &workdir)?;
+        assert_eq!(toml::from_str::<toml::Table>(&text)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn t20_pure_rendering_requires_linked_catalog_for_flash() -> TestResult {
+    let tuple = lookup_tuple(Agent::Codex, Provider::Mimo)?;
+    let workdir = SandboxPath::parse("/sandbox/work/codex/project")?;
+    let error = render_codex_config(tuple, None, Some("mimo-v2.6-flash"), &workdir)
+        .expect_err("standalone Flash rendering must require a linked model catalog");
+    assert!(matches!(
+        error,
+        PlanError::TupleNotSupported {
+            agent: Agent::Codex,
+            provider: Provider::Mimo,
+            reason,
+        } if reason == "model mimo-v2.6-flash requires a linked Codex model catalog"
+    ));
     Ok(())
 }
 

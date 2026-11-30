@@ -42,6 +42,17 @@ pub(crate) fn render_codex_config_with_catalog(
             }
             None => tuple.default_model,
         };
+        let catalog_path = if tuple.codex_model_recipe(model).is_some() {
+            Some(
+                model_catalog_json.ok_or_else(|| crate::plan::PlanError::TupleNotSupported {
+                    agent: tuple.agent,
+                    provider: tuple.provider,
+                    reason: format!("model {model} requires a linked Codex model catalog"),
+                })?,
+            )
+        } else {
+            None
+        };
         config.insert("model".to_owned(), Value::String(model.to_owned()));
         config.insert("model_provider".to_owned(), Value::String(id.to_owned()));
         if tuple.id == "T20" {
@@ -67,7 +78,7 @@ pub(crate) fn render_codex_config_with_catalog(
         let mut providers = Table::new();
         providers.insert(id.to_owned(), Value::Table(provider));
         config.insert("model_providers".to_owned(), Value::Table(providers));
-        if let Some(path) = model_catalog_json {
+        if let Some(path) = catalog_path {
             config.insert(
                 "model_reasoning_effort".to_owned(),
                 Value::String("none".to_owned()),
