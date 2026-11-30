@@ -560,33 +560,32 @@ async fn omp_default_zai_model_reaches_the_gateway_main_argv() -> TestResult {
     .await
 }
 
-#[tokio::test]
-async fn every_supported_tuple_launches_with_explicit_and_default_models() -> TestResult {
-    guard(async {
-        for (agent, provider) in [
-            (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Zai),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Minimax),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Zai),
-            (
-                jackin_core::Agent::ClaudeCode,
-                jackin_core::Provider::Minimax,
-            ),
-            (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Kimi),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Zai),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Minimax),
-            (jackin_core::Agent::Codex, jackin_core::Provider::Mimo),
-            (jackin_core::Agent::Omp, jackin_core::Provider::Claude),
-        ] {
-            supported_tuple_launch(agent, provider, None).await?;
-        }
-        Ok(())
-    })
-    .await
+macro_rules! supported_tuple_launch_tests {
+    ($($name:ident => ($agent:expr, $provider:expr)),+ $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $name() -> TestResult {
+                guard(supported_tuple_launch($agent, $provider, None)).await
+            }
+        )+
+    };
+}
+
+supported_tuple_launch_tests! {
+    supported_tuple_launch_t01_codex_codex => (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
+    supported_tuple_launch_t09_omp_zai => (jackin_core::Agent::Omp, jackin_core::Provider::Zai),
+    supported_tuple_launch_t10_omp_kimi => (jackin_core::Agent::Omp, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t11_omp_minimax => (jackin_core::Agent::Omp, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t12_omp_mimo => (jackin_core::Agent::Omp, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t13_claude_code_kimi => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t14_claude_code_zai => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Zai),
+    supported_tuple_launch_t15_claude_code_minimax => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t16_claude_code_mimo => (jackin_core::Agent::ClaudeCode, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t17_codex_kimi => (jackin_core::Agent::Codex, jackin_core::Provider::Kimi),
+    supported_tuple_launch_t18_codex_zai => (jackin_core::Agent::Codex, jackin_core::Provider::Zai),
+    supported_tuple_launch_t19_codex_minimax => (jackin_core::Agent::Codex, jackin_core::Provider::Minimax),
+    supported_tuple_launch_t20_codex_mimo => (jackin_core::Agent::Codex, jackin_core::Provider::Mimo),
+    supported_tuple_launch_t21_omp_claude => (jackin_core::Agent::Omp, jackin_core::Provider::Claude),
 }
 
 fn root_config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
