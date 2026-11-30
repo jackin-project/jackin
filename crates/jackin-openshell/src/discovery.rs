@@ -217,6 +217,11 @@ fn require_secure(entry: &RegisteredGateway) -> Result<(), DiscoveryError> {
             name: entry.name.clone(),
         });
     }
+    if entry.endpoint[HTTPS.len()..].contains(['?', '#']) {
+        return Err(DiscoveryError::EndpointDelimiters {
+            name: entry.name.clone(),
+        });
+    }
     match &entry.auth {
         GatewayAuth::Mtls => Ok(()),
         GatewayAuth::Other(auth) => Err(DiscoveryError::UnsupportedAuth {
