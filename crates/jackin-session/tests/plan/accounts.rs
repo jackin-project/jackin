@@ -8,7 +8,9 @@ use jackin_core::{
 use jackin_session::PlanError;
 use jackin_testkit::RoleFixture;
 
-use super::support::{Spec, TestResult, built_image, guard, login_account, zai_account};
+use super::support::{
+    ACCOUNT_ID, Spec, TestResult, built_image, guard, login_account, zai_account,
+};
 
 fn accounts(names: &[&str]) -> String {
     names
@@ -189,6 +191,100 @@ async fn a_valid_lead_and_a_wrong_provider_secondary_return_the_explicit_mismatc
                 }) if account.as_str() == "work"
             ),
             "{error}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+const NATIVE_CODEX_SECONDARY_ROLE: &str = "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.claude]\ninstructions = \"instructions/claude.md\"\n\n[agents.codex]\ninstructions = \"instructions/codex.md\"\n\n[docker]\nenabled = false\n";
+
+#[tokio::test]
+async fn native_codex_secondary_requires_its_chatgpt_login() -> TestResult {
+    guard(async {
+        let role = RoleFixture::new("sentinel")?
+            .manifest_text(NATIVE_CODEX_SECONDARY_ROLE.to_owned());
+        let mut spec = Spec::new(role);
+        spec.accounts = "[accounts.claude-lead]\nprovider = \"zai\"\ncredential = { source = \"file\", path = \"/tmp/claude-lead-placeholder\" }\n\n[accounts.codex-file]\nprovider = \"codex\"\ncredential = { source = \"file\", path = \"/tmp/codex-file-placeholder\" }\n".to_owned();
+        let setup = spec.build().await?;
+        let instances = jackin_core::AgentInstances::new(vec![
+            jackin_core::AgentInstance::new(
+                jackin_core::Agent::ClaudeCode,
+                Provider::Zai,
+                AccountName::parse("claude-lead")?,
+                "glm-5.3".to_owned(),
+            ),
+            jackin_core::AgentInstance::new(
+                jackin_core::Agent::Codex,
+                Provider::Codex,
+                AccountName::parse("codex-file")?,
+                "gpt-6.1-sol".to_owned(),
+            ),
+        ])?;
+        let result = setup.plan(setup.request(1)?.instances(instances.clone()));
+        assert!(
+            matches!(
+                &result,
+                Err(PlanError::Unsupported {
+                    account,
+                    mode: jackin_core::CodexAuthMode::ApiKey,
+                }) if account.as_str() == "codex-file"
+            ),
+            "{result:?}"
+        );
+
+        let role = RoleFixture::new("sentinel")?
+            .manifest_text(NATIVE_CODEX_SECONDARY_ROLE.to_owned());
+        let mut spec = Spec::new(role);
+        spec.accounts = format!(
+            "[accounts.claude-lead]\nprovider = \"zai\"\ncredential = {{ source = \"file\", path = \"/tmp/claude-lead-placeholder\" }}\n\n{}",
+            login_account("codex-file")
+        );
+        let setup = spec.build().await?;
+        let plan = setup.plan(setup.request(1)?.instances(instances.clone()))?;
+        assert_eq!(plan.draft().labels().agents, instances);
+        assert_eq!(
+            plan.chatgpt_account_for(jackin_core::Agent::Codex)
+                .ok_or("no codex login")?
+                .as_str(),
+            ACCOUNT_ID
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_codex_usage_only_secondary_returns_its_typed_refusal() -> TestResult {
+    guard(async {
+        let role = RoleFixture::new("sentinel")?
+            .manifest_text(NATIVE_CODEX_SECONDARY_ROLE.to_owned());
+        let mut spec = Spec::new(role);
+        spec.accounts = "[accounts.claude-lead]\nprovider = \"zai\"\ncredential = { source = \"file\", path = \"/tmp/claude-lead-placeholder\" }\n\n[accounts.codex-vault]\nprovider = \"codex\"\ncredential = { source = \"op\", reference = \"op://Vault/Item/field\" }\n".to_owned();
+        let setup = spec.build().await?;
+        let instances = jackin_core::AgentInstances::new(vec![
+            jackin_core::AgentInstance::new(
+                jackin_core::Agent::ClaudeCode,
+                Provider::Zai,
+                AccountName::parse("claude-lead")?,
+                "glm-5.3".to_owned(),
+            ),
+            jackin_core::AgentInstance::new(
+                jackin_core::Agent::Codex,
+                Provider::Codex,
+                AccountName::parse("codex-vault")?,
+                "gpt-6.1-sol".to_owned(),
+            ),
+        ])?;
+        let result = setup.plan(setup.request(1)?.instances(instances));
+        assert!(
+            matches!(
+                &result,
+                Err(PlanError::Config(
+                    jackin_core::ConfigError::UsageOnlyAccount { account }
+                )) if account.as_str() == "codex-vault"
+            ),
+            "{result:?}"
         );
         Ok(())
     })
