@@ -44,7 +44,10 @@ pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), Comm
         Command::Purge(args) => purge::run(app, args).await,
         Command::Ls(arg) => ls::run(app, &arg).await,
         Command::Usage(arg) => match arg.command {
-            Some(crate::cli::UsageCommand::Host(host)) => usage::run(app, &host).await,
+            Some(crate::cli::UsageCommand::Host(mut host)) => {
+                host.json = host.json || arg.json;
+                usage::run(app, &host).await
+            }
             Some(crate::cli::UsageCommand::Providers { provider, json }) => {
                 connections::providers(app, provider.as_deref(), json || arg.json)
             }
