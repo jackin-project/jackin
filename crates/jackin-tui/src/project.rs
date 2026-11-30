@@ -476,17 +476,18 @@ fn session_record(
         }
         _ => return Vec::new(),
     };
+    let lead = agent(
+        summary
+            .labels
+            .planned
+            .agents
+            .lead_opt()
+            .map_or(jackin_core::Agent::Codex, |i| i.agent),
+    );
     vec![SessionRecord {
         id: summary.labels.planned.launch.to_string(),
-        agent: Some(agent(
-            summary
-                .labels
-                .planned
-                .agents
-                .lead_opt()
-                .map_or(jackin_core::Agent::Codex, |i| i.agent),
-        )),
-        label: Agent::Codex.label().to_owned(),
+        agent: Some(lead),
+        label: lead.label().to_owned(),
         status,
         started_secs: summary.created_at.map_or(0, |t| t.0),
     }]

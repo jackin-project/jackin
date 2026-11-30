@@ -54,16 +54,12 @@ pub enum NativeCodexModel {
 impl NativeCodexModel {
     fn selected_name(
         self,
-        instances: Option<&jackin_core::AgentInstances>,
+        instance: Option<&jackin_core::AgentInstance>,
     ) -> Result<Option<ModelName>, PlanError> {
         if self == Self::RoleOrAccount {
             return Ok(None);
         }
-        let Some(instance) = instances.and_then(|instances| {
-            instances.iter().find(|instance| {
-                instance.agent == Agent::Codex && instance.provider == Provider::Codex
-            })
-        }) else {
+        let Some(instance) = instance else {
             return Ok(None);
         };
         ModelName::parse(&instance.model)
@@ -96,6 +92,7 @@ pub const DEFAULT_EXPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchLimits {
+    pub preparation: Duration,
     pub ready: Duration,
     pub supervisor: Duration,
     pub attempt: Duration,
@@ -754,6 +751,12 @@ fn collect_instance_accounts(
             provider: instance.provider,
         })?;
         entry.check_credential_eligibility(instance.agent)?;
+        if let Some(mode) = entry.chatgpt_login_required_for(instance.agent) {
+            return Err(PlanError::Unsupported {
+                account: instance.account.clone(),
+                mode,
+            });
+        }
         entry.check_launchable()?;
         instance_accounts.push(entry.clone());
         if instance.agent == Agent::Codex
@@ -813,13 +816,13 @@ fn resolve_instances(
     }
 }
 
-pub fn plan_launch(
+fn validate_launch_request(
     config: &Config,
     role: &LoadedRole,
-    request: LaunchRequest,
-) -> Result<LaunchPlan, PlanError> {
-    let (gateway, entry) = config.resolve_gateway(Some(&request.gateway))?;
-    let (workspace_name, workspace) = config.workspace_for(request.project.path())?;
+    workspace_name: &WorkspaceName,
+    workspace: &Workspace,
+    request: &LaunchRequest,
+) -> Result<(), PlanError> {
     if &request.role != role.name() {
         return Err(PlanError::RoleMismatch {
             requested: request.role.clone(),
@@ -839,6 +842,17 @@ pub fn plan_launch(
             }
         }
     }
+    Ok(())
+}
+
+pub fn plan_launch(
+    config: &Config,
+    role: &LoadedRole,
+    request: LaunchRequest,
+) -> Result<LaunchPlan, PlanError> {
+    let (gateway, entry) = config.resolve_gateway(Some(&request.gateway))?;
+    let (workspace_name, workspace) = config.workspace_for(request.project.path())?;
+    validate_launch_request(config, role, workspace_name, workspace, &request)?;
     let (agent, provider) = lead_agent_provider(&request);
     let lead_flag = match request
         .instances
@@ -883,15 +897,28 @@ pub fn plan_launch(
         request.task.as_deref(),
         crate::multi::HeadState::Born,
     )?;
-    let selected_native_model = request
-        .native_codex_model
-        .selected_name(request.instances.as_ref())?;
-    let codex_model = selected_native_model.as_ref().or_else(|| {
-        role.manifest()
-            .agents
-            .get(&Agent::Codex)
-            .and_then(|section| section.model.as_ref())
-    });
+    let native_instance = instances
+        .iter()
+        .find(|instance| instance.agent == Agent::Codex && instance.provider == Provider::Codex);
+    let selected_native_model = if request.native_codex_model == NativeCodexModel::ExplicitInstance
+        || (request.instances.is_none() && request.model.is_some())
+    {
+        NativeCodexModel::ExplicitInstance.selected_name(native_instance)?
+    } else {
+        None
+    };
+    let role_codex_model = role
+        .manifest()
+        .agents
+        .get(&Agent::Codex)
+        .and_then(|section| section.model.as_ref());
+    if native_instance.is_some()
+        && selected_native_model.is_none()
+        && let Some(model) = role_codex_model
+    {
+        validate_tuple_selection(Agent::Codex, Provider::Codex, Some(model.as_str()))?;
+    }
+    let codex_model = selected_native_model.as_ref().or(role_codex_model);
     let mut static_files = Vec::new();
     for (index, (instance, exec)) in instances.iter().zip(&layout.exec).enumerate() {
         let home = if index == 0 {

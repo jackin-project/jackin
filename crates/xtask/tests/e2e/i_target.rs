@@ -8,9 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
+use jackin_core::{AccountName, FileMode, SandboxPath};
+use jackin_session::{PlannedFile, plan_static_files};
 use jackin_xtask::{
-    AgentBehaviorSpec, AnswerMatcher, BehaviorCategory, E2eArgs, E2eCredential, E2eTarget,
-    TargetError, UsageBehavior, UsageWindow, e2e_command, t01_behavior,
+    AgentBehaviorSpec, AnswerMatcher, AuthFieldKind, BehaviorCategory, ConfigFileBehavior, E2eArgs,
+    E2eCredential, E2eTarget, EnvironmentKind, TargetError, UsageBehavior, UsageWindow,
+    e2e_command, t01_behavior,
 };
 use serde_json::{Value, json};
 
@@ -99,6 +102,272 @@ fn t01_resolution_defaults_partial_selection_and_complete_behavior() {
     )
     .expect("override");
     assert_t01(&override_target, "gpt-6.1-sol", Path::new("/other/login"));
+}
+
+const ZAI_FLASH: &str = "glm-5.3-flash";
+const ZAI_DEFAULT: &str = "glm-5.3";
+const ZAI_ANTHROPIC_URL: &str = "https://api.z.ai/api/anthropic";
+const ZAI_MODELS: [(Option<&str>, &str); 2] = [(None, ZAI_DEFAULT), (Some(ZAI_FLASH), ZAI_FLASH)];
+
+fn zai_target(agent: &str, model: Option<&str>) -> E2eTarget {
+    E2eTarget::resolve(
+        &E2eArgs {
+            agent: Some(agent.to_owned()),
+            provider: Some("zai".to_owned()),
+            model: model.map(str::to_owned),
+            ..E2eArgs::default()
+        },
+        None,
+    )
+    .expect("valid Z.ai selection")
+}
+
+fn model_args(argv: &[String]) -> Vec<Option<&str>> {
+    argv.iter()
+        .enumerate()
+        .filter(|(_, arg)| arg.as_str() == "--model")
+        .map(|(index, _)| argv.get(index + 1).map(String::as_str))
+        .collect()
+}
+
+fn assert_zai_native_model(agent: &str, prefix: &str) {
+    for (selection, model) in ZAI_MODELS {
+        let target = zai_target(agent, selection);
+        let spec = target.probe_spec();
+        assert_eq!(spec.target.model, model);
+        assert_eq!(model_args(&target.selection_args()), [Some(model)]);
+        let prompt = &spec.behavior.prompt;
+        let expected = format!("{prefix}{model}");
+        assert_eq!(
+            [model_args(&prompt.argv), model_args(&prompt.tool.argv)],
+            [vec![Some(expected.as_str())], vec![Some(expected.as_str())]],
+            "{agent} prompt and tool model arguments"
+        );
+    }
+}
+
+#[test]
+fn zai_model_t09_native_argv() {
+    assert_zai_native_model("omp", "zai/");
+}
+
+#[test]
+fn zai_model_t14_native_argv() {
+    assert_zai_native_model("claude", "");
+}
+
+fn zai_planned_file(target: &E2eTarget, path: &str) -> PlannedFile {
+    let account = AccountName::parse("synthetic-zai").expect("synthetic account name");
+    let instances = target.instances(&account).expect("resolved agent instance");
+    plan_static_files(
+        instances.lead(),
+        &SandboxPath::from_static("/sandbox"),
+        &SandboxPath::from_static("/sandbox/project"),
+        None,
+    )
+    .expect("planned agent files")
+    .into_iter()
+    .find(|file| file.path.as_str() == path)
+    .unwrap_or_else(|| panic!("missing planned file {path}"))
+}
+
+fn zai_j08_matches(config: &ConfigFileBehavior, text: &str) -> bool {
+    config.required_text.iter().all(|part| text.contains(part))
+        && !config.forbidden_text.iter().any(|part| text.contains(part))
+}
+
+fn zai_config_for(
+    agent: &str,
+    model: Option<&str>,
+    path: &str,
+) -> (PlannedFile, ConfigFileBehavior) {
+    let target = zai_target(agent, model);
+    let file = zai_planned_file(&target, path);
+    let config = target
+        .probe_spec()
+        .behavior
+        .credential
+        .config_files
+        .into_iter()
+        .find(|config| config.path == path)
+        .unwrap_or_else(|| panic!("missing J08 declaration for {path}"));
+    (file, config)
+}
+
+#[test]
+fn zai_model_t09_j08_role_config() {
+    let path = "/sandbox/.omp/agent/config.yml";
+    let [(default, default_config), (flash, flash_config)] =
+        ZAI_MODELS.map(|(selection, _)| zai_config_for("omp", selection, path));
+    for (file, model) in [(&default, ZAI_DEFAULT), (&flash, ZAI_FLASH)] {
+        let role = format!("default: zai/{model}");
+        assert!(file.text.lines().any(|line| line.trim() == "modelRoles:"));
+        assert!(file.text.lines().any(|line| line.trim() == role));
+    }
+    let matches = [&default_config, &flash_config].map(|config| {
+        [
+            zai_j08_matches(config, &default.text),
+            zai_j08_matches(config, &flash.text),
+        ]
+    });
+    assert_eq!(
+        matches,
+        [[true, false], [false, true]],
+        "J08 role predicates against the rendered default and Flash files"
+    );
+}
+
+#[test]
+fn zai_model_t09_j08_models_config() {
+    let path = "/sandbox/.omp/agent/models.yml";
+    let [(default, default_config), (flash, flash_config)] =
+        ZAI_MODELS.map(|(selection, _)| zai_config_for("omp", selection, path));
+
+    let base_url = format!("baseUrl: {ZAI_ANTHROPIC_URL}");
+    for file in [&default, &flash] {
+        for entry in [
+            base_url.as_str(),
+            "api: anthropic-messages",
+            "apiKey: ZAI_API_KEY",
+        ] {
+            assert!(
+                file.text.lines().any(|line| line.trim() == entry),
+                "{entry}"
+            );
+        }
+    }
+    assert!(!default.text.lines().any(|line| {
+        let line = line.trim();
+        line == "models:" || line.starts_with("auth:") || line.starts_with("- id:")
+    }));
+    assert!(flash.text.lines().any(|line| line.trim() == "models:"));
+    assert!(flash.text.lines().any(|line| line.trim() == "auth: apiKey"));
+    let mut flash_ids = flash
+        .text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- id:"));
+    let expected_id = format!("- id: {ZAI_FLASH}");
+    let id_line = flash_ids.next().expect("custom model ID");
+    assert!(
+        flash_ids.next().is_none(),
+        "expected exactly one custom model"
+    );
+    assert_eq!(id_line.trim(), expected_id);
+
+    assert!(
+        zai_j08_matches(&default_config, &default.text),
+        "provider-only config rejected"
+    );
+    assert!(
+        zai_j08_matches(&flash_config, &flash.text),
+        "Flash model config rejected"
+    );
+    let default_id_line = id_line.replace(ZAI_FLASH, ZAI_DEFAULT);
+    let mut misplaced = flash.text.replacen(id_line, &default_id_line, 1);
+    misplaced.push_str(&format!("\nunrelated:\n{id_line}\n"));
+    assert_eq!(
+        [
+            zai_j08_matches(&flash_config, &default.text),
+            zai_j08_matches(&flash_config, &misplaced)
+        ],
+        [false, false],
+        "J08 Flash predicates against provider-only and misplaced custom model configurations"
+    );
+}
+
+fn assert_zai_j08_json_field(
+    config: &ConfigFileBehavior,
+    settings: &Value,
+    parent: &str,
+    key: &str,
+    wrong: &str,
+) {
+    let mut changed = settings.clone();
+    let fields = changed
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("settings object");
+    *fields.get_mut(key).expect("required settings field") = json!(wrong);
+    assert!(
+        !zai_j08_matches(config, &changed.to_string()),
+        "J08 accepted the wrong {key}"
+    );
+
+    changed
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .and_then(|fields| fields.remove(key))
+        .expect("required settings field");
+    assert!(
+        !zai_j08_matches(config, &changed.to_string()),
+        "J08 accepted missing {key}"
+    );
+}
+
+#[test]
+fn zai_model_t14_j08_settings() {
+    for ((selection, model), other) in ZAI_MODELS.into_iter().zip([ZAI_FLASH, ZAI_DEFAULT]) {
+        let (settings, config) =
+            zai_config_for("claude", selection, "/sandbox/.claude/settings.json");
+        let value: Value = serde_json::from_str(&settings.text).expect("Claude settings JSON");
+        assert_eq!(value.pointer("/model").and_then(Value::as_str), Some(model));
+        assert_eq!(
+            value
+                .pointer("/env/ANTHROPIC_BASE_URL")
+                .and_then(Value::as_str),
+            Some(ZAI_ANTHROPIC_URL)
+        );
+        for key in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ZAI_API_KEY"] {
+            assert!(
+                !settings.text.contains(key),
+                "Claude settings contain {key}"
+            );
+        }
+        assert!(
+            zai_j08_matches(&config, &settings.text),
+            "{model} settings rejected"
+        );
+        assert!(
+            zai_j08_matches(&config, &value.to_string()),
+            "{model} settings rejected after serialization"
+        );
+        assert_zai_j08_json_field(&config, &value, "", "model", other);
+        assert_zai_j08_json_field(
+            &config,
+            &value,
+            "/env",
+            "ANTHROPIC_BASE_URL",
+            "https://outside.invalid/anthropic",
+        );
+    }
+}
+
+#[test]
+fn zai_model_t14_j08_auth() {
+    for (selection, _) in ZAI_MODELS {
+        let target = zai_target("claude", selection);
+        let credential = target.probe_spec().behavior.credential;
+        let auth = credential.auth_file;
+        let file = zai_planned_file(&target, "/sandbox/.claude/.credentials.json");
+        assert_eq!(auth.path, file.path.as_str());
+        assert_eq!(auth.required_state, "present");
+        assert_eq!(auth.mode.as_deref(), Some("600"));
+        assert_eq!(file.mode, FileMode(0o600));
+        let value: Value = serde_json::from_str(&file.text).expect("Claude credentials JSON");
+        assert!(value.as_object().is_some_and(serde_json::Map::is_empty));
+        for pointer in ["/ANTHROPIC_API_KEY", "/ANTHROPIC_AUTH_TOKEN"] {
+            let field = auth
+                .fields
+                .iter()
+                .find(|field| field.name == pointer)
+                .unwrap_or_else(|| panic!("missing Claude J08 auth field {pointer}"));
+            assert_eq!(field.kind, AuthFieldKind::Absent, "{pointer}");
+            assert!(value.pointer(pointer).is_none(), "{pointer}");
+        }
+        assert!(credential.environment.iter().any(|entry| {
+            entry.name == "ANTHROPIC_AUTH_TOKEN" && entry.kind == EnvironmentKind::Brokered
+        }));
+    }
 }
 
 #[test]
@@ -446,7 +715,7 @@ fn every_behavior_and_profile_host_input_changes_the_digest() {
                 .environment
                 .push(jackin_xtask::EnvironmentBehavior {
                     name: "OTHER_API_KEY".to_owned(),
-                    kind: jackin_xtask::EnvironmentKind::Placeholder,
+                    kind: EnvironmentKind::Placeholder,
                 });
         }),
         ("auth file", |behavior, _| {

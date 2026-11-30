@@ -6,7 +6,7 @@ use jackin_openshell::{GatewayError, GatewayOp, ProviderWriteEffect};
 use jackin_session::{
     AccountEditError, AccountError, Gateways, LaunchError, LaunchStep, plan_account_edits,
 };
-use jackin_testkit::{Fault, Rig, World};
+use jackin_testkit::{Fault, Rig, Trigger, World};
 use tokio_util::sync::CancellationToken;
 
 use super::support::{ACCOUNT_ID, Home, TestResult, codex_account, guard, login_json, registered};
@@ -18,8 +18,6 @@ fn work() -> Result<AccountName, Box<dyn std::error::Error>> {
 fn provider() -> Result<ProviderName, jackin_core::IdError> {
     ProviderName::parse("jackin-work-codex")
 }
-
-const PROVIDER_CALLS_BEFORE_THE_ROLLBACK: u32 = 3;
 
 fn reset() -> GatewayError {
     GatewayError::Unreachable {
@@ -183,9 +181,8 @@ async fn a_launch_that_cannot_remove_the_provider_it_wrote_reports_both_failures
         let rig = Rig::new().await?;
         rig.gateway()
             .inject(Fault::PutProviderFailsAfterWrite { error: reset() });
-        rig.gateway().inject(Fault::FailAfter {
-            op: GatewayOp::Provider,
-            calls: PROVIDER_CALLS_BEFORE_THE_ROLLBACK,
+        rig.gateway().inject(Fault::FailAt {
+            trigger: Trigger::DeleteProvider,
             error: reset(),
         });
 

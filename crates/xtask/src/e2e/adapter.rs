@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::{Agent, AgentTuple, Provider};
+use jackin_core::{Agent, AgentTuple, ModelName, Provider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,7 +258,7 @@ fn codex_prompt(binary: &str, provider: Provider, model: &str) -> PromptBehavior
     }
 }
 
-fn omp_prompt(tuple: &AgentTuple) -> PromptBehavior {
+fn omp_prompt(tuple: &AgentTuple, model: &str) -> PromptBehavior {
     let binary = tuple.agent.spec().binary.to_string();
     let base = vec![
         binary,
@@ -267,7 +267,7 @@ fn omp_prompt(tuple: &AgentTuple) -> PromptBehavior {
         "json".to_owned(),
         "--no-session".to_owned(),
         "--model".to_owned(),
-        format!("zai/{}", tuple.default_model),
+        format!("zai/{model}"),
     ];
     let mut prompt = base.clone();
     prompt.push("Reply with exactly ready".to_owned());
@@ -289,7 +289,7 @@ fn omp_prompt(tuple: &AgentTuple) -> PromptBehavior {
     }
 }
 
-fn claude_prompt(tuple: &AgentTuple) -> PromptBehavior {
+fn claude_prompt(tuple: &AgentTuple, model: &str) -> PromptBehavior {
     let binary = tuple.agent.spec().binary.to_string();
     let base = vec![
         binary,
@@ -298,19 +298,15 @@ fn claude_prompt(tuple: &AgentTuple) -> PromptBehavior {
         "stream-json".to_owned(),
         "--verbose".to_owned(),
         "--model".to_owned(),
-        tuple.default_model.to_owned(),
+        model.to_owned(),
         "--allowedTools".to_owned(),
         "Bash".to_owned(),
     ];
     let mut prompt = base.clone();
-    prompt.push(format!(
-        "Reply with exactly ready using model {}",
-        tuple.default_model
-    ));
+    prompt.push(format!("Reply with exactly ready using model {model}"));
     let mut tool = base;
     tool.push(format!(
-        "Use the Bash tool once with command ls -A in /sandbox/project using model {}, then reply with exactly ready",
-        tuple.default_model
+        "Use the Bash tool once with command ls -A in /sandbox/project using model {model}, then reply with exactly ready"
     ));
     PromptBehavior {
         argv: prompt,
@@ -433,6 +429,27 @@ pub fn t09_behavior() -> AgentBehaviorSpec {
     let Ok(tuple) = jackin_core::lookup_tuple(Agent::Omp, Provider::Zai) else {
         return AgentBehaviorSpec::default();
     };
+    t09_behavior_for_model(tuple, tuple.default_model)
+}
+
+fn t09_models_config(tuple: &AgentTuple, model: &str, url: &str) -> ConfigFileBehavior {
+    let mut forbidden = vec!["https://api.z.ai/api/coding/paas/v4"];
+    let custom = if tuple.omp_custom_model(model) {
+        format!("    auth: apiKey\n    models:\n      - id: {model}\n")
+    } else {
+        forbidden.extend(["auth:", "models:", "- id:"]);
+        String::new()
+    };
+    config(
+        "/sandbox/.omp/agent/models.yml",
+        &[&format!(
+            "providers:\n  zai:\n    baseUrl: {url}\n    api: anthropic-messages\n    apiKey: ZAI_API_KEY\n{custom}"
+        )],
+        &forbidden,
+    )
+}
+
+fn t09_behavior_for_model(tuple: &AgentTuple, model: &str) -> AgentBehaviorSpec {
     let agent = tuple.agent.spec();
     let Some(url) = tuple.omp_base_url() else {
         return AgentBehaviorSpec::default();
@@ -446,7 +463,7 @@ pub fn t09_behavior() -> AgentBehaviorSpec {
             comm: "omp".to_owned(),
             minimum_age_seconds: 15,
         }),
-        prompt: Some(omp_prompt(tuple)),
+        prompt: Some(omp_prompt(tuple, model)),
         terminal: Some(TerminalBehavior {
             ready_text: format!("omp {}", agent.install.version),
             interrupt: 3,
@@ -480,23 +497,11 @@ pub fn t09_behavior() -> AgentBehaviorSpec {
             },
             config_files: vec![
                 config(
-                    "/sandbox/.omp/config.toml",
-                    &[
-                        "baseUrl: https://api.z.ai/api/anthropic",
-                        "credentialEnv: ZAI_API_KEY",
-                        "default: zai/glm-5.3",
-                    ],
-                    &["https://api.z.ai/api/coding/paas/v4"],
+                    "/sandbox/.omp/agent/config.yml",
+                    &[&format!("modelRoles:\n  default: zai/{model}\n")],
+                    &["placeholder", url],
                 ),
-                config(
-                    "/sandbox/.omp/agent/models.yml",
-                    &[
-                        "baseUrl: https://api.z.ai/api/anthropic",
-                        "api: anthropic-messages",
-                        "apiKey: ZAI_API_KEY",
-                    ],
-                    &["https://api.z.ai/api/coding/paas/v4"],
-                ),
+                t09_models_config(tuple, model, url),
             ],
         }),
         reflection: Some(ReflectionBehavior {
@@ -513,6 +518,10 @@ pub fn t14_behavior() -> AgentBehaviorSpec {
     let Ok(tuple) = jackin_core::lookup_tuple(Agent::ClaudeCode, Provider::Zai) else {
         return AgentBehaviorSpec::default();
     };
+    t14_behavior_for_model(tuple, tuple.default_model)
+}
+
+fn t14_behavior_for_model(tuple: &AgentTuple, model: &str) -> AgentBehaviorSpec {
     let agent = tuple.agent.spec();
     let Some(url) = tuple.claude_base_url() else {
         return AgentBehaviorSpec::default();
@@ -526,7 +535,7 @@ pub fn t14_behavior() -> AgentBehaviorSpec {
             comm: "claude".to_owned(),
             minimum_age_seconds: 15,
         }),
-        prompt: Some(claude_prompt(tuple)),
+        prompt: Some(claude_prompt(tuple, model)),
         terminal: Some(TerminalBehavior {
             ready_text: "Claude Code".to_owned(),
             interrupt: 3,
@@ -548,12 +557,18 @@ pub fn t14_behavior() -> AgentBehaviorSpec {
                 required_state: "present".to_owned(),
                 path: agent.auth_file.path.to_string(),
                 mode: Some("600".to_owned()),
-                fields: vec![auth_field("/ANTHROPIC_API_KEY", AuthFieldKind::Placeholder)],
+                fields: vec![
+                    auth_field("/ANTHROPIC_API_KEY", AuthFieldKind::Absent),
+                    auth_field("/ANTHROPIC_AUTH_TOKEN", AuthFieldKind::Absent),
+                ],
             },
             config_files: vec![config(
                 "/sandbox/.claude/settings.json",
-                &["{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.z.ai/api/anthropic\"}}"],
-                &["ANTHROPIC_AUTH_TOKEN", "ZAI_API_KEY"],
+                &[
+                    &format!("\"model\":\"{model}\""),
+                    &format!("\"env\":{{\"ANTHROPIC_BASE_URL\":\"{url}\""),
+                ],
+                &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ZAI_API_KEY"],
             )],
         }),
         reflection: Some(ReflectionBehavior {
@@ -633,11 +648,11 @@ pub fn t18_behavior() -> AgentBehaviorSpec {
     }
 }
 
-pub(crate) fn specify(tuple: &AgentTuple) -> Option<AgentBehaviorSpec> {
+pub(crate) fn specify(tuple: &AgentTuple, model: &ModelName) -> Option<AgentBehaviorSpec> {
     match tuple.id {
         "T01" => Some(t01_behavior()),
-        "T09" => Some(t09_behavior()),
-        "T14" => Some(t14_behavior()),
+        "T09" => Some(t09_behavior_for_model(tuple, model.as_str())),
+        "T14" => Some(t14_behavior_for_model(tuple, model.as_str())),
         "T18" => Some(t18_behavior()),
         _ => None,
     }

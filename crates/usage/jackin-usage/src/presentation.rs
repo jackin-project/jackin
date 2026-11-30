@@ -386,7 +386,7 @@ pub fn meter_reading(view: &UsageView, account: &AccountQuota, meter: &Meter) ->
         exact.push(text::quantity(*used, limit.get(), *unit));
     }
     if !meter.rolled_over && shown.starts_with(['<', '>']) {
-        exact.push(format!("exact {:.2}%", fraction.percent()));
+        exact.push(text::exact_percent(fraction));
     }
     let level = if meter.rolled_over {
         Level::Muted
@@ -552,17 +552,17 @@ pub fn note_reading(
 ) -> (String, ReadingText) {
     let (name, parts) = card::note_parts(note, view);
     let full = parts.join(" · ");
+    let ctx = Ctx::new(CARD_WIDTH);
+    let mut details = extras::note_lines(account, note, view, &ctx);
+    if matches!(note, Note::Tokens { .. }) {
+        details.extend(card::activity_failure_lines(account, ctx));
+    }
     let reading = ReadingText {
         value: text::truncate(&full, VALUE_COLUMNS),
         exact: full,
         reset: None,
         inspector: inspector(view, account, None),
-        details: plain_lines(&extras::note_lines(
-            account,
-            note,
-            view,
-            &Ctx::new(CARD_WIDTH),
-        )),
+        details: plain_lines(&details),
         level: Level::Normal,
         bar: None,
     };
