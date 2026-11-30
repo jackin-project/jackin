@@ -131,6 +131,71 @@ pub struct AgentTuple {
     pub default_model: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexReasoningLevel {
+    pub effort: &'static str,
+    pub description: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexTruncationPolicy {
+    pub mode: &'static str,
+    pub limit: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexModelRecipe {
+    pub slug: &'static str,
+    pub display_name: &'static str,
+    pub default_reasoning_level: &'static str,
+    pub supported_reasoning_levels: &'static [CodexReasoningLevel],
+    pub shell_type: &'static str,
+    pub visibility: &'static str,
+    pub supported_in_api: bool,
+    pub priority: u8,
+    pub support_verbosity: bool,
+    pub truncation_policy: CodexTruncationPolicy,
+    pub use_responses_lite: bool,
+    pub tool_mode: &'static str,
+}
+
+const MIMO_V2_6_FLASH_REASONING_LEVELS: [CodexReasoningLevel; 4] = [
+    CodexReasoningLevel {
+        effort: "none",
+        description: "No additional reasoning effort.",
+    },
+    CodexReasoningLevel {
+        effort: "low",
+        description: "Low reasoning effort.",
+    },
+    CodexReasoningLevel {
+        effort: "medium",
+        description: "Medium reasoning effort.",
+    },
+    CodexReasoningLevel {
+        effort: "high",
+        description: "High reasoning effort.",
+    },
+];
+
+const MIMO_V2_6_FLASH_CODEX_RECIPE: CodexModelRecipe = CodexModelRecipe {
+    slug: "mimo-v2.6-flash",
+    display_name: "MiMo v2.6 Flash",
+    default_reasoning_level: "low",
+    supported_reasoning_levels: &MIMO_V2_6_FLASH_REASONING_LEVELS,
+    shell_type: "shell_command",
+    visibility: "list",
+    supported_in_api: true,
+    priority: 1,
+    support_verbosity: false,
+    truncation_policy: CodexTruncationPolicy {
+        mode: "tokens",
+        limit: 10_000,
+    },
+    use_responses_lite: true,
+    tool_mode: "code_mode_only",
+};
+
 impl AgentTuple {
     pub fn omp_provider_id(&self) -> Option<&'static str> {
         match self.id {
@@ -252,6 +317,14 @@ impl AgentTuple {
             "T20" => Some("https://token-plan-sgp.xiaomimimo.com/v1"),
             _ => None,
         }
+    }
+
+    pub fn codex_model_recipe(&self, model: &str) -> Option<&'static CodexModelRecipe> {
+        matches!(
+            (self.id, self.agent, self.provider, model),
+            ("T20", Agent::Codex, Provider::Mimo, "mimo-v2.6-flash")
+        )
+        .then_some(&MIMO_V2_6_FLASH_CODEX_RECIPE)
     }
 
     pub fn credential_env(&self) -> Option<&'static str> {
@@ -1152,7 +1225,7 @@ pub static TUPLES: [AgentTuple; 22] = [
         AuthClass::StaticKey,
         TupleState::Supported,
         None,
-        &["mimo-v2.6-pro"],
+        &["mimo-v2.6-pro", "mimo-v2.6-flash"],
         "mimo-v2.6-pro"
     ),
     tuple!(

@@ -20,7 +20,7 @@ use jackin_openshell::{
 };
 use thiserror::Error;
 
-use crate::files::{placeholder_file, render_codex_config, render_muse_trust};
+use crate::files::{placeholder_file, render_muse_trust};
 use crate::launch::LaunchWarning;
 use crate::roles::LoadedRole;
 
@@ -612,6 +612,7 @@ fn agent_config_file(
     model: Option<&str>,
     instance: &jackin_core::AgentInstance,
     workdir: &SandboxPath,
+    model_catalog_json: Option<&SandboxPath>,
 ) -> Result<PlannedFile, PlanError> {
     let agent = instance.agent;
     if agent == Agent::MuseCode {
@@ -647,18 +648,27 @@ fn agent_config_file(
     Ok(PlannedFile {
         path: spec.user_config.path.clone(),
         mode: spec.user_config.mode,
-        text: render_codex_config(tuple, codex_model, model, workdir)?,
+        text: crate::files::render_codex_config_with_catalog(
+            tuple,
+            codex_model,
+            model,
+            workdir,
+            model_catalog_json,
+        )?,
     })
 }
 
 fn relocate_file(file: &mut PlannedFile, home: &SandboxPath) -> Result<(), PlanError> {
-    let relative = file
-        .path
+    file.path = relocated_file_path(&file.path, home)?;
+    Ok(())
+}
+
+fn relocated_file_path(path: &SandboxPath, home: &SandboxPath) -> Result<SandboxPath, PathError> {
+    let relative = path
         .as_str()
         .strip_prefix("/sandbox")
-        .unwrap_or(file.path.as_str());
-    file.path = SandboxPath::parse(&format!("{}{relative}", home.as_str()))?;
-    Ok(())
+        .unwrap_or(path.as_str());
+    SandboxPath::parse(&format!("{}{relative}", home.as_str()))
 }
 
 pub fn plan_kimi_files(
@@ -695,13 +705,27 @@ pub fn plan_static_files(
     if matches!(tuple.id, "T06" | "T07" | "T08") {
         return Ok(Vec::new());
     }
-    let mut files = vec![agent_config_file(
+    let codex_recipe = tuple.codex_model_recipe(&instance.model);
+    let catalog_file_path = SandboxPath::from_static("/sandbox/.codex/model-catalog.json");
+    let catalog_path = codex_recipe
+        .map(|_| relocated_file_path(&catalog_file_path, home))
+        .transpose()?;
+    let mut files = Vec::new();
+    if let Some(recipe) = codex_recipe {
+        files.push(PlannedFile {
+            path: catalog_file_path,
+            mode: FileMode(0o600),
+            text: crate::files::render_codex_model_catalog(recipe),
+        });
+    }
+    files.push(agent_config_file(
         tuple,
         codex_model,
         Some(instance.model.as_str()),
         instance,
         workdir,
-    )?];
+        catalog_path.as_ref(),
+    )?);
     let auth = if instance.agent == Agent::Omp {
         crate::files::omp_auth_file(tuple)
     } else {
@@ -1149,8 +1173,15 @@ mod tests {
             account,
             model.unwrap_or(tuple.default_model).to_owned(),
         );
-        agent_config_file(tuple, codex_model, model, &instance, &agent.spec().workdir)
-            .expect("config")
+        agent_config_file(
+            tuple,
+            codex_model,
+            model,
+            &instance,
+            &agent.spec().workdir,
+            None,
+        )
+        .expect("config")
     }
 
     #[test]
