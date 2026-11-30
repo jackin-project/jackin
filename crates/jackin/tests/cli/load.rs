@@ -561,6 +561,45 @@ async fn omp_default_zai_model_reaches_the_gateway_main_argv() -> TestResult {
 }
 
 #[tokio::test]
+async fn omp_explicit_zai_flash_preserves_the_t09_coding_route() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Zai))?;
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "omp",
+                "--provider",
+                "zai",
+                "--account",
+                "tuple",
+                "--model",
+                "glm-5.3-flash",
+                "--launch-id",
+                &launch_id(7).to_string(),
+            ])
+            .await?
+            .ok()?;
+        let handle = rig.handle(7).await?;
+        assert_eq!(
+            handle.main().args,
+            ["omp", "--model", "zai/glm-5.3-flash"]
+        );
+        let path = jackin_core::SandboxPath::from_static("/sandbox/.omp/agent/models.yml");
+        let models = handle.file(&path).ok_or("no OMP models file")?;
+        assert_eq!(
+            models,
+            b"providers:\n  zai:\n    baseUrl: https://api.z.ai/api/anthropic\n    api: anthropic-messages\n    apiKey: ZAI_API_KEY\n    models:\n      - id: glm-5.3-flash\n"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn every_supported_tuple_launches_with_explicit_and_default_models() -> TestResult {
     guard(async {
         for (agent, provider) in [
