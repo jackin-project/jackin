@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use jackin_console::backend::{Backend, Completion, Effect, FileSource, Ticket};
 use jackin_console::domain::instance::{Instance, InstanceId, InstanceStatus};
 use jackin_console::domain::launch::LaunchContent;
-use jackin_console::domain::vocabulary::Vocabulary;
 use jackin_console::launch::{LaunchFeed, LaunchTarget};
 use jackin_console::panes::{
     PaneBody, PaneKind, PaneRefusal, PaneRequest, PaneSpawn, PaneTiming, TerminalPane,
@@ -30,7 +29,6 @@ const NEVER: i64 = i64::MIN;
 pub(crate) struct JackinBackend {
     pub(crate) inputs: Arc<Inputs>,
     pub(crate) bridge: Bridge,
-    words: Vocabulary,
     panes: PaneHub,
     pub(crate) usage_schedule: Arc<crate::connections::Schedule>,
     pub(crate) dashboard: Arc<std::sync::Mutex<jackin_usage::dashboard::DashboardMemory>>,
@@ -45,16 +43,10 @@ impl fmt::Debug for JackinBackend {
 }
 
 impl JackinBackend {
-    pub(crate) fn new(
-        inputs: Arc<Inputs>,
-        bridge: Bridge,
-        words: Vocabulary,
-        panes: PaneHub,
-    ) -> JackinBackend {
+    pub(crate) fn new(inputs: Arc<Inputs>, bridge: Bridge, panes: PaneHub) -> JackinBackend {
         JackinBackend {
             inputs,
             bridge,
-            words,
             panes,
             usage_attempt: Arc::default(),
             dashboard: Arc::default(),
@@ -198,12 +190,8 @@ impl JackinBackend {
 
     fn observe(&self, ticket: Ticket) {
         let inputs = Arc::clone(&self.inputs);
-        let words = self.words.clone();
         self.bridge.spawn(crashed::refresh(ticket), async move {
             let result = match inputs.observe().await {
-                Ok(observation) if observation.snapshot.index_error.is_some() => {
-                    Err(observation.status(&words).unwrap_or_default())
-                }
                 Ok(observation) => Ok(Box::new(observation.snapshot)),
                 Err(error) => Err(error.to_string()),
             };
