@@ -221,7 +221,10 @@ fn parse(body: &Value, report: Report) -> Option<(Map<String, Value>, Value)> {
                     _ => &record["values"],
                 };
                 let Some(amounts) = values.as_object() else {
-                    return Some((Map::new(), json!({})));
+                    if values.is_null() {
+                        return Some((Map::new(), json!({})));
+                    }
+                    return None;
                 };
                 let mut total = 0.0;
                 for (name, value) in amounts {
