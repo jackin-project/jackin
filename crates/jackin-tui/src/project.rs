@@ -435,7 +435,8 @@ fn status_of(phase: Phase, supervisor: Option<&SupervisorReading>) -> InstanceSt
             Some(SupervisorReading::Reported(SupervisorState::Exited { .. })) => {
                 InstanceStatus::Crashed
             }
-            _ => InstanceStatus::RestoreAvailable,
+            None => InstanceStatus::Running,
+            Some(_) => InstanceStatus::RestoreAvailable,
         },
         Phase::Completed { exit_code: 0 } => InstanceStatus::CleanExited,
         Phase::Completed { .. } | Phase::Error { exit_code: Some(_) } => InstanceStatus::Crashed,
