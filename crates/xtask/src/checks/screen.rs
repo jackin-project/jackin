@@ -715,14 +715,16 @@ fn uncertain_root_violation(
     types: &TypeScopes<'_>,
     reached: &mut BTreeMap<usize, u8>,
 ) -> Option<(usize, Violation)> {
-    types
-        .proven_field_pattern_scope(source, index, &mut AliasWork::Unlimited)
-        .ok()
-        .flatten()?;
-    let cargo = matches!(error, AliasResolutionError::AmbiguousCargoRoot);
-    if let Some(state) = reached.get_mut(&index) {
-        *state = (*state).max(if cargo { 4 } else { 1 });
-        return None;
+    if !matches!(error, AliasResolutionError::UncertainExportRoot) {
+        types
+            .proven_field_pattern_scope(source, index, &mut AliasWork::Unlimited)
+            .ok()
+            .flatten()?;
+        if let Some(state) = reached.get_mut(&index) {
+            let cargo = matches!(error, AliasResolutionError::AmbiguousCargoRoot);
+            *state = (*state).max(if cargo { 4 } else { 1 });
+            return None;
+        }
     }
     let file = &types.files[source];
     let mut position = index;
@@ -735,10 +737,14 @@ fn uncertain_root_violation(
     }) {
         return None;
     }
-    let message = if cargo {
-        "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain"
-    } else {
-        "C1: wildcard import leaves ratatui root provenance uncertain"
+    let message = match error {
+        AliasResolutionError::AmbiguousCargoRoot => {
+            "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain"
+        }
+        AliasResolutionError::UncertainExportRoot => {
+            "C1: exported macro invocation leaves ratatui root provenance uncertain"
+        }
+        _ => "C1: wildcard import leaves ratatui root provenance uncertain",
     };
     Some((
         index,
@@ -752,6 +758,7 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
     let tokens = &file.tokens;
     let mut violations = Vec::new();
     let mut reached = reached_path_states(source, types);
+    let exported = types.exported_path_sites(source);
     for (index, token) in tokens.iter().enumerate() {
         if reached.get(&index) == Some(&5)
             || types.sources[source].use_enclosing[index].is_some()
@@ -794,11 +801,19 @@ fn import_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Viola
             }
             continue;
         }
-        let root = token.ident().map(|name| types.root_at(source, index, name));
+        let root = token.ident().map(|name| {
+            let visible = types.root_at(source, index, name);
+            if !matches!(visible, Ok(true)) && exported.contains(&index) {
+                Err(AliasResolutionError::UncertainExportRoot)
+            } else {
+                visible
+            }
+        });
         if !continues_path
             && let Some(Err(
                 error @ (AliasResolutionError::UncertainGlobRoot
-                | AliasResolutionError::AmbiguousCargoRoot),
+                | AliasResolutionError::AmbiguousCargoRoot
+                | AliasResolutionError::UncertainExportRoot),
             )) = root
         {
             violations.extend(uncertain_root_violation(
@@ -1265,6 +1280,7 @@ enum AliasResolutionError {
     ConditionalParameters,
     ConditionalRoot,
     UncertainGlobRoot,
+    UncertainExportRoot,
     AmbiguousCargoRoot,
     ConditionalMacro,
 }
@@ -1560,6 +1576,7 @@ struct TypeScope<'a> {
     matches_imported: MatchesImport,
     named_matches_imports: BTreeMap<&'a str, MatchesImport>,
     named_include_imports: BTreeMap<&'a str, MatchesImport>,
+    aliased_matches_imports: BTreeMap<&'a str, (&'a str, bool)>,
     aliased_include_imports: BTreeMap<&'a str, (&'a str, bool)>,
     deferred_macro_imports: Vec<DeferredMacroImport<'a>>,
     unknown_macro_imports: BTreeSet<&'a str>,
@@ -1704,7 +1721,7 @@ impl<'a> TypeScope<'a> {
             }
             if !macro_attributed
                 && (matches!(segments, ["std" | "core", "matches" | "include"])
-                    || matches!(segments, [_, "include"]))
+                    || matches!(segments, [_, "matches" | "include"]))
             {
                 self.deferred_macro_imports.push(DeferredMacroImport {
                     name,
@@ -2117,8 +2134,10 @@ fn inert_lint_attribute(attribute: &[Token]) -> bool {
     let [name, open, .., close] = attribute else {
         return false;
     };
-    matches!(&name.kind, Tok::Ident(name) if matches!(name.as_str(), "allow" | "warn" | "deny" | "forbid" | "expect"))
-        && open.is_punct('(')
+    matches!(
+        name.ident(),
+        Some("allow" | "warn" | "deny" | "forbid" | "expect")
+    ) && open.is_punct('(')
         && close.is_punct(')')
 }
 
@@ -2981,9 +3000,7 @@ fn literal_drawing_meta(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
     let Some(end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
-    if !tokens
-        .get(open + 1)
-        .is_some_and(|token| token.is_keyword("allow") || token.is_keyword("expect"))
+    if !tokens.get(open + 1).is_some_and(is_silencing_attribute)
         || !tokens
             .get(open + 2)
             .is_some_and(|token| token.is_punct('('))
@@ -3021,11 +3038,7 @@ fn literal_drawing_meta(file: &ScreenFile<'_>, index: usize, limit: usize) -> bo
     false
 }
 
-fn macro_lint_transcribers(
-    file: &ScreenFile<'_>,
-    start: usize,
-    end: usize,
-) -> Vec<(Range<usize>, bool)> {
+fn macro_transcribers(file: &ScreenFile<'_>, start: usize, end: usize) -> Vec<Range<usize>> {
     let tokens = &file.tokens;
     let mut pending = Vec::new();
     let mut matcher = start;
@@ -3041,7 +3054,7 @@ fn macro_lint_transcribers(
         let Some(arm_end) = macro_arm_group_end(file, open, end - 1) else {
             break;
         };
-        pending.push((open + 1..arm_end - 1, true));
+        pending.push(open + 1..arm_end - 1);
         if !tokens
             .get(arm_end)
             .is_some_and(|token| token.is_punct(';') || token.is_punct(','))
@@ -3125,11 +3138,38 @@ fn uncertain_macro_lint(
     let Some(end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
-    let mut pending: Vec<_> = std::iter::once((open + 1..end - 1, false)).collect();
+    active_attribute_matches(file, open + 1..end - 1, |range, nested| {
+        uncertain_lint_meta(file, range, dual_eligible, nested)
+    })
+}
+
+fn exported_macro(file: &ScreenFile<'_>, declaration: usize) -> bool {
+    let tokens = &file.tokens;
+    let mut boundary = before_visibility(tokens, declaration);
+    while let Some(attribute) = outer_attribute_before(tokens, boundary) {
+        if active_attribute_matches(file, attribute.start + 2..attribute.end - 1, |range, _| {
+            tokens
+                .get(range.start)
+                .is_some_and(|token| token.is_ident("macro_export"))
+        }) {
+            return true;
+        }
+        boundary = attribute.start;
+    }
+    false
+}
+
+fn active_attribute_matches(
+    file: &ScreenFile<'_>,
+    range: Range<usize>,
+    matches_meta: impl Fn(Range<usize>, bool) -> bool,
+) -> bool {
+    let tokens = &file.tokens;
+    let mut pending = vec![(range, false)];
     while let Some((range, nested)) = pending.pop() {
         if tokens
             .get(range.start)
-            .is_some_and(|token| token.is_keyword("cfg_attr"))
+            .is_some_and(|token| token.is_ident("cfg_attr"))
             && tokens
                 .get(range.start + 1)
                 .is_some_and(|token| token.is_punct('('))
@@ -3141,7 +3181,7 @@ fn uncertain_macro_lint(
                 comma = macro_arm_group_end(file, comma, end - 1).unwrap_or(comma + 1);
             }
             let disabled = comma == predicate + 3
-                && tokens[predicate].is_keyword("any")
+                && tokens[predicate].is_ident("any")
                 && tokens[predicate + 1].is_punct('(')
                 && tokens[predicate + 2].is_punct(')');
             if disabled || comma >= end - 1 {
@@ -3159,7 +3199,7 @@ fn uncertain_macro_lint(
                 }
             }
             pending.push((start..end - 1, true));
-        } else if uncertain_lint_meta(file, range, dual_eligible, nested) {
+        } else if matches_meta(range, nested) {
             return true;
         }
     }
@@ -3190,10 +3230,7 @@ fn uncertain_lint_meta(
         end + 1
     } else if simple_level {
         open + 2
-    } else if tokens
-        .get(open)
-        .is_some_and(|t| t.is_keyword("allow") || t.is_keyword("expect"))
-    {
+    } else if tokens.get(open).is_some_and(is_silencing_attribute) {
         open + 1
     } else {
         return false;
@@ -3291,44 +3328,17 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 if !macro_item_disabled(tokens, index) {
                     let opaque = inherited_opaque || index < opaque_end;
                     pending.extend(
-                        macro_lint_transcribers(file, index + 4, end)
+                        macro_transcribers(file, index + 4, end)
                             .into_iter()
-                            .map(|(range, t)| (range, t, opaque)),
+                            .map(|range| (range, true, opaque)),
                     );
                 }
                 index = end;
                 continue;
             }
-            if tokens[index].is_punct('!')
-                && index >= 6
-                && tokens[index - 1].is_ident("stringify")
-                && is_path_separator(tokens, index - 3)
-                && (tokens[index - 4].is_ident("core") || tokens[index - 4].is_ident("std"))
-                && is_path_separator(tokens, index - 6)
-                && expression_path_boundary(tokens.get(index.wrapping_sub(7)))
-                && let Some(position) = types.sources[source].enclosing[index]
-            {
-                let scope = match position {
-                    ScopePosition::Rust(scope)
-                    | ScopePosition::Opaque(scope)
-                    | ScopePosition::MatchesPattern(scope, _, _) => scope,
-                };
-                if types
-                    .matches_absolute_root_visible(
-                        scope,
-                        if tokens[index - 4].is_ident("core") {
-                            StandardMacroRoot::Core
-                        } else {
-                            StandardMacroRoot::Std
-                        },
-                        &mut AliasWork::Unlimited,
-                    )
-                    .unwrap_or(false)
-                    && let Some(end) = macro_arm_group_end(file, index + 1, range.end)
-                {
-                    index = end;
-                    continue;
-                }
+            if let Some(end) = types.proven_stringify_end(source, index, range.end) {
+                index = end;
+                continue;
             }
             if transcriber
                 && uncertain_macro_lint(
@@ -4107,6 +4117,7 @@ impl<'a> ModulePaths<'a> {
 struct SourceScopes {
     enclosing: Vec<Option<ScopePosition>>,
     use_enclosing: Vec<Option<usize>>,
+    exported_transcribers: Vec<Range<usize>>,
     inner_scopes: Range<usize>,
     connected: bool,
     export_activity: ExportActivity,
@@ -4117,6 +4128,7 @@ struct TypeScopes<'a> {
     files: &'a [ScreenFile<'a>],
     roots: BTreeMap<String, DependencyRoot>,
     local_extern_names: BTreeSet<&'a str>,
+    extern_ratatui_names: BTreeSet<&'a str>,
     conditional_macro_names: BTreeSet<&'a str>,
     scopes: Vec<TypeScope<'a>>,
     sources: Vec<SourceScopes>,
@@ -4159,6 +4171,7 @@ impl<'a> TypeScopes<'a> {
             files,
             roots,
             local_extern_names: BTreeSet::new(),
+            extern_ratatui_names: BTreeSet::new(),
             conditional_macro_names: BTreeSet::new(),
             scopes,
             sources: (0..files.len()).map(|_| SourceScopes::default()).collect(),
@@ -4311,6 +4324,22 @@ impl<'a> TypeScopes<'a> {
                 .iter()
                 .flat_map(|scope| scope.textual_macros.conditional_names.keys().copied()),
         );
+        self.extern_ratatui_names.extend(
+            self.scopes[start..]
+                .iter()
+                .filter(|scope| {
+                    scope.export_activity == ExportActivity::Active
+                        && self.sources[scope.source].export_activity == ExportActivity::Active
+                })
+                .flat_map(|scope| &scope.extern_roots)
+                .filter_map(|(&name, &dependency)| {
+                    (name != "_"
+                        && dependency
+                            .and_then(|dependency| self.roots.get(dependency))
+                            .is_some_and(|root| root.may_be_ratatui()))
+                    .then_some(name)
+                }),
+        );
     }
 
     fn resolve_deferred_macro_imports(&mut self, scopes: Range<usize>) {
@@ -4345,10 +4374,19 @@ impl<'a> TypeScopes<'a> {
             }
             let root = StandardMacroRoot::from_name(deferred.leaf.segments[0]);
             let Some(root) = root else {
-                self.scopes[*scope].aliased_include_imports.insert(
-                    deferred.name,
-                    (deferred.leaf.segments[0], deferred.leaf.absolute),
-                );
+                let origin = (deferred.leaf.segments[0], deferred.leaf.absolute);
+                if deferred.leaf.segments[1] == "matches" {
+                    self.scopes[*scope]
+                        .standard_matches_visibility
+                        .insert(deferred.name, deferred.visibility);
+                    self.scopes[*scope]
+                        .aliased_matches_imports
+                        .insert(deferred.name, origin);
+                } else {
+                    self.scopes[*scope]
+                        .aliased_include_imports
+                        .insert(deferred.name, origin);
+                }
                 continue;
             };
             let proof = if deferred.leaf.absolute {
@@ -4499,6 +4537,12 @@ impl<'a> TypeScopes<'a> {
         let mut budget = 4096usize;
         let mut work = AliasWork::Unlimited;
         candidates.iter().all(|path| {
+            let standard_crate = path.absolute
+                && matches!(path.segments.as_slice(), ["std" | "core"])
+                && StandardMacroRoot::from_name(path.segments[0]).is_some_and(|root| {
+                    self.matches_absolute_root_visible(scope, root, &mut work)
+                        .unwrap_or(false)
+                });
             let direct_buffer = path.segments.len() == 3
                 && path.segments[1..] == ["buffer", "Buffer"]
                 && self
@@ -4510,7 +4554,8 @@ impl<'a> TypeScopes<'a> {
                         &mut work,
                     )
                     .unwrap_or(false);
-            direct_buffer
+            standard_crate
+                || direct_buffer
                 || self
                     .explicit_type_shadow(scope, path, &mut budget, &mut work)
                     .unwrap_or(false)
@@ -4706,6 +4751,7 @@ impl<'a> TypeScopes<'a> {
         let inner_start = self.scopes.len();
         let mut enclosing = vec![None; tokens.len()];
         let mut use_enclosing = vec![None; tokens.len()];
+        let mut exported_transcribers = Vec::new();
         let mut stack = vec![source];
         let mut local_macros = LocalMacroTemplates::default();
         let mut local_includes = LocalIncludeTemplates::default();
@@ -4725,6 +4771,13 @@ impl<'a> TypeScopes<'a> {
                 {
                     scope_state.record_textual_macro(tokens, name, index);
                     scope_state.record_meta_forwarder(file, name, index, open, end);
+                    if index >= disabled_end
+                        && scope_state.export_activity == ExportActivity::Active
+                        && self.sources[source].export_activity == ExportActivity::Active
+                        && exported_macro(file, index - 1)
+                    {
+                        exported_transcribers.extend(macro_transcribers(file, open + 1, end));
+                    }
                 }
                 scope_state.matches_textual |= token.is_punct('!')
                     && tokens[index - 1].is_ident("macro_rules")
@@ -4845,6 +4898,7 @@ impl<'a> TypeScopes<'a> {
         self.include_tracking_limits[source] = local_includes.overflow_at;
         self.path_tracking_limits[source] = local_paths.overflow_at;
         self.sources[source].use_enclosing = use_enclosing;
+        self.sources[source].exported_transcribers = exported_transcribers;
         self.sources[source].inner_scopes = inner_start..self.scopes.len();
     }
 
@@ -5769,6 +5823,67 @@ impl<'a> TypeScopes<'a> {
             false,
             &mut AliasWork::Unlimited,
         )
+    }
+
+    fn exported_path_sites(&self, source: usize) -> BTreeSet<usize> {
+        let file = &self.files[source];
+        let tokens = &file.tokens;
+        let mut sites = BTreeSet::new();
+        for range in &self.sources[source].exported_transcribers {
+            let mut index = range.start;
+            while index < range.end {
+                let disabled = disabled_export_end(file, index, index);
+                if disabled > index {
+                    index = disabled;
+                    continue;
+                }
+                if let Some(end) = self.proven_stringify_end(source, index, range.end) {
+                    index = end;
+                    continue;
+                }
+                if is_path_separator(tokens, index + 1)
+                    && !is_path_separator(tokens, index.wrapping_sub(2))
+                    && tokens[index].ident().is_some_and(|name| {
+                        self.extern_ratatui_names.contains(name)
+                            || self
+                                .roots
+                                .get(name)
+                                .is_some_and(|root| root.may_be_ratatui())
+                    })
+                {
+                    sites.insert(index);
+                }
+                index += 1;
+            }
+        }
+        sites
+    }
+
+    fn proven_stringify_end(&self, source: usize, bang: usize, limit: usize) -> Option<usize> {
+        let file = &self.files[source];
+        let tokens = &file.tokens;
+        if bang < 6
+            || !tokens[bang].is_punct('!')
+            || !tokens[bang - 1].is_ident("stringify")
+            || !is_path_separator(tokens, bang - 3)
+            || !is_path_separator(tokens, bang - 6)
+            || !expression_path_boundary(tokens.get(bang.wrapping_sub(7)))
+        {
+            return None;
+        }
+        let root = StandardMacroRoot::from_name(tokens[bang - 4].ident()?)?;
+        let scope = match self.sources[source].enclosing[bang]? {
+            ScopePosition::Rust(scope)
+            | ScopePosition::Opaque(scope)
+            | ScopePosition::MatchesPattern(scope, _, _) => scope,
+        };
+        if !self
+            .matches_absolute_root_visible(scope, root, &mut AliasWork::Unlimited)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        macro_arm_group_end(file, bang + 1, limit)
     }
 
     fn conditional_root_at(&self, source: usize, index: usize, name: &str) -> bool {
@@ -6831,6 +6946,12 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
+            if let Some(&(root, absolute)) = current.aliased_matches_imports.get(name) {
+                return Ok(
+                    self.matches_aliased_root_visible(scope, root, absolute, work)?
+                        && self.textual_name_visible(invocation_scope, invocation, name, work)?,
+                );
+            }
             match current
                 .named_matches_imports
                 .get(name)
@@ -6969,6 +7090,9 @@ impl<'a> TypeScopes<'a> {
         loop {
             work.charge(1)?;
             let current = &self.scopes[scope];
+            if let Some(&(root, absolute)) = current.aliased_matches_imports.get("matches") {
+                return self.matches_aliased_root_visible(scope, root, absolute, work);
+            }
             match current.matches_imported {
                 MatchesImport::Standard(root) => {
                     return self.matches_absolute_root_visible(scope, root, work);
@@ -7166,7 +7290,7 @@ impl<'a> TypeScopes<'a> {
     fn matches_aliased_root_bounded(
         &self,
         mut scope: usize,
-        name: &str,
+        mut name: &str,
         absolute: bool,
         work: &mut AliasWork,
         visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
@@ -7176,8 +7300,12 @@ impl<'a> TypeScopes<'a> {
             return self.matches_extern_alias_visible(source, scope, name, work);
         }
         let mut glob_budget = 4096usize;
+        let mut visited = BTreeSet::new();
         loop {
             work.charge_name(name)?;
+            if !visited.insert((scope, name)) {
+                return Ok(false);
+            }
             visit(scope, name, work)?;
             let current = &self.scopes[scope];
             if current.conditional_roots.contains(name) {
@@ -7190,14 +7318,18 @@ impl<'a> TypeScopes<'a> {
                 let [original] = import.segments.as_slice() else {
                     return Ok(false);
                 };
-                let Some(root) = StandardMacroRoot::from_name(original) else {
-                    return Ok(false);
-                };
-                return if import.absolute {
-                    self.matches_absolute_root_visible(scope, root, work)
-                } else {
-                    self.matches_standard_root_visiting(scope, root, work, visit)
-                };
+                if let Some(root) = StandardMacroRoot::from_name(original) {
+                    return if import.absolute {
+                        self.matches_absolute_root_visible(scope, root, work)
+                    } else {
+                        self.matches_standard_root_visiting(scope, root, work, visit)
+                    };
+                }
+                if import.absolute {
+                    return self.matches_extern_alias_visible(source, scope, original, work);
+                }
+                name = original;
+                continue;
             }
             if let Some(root) = current.standard_extern_aliases.get(name) {
                 let Some(root) = root else {
@@ -7609,6 +7741,7 @@ fn pattern_violations(
                 Err(AliasResolutionError::ConditionalParameters) => "C1: conditional alias parameters leave Buffer provenance unresolved for this pattern",
                 Err(AliasResolutionError::ConditionalRoot) => "C1: conditional declaration leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::UncertainGlobRoot) => "C1: wildcard import leaves ratatui root provenance uncertain",
+                Err(AliasResolutionError::UncertainExportRoot) => "C1: exported macro invocation leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::AmbiguousCargoRoot) => "C1: target-dependent Cargo alias leaves ratatui root provenance uncertain",
                 Err(AliasResolutionError::ConditionalMacro) => "C1: conditional macro shadow leaves matches provenance uncertain",
             };
@@ -7784,6 +7917,12 @@ fn repeated_tool_attribute(attribute: &[Token]) -> bool {
     false
 }
 
+fn is_silencing_attribute(token: &Token) -> bool {
+    token
+        .ident()
+        .is_some_and(|name| SILENCING_ATTRIBUTES.contains(&name))
+}
+
 fn silencing_violations(
     path: &Path,
     tokens: &[Token],
@@ -7804,9 +7943,7 @@ fn silencing_violations(
             continue;
         }
         let attribute = &tokens[open..=closing(tokens, open).min(tokens.len() - 1)];
-        let silences = attribute
-            .iter()
-            .any(|t| SILENCING_ATTRIBUTES.iter().any(|name| t.is_ident(name)))
+        let silences = attribute.iter().any(is_silencing_attribute)
             && attribute
                 .iter()
                 .any(|t| DRAWING_LINTS.iter().any(|lint| t.is_ident(lint)));

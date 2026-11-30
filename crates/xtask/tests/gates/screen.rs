@@ -160,6 +160,27 @@ fn nested_cfg_attr_dynamic_lint_target_reports_uncertainty() -> TestResult {
 }
 
 #[test]
+fn raw_macro_lint_levels_report_dynamic_suppression() -> TestResult {
+    expect(
+        "macro_rules! raw_allow { ($lint:ident) => { #[r#allow(clippy::$lint)] fn raw_allowed() {} }; }\n\
+         macro_rules! raw_expect { ($lint:ident) => { #[cfg_attr(all(), r#expect(clippy::$lint))] fn raw_expected() {} }; }\n\
+         macro_rules! ordinary { ($lint:ident) => { #[allow(clippy::$lint)] fn ordinary_allowed() {} }; }\n\
+         macro_rules! strict { ($lint:ident) => { #[r#forbid(clippy::$lint)] fn forbidden() {} }; }\n\
+         macro_rules! unrelated { () => { #[r#allow(clippy::needless_return)] fn unrelated() {} }; }\n\
+         macro_rules! disabled { ($lint:ident) => { #[cfg_attr(any(), r#expect(clippy::$lint))] fn disabled() {} }; }\n\
+         macro_rules! inert { ($lint:ident) => { ::core::stringify!(#[r#allow(clippy::$lint)]) }; }\n\
+         raw_allow!(disallowed_fields);\n\
+         raw_expect!(disallowed_methods);\n\
+         ordinary!(disallowed_fields);\n",
+        &[
+            ("C1", 1, "cannot be proven"),
+            ("C1", 2, "cannot be proven"),
+            ("C1", 3, "cannot be proven"),
+        ],
+    )
+}
+
+#[test]
 fn standard_matches_reexported_through_glob_preserves_receiver() -> TestResult {
     expect(
         "mod standard { pub use std::matches; }\n\
@@ -1917,6 +1938,69 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
 }
 
 #[test]
+fn exported_macro_paths_cannot_rely_on_definition_scope() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write(
+        "crates/ratatui/src/lib.rs",
+        "pub mod widgets { pub struct Widget; impl Widget { pub fn render() {} } }\n\
+         pub mod buffer { pub struct Buffer; }\n",
+    )?;
+    workspace.write(
+        LIB,
+        "pub mod definition {\n\
+         pub mod ratatui { pub mod widgets { pub struct Widget; impl Widget { pub fn render() {} } } }\n\
+         #[macro_export]\n\
+         macro_rules! drawing { () => { ratatui::widgets::Widget::render() }; }\n\
+         #[cfg_attr(all(), macro_export)]\n\
+         macro_rules! conditional_drawing { () => { ratatui::widgets::Widget::render() }; }\n\
+         macro_rules! local { () => { ratatui::widgets::Widget::render() }; }\n\
+         pub fn invoke_local() { local!(); }\n\
+         #[macro_export]\n\
+         macro_rules! anchored { () => { $crate::definition::ratatui::widgets::Widget::render() }; }\n\
+         #[macro_export]\n\
+         macro_rules! allowed { () => { let _: Option<ratatui::buffer::Buffer> = None; }; }\n\
+         #[cfg(any())]\n\
+         #[macro_export]\n\
+         macro_rules! disabled { () => { ratatui::widgets::Widget::render() }; }\n\
+         #[cfg_attr(any(), macro_export)]\n\
+         macro_rules! unexported { () => { ratatui::widgets::Widget::render() }; }\n\
+         pub fn invoke_unexported() { unexported!(); }\n\
+         pub mod rt { pub use super::ratatui::widgets; }\n\
+         #[macro_export]\n\
+         macro_rules! aliased { () => { rt::widgets::Widget::render() }; }\n\
+         #[macro_export]\n\
+         macro_rules! inert { () => { ::core::stringify!(ratatui::widgets::Widget) }; }\n\
+         #[macro_export]\n\
+         macro_rules! disabled_statement { () => { #[cfg(any())] let _: Option<ratatui::widgets::Widget> = None; }; }\n\
+         }\n\
+         pub fn draw() { crate::drawing!(); crate::conditional_drawing!(); crate::anchored!(); crate::allowed!(); }\n\
+         pub fn scoped() { extern crate ratatui as rt; crate::aliased!(); }\n\
+         pub fn controls() { let _ = crate::inert!(); crate::disabled_statement!(); }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[
+            ("C1", 4, "exported macro"),
+            ("C1", 6, "exported macro"),
+            ("C1", 21, "exported macro"),
+        ],
+    )
+}
+
+#[test]
 fn canonical_ratatui_paths_survive_unrelated_glob_imports() -> TestResult {
     expect(
         "mod other { pub struct X; }\n\
@@ -2121,6 +2205,28 @@ fn renamed_standard_matches_preserves_receiver_scope() -> TestResult {
             ("C1", 8, "destructures"),
             ("C1", 12, "destructures"),
             ("C1", 13, "destructures"),
+        ],
+    )
+}
+
+#[test]
+fn chained_standard_aliases_preserve_matches_provenance() -> TestResult {
+    expect(
+        "use std as standard; use standard as system; use ::std as is_match; use standard::matches as is_match;\n\
+         trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) {\n\
+         let _ = standard::matches!(self, Self { content, .. });\n\
+         let _ = system::matches!(self, Self { content, .. });\n\
+         let _ = is_match!(self, Self { content, .. });\n\
+         } }\n\
+         mod local { pub use crate::custom as matches; }\n\
+         mod shadowed { trait Inspect { fn inspect(&self); } use crate::local as standard; use standard as system; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = system::matches!(self, Self { content, .. }); } } }\n\
+         mod uncertain { trait Inspect { fn inspect(&self); } #[cfg(windows)] use std as standard; #[cfg(not(windows))] use crate::local as standard; use standard as system; impl Inspect for ratatui::buffer::Buffer { fn inspect(&self) { let _ = system::matches!(self, Self { content, .. }); } } }\n\
+         #[macro_export] macro_rules! custom { ($($tokens:tt)*) => { false }; }\n",
+        &[
+            ("C1", 4, "destructures"),
+            ("C1", 5, "destructures"),
+            ("C1", 6, "destructures"),
         ],
     )
 }
