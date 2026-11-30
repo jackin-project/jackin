@@ -198,6 +198,14 @@ impl Registry {
         Some(Arc::clone(&hold.gate))
     }
 
+    pub(super) fn arrive_exec(&mut self) -> Option<Arc<Gate>> {
+        let hold = self.holds.iter().find(|hold| {
+            !hold.gate.reached.load(Ordering::SeqCst) && hold.trigger == Trigger::Exec
+        })?;
+        hold.gate.reached.store(true, Ordering::SeqCst);
+        Some(Arc::clone(&hold.gate))
+    }
+
     pub(super) fn release(&mut self, trigger: &Trigger) -> bool {
         let Some(index) = self.holds.iter().position(|hold| hold.trigger == *trigger) else {
             return false;

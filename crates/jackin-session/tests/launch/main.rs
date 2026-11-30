@@ -35,5 +35,9 @@ mod upload_timeout;
 mod workspace_fence;
 mod worktree;
 
+#[expect(dead_code, reason = "each test binary uses part of the shared tap")]
+#[path = "../common/tap.rs"]
+mod tap;
+
 #[path = "../support/trap.rs"]
 mod trap;

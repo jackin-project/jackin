@@ -4,8 +4,8 @@
 use jackin_core::{GatewayName, SandboxName, WorkspaceName};
 use jackin_session::{
     AttachError, ExportError, LaunchFailure, LaunchNextStep, LifecycleError, PlanError, PurgeError,
-    RestartError, env_file_problem, error_chain, hook_failure, main_process_ended, sandbox_missing,
-    sandbox_unmanaged,
+    RestartError, SecondaryAttachError, env_file_problem, error_chain, hook_failure,
+    main_process_ended, sandbox_missing, sandbox_unmanaged,
 };
 
 use crate::error::CommandError;
@@ -55,14 +55,22 @@ fn attach_error(error: &AttachError) -> String {
             sandbox,
             agent,
             gateway,
-            ..
+            failure,
         } => {
             let attach = gateway_command("attach", gateway);
-            format!(
-                "{}. Check the agent before retrying with {attach} {sandbox} --agent {}.",
-                error_chain(error),
-                agent.as_str()
-            )
+            match failure {
+                SecondaryAttachError::Busy => format!(
+                    "{}. Retry with {attach} {sandbox} --agent {} after the current instance operation finishes.",
+                    error_chain(error),
+                    agent.as_str()
+                ),
+                SecondaryAttachError::Fs(_) | SecondaryAttachError::Path(_) => error_chain(error),
+                _ => format!(
+                    "{}. Check the agent before retrying with {attach} {sandbox} --agent {}.",
+                    error_chain(error),
+                    agent.as_str()
+                ),
+            }
         }
     }
 }
