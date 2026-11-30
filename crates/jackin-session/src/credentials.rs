@@ -1154,8 +1154,10 @@ pub async fn read_claude_host_login(
     path: &HostPath,
     cancel: &CancellationToken,
 ) -> Result<ClaudeLogin, CredentialError> {
-    if let Ok(login) = read_claude_login(host.fs.as_ref(), path).await {
-        return Ok(login);
+    match read_claude_login(host.fs.as_ref(), path).await {
+        Ok(login) => return Ok(login),
+        Err(CredentialError::LoginUnreadable { .. }) => {}
+        Err(error) => return Err(error),
     }
     let stdout = keychain_secret(host, cancel, &CLAUDE_KEYCHAIN_ARGS).await?;
     parse_claude_keychain_secret(&stdout).ok_or(CredentialError::KeychainLoginMissing)
