@@ -193,6 +193,10 @@ pub enum DiscoveryError {
     ListUnparsable { message: String },
     #[error("gateway {0} is not registered")]
     UnknownGateway(GatewayName),
+    #[error("the gateway name {} is not valid: {}", plain(.name), plain(.reason))]
+    RejectedGatewayName { name: String, reason: String },
+    #[error("the gateway {name} is registered but unusable: {}", plain(.reason))]
+    UnusableGateway { name: GatewayName, reason: String },
     #[error("gateway {name} has {}; only https is accepted", scheme_text(.scheme.as_deref()))]
     InsecureEndpoint {
         name: GatewayName,

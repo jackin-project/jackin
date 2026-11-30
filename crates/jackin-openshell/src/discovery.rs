@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use jackin_core::{
     CredentialFileProblem, FileSystem, GatewayName, HostPath, ProcessOutput, ProcessRunner,
-    ProcessSpec, ProcessStatus, ProcessStdin, Program, SecretBytes, TerminalText,
+    ProcessSpec, ProcessStatus, ProcessStdin, Program, SecretBytes, TerminalText, plain,
     read_credential_file,
 };
 use serde_json::Value;
@@ -41,6 +41,27 @@ impl fmt::Debug for RegisteredGateway {
 pub enum GatewayAuth {
     Mtls,
     Other(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SkippedGateway {
+    pub name: Option<String>,
+    pub reason: String,
+}
+
+impl fmt::Debug for SkippedGateway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SkippedGateway")
+            .field("name", &self.name.as_deref().map(plain))
+            .field("reason", &plain(&self.reason))
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayListing {
+    pub gateways: Vec<RegisteredGateway>,
+    pub skipped: Vec<SkippedGateway>,
 }
 
 pub struct ResolvedGateway {
@@ -127,31 +148,46 @@ fn unparsable(message: impl ToString) -> DiscoveryError {
     }
 }
 
-fn parse_entry(entry: &Value) -> Result<Option<RegisteredGateway>, DiscoveryError> {
-    let field = |key: &str| {
+enum EntryProblem {
+    MissingField(&'static str),
+    InvalidName(String),
+}
+
+impl EntryProblem {
+    fn reason(&self) -> String {
+        match self {
+            EntryProblem::MissingField(field) => format!("the entry has no string field {field}"),
+            EntryProblem::InvalidName(reason) => {
+                format!("the name is not a valid gateway name: {reason}")
+            }
+        }
+    }
+}
+
+fn parse_entry(entry: &Value) -> Result<RegisteredGateway, EntryProblem> {
+    let field = |key: &'static str| {
         entry
             .get(key)
             .and_then(Value::as_str)
-            .ok_or_else(|| unparsable(format!("a gateway entry has no string field {key}")))
+            .ok_or(EntryProblem::MissingField(key))
     };
-    let Ok(name) = GatewayName::parse(field("name")?) else {
-        return Ok(None);
-    };
+    let name = GatewayName::parse(field("name")?)
+        .map_err(|error| EntryProblem::InvalidName(error.to_string()))?;
     let auth = match field("auth")? {
         "mtls" => GatewayAuth::Mtls,
         other => GatewayAuth::Other(other.to_owned()),
     };
-    Ok(Some(RegisteredGateway {
+    Ok(RegisteredGateway {
         name,
         endpoint: field("endpoint")?.to_owned(),
         auth,
-    }))
+    })
 }
 
-pub async fn registered_gateways(
+pub async fn gateway_listing(
     runner: &dyn ProcessRunner,
     cancel: &CancellationToken,
-) -> Result<Vec<RegisteredGateway>, DiscoveryError> {
+) -> Result<GatewayListing, DiscoveryError> {
     let output = runner.run(&list_spec(), None, cancel).await?;
     if output.status != ProcessStatus::Exited(0) {
         return Err(DiscoveryError::ListFailed {
@@ -163,11 +199,27 @@ pub async fn registered_gateways(
     let Some(entries) = parsed.as_array() else {
         return Err(unparsable("the output is not a list"));
     };
-    let mut gateways = Vec::new();
+    let mut listing = GatewayListing {
+        gateways: Vec::new(),
+        skipped: Vec::new(),
+    };
     for entry in entries {
-        gateways.extend(parse_entry(entry)?);
+        match parse_entry(entry) {
+            Ok(gateway) => listing.gateways.push(gateway),
+            Err(problem) => listing.skipped.push(SkippedGateway {
+                name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
+                reason: problem.reason(),
+            }),
+        }
     }
-    Ok(gateways)
+    Ok(listing)
+}
+
+pub async fn registered_gateways(
+    runner: &dyn ProcessRunner,
+    cancel: &CancellationToken,
+) -> Result<Vec<RegisteredGateway>, DiscoveryError> {
+    Ok(gateway_listing(runner, cancel).await?.gateways)
 }
 
 async fn read_material(
@@ -230,19 +282,38 @@ pub async fn resolve_gateway(
     runner: &dyn ProcessRunner,
     fs: &dyn FileSystem,
     openshell_config_home: &HostPath,
-    name: &GatewayName,
+    name: impl AsRef<str>,
     cancel: &CancellationToken,
 ) -> Result<ResolvedGateway, DiscoveryError> {
-    let registered = registered_gateways(runner, cancel).await?;
-    let entry = registered
-        .into_iter()
-        .find(|entry| &entry.name == name)
-        .ok_or_else(|| DiscoveryError::UnknownGateway(name.clone()))?;
+    let text = name.as_ref();
+    let name = GatewayName::parse(text).map_err(|error| DiscoveryError::RejectedGatewayName {
+        name: text.to_owned(),
+        reason: error.to_string(),
+    })?;
+    let listing = gateway_listing(runner, cancel).await?;
+    let Some(entry) = listing
+        .gateways
+        .iter()
+        .find(|entry| entry.name == name)
+        .cloned()
+    else {
+        if let Some(skipped) = listing
+            .skipped
+            .iter()
+            .find(|skipped| skipped.name.as_deref() == Some(text))
+        {
+            return Err(DiscoveryError::UnusableGateway {
+                name,
+                reason: skipped.reason.clone(),
+            });
+        }
+        return Err(DiscoveryError::UnknownGateway(name));
+    };
     require_secure(&entry)?;
     let home = openshell_config_home;
-    let ca = read_material(fs, home, name, "ca.crt").await?;
-    let certificate = read_material(fs, home, name, "tls.crt").await?;
-    let key = read_material(fs, home, name, "tls.key").await?;
+    let ca = read_material(fs, home, &name, "ca.crt").await?;
+    let certificate = read_material(fs, home, &name, "tls.crt").await?;
+    let key = read_material(fs, home, &name, "tls.key").await?;
     Ok(ResolvedGateway {
         name: entry.name,
         endpoint: entry.endpoint,
