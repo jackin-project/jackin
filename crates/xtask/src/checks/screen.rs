@@ -123,7 +123,7 @@ impl Check for ScreenCheck {
         }
         roots
             .entry("ratatui".to_owned())
-            .or_insert(DependencyRoot::Ratatui);
+            .or_insert(DependencyRoot::InferredRatatui);
         let mut paths = ModulePaths {
             directories: vec![ModuleDirectory {
                 path: PathBuf::from(SCREEN_SOURCE),
@@ -1285,9 +1285,18 @@ enum AliasResolutionError {
     ConditionalMacro,
 }
 
+fn glob_shadow(generated_extern: bool) -> Result<bool, AliasResolutionError> {
+    if generated_extern {
+        Err(AliasResolutionError::UncertainGlobRoot)
+    } else {
+        Ok(false)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DependencyRoot {
     Ratatui,
+    InferredRatatui,
     Other,
     Mixed,
 }
@@ -1299,7 +1308,7 @@ impl DependencyRoot {
 
     fn resolution(self) -> Result<bool, AliasResolutionError> {
         match self {
-            Self::Ratatui => Ok(true),
+            Self::Ratatui | Self::InferredRatatui => Ok(true),
             Self::Other => Ok(false),
             Self::Mixed => Err(AliasResolutionError::AmbiguousCargoRoot),
         }
@@ -1588,6 +1597,7 @@ struct TypeScope<'a> {
     matches_to_parent: bool,
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
+    generated_extern_roots: BTreeSet<&'a str>,
     standard_extern_aliases: BTreeMap<&'a str, Option<StandardMacroRoot>>,
     local_extern_aliases: BTreeMap<&'a str, bool>,
 }
@@ -2777,7 +2787,7 @@ fn local_path_sites(
         .iter()
         .any(|keyword| tokens[index].is_keyword(keyword))
         {
-            return Vec::new();
+            return local_macro_extern_sites(file, range, roots);
         }
         if let Some(end) = template_item_end(file, index, range.end) {
             index = end;
@@ -2798,6 +2808,37 @@ fn local_path_sites(
         }
     }
     result
+}
+
+fn local_macro_extern_sites(
+    file: &ScreenFile<'_>,
+    range: Range<usize>,
+    roots: &BTreeMap<String, DependencyRoot>,
+) -> Vec<usize> {
+    let tokens = &file.tokens;
+    let mut sites = Vec::new();
+    let mut index = range.start;
+    while index < range.end {
+        if let [external, krate, dependency, after, ..] = &tokens[index..range.end]
+            && external.is_keyword("extern")
+            && krate.is_keyword("crate")
+            && matches!(
+                dependency.ident().and_then(|name| roots.get(name)).copied(),
+                Some(DependencyRoot::Ratatui | DependencyRoot::Mixed)
+            )
+            && !macro_item_disabled(tokens, index)
+        {
+            let name = index + if after.is_keyword("as") { 4 } else { 2 };
+            if name + 1 < range.end
+                && tokens[name].ident().is_some_and(|name| name != "_")
+                && tokens[name + 1].is_punct(';')
+            {
+                sites.push(name);
+            }
+        }
+        index = file.group_ends[index].unwrap_or(index + 1);
+    }
+    sites
 }
 
 impl<'a> LocalMacroTemplates<'a> {
@@ -4828,12 +4869,18 @@ impl<'a> TypeScopes<'a> {
                             .into_iter()
                             .map(|pair| include_occurrence(pair, scope, index)),
                     );
-                    self.reached_paths[source].extend(
-                        local_paths
-                            .observe_paths(file, index, open..end, scope, &self.roots)
-                            .into_iter()
-                            .map(|pair| include_occurrence(pair, scope, index)),
-                    );
+                    for pair @ (_, site) in
+                        local_paths.observe_paths(file, index, open..end, scope, &self.roots)
+                    {
+                        if tokens[site + 1].is_punct(';') {
+                            if active && let Some(name) = tokens[site].ident() {
+                                scope_state.generated_extern_roots.insert(name);
+                            }
+                        } else {
+                            self.reached_paths[source]
+                                .insert(include_occurrence(pair, scope, index));
+                        }
+                    }
                 }
                 if let Some(kind) = matches_macro(tokens, index)
                     && (!matches!(kind, MatchesMacro::Prelude) || !scope_state.matches_textual)
@@ -5742,6 +5789,7 @@ impl<'a> TypeScopes<'a> {
             return self.dependency_root_resolution(Some(name));
         }
         let mut unknown_glob = false;
+        let mut generated_extern = false;
         let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
@@ -5754,6 +5802,12 @@ impl<'a> TypeScopes<'a> {
                     Ok(visible)
                 };
             }
+            if let Some(binding) = current.bindings.get(name)
+                && self.binding_shadows_external(scope, name, binding, work)?
+            {
+                return Ok(false);
+            }
+            generated_extern |= current.generated_extern_roots.contains(name);
             if current.glob_import && name == "ratatui" {
                 let binding = match self.glob_binding(scope, name, false, work) {
                     Err(AliasResolutionError::WorkLimit)
@@ -5774,18 +5828,13 @@ impl<'a> TypeScopes<'a> {
                             | TypeBinding::FileModule(_)
                     )
                 {
-                    return Ok(false);
+                    return glob_shadow(generated_extern);
                 }
-            }
-            if let Some(binding) = current.bindings.get(name)
-                && self.binding_shadows_external(scope, name, binding, work)?
-            {
-                return Ok(false);
             }
             if current.glob_import && !ignore_globs && name != "ratatui" {
                 let binding = self.root_glob_binding(scope, name, &mut glob_budget, work)?;
                 match binding {
-                    GlobLookup::Found(..) => return Ok(false),
+                    GlobLookup::Found(..) => return glob_shadow(generated_extern),
                     GlobLookup::Unknown => unknown_glob = true,
                     GlobLookup::Absent => {}
                 }
