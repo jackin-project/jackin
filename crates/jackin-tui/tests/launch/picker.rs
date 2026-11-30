@@ -814,6 +814,20 @@ async fn promoted_console_launch(
             expected_model.to_owned(),
         ))
     );
+    if agent == jackin_core::Agent::Codex && provider == Provider::Codex {
+        let config = handle
+            .file(&jackin_core::SandboxPath::from_static(
+                "/sandbox/.codex/config.toml",
+            ))
+            .ok_or("no native Codex config")?;
+        let config = String::from_utf8(config)?;
+        let model_line = config
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .find(|line| line.starts_with("model = "));
+        let expected_model_line = model.map(|model| format!("model = \"{model}\""));
+        assert_eq!(model_line, expected_model_line.as_deref());
+    }
     Ok(())
 }
 
@@ -824,6 +838,17 @@ async fn t01_console_launch_is_ready_with_exact_chatgpt_labels() -> TestResult {
         Provider::Codex,
         "picker-codex",
         Some("gpt-6.1-sol"),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn t01_blank_model_console_launch_omits_the_root_model() -> TestResult {
+    guard(promoted_console_launch(
+        jackin_core::Agent::Codex,
+        Provider::Codex,
+        "picker-codex",
+        None,
     ))
     .await
 }

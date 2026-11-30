@@ -27,9 +27,9 @@ use jackin_openshell::GatewayError;
 use jackin_session::{
     AccountError, LaunchError, LaunchEvent as SessionEvent, LaunchFailure as SessionFailure,
     LaunchNextStep, LaunchOutcome, LaunchPlan, LaunchRequest, LaunchStep, LaunchWarning,
-    LineDelivery, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate, RestoreFinding,
-    RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name, error_chain,
-    launch_events, lookup_workspace, plan_launch,
+    LineDelivery, NativeCodexModel, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate,
+    RestoreFinding, RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name,
+    error_chain, launch_events, lookup_workspace, plan_launch,
 };
 use termrock::widgets::steps::StepState;
 use thiserror::Error;
@@ -559,6 +559,14 @@ impl Run {
             (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
             |(agent, provider, _, _)| (*agent, *provider),
         );
+        let lead_has_explicit_native_codex_model =
+            choices
+                .first()
+                .is_some_and(|(lead_agent, lead_provider, _, model)| {
+                    *lead_agent == jackin_core::Agent::Codex
+                        && *lead_provider == jackin_core::Provider::Codex
+                        && !model.is_empty()
+                });
         loop {
             let mut request = LaunchRequest::new(
                 gateway.clone(),
@@ -581,6 +589,9 @@ impl Run {
                 && let Some(instances) = instances_of(&choices)
             {
                 request = request.instances(instances);
+                if lead_has_explicit_native_codex_model {
+                    request = request.native_codex_model(NativeCodexModel::ExplicitInstance);
+                }
             }
             match plan_launch(&config, &role, request) {
                 Ok(plan) => {
