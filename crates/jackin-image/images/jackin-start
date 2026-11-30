@@ -175,6 +175,7 @@ run_attempt() {
     JACKIN_RC=0
     (
         eval "$JACKIN_ENV_TEXT"
+        export V=replacement
         cd "$JACKIN_PROJECT" || exit 66
         record_agent "$JACKIN_ATTEMPT_ID"
         exec "$@"
