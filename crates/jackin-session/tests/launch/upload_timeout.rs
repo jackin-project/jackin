@@ -29,9 +29,10 @@ async fn with_limit(seconds: u64) -> Result<Rig, Box<dyn std::error::Error>> {
 fn ready_outcome(
     result: Result<jackin_session::LaunchOutcome, jackin_session::LaunchFailure>,
 ) -> TestResult {
-    result
-        .map(drop)
-        .map_err(|failure| format!("{failure:?}").into())
+    match result {
+        Ok(jackin_session::LaunchOutcome::Ready(_)) => Ok(()),
+        other => Err(format!("expected a ready launch, got {other:?}").into()),
+    }
 }
 
 #[tokio::test]
@@ -132,7 +133,8 @@ async fn time_spent_waiting_for_the_upload_lock_is_not_charged_to_the_upload_lim
             while polls() <= before {
                 tokio::task::yield_now().await;
             }
-            tokio::time::sleep(Duration::from_secs(4)).await;
+            rig.world.clock.advance(Duration::from_secs(4));
+            tokio::task::yield_now().await;
             write(&rig, &sandbox, &marker, "").await?;
             drop(held);
             TestResult::Ok(())

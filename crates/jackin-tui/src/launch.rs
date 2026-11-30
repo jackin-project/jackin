@@ -184,7 +184,7 @@ enum InstanceSelectionError {
         provider: jackin_core::Provider,
     },
     #[error(transparent)]
-    Catalog(#[from] jackin_core::CatalogError),
+    Catalog(#[from] PlanError),
     #[error(transparent)]
     Instances(#[from] jackin_core::AgentInstanceError),
 }
@@ -453,7 +453,12 @@ fn instances_of(choices: &[Choice]) -> Result<jackin_core::AgentInstances, Insta
                 provider: *core_provider,
             })?;
         let model = if model.is_empty() {
-            jackin_core::lookup_tuple(*core, *core_provider)?
+            jackin_core::lookup_tuple(*core, *core_provider)
+                .map_err(|_| PlanError::TupleNotSupported {
+                    agent: *core,
+                    provider: *core_provider,
+                    reason: "unknown tuple".to_owned(),
+                })?
                 .default_model
                 .to_owned()
         } else {
@@ -598,8 +603,10 @@ impl Run {
                 .first()
                 .is_some_and(|(_, _, account, _)| account.is_some());
             if self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account {
-                let instances =
-                    instances_of(&choices).map_err(|error| Stop::at(Stage::Credentials, &error))?;
+                let instances = instances_of(&choices).map_err(|error| match &error {
+                    InstanceSelectionError::Catalog(error) => Stop::at(plan_stage(error), error),
+                    _ => Stop::at(Stage::Credentials, &error),
+                })?;
                 request = request.instances(instances);
             }
             match plan_launch(&config, &role, request) {

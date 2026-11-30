@@ -202,7 +202,11 @@ impl Clock for FakeClock {
         mut work: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
-            let deadline = locked(&self.state).elapsed + duration;
+            let deadline = locked(&self.state).elapsed.checked_add(duration);
+            let Some(deadline) = deadline else {
+                work.await;
+                return true;
+            };
             tokio::select! {
                 biased;
                 () = work.as_mut() => true,

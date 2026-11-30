@@ -304,6 +304,36 @@ async fn a_multi_selection_with_an_unset_account_fails_instead_of_launching_the_
 }
 
 #[tokio::test]
+async fn unknown_tuple_has_the_same_failure_for_blank_and_explicit_models() -> TestResult {
+    guard(async {
+        for model in ["", "glm-5.3"] {
+            let rig = Rig::builder().role(role()?).build().await?;
+            add_zai_account(&rig).await?;
+            let events = launch_selection(
+                &rig,
+                vec![choice(
+                    ConsoleAgent::KimiCode,
+                    ConsoleProvider::Zai,
+                    Some("zai-work"),
+                    model,
+                )],
+            )
+            .await?;
+            assert_eq!(terminal(&events), (0, 1, 0), "{events:?}");
+            let failure = only_failure(&events);
+            assert_eq!(failure.failure.stage, 0, "{events:?}");
+            assert_eq!(
+                failure.failure.summary,
+                "tuple kimi with provider zai is not supported: unknown tuple"
+            );
+            assert_no_effects(&rig);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn supported_non_codex_tuples_launch_with_blank_model_defaults() -> TestResult {
     guard(async {
         for agent in [
