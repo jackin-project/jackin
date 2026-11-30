@@ -3159,6 +3159,31 @@ fn exported_macro(file: &ScreenFile<'_>, declaration: usize) -> bool {
     false
 }
 
+fn record_macro_declaration<'a>(
+    file: &'a ScreenFile<'_>,
+    scope: &mut TypeScope<'a>,
+    index: usize,
+    group: Range<usize>,
+    active: bool,
+) -> Vec<Range<usize>> {
+    let tokens = &file.tokens;
+    if !tokens[index].is_punct('!')
+        || !tokens[index - 1].is_keyword("macro_rules")
+        || macro_item_disabled(tokens, index - 1)
+    {
+        return Vec::new();
+    }
+    let Some(name) = tokens.get(index + 1).and_then(Token::ident) else {
+        return Vec::new();
+    };
+    scope.record_textual_macro(tokens, name, index);
+    scope.record_meta_forwarder(file, name, index, group.start, group.end);
+    if active && exported_macro(file, index - 1) {
+        return macro_transcribers(file, group.start + 1, group.end);
+    }
+    Vec::new()
+}
+
 fn active_attribute_matches(
     file: &ScreenFile<'_>,
     range: Range<usize>,
@@ -4492,7 +4517,18 @@ impl<'a> TypeScopes<'a> {
         let Some(root) = StandardMacroRoot::from_name(name) else {
             return self.matches_aliased_root_bounded(scope, name, leaf.absolute, work, visit);
         };
-        if leaf.absolute {
+        self.standard_root_import_visible(scope, root, leaf.absolute, work, visit)
+    }
+
+    fn standard_root_import_visible(
+        &self,
+        scope: usize,
+        root: StandardMacroRoot,
+        absolute: bool,
+        work: &mut AliasWork,
+        visit: &mut impl FnMut(usize, &str, &mut AliasWork) -> Result<(), AliasResolutionError>,
+    ) -> Result<bool, AliasResolutionError> {
+        if absolute {
             self.matches_absolute_root_visible(scope, root, work)
         } else {
             self.matches_standard_root_visiting(scope, root, work, visit)
@@ -4764,21 +4800,16 @@ impl<'a> TypeScopes<'a> {
                 let end = file.group_ends[open].unwrap_or(tokens.len());
                 enclosing[index..end].fill(Some(ScopePosition::Opaque(scope)));
                 let scope_state = &mut self.scopes[scope];
-                if token.is_punct('!')
-                    && tokens[index - 1].is_keyword("macro_rules")
-                    && !macro_item_disabled(tokens, index - 1)
-                    && let Some(name) = tokens.get(index + 1).and_then(Token::ident)
-                {
-                    scope_state.record_textual_macro(tokens, name, index);
-                    scope_state.record_meta_forwarder(file, name, index, open, end);
-                    if index >= disabled_end
-                        && scope_state.export_activity == ExportActivity::Active
-                        && self.sources[source].export_activity == ExportActivity::Active
-                        && exported_macro(file, index - 1)
-                    {
-                        exported_transcribers.extend(macro_transcribers(file, open + 1, end));
-                    }
-                }
+                let active = index >= disabled_end
+                    && scope_state.export_activity == ExportActivity::Active
+                    && self.sources[source].export_activity == ExportActivity::Active;
+                exported_transcribers.extend(record_macro_declaration(
+                    file,
+                    scope_state,
+                    index,
+                    open..end,
+                    active,
+                ));
                 scope_state.matches_textual |= token.is_punct('!')
                     && tokens[index - 1].is_ident("macro_rules")
                     && tokens[index + 1].is_ident("matches")
@@ -7319,11 +7350,13 @@ impl<'a> TypeScopes<'a> {
                     return Ok(false);
                 };
                 if let Some(root) = StandardMacroRoot::from_name(original) {
-                    return if import.absolute {
-                        self.matches_absolute_root_visible(scope, root, work)
-                    } else {
-                        self.matches_standard_root_visiting(scope, root, work, visit)
-                    };
+                    return self.standard_root_import_visible(
+                        scope,
+                        root,
+                        import.absolute,
+                        work,
+                        visit,
+                    );
                 }
                 if import.absolute {
                     return self.matches_extern_alias_visible(source, scope, original, work);
