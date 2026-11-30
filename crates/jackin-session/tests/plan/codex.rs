@@ -265,6 +265,18 @@ async fn plan_model_selection_allows_explicit_refuses_outside_and_defaults_witho
         assert_eq!(lead.provider, Provider::Codex);
         assert_eq!(lead.model, "gpt-6.1-sol");
 
+        let config = plan
+            .files()
+            .static_files
+            .iter()
+            .find(|file| file.path.as_str() == "/sandbox/.codex/config.toml")
+            .ok_or("no native Codex config")?;
+        let config: toml::Table = toml::from_str(&config.text)?;
+        assert_eq!(
+            config.get("model").and_then(toml::Value::as_str),
+            Some("gpt-6.1-sol")
+        );
+
         for model in ["no-such-model", "gpt-5.1-codex"] {
             let err = setup
                 .plan(
@@ -295,9 +307,180 @@ async fn plan_model_selection_allows_explicit_refuses_outside_and_defaults_witho
                 .model(None),
         )?;
         assert_eq!(plan.instances().lead().model, "gpt-6.1-sol");
+        let config = plan
+            .files()
+            .static_files
+            .iter()
+            .find(|file| file.path.as_str() == "/sandbox/.codex/config.toml")
+            .ok_or("no native Codex config")?;
+        let config: toml::Table = toml::from_str(&config.text)?;
+        assert!(!config.contains_key("model"), "{config:?}");
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn t20_plans_flash_with_its_linked_codex_catalog_as_lead_and_secondary() -> TestResult {
+    guard(async {
+        let manifest = "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.codex]\ninstructions = \"instructions/codex.md\"\n\n[agents.claude]\ninstructions = \"instructions/claude.md\"\n\n[docker]\nenabled = false\n";
+        let mut spec = Spec::new(RoleFixture::new("sentinel")?.manifest_text(manifest.to_owned()));
+        spec.accounts = "[accounts.t20]\nprovider = \"mimo\"\ncredential = { source = \"file\", path = \"/tmp/credential\" }\n\n[accounts.t14]\nprovider = \"zai\"\ncredential = { source = \"file\", path = \"/tmp/credential\" }\n".to_owned();
+        let setup = spec.build().await?;
+        let flash = AgentInstance::new(
+            Agent::Codex,
+            Provider::Mimo,
+            AccountName::parse("t20")?,
+            "mimo-v2.6-flash".to_owned(),
+        );
+        let lead = setup.plan(
+            setup
+                .request(1)?
+                .tuple(Agent::Codex, Provider::Mimo)
+                .account(Some(AccountName::parse("t20")?))
+                .model(Some("mimo-v2.6-flash".to_owned())),
+        )?;
+        assert_eq!(lead.instances().lead(), &flash);
+        assert_catalog_linked_flash(
+            lead.files().static_files.as_slice(),
+            "/sandbox/.codex/config.toml",
+        )?;
+
+        let instances = AgentInstances::new(vec![
+            AgentInstance::new(
+                Agent::ClaudeCode,
+                Provider::Zai,
+                AccountName::parse("t14")?,
+                "glm-5.3".to_owned(),
+            ),
+            flash,
+        ])?;
+        let secondary = setup
+            .plan(setup.request(2)?.model(None).instances(instances.clone()))?;
+        assert_eq!(secondary.instances(), &instances);
+        assert_catalog_linked_flash(
+            secondary.files().static_files.as_slice(),
+            "/sandbox/.jackin/homes/codex/.codex/config.toml",
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+fn assert_catalog_linked_flash(
+    files: &[jackin_session::PlannedFile],
+    config_path: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = files
+        .iter()
+        .find(|file| file.path.as_str() == config_path)
+        .ok_or("no Codex config")?;
+    assert_eq!(root.mode, FileMode(0o600));
+    let root: toml::Table = toml::from_str(&root.text)?;
+    assert_eq!(
+        root.get("model").and_then(toml::Value::as_str),
+        Some("mimo-v2.6-flash")
+    );
+    assert_eq!(
+        root.get("model_provider").and_then(toml::Value::as_str),
+        Some("mimo")
+    );
+    assert_eq!(
+        root.get("web_search").and_then(toml::Value::as_str),
+        Some("disabled")
+    );
+    let provider = root
+        .get("model_providers")
+        .and_then(toml::Value::as_table)
+        .and_then(|providers| providers.get("mimo"))
+        .and_then(toml::Value::as_table)
+        .ok_or("no MiMo provider config")?;
+    assert_eq!(
+        provider.get("name").and_then(toml::Value::as_str),
+        Some("MiMo")
+    );
+    assert_eq!(
+        provider.get("base_url").and_then(toml::Value::as_str),
+        Some("https://token-plan-sgp.xiaomimimo.com/v1")
+    );
+    assert_eq!(
+        provider.get("env_key").and_then(toml::Value::as_str),
+        Some("XIAOMI_TOKEN_PLAN_SGP_API_KEY")
+    );
+    assert_eq!(
+        provider.get("wire_api").and_then(toml::Value::as_str),
+        Some("responses")
+    );
+    let catalog_path = root
+        .get("model_catalog_json")
+        .and_then(toml::Value::as_str)
+        .ok_or("no model catalog path")?;
+    let home = config_path
+        .strip_suffix("/config.toml")
+        .ok_or("config path has no home")?;
+    assert_eq!(catalog_path, format!("{home}/model-catalog.json"));
+    let catalog_file = files
+        .iter()
+        .find(|file| file.path.as_str() == catalog_path)
+        .ok_or("linked model catalog was not planned")?;
+    let catalog_index = files
+        .iter()
+        .position(|file| file.path.as_str() == catalog_path)
+        .ok_or("linked model catalog has no plan position")?;
+    let config_index = files
+        .iter()
+        .position(|file| file.path.as_str() == config_path)
+        .ok_or("Codex config has no plan position")?;
+    assert!(
+        catalog_index < config_index,
+        "catalog must precede linked config"
+    );
+    assert_eq!(catalog_file.mode, FileMode(0o600));
+    let catalog: serde_json::Value = serde_json::from_str(&catalog_file.text)?;
+    let models = catalog["models"].as_array().ok_or("no catalog models")?;
+    assert_eq!(models.len(), 1);
+    let model = &models[0];
+    assert_eq!(model["slug"], "mimo-v2.6-flash");
+    assert!(model["display_name"].as_str().is_some());
+    assert_eq!(model["default_reasoning_level"], "low");
+    let levels = model["supported_reasoning_levels"]
+        .as_array()
+        .ok_or("no supported reasoning levels")?;
+    assert_eq!(levels.len(), 4);
+    let efforts: Vec<_> = levels
+        .iter()
+        .map(|level| {
+            level["effort"]
+                .as_str()
+                .ok_or("reasoning level has no effort")
+        })
+        .collect::<Result<_, _>>()?;
+    assert_eq!(efforts, ["none", "low", "medium", "high"]);
+    assert!(levels.iter().all(|level| level["description"].is_string()));
+    assert_eq!(model["use_responses_lite"], true);
+    assert_eq!(model["tool_mode"], "code_mode_only");
+    assert_eq!(model["shell_type"], "shell_command");
+    assert_eq!(model["visibility"], "list");
+    assert_eq!(model["supported_in_api"], true);
+    assert_eq!(model["priority"], 1);
+    assert_eq!(model["support_verbosity"], false);
+    assert_eq!(
+        model["truncation_policy"],
+        serde_json::json!({"mode": "tokens", "limit": 10000})
+    );
+    assert_eq!(model["experimental_supported_tools"], serde_json::json!([]));
+    assert_eq!(model["model_messages"]["instructions_template"], "");
+    assert!(model.get("model_messages").is_some());
+    assert!(model.get("prompt").is_none());
+    assert!(model.get("tools").is_none());
+    assert!(model.get("content").is_none());
+    if let Some(value) = model.get("supports_reasoning_summaries") {
+        assert!(value.is_boolean());
+    }
+    if let Some(value) = model.get("default_reasoning_summary") {
+        assert!(value.is_string());
+    }
+    Ok(())
 }
 
 #[test]
