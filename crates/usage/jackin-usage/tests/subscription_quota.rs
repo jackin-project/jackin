@@ -124,6 +124,47 @@ async fn claude_currency_grants_and_manual_read_floor() -> Result<()> {
 }
 
 #[tokio::test]
+async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/usage?cedar_ember=1&skip_spend=1", ok(json!({"cedar_ember":{"eligible":true,"grants":[
+        {"id":"active", "type":"weekly", "paused":false, "usable_now":true, "resets_left":2, "ends_at":1000},
+        {"id":"unusable", "type":"session", "paused":false, "usable_now":false, "resets_left":2, "ends_at":1000},
+        {"id":"paused", "type":"full", "paused":true, "usable_now":true, "resets_left":2, "ends_at":1000},
+        {"id":"implicit", "type":"session", "usable_now":true, "resets_left":3, "ends_at":1000},
+        {"id":"missing", "type":"full", "paused":false, "resets_left":4, "ends_at":1000}
+    ]}})));
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some("org"),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    let rows = out["resets"].as_array().ok_or("missing grant inventory")?;
+    assert_eq!(rows.len(), 5);
+    for (id, usable) in [
+        ("active", true),
+        ("unusable", false),
+        ("paused", false),
+        ("implicit", true),
+        ("missing", false),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["id"] == id)
+            .ok_or("missing grant")?;
+        assert_eq!(row["usable"], usable, "{id}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;
