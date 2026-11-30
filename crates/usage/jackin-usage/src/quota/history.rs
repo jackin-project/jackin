@@ -4,9 +4,11 @@
 
 use jackin_usage_provider_core::{ProviderError, json_number};
 use serde_json::{Map, Value, json};
-use time::{Duration, OffsetDateTime};
+use time::{Date, Duration, OffsetDateTime};
 
-use super::Read;
+use super::{INVALID, Read};
+
+const REFRESH_SECONDS: i64 = 3600;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Report {
@@ -61,9 +63,9 @@ pub(super) async fn read(ctx: &Read<'_>, headers: &[(&str, &str)], plan: &str, o
     if span.len() != 30 {
         return;
     }
-    let counts = ledger(ctx, headers, Report::Counts, &span, "counts").await;
+    let counts = ledger(ctx, headers, Report::Counts, today, &span, "counts").await;
     let credits = if let Some(report) = Report::workspace(plan) {
-        Some(ledger(ctx, headers, report, &span, "credits").await)
+        Some(ledger(ctx, headers, report, today, &span, "credits").await)
     } else {
         None
     };
@@ -98,63 +100,82 @@ async fn ledger(
     ctx: &Read<'_>,
     headers: &[(&str, &str)],
     report: Report,
+    today: Date,
     span: &[String],
     key: &str,
 ) -> Value {
-    let prior = &ctx.prior["history"][key];
-    let today = &span[0];
-    if !ctx.manual
-        && prior["today"].as_str() == Some(today)
-        && prior["readAt"]
-            .as_i64()
-            .is_some_and(|at| ctx.now.saturating_sub(at) < 3600)
-    {
-        return prior.clone();
-    }
-    let mut days = prior["days"].as_object().cloned().unwrap_or_default();
+    let mut result = ctx.prior["history"][key]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut days = match result.remove("days") {
+        Some(Value::Object(days)) => days,
+        _ => Map::new(),
+    };
     days.retain(|d, _| span.contains(d));
-    let due: Vec<_> = span
-        .iter()
-        .enumerate()
-        .filter(|(i, d)| *i < 2 || !days.contains_key(*d) || prior["today"].as_str() == Some(*d))
-        .map(|(_, d)| d)
-        .collect();
-    for day in &due {
-        days.remove(*day);
-    }
-    let mut hold = prior["retryAt"].as_i64().filter(|at| *at > ctx.now);
-    if hold.is_none() {
+    let today_key = &span[0];
+    let prior_today = result.get("today").and_then(Value::as_str);
+    let recent = |at| ctx.now.saturating_sub(at) < REFRESH_SECONDS;
+    let held = if let Some(at) = result.get("retryAt").and_then(Value::as_i64) {
+        ctx.now < at
+    } else {
+        !ctx.manual
+            && (result
+                .get("attemptAt")
+                .and_then(Value::as_i64)
+                .is_some_and(|at| {
+                    recent(at)
+                        && OffsetDateTime::from_unix_timestamp(at).is_ok_and(|t| t.date() == today)
+                })
+                || (prior_today == Some(today_key)
+                    && result
+                        .get("readAt")
+                        .and_then(Value::as_i64)
+                        .is_some_and(recent)))
+    };
+    if !held {
+        let due: Vec<_> = span
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| *i < 2 || !days.contains_key(*d) || prior_today == Some(*d))
+            .map(|(_, d)| d)
+            .collect();
         let (path, query) = report.endpoint();
         let url = format!(
-            "https://chatgpt.com/backend-api/wham/{path}?start_date={}&end_date={today}&{query}",
-            due.last().unwrap_or(&today)
+            "https://chatgpt.com/backend-api/wham/{path}?start_date={}&end_date={today_key}&{query}",
+            due.last().unwrap_or(&today_key)
         );
-        match ctx.get(&url, headers).await {
-            Ok(body) => {
-                if let Some((mut readings, quiet)) = parse(&body, report) {
-                    for day in due {
-                        days.insert(
-                            day.clone(),
-                            readings.remove(day).unwrap_or_else(|| quiet.clone()),
-                        );
-                    }
+        result.remove("attemptAt");
+        result.remove("retryAt");
+        match ctx
+            .get(&url, headers)
+            .await
+            .and_then(|body| parse(&body, report).ok_or(INVALID))
+        {
+            Ok((mut readings, quiet)) => {
+                for day in due {
+                    days.insert(
+                        day.clone(),
+                        readings.remove(day).unwrap_or_else(|| quiet.clone()),
+                    );
                 }
+                result.insert("readAt".into(), json!(ctx.now));
+                result.insert("today".into(), json!(today_key));
             }
             Err(ProviderError::RateLimited {
                 retry_after_seconds,
             }) => {
-                hold = Some(ctx.now.saturating_add(
-                    i64::try_from(retry_after_seconds.unwrap_or(3600)).unwrap_or(i64::MAX),
-                ));
+                let seconds =
+                    i64::try_from(retry_after_seconds.unwrap_or(3600)).unwrap_or(i64::MAX);
+                result.insert("retryAt".into(), json!(ctx.now.saturating_add(seconds)));
             }
-            Err(_) => {}
+            Err(_) => {
+                result.insert("attemptAt".into(), json!(ctx.now));
+            }
         }
     }
-    let mut result = json!({"days":days,"readAt":ctx.now,"today":today});
-    if let Some(t) = hold {
-        result["retryAt"] = json!(t);
-    }
-    result
+    result.insert("days".into(), Value::Object(days));
+    Value::Object(result)
 }
 
 fn canonical_day(raw: &str) -> Option<&str> {
@@ -162,7 +183,7 @@ fn canonical_day(raw: &str) -> Option<&str> {
     if raw.len() != 10 && !matches!(raw.as_bytes().get(10), Some(b'T' | b' ')) {
         return None;
     }
-    let parsed = time::Date::parse(
+    let parsed = Date::parse(
         day,
         time::macros::format_description!("[year]-[month]-[day]"),
     )

@@ -43,6 +43,7 @@ pub(crate) fn is_complete(body: &Value) -> bool {
         return false;
     };
     let present: Vec<&str> = shared_buckets(&groups)
+        .filter(|bucket| disabled(bucket) == Disabled::Open)
         .filter_map(|bucket| {
             finite_fraction(bucket)?;
             bucket_id(bucket)
@@ -66,6 +67,9 @@ pub(crate) fn merge(bodies: &[Value]) -> Result<Map<String, Value>, ProviderErro
             let Some(id) = bucket_id(bucket).filter(|id| window_id(id).is_some()) else {
                 continue;
             };
+            if disabled(bucket) != Disabled::Open {
+                continue;
+            }
             if pooled.iter().any(|(found, _, _)| *found == id) {
                 continue;
             }
