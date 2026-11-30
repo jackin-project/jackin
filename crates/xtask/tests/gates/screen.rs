@@ -1687,6 +1687,51 @@ fn inert_attributes_preserve_file_module_provenance() -> TestResult {
 }
 
 #[test]
+fn reached_macro_binding_prevents_a_definite_glob_shadow() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write(
+        "crates/ratatui/src/lib.rs",
+        "pub mod widgets { pub struct Block; }\n",
+    )?;
+    workspace.write(
+        LIB,
+        "mod provider { pub mod ratatui { pub mod widgets { pub struct Block; } } }\n\
+         mod reached { use crate::provider::*; macro_rules! bind { () => (extern crate ratatui;); } bind!();\n\
+         fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod noop { use crate::provider::*; macro_rules! bind { () => {}; } bind!(); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod unused { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui; }; } fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod disabled { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui; }; } #[cfg(any())] bind!(); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod sibling { macro_rules! bind { () => { extern crate ratatui; }; } bind!(); }\n\
+         mod separate { use crate::provider::*; fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod opaque { use crate::provider::*; ::core::stringify!(macro_rules! bind { () => { extern crate ratatui; }; } bind!()); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod conditional { use crate::provider::*; macro_rules! bind { () => { extern crate ratatui; }; } #[cfg(windows)] macro_rules! bind { () => {}; } bind!(); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod square { use crate::provider::*; macro_rules! bind { () => [extern crate ratatui;]; } bind!(); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n\
+         mod sink { use crate::provider::*; macro_rules! bind { () => { ::core::stringify!(extern crate ratatui;); }; } bind!(); fn inspect() { let _: Option<ratatui::widgets::Block> = None; } }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[
+            ("C1", 3, "uncertain"),
+            ("C1", 10, "uncertain"),
+            ("C1", 11, "uncertain"),
+        ],
+    )
+}
+
+#[test]
 fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
     let workspace = Workspace::empty()?;
     workspace.write(

@@ -1549,6 +1549,23 @@ enum InheritedParameters {
     Unknown,
 }
 
+enum GeneratedRoots<'a> {
+    Known {
+        names: BTreeSet<&'a str>,
+        sinks: [bool; 2],
+    },
+    Unknown,
+}
+
+impl Default for GeneratedRoots<'_> {
+    fn default() -> Self {
+        Self::Known {
+            names: BTreeSet::new(),
+            sinks: [false; 2],
+        }
+    }
+}
+
 #[derive(Default)]
 struct TypeScope<'a> {
     source: usize,
@@ -1558,6 +1575,7 @@ struct TypeScope<'a> {
     directory: Option<usize>,
     self_receiver: Option<ImplReceiver>,
     inherited_type_parameters: InheritedParameters,
+    generated_roots: GeneratedRoots<'a>,
     guard_origin: Option<usize>,
     bindings: BTreeMap<&'a str, TypeBinding<'a>>,
     local_functions: BTreeSet<&'a str>,
@@ -2526,7 +2544,7 @@ struct ImplReceiver {
     arguments: Option<usize>,
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum MacroLiteral<'a> {
     Empty,
     Identifier(Cow<'a, str>),
@@ -2568,31 +2586,25 @@ struct LocalIncludeTemplate<'a> {
     arms: BTreeMap<MacroLiteral<'a>, Vec<usize>>,
 }
 
-#[derive(Default)]
-struct LocalIncludeTemplates<'a> {
-    active: BTreeMap<Cow<'a, str>, LocalIncludeTemplate<'a>>,
-    undo: Vec<(Cow<'a, str>, Option<LocalIncludeTemplate<'a>>)>,
+struct LocalTemplateEnvironment<'a, T> {
+    active: BTreeMap<Cow<'a, str>, T>,
+    undo: Vec<(Cow<'a, str>, Option<T>)>,
     blocks: Vec<(usize, usize)>,
     last_import: usize,
-    seen: BTreeSet<(usize, usize, usize)>,
-    remaining: Option<usize>,
-    overflow_at: Option<usize>,
 }
 
-impl<'a> LocalIncludeTemplates<'a> {
-    fn observe_paths(
-        &mut self,
-        file: &'a ScreenFile<'_>,
-        bang: usize,
-        group: Range<usize>,
-        scope: usize,
-        roots: &BTreeMap<String, DependencyRoot>,
-    ) -> Vec<(usize, usize)> {
-        self.observe(file, bang, group, scope, |file, range| {
-            local_path_sites(file, range, roots)
-        })
+impl<T> Default for LocalTemplateEnvironment<'_, T> {
+    fn default() -> Self {
+        Self {
+            active: BTreeMap::new(),
+            undo: Vec::new(),
+            blocks: Vec::new(),
+            last_import: 0,
+        }
     }
+}
 
+impl<'a, T> LocalTemplateEnvironment<'a, T> {
     fn enter_block(&mut self) {
         self.blocks.push((self.undo.len(), self.last_import));
     }
@@ -2613,6 +2625,46 @@ impl<'a> LocalIncludeTemplates<'a> {
 
     fn observe_import(&mut self, token: usize) {
         self.last_import = token;
+    }
+
+    fn insert(&mut self, name: Cow<'a, str>, value: T) {
+        let previous = self.active.insert(name.clone(), value);
+        self.undo.push((name, previous));
+    }
+}
+
+#[derive(Default)]
+struct LocalIncludeTemplates<'a> {
+    environment: LocalTemplateEnvironment<'a, LocalIncludeTemplate<'a>>,
+    seen: BTreeSet<(usize, usize, usize)>,
+    remaining: Option<usize>,
+    overflow_at: Option<usize>,
+}
+
+impl<'a> LocalIncludeTemplates<'a> {
+    fn observe_paths(
+        &mut self,
+        file: &'a ScreenFile<'_>,
+        bang: usize,
+        group: Range<usize>,
+        scope: usize,
+        roots: &BTreeMap<String, DependencyRoot>,
+    ) -> Vec<(usize, usize)> {
+        self.observe(file, bang, group, scope, |file, range| {
+            local_path_sites(file, range, roots)
+        })
+    }
+
+    fn enter_block(&mut self) {
+        self.environment.enter_block();
+    }
+
+    fn leave_block(&mut self) {
+        self.environment.leave_block();
+    }
+
+    fn observe_import(&mut self, token: usize) {
+        self.environment.observe_import(token);
     }
 
     fn observe(
@@ -2638,7 +2690,6 @@ impl<'a> LocalIncludeTemplates<'a> {
                 return Vec::new();
             };
             let name = macro_identifier(name);
-            let previous = self.active.remove(name.as_ref());
             let mut arms = BTreeMap::new();
             if !has_macro_attribute(tokens, name_index, |attribute| {
                 !inert_lint_attribute(attribute)
@@ -2647,24 +2698,23 @@ impl<'a> LocalIncludeTemplates<'a> {
                     arms.insert(literal, sites_in(file, transcriber));
                 }
             }
-            self.active.insert(
-                name.clone(),
+            self.environment.insert(
+                name,
                 LocalIncludeTemplate {
                     scope,
                     declaration: bang,
                     arms,
                 },
             );
-            self.undo.push((name, previous));
             return Vec::new();
         }
         let Some(name) = tokens[name_index].ident() else {
             return Vec::new();
         };
-        let Some(template) = self.active.get(name) else {
+        let Some(template) = self.environment.active.get(name) else {
             return Vec::new();
         };
-        if template.declaration <= self.last_import
+        if template.declaration <= self.environment.last_import
             || !is_direct_template_invocation(tokens, name_index)
             || macro_item_disabled(tokens, name_index)
         {
@@ -2692,6 +2742,268 @@ impl<'a> LocalIncludeTemplates<'a> {
         self.seen.insert(key);
         sites.iter().map(|&site| (template.scope, site)).collect()
     }
+}
+
+#[derive(Clone, Copy)]
+enum BindingEffect<'a> {
+    Name(&'a str),
+    StandardSink(StandardMacroRoot),
+    Unknown,
+}
+
+struct LocalBindingTemplate<'a> {
+    declaration: usize,
+    uncertain: bool,
+    arms: BTreeMap<MacroLiteral<'a>, Vec<BindingEffect<'a>>>,
+}
+
+struct LocalBindingTemplates<'a> {
+    environment: LocalTemplateEnvironment<'a, LocalBindingTemplate<'a>>,
+    seen: BTreeSet<(usize, usize, MacroLiteral<'a>)>,
+    remaining: usize,
+}
+
+impl Default for LocalBindingTemplates<'_> {
+    fn default() -> Self {
+        Self {
+            environment: LocalTemplateEnvironment::default(),
+            seen: BTreeSet::new(),
+            remaining: 4096,
+        }
+    }
+}
+
+impl<'a> LocalBindingTemplates<'a> {
+    fn enter_block(&mut self) {
+        self.environment.enter_block();
+    }
+
+    fn leave_block(&mut self) {
+        self.environment.leave_block();
+    }
+
+    fn observe_import(&mut self, token: usize) {
+        self.environment.observe_import(token);
+    }
+
+    fn observe(
+        &mut self,
+        file: &'a ScreenFile<'_>,
+        bang: usize,
+        group: Range<usize>,
+        scope: usize,
+    ) -> Vec<BindingEffect<'a>> {
+        let tokens = &file.tokens;
+        let Some(name_index) = bang.checked_sub(1) else {
+            return Vec::new();
+        };
+        if tokens[name_index].is_keyword("macro_rules") {
+            if macro_item_disabled(tokens, name_index) {
+                return Vec::new();
+            }
+            let Some(name) = tokens.get(name_index + 2).and_then(Token::ident) else {
+                return Vec::new();
+            };
+            let name = macro_identifier(name);
+            let uncertain = macro_conditionally_active(tokens, name_index)
+                || has_macro_attribute(tokens, name_index, |attribute| {
+                    !inert_lint_attribute(attribute)
+                        && !attribute
+                            .first()
+                            .is_some_and(|token| token.is_keyword("cfg"))
+                });
+            let arms = literal_macro_transcribers(file, group)
+                .into_iter()
+                .map(|(literal, range)| (literal, local_binding_sites(file, range)))
+                .collect();
+            self.environment.insert(
+                name,
+                LocalBindingTemplate {
+                    declaration: bang,
+                    uncertain,
+                    arms,
+                },
+            );
+            return Vec::new();
+        }
+        let Some(name) = tokens[name_index].ident() else {
+            return Vec::new();
+        };
+        let Some(template) = self.environment.active.get(name) else {
+            return Vec::new();
+        };
+        if !item_macro_position(tokens, name_index) || macro_item_disabled(tokens, name_index) {
+            return Vec::new();
+        }
+        let mut start = name_index;
+        let mut attributed = false;
+        while let Some((begin, attribute)) = invocation_attribute_before(tokens, start) {
+            attributed |= !inert_lint_attribute(attribute)
+                && !attribute
+                    .first()
+                    .is_some_and(|token| token.is_keyword("cfg"));
+            start = begin;
+        }
+        if attributed || template.uncertain || template.declaration <= self.environment.last_import
+        {
+            return vec![BindingEffect::Unknown];
+        }
+        let Some(literal) = file.macro_invocation_literal(&group) else {
+            return vec![BindingEffect::Unknown];
+        };
+        let Some(effects) = template.arms.get(&literal) else {
+            return vec![BindingEffect::Unknown];
+        };
+        if effects.is_empty() {
+            return Vec::new();
+        }
+        let key = (template.declaration, scope, literal);
+        if self.seen.contains(&key) {
+            return Vec::new();
+        }
+        let Some(remaining) = self.remaining.checked_sub(effects.len()) else {
+            return vec![BindingEffect::Unknown];
+        };
+        self.remaining = remaining;
+        self.seen.insert(key);
+        effects.clone()
+    }
+}
+
+fn item_macro_position(tokens: &[Token], mut name: usize) -> bool {
+    while let Some((begin, _)) = invocation_attribute_before(tokens, name) {
+        name = begin;
+    }
+    name.checked_sub(1)
+        .is_none_or(|previous| matches!(tokens[previous].kind, Tok::Punct(';' | '{' | '}' | ']')))
+}
+
+fn local_binding_sites<'a>(
+    file: &'a ScreenFile<'_>,
+    range: Range<usize>,
+) -> Vec<BindingEffect<'a>> {
+    if range.len() > 256 {
+        return vec![BindingEffect::Unknown];
+    }
+    let tokens = &file.tokens;
+    let mut sites = Vec::new();
+    let mut index = range.start;
+    while index < range.end {
+        if let Some(open) = opaque_group_open(tokens, index) {
+            if tokens[index].is_punct('!') && index > range.start {
+                let end = index - 1;
+                let mut work = AliasWork::Limited(256);
+                if let Ok((start, absolute)) = path_start(tokens, end, &mut work) {
+                    let invocation = start.saturating_sub(2 * usize::from(absolute));
+                    if invocation >= range.start
+                        && item_macro_position(&tokens[range.start..], invocation - range.start)
+                        && !macro_item_disabled(tokens, invocation)
+                    {
+                        let sink = absolute
+                            && end == start + 3
+                            && tokens[end].is_ident("stringify")
+                            && !has_macro_attribute(tokens, invocation, |attribute| {
+                                !inert_lint_attribute(attribute)
+                                    && !attribute
+                                        .first()
+                                        .is_some_and(|token| token.is_keyword("cfg"))
+                            });
+                        let root = sink
+                            .then(|| tokens[start].ident().and_then(StandardMacroRoot::from_name))
+                            .flatten();
+                        sites
+                            .push(root.map_or(BindingEffect::Unknown, BindingEffect::StandardSink));
+                    }
+                } else {
+                    sites.push(BindingEffect::Unknown);
+                }
+            }
+            index = file.group_ends[open].unwrap_or(range.end).min(range.end);
+            continue;
+        }
+        if matches!(tokens[index].kind, Tok::Punct('{' | '(' | '[')) {
+            index = file.group_ends[index].unwrap_or(range.end).min(range.end);
+            continue;
+        }
+        if ["fn", "const", "static"]
+            .iter()
+            .any(|keyword| tokens[index].is_keyword(keyword))
+            && starts_binding_item(&tokens[range.start..], index - range.start)
+            && let Some(end) = template_item_end(file, index, range.end)
+        {
+            index = end;
+            continue;
+        }
+        if tokens[index].is_keyword("use")
+            && starts_binding_item(&tokens[range.start..], index - range.start)
+            && !macro_item_disabled(tokens, index)
+        {
+            let mut position = index + 1;
+            let mut leaves = Vec::new();
+            path_tree(
+                &tokens[..range.end],
+                &mut position,
+                &[],
+                None,
+                false,
+                &mut leaves,
+            );
+            if leaves.is_empty() {
+                sites.push(BindingEffect::Unknown);
+            }
+            for leaf in leaves {
+                let name = match (leaf.rename, leaf.segments.as_slice()) {
+                    (Some((name, _)), _) => Some(name),
+                    (None, [.., "*"]) => None,
+                    (None, [.., name, "self"] | [.., name]) => Some(*name),
+                    _ => None,
+                };
+                match name {
+                    Some("_") => {}
+                    Some(name) => sites.push(BindingEffect::Name(name)),
+                    None => sites.push(BindingEffect::Unknown),
+                }
+            }
+            index = position;
+            continue;
+        }
+        if tokens[index].is_keyword("extern")
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| token.is_keyword("crate"))
+            && starts_binding_item(&tokens[range.start..], index - range.start)
+            && !macro_item_disabled(tokens, index)
+        {
+            let name = if tokens
+                .get(index + 3)
+                .is_some_and(|token| token.is_keyword("as"))
+            {
+                index + 4
+            } else {
+                index + 2
+            };
+            if let Some(name) = tokens.get(name).and_then(Token::ident) {
+                if name != "_" {
+                    sites.push(BindingEffect::Name(name));
+                }
+            } else {
+                sites.push(BindingEffect::Unknown);
+            }
+        } else if ["type", "struct", "enum", "union", "trait", "mod"]
+            .iter()
+            .any(|keyword| tokens[index].is_keyword(keyword))
+            && starts_binding_item(&tokens[range.start..], index - range.start)
+            && !macro_item_disabled(tokens, index)
+        {
+            if let Some(name) = tokens.get(index + 1).and_then(Token::ident) {
+                sites.push(BindingEffect::Name(name));
+            } else {
+                sites.push(BindingEffect::Unknown);
+            }
+        }
+        index += 1;
+    }
+    sites
 }
 
 fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize> {
@@ -4225,6 +4537,7 @@ impl<'a> TypeScopes<'a> {
             }
         }
         graph.index_macro_exports();
+        graph.normalize_generated_roots(0);
         graph.index_scope_names(0);
         graph.resolve_deferred_macro_imports(0..graph.scopes.len());
         let mut proven = Vec::new();
@@ -4308,6 +4621,7 @@ impl<'a> TypeScopes<'a> {
                 );
                 let guard_start = graph.scopes.len();
                 graph.collect_matches_guard(source, arguments, origin, kind, paths, &mut enclosing);
+                graph.normalize_generated_roots(guard_start);
                 graph.index_scope_names(guard_start);
                 graph.sources[source].enclosing = enclosing;
                 graph.resolve_deferred_macro_imports(guard_start..graph.scopes.len());
@@ -4315,6 +4629,30 @@ impl<'a> TypeScopes<'a> {
             }
         }
         graph
+    }
+
+    fn normalize_generated_roots(&mut self, start: usize) {
+        for scope in start..self.scopes.len() {
+            let GeneratedRoots::Known { sinks, .. } = &self.scopes[scope].generated_roots else {
+                continue;
+            };
+            let sinks = *sinks;
+            let uncertain = [StandardMacroRoot::Core, StandardMacroRoot::Std]
+                .into_iter()
+                .any(|root| {
+                    sinks[root as usize]
+                        && !self
+                            .matches_absolute_root_visible(scope, root, &mut AliasWork::Unlimited)
+                            .unwrap_or(false)
+                });
+            if uncertain {
+                self.scopes[scope].generated_roots = GeneratedRoots::Unknown;
+            } else if let GeneratedRoots::Known { sinks, .. } =
+                &mut self.scopes[scope].generated_roots
+            {
+                *sinks = [false; 2];
+            }
+        }
     }
 
     fn index_macro_exports(&mut self) {
@@ -4792,6 +5130,7 @@ impl<'a> TypeScopes<'a> {
         let mut local_macros = LocalMacroTemplates::default();
         let mut local_includes = LocalIncludeTemplates::default();
         let mut local_paths = LocalIncludeTemplates::default();
+        let mut local_bindings = LocalBindingTemplates::default();
         let mut disabled_end = 0;
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
@@ -4803,6 +5142,23 @@ impl<'a> TypeScopes<'a> {
                 let active = index >= disabled_end
                     && scope_state.export_activity == ExportActivity::Active
                     && self.sources[source].export_activity == ExportActivity::Active;
+                if active && file.group_ends[open].is_some() {
+                    for effect in local_bindings.observe(file, index, open..end, scope) {
+                        match (&mut scope_state.generated_roots, effect) {
+                            (roots, BindingEffect::Unknown) => *roots = GeneratedRoots::Unknown,
+                            (GeneratedRoots::Known { names, .. }, BindingEffect::Name(name)) => {
+                                names.insert(name);
+                            }
+                            (
+                                GeneratedRoots::Known { sinks, .. },
+                                BindingEffect::StandardSink(root),
+                            ) => {
+                                sinks[root as usize] = true;
+                            }
+                            (GeneratedRoots::Unknown, _) => {}
+                        }
+                    }
+                }
                 exported_transcribers.extend(record_macro_declaration(
                     file,
                     scope_state,
@@ -4859,16 +5215,19 @@ impl<'a> TypeScopes<'a> {
                 local_macros.enter_block();
                 local_includes.enter_block();
                 local_paths.enter_block();
+                local_bindings.enter_block();
             } else if token.is_punct('}') && stack.len() > 1 {
                 stack.pop();
                 local_macros.leave_block();
                 local_includes.leave_block();
                 local_paths.leave_block();
+                local_bindings.leave_block();
                 let child = &self.scopes[scope];
                 if child.matches_to_parent {
                     local_macros.observe_import(index);
                     local_includes.observe_import(index);
                     local_paths.observe_import(index);
+                    local_bindings.observe_import(index);
                     let imports_matches = child.matches_textual;
                     let parent = *stack.last().unwrap_or(&source);
                     self.scopes[parent].matches_textual |= imports_matches;
@@ -4891,6 +5250,7 @@ impl<'a> TypeScopes<'a> {
                     local_macros.observe_import(index);
                     local_includes.observe_import(index);
                     local_paths.observe_import(index);
+                    local_bindings.observe_import(index);
                     let imports_matches = self.file_may_import_matches(source, scope, index, paths);
                     self.scopes[scope].matches_textual |= imports_matches;
                     self.scopes[scope]
@@ -4904,6 +5264,7 @@ impl<'a> TypeScopes<'a> {
                 {
                     local_includes.observe_import(index);
                     local_paths.observe_import(index);
+                    local_bindings.observe_import(index);
                     self.record_extern_macro_use(tokens, index, scope);
                 }
                 if token.is_keyword("mod")
@@ -5742,10 +6103,23 @@ impl<'a> TypeScopes<'a> {
             return self.dependency_root_resolution(Some(name));
         }
         let mut unknown_glob = false;
+        let mut generated_shadow = false;
+        let relevant = name == "ratatui"
+            || self
+                .roots
+                .get(name)
+                .is_some_and(|root| root.may_be_ratatui())
+            || self.extern_ratatui_names.contains(name);
         let mut glob_budget = 4096usize;
         loop {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
+            if relevant {
+                generated_shadow |= match &current.generated_roots {
+                    GeneratedRoots::Known { names, .. } => names.contains(name),
+                    GeneratedRoots::Unknown => true,
+                };
+            }
             if let Some(source) = current.extern_roots.get(name) {
                 let visible = self.dependency_root_resolution(*source)?;
                 return if visible && unknown_glob {
@@ -5753,6 +6127,11 @@ impl<'a> TypeScopes<'a> {
                 } else {
                     Ok(visible)
                 };
+            }
+            if let Some(binding) = current.bindings.get(name)
+                && self.binding_shadows_external(scope, name, binding, work)?
+            {
+                return Ok(false);
             }
             if current.glob_import && name == "ratatui" {
                 let binding = match self.glob_binding(scope, name, false, work) {
@@ -5774,17 +6153,19 @@ impl<'a> TypeScopes<'a> {
                             | TypeBinding::FileModule(_)
                     )
                 {
-                    return Ok(false);
+                    return if generated_shadow {
+                        Err(AliasResolutionError::UncertainGlobRoot)
+                    } else {
+                        Ok(false)
+                    };
                 }
-            }
-            if let Some(binding) = current.bindings.get(name)
-                && self.binding_shadows_external(scope, name, binding, work)?
-            {
-                return Ok(false);
             }
             if current.glob_import && !ignore_globs && name != "ratatui" {
                 let binding = self.root_glob_binding(scope, name, &mut glob_budget, work)?;
                 match binding {
+                    GlobLookup::Found(..) if generated_shadow => {
+                        return Err(AliasResolutionError::UncertainGlobRoot);
+                    }
                     GlobLookup::Found(..) => return Ok(false),
                     GlobLookup::Unknown => unknown_glob = true,
                     GlobLookup::Absent => {}
