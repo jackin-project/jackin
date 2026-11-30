@@ -20,6 +20,61 @@ async fn healthy_fakes_pass_every_check_in_order() -> TestResult {
 }
 
 #[tokio::test]
+async fn registration_distinguishes_missing_and_unusable_entries() -> TestResult {
+    guard(async {
+        let valid = r#"{"name":"{name}","endpoint":"https://valid.example","auth":"mtls"}"#;
+        let malformed =
+            r#"{"name":"{name}","endpoint":"endpoint-sentinel","auth":{"value":"auth-sentinel"}}"#;
+        let sibling = r#"{"name":"sibling","endpoint":"https://sibling.example","auth":"mtls"}"#;
+        for (listing, expected_status, expected_detail, expected_fix) in [
+            (format!("[{malformed},{valid}]"), Pass, None, None),
+            (
+                format!("[{sibling}]"),
+                Fail,
+                Some("not registered"),
+                Some("gateway add"),
+            ),
+            (
+                format!("[{malformed},{sibling}]"),
+                Fail,
+                Some("no string field auth"),
+                Some("Repair the existing gateway registration"),
+            ),
+        ] {
+            let outcome = run(Setup {
+                listing: Some(listing),
+                access: Access::Failed(GatewayError::Protocol {
+                    message: "down".into(),
+                }),
+                ..Setup::healthy()
+            })
+            .await?;
+            let check = outcome
+                .report
+                .checks
+                .iter()
+                .find(|check| check.id == CheckId::GatewayRegistered)
+                .ok_or("missing registration check")?;
+            assert_eq!(check.status, expected_status);
+            if let Some(detail) = expected_detail {
+                assert!(check.detail.contains(detail), "{check:?}");
+            }
+            if let Some(fix) = expected_fix {
+                assert!(check.fix.contains(fix), "{check:?}");
+            }
+            if check.detail.contains("unusable") {
+                assert!(!check.detail.contains("not registered"));
+                assert!(!check.fix.contains("gateway add"));
+            }
+            assert!(!format!("{check:?}").contains("endpoint-sentinel"));
+            assert!(!format!("{check:?}").contains("auth-sentinel"));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_symlink_to_a_live_socket_passes_like_the_socket_itself() -> TestResult {
     guard(async {
         let outcome = run(Setup {

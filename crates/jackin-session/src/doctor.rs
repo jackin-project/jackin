@@ -7,7 +7,7 @@ use jackin_core::{
     Compatibility, FileKind, FileSystem, GatewayName, HostPath, ProcessRunner, ProcessSpec,
     ProcessStatus, ProcessStdin, Program, TerminalText,
 };
-use jackin_openshell::{Gateway, GatewayError, registered_gateways};
+use jackin_openshell::{Gateway, GatewayError, gateway_listing};
 use tokio_util::sync::CancellationToken;
 
 use crate::project::{HostGitError, check_git};
@@ -178,17 +178,34 @@ async fn registered(
     cancel: &CancellationToken,
     name: &GatewayName,
 ) -> Check {
-    match registered_gateways(input.runner, cancel).await {
-        Ok(list) if list.iter().any(|entry| &entry.name == name) => check(
+    match gateway_listing(input.runner, cancel).await {
+        Ok(list) if list.gateways.iter().any(|entry| &entry.name == name) => check(
             CheckId::GatewayRegistered,
             CheckStatus::Pass,
             name.to_string(),
         ),
-        Ok(_) => check(
-            CheckId::GatewayRegistered,
-            CheckStatus::Fail,
-            format!("{name} is not registered with openshell"),
-        ),
+        Ok(list) => match list
+            .skipped
+            .iter()
+            .find(|entry| entry.name.as_deref() == Some(name.as_str()))
+        {
+            Some(entry) => Check {
+                fix: "Repair the existing gateway registration with openshell",
+                ..check(
+                    CheckId::GatewayRegistered,
+                    CheckStatus::Fail,
+                    format!(
+                        "{name} is registered but unusable: {}",
+                        TerminalText::sanitize(entry.reason.as_bytes()).as_str()
+                    ),
+                )
+            },
+            None => check(
+                CheckId::GatewayRegistered,
+                CheckStatus::Fail,
+                format!("{name} is not registered with openshell"),
+            ),
+        },
         Err(error) => check(
             CheckId::GatewayRegistered,
             CheckStatus::Fail,
