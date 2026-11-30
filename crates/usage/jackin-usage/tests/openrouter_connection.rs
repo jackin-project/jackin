@@ -808,12 +808,63 @@ const READER_SNAPSHOT: &str = r#"{"key_type":"standard","resources":{
 "balance":{"kind":"balance","unit":"usd","available":"0"},
 "budget":{"kind":"consumption","unit":"usd","used":"1.5","limit":"4","remaining":"2.5"}},
 "period_spend":{"today":{"spend":"0.0042","byokSpend":"0.00000001"}},
-"activity":{"as_of":"2025-01-05","read_at":1736121000,"expected_days":2,"observed_days":2,
+"activity":{"as_of":"2025-01-06","read_at":1736121600,"expected_days":2,"observed_days":2,
 "prior30Days":{"spend":"0.3000000000000000004","tokens":4},
 "yesterday":{"totals":{"spend":"0.1000000000000000002","tokens":2},"by_model":{"alpha":{"spend":"0.1000000000000000001","tokens":1},"beta":{"spend":"0.0000000000000000001","tokens":1}}},
 "days":{
 "2025-01-05":{"totals":{"spend":"0.1000000000000000002","tokens":2},"by_model":{"alpha":{"spend":"0.1000000000000000001","tokens":1},"beta":{"spend":"0.0000000000000000001","tokens":1}}},
 "2025-01-04":{"totals":{"spend":"0.2000000000000000002","tokens":2},"by_model":{"alpha":{"spend":"0.2000000000000000002","tokens":2}}}}}}"#;
+
+#[tokio::test]
+async fn stale_activity_keeps_dated_history_without_relative_labels() -> Result<(), Box<dyn Error>>
+{
+    use jackin_usage::dashboard::{Dashboard, DashboardMemory};
+    use jackin_usage::view::{self, Note, ViewFilter};
+
+    let snapshot: Value = serde_json::from_str(READER_SNAPSHOT)?;
+    let (_temp, registry) = stored(&snapshot)?;
+    for (now, current) in [(NOW, true), (Timestamp(NOW.0 + 86_400), false)] {
+        let board = Dashboard::load(&registry, &mut DashboardMemory::default(), now.0)?;
+        for name in ["yesterday", "prior30"] {
+            assert_eq!(
+                board.all.iter().any(|row| row.metric == name),
+                current,
+                "{name}"
+            );
+        }
+        assert!(board.all.iter().any(|row| row.metric == "today"));
+        assert!(board.all.iter().any(|row| row.metric == "budget"));
+        let view = view::build(&registry, &ViewFilter::default(), now, 7 * 3600)?;
+        let has_tokens = view
+            .groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .flat_map(|account| &account.notes)
+            .any(|note| matches!(note, Note::Tokens { .. }));
+        assert_eq!(has_tokens, current);
+    }
+    let mut rows = registry.snapshots()?;
+    assert_eq!(rows[0].2.as_ref(), Some(&snapshot));
+    let report = jackin_usage::export::details_account(
+        rows.remove(0),
+        0,
+        &registry.dashboard_settings()?,
+        None,
+        Timestamp(NOW.0 + 86_400),
+    );
+    assert_eq!(report["usage"]["activity"]["as_of"], "2025-01-06");
+    assert_eq!(
+        report["usage"]["activity"]["days"],
+        snapshot["activity"]["days"]
+    );
+    let lines: Vec<String> = serde_json::from_value(report["details"].clone())?;
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Activity · 2025-01-05 · "))
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn string_amounts_drive_every_dashboard_surface() -> Result<(), Box<dyn Error>> {

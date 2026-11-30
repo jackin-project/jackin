@@ -196,8 +196,8 @@ pub fn concealed_label(index: usize) -> String {
     format!("Account {}", index + 1)
 }
 
-fn ordered_measures(body: &Value, order: &[String]) -> Vec<(String, Measure)> {
-    let mut metrics = reading::read(body);
+fn ordered_measures(body: &Value, order: &[String], now: Option<i64>) -> Vec<(String, Measure)> {
+    let mut metrics = reading::read(body, now);
     metrics.sort_by_key(|(id, _)| {
         let saved = order.iter().position(|v| v == id);
         (
@@ -209,7 +209,7 @@ fn ordered_measures(body: &Value, order: &[String]) -> Vec<(String, Measure)> {
 }
 
 pub fn metric_order(body: &Value, order: &[String]) -> Vec<String> {
-    ordered_measures(body, order)
+    ordered_measures(body, order, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect()
@@ -220,7 +220,7 @@ impl Projection<'_> {
         let settings = self.settings;
         let now = self.now;
         let memory = &mut *self.memory;
-        let metrics = ordered_measures(body, &account.preferences.metric_order);
+        let metrics = ordered_measures(body, &account.preferences.metric_order, Some(self.now));
         for (id, measure) in metrics {
             if account.preferences.hidden.contains(&id) {
                 continue;
@@ -459,7 +459,7 @@ pub(crate) fn account_detail_lines(
     settings: &DashboardSettings,
     now: i64,
 ) -> Vec<String> {
-    let mut metrics = reading::read(body);
+    let mut metrics = reading::read(body, Some(now));
     metrics.sort_by_key(|(id, _)| reading::default_order(id));
     let mut lines = Vec::new();
     for (id, measure) in metrics {
@@ -482,7 +482,7 @@ pub(crate) fn account_summary_lines(
     settings: &DashboardSettings,
     now: i64,
 ) -> Vec<String> {
-    let mut metrics = ordered_measures(body, &account.preferences.metric_order);
+    let mut metrics = ordered_measures(body, &account.preferences.metric_order, Some(now));
     metrics.retain(|(id, _)| !account.preferences.hidden.contains(id));
     metrics.sort_by_cached_key(|(_, measure)| {
         match measure.metrics(settings, now, None).severity {
