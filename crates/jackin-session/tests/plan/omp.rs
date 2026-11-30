@@ -30,42 +30,12 @@ fn cases() -> Vec<(Provider, &'static str, &'static str, &'static str)> {
     ]
 }
 
-fn base_urls() -> Vec<(Provider, Option<&'static str>)> {
-    vec![
-        (Provider::Zai, Some("https://api.z.ai/api/anthropic")),
-        (Provider::Kimi, Some("https://api.kimi.com/coding/v1")),
-        (Provider::Minimax, None),
-        (
-            Provider::Mimo,
-            Some("https://token-plan-sgp.xiaomimimo.com/v1"),
-        ),
-    ]
-}
-
 #[test]
-fn omp_config_sets_the_exact_plan_base_url_per_tuple() -> TestResult {
-    for (provider, url) in base_urls() {
+fn omp_config_contains_only_the_supported_model_role() -> TestResult {
+    for (provider, id, _, model) in cases() {
         let tuple = lookup_tuple(Agent::Omp, provider)?;
         let text = render_omp_config(tuple, None)?;
-        match url {
-            Some(url) => assert!(text.contains(&format!("    baseUrl: {url}\n")), "{text}"),
-            None => assert!(!text.contains("baseUrl"), "{text}"),
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn omp_config_names_each_tuples_provider_env_model_and_one_placeholder() -> TestResult {
-    for (provider, id, env, model) in cases() {
-        let tuple = lookup_tuple(Agent::Omp, provider)?;
-        let text = render_omp_config(tuple, None)?;
-        assert!(text.contains(&format!("  {id}:\n")), "{text}");
-        assert!(text.contains(&format!("credentialEnv: {env}\n")), "{text}");
-        assert!(text.contains(&format!("default: {id}/{model}\n")), "{text}");
-        assert_eq!(text.matches("placeholder").count(), 1, "{text}");
-        assert!(!text.contains("MINIMAX_API_KEY"), "{text}");
-        assert!(!text.contains("MIMO_API_KEY"), "{text}");
+        assert_eq!(text, format!("modelRoles:\n  default: {id}/{model}\n"));
     }
     Ok(())
 }
