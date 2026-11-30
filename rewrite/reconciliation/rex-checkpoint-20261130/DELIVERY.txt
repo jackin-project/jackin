@@ -1,0 +1,16 @@
+Supplemental Rex delivery and recovery
+The verification goal is paused. This publication extends the previous stop checkpoint. The exact stopped Jackin code remains 06ec710ab554387aaaa76975b1e71f6674b02751. No implementation or test gates were run during this delivery.
+
+First step: fetch the Jackin integrated checkpoint, read HANDOFF.txt and CHECKPOINTS.tsv, and branch locally at the exact stopped code SHA. Keep the alternate drafts separate. Mac/Rex access and independently authorized account and grant custody are prerequisites for new live evidence.
+
+Five additional Jackin branches preserve the exact T20 Flash reverse-consumer trial, an early integration projection, both focused J08 source states, and the workspace Nextest diagnostic source. CHECKPOINTS.tsv now indexes 77 Jackin refs. The T20 branch remains experimental, and the earlier J08 and Nextest snapshots are evidence rather than release candidates.
+
+Companion repository checkpoints
+Columns are approved destination, full ref, full checkpoint SHA, and base SHA.
+https://github.com/tailrocks/termrock.git	refs/heads/checkpoint/codex-rex-termrock-20261130	12872538964b4e877b504550fcbb1351fbc2dfdc	d5799531eb755918d9bb60acdd80318cf3169579
+https://github.com/jackin-project/jackin-sentinel.git	refs/heads/checkpoint/codex-rex-sentinel-20261130	28e9413ca37dba38048b036ba4727333e33421cf	170545c27d03a0d55ce8904d7dbd896cdc9962c2
+https://github.com/jackin-project/jackin-sentinel.git	refs/heads/checkpoint/codex-rex-grok-role-20261130	e004e64e08d02a2943b4d9b3f2903f114968762a	170545c27d03a0d55ce8904d7dbd896cdc9962c2
+
+Termrock contains the seven-file WIP launch choice/provenance draft from the pinned dependency. The Sentinel source-only stdin/J08 checkpoint recovers the useful role changes without the retained local egress fixture. It is not byte-identical to the historical role used in the earlier check. The separate Sentinel Grok role checkpoint recovers a small isolated role fixture. Check out each named ref from the listed destination, inspect the delta against its base, and use the repository's pinned tools. Sentinel needs fresh role verification and Termrock needs independent console interaction and regression checks before adoption.
+
+The role egress test variant, account and credential state, historical probe inputs, raw logs and identity mappings remain local. Do not infer current gateway ownership or complete live coverage from the checkpoint. The exact historical Sentinel variant cannot be recreated from the delivered branch alone. A successor can use the delivered source-only role after review and reverify the supported public behavior, or obtain separately authorized host access for retained evidence. No LFS or submodule content is required by these checkpoint deltas.
