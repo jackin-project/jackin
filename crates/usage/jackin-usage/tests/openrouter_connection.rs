@@ -161,6 +161,19 @@ async fn a_failed_activity_fetch_keeps_stored_days_and_read_at() -> Result<(), B
         )
         .await?;
     assert_eq!(refreshed["activity"], stored["activity"]);
+    let mut tampered = stored.clone();
+    tampered["activity"]["prior30Days"]["spend"] = json!("0.6");
+    let rejected = KeyConnection::OpenRouter
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(NOW.0 + 5000),
+            Some(&tampered),
+            true,
+        )
+        .await?;
+    assert!(rejected["activity"].is_null());
+    assert_eq!(rejected["resources"], refreshed["resources"]);
     Ok(())
 }
 

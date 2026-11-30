@@ -343,6 +343,43 @@ fn valid_measures(measures: &Value) -> bool {
     })
 }
 
+fn valid_activity_total(days: &Map<String, Value>, total: &Value) -> bool {
+    if total.is_null() {
+        return true;
+    }
+    if days.is_empty() || !valid_measures(total) {
+        return false;
+    }
+    for name in MONEY {
+        let mut sum: Option<Decimal> = None;
+        for day in days.values() {
+            if let Some(value) = day["totals"].get(name) {
+                let Some(amount) = value
+                    .as_str()
+                    .and_then(|text| Decimal::parse_text(text).ok())
+                else {
+                    return false;
+                };
+                sum = match sum {
+                    Some(current) => current.checked_add(&amount),
+                    None => Some(amount),
+                };
+                if sum.is_none() {
+                    return false;
+                }
+            }
+        }
+        let actual = total
+            .get(name)
+            .and_then(Value::as_str)
+            .and_then(|text| Decimal::parse_text(text).ok());
+        if sum != actual {
+            return false;
+        }
+    }
+    true
+}
+
 fn valid_activity(prior: &Value, now: i64) -> bool {
     let Some(fields) = prior.as_object() else {
         return false;
@@ -387,8 +424,7 @@ fn valid_activity(prior: &Value, now: i64) -> bool {
         .first()
         .and_then(|day| days.get(day))
         .unwrap_or(&Value::Null);
-    prior["yesterday"] == *yesterday
-        && (prior["prior30Days"].is_null() || valid_measures(&prior["prior30Days"]))
+    prior["yesterday"] == *yesterday && valid_activity_total(days, &prior["prior30Days"])
 }
 
 fn total_of(days: &Map<String, Value>) -> Option<Measures> {
