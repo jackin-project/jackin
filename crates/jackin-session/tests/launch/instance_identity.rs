@@ -9,18 +9,21 @@ use jackin_core::{
     Account, AccountName, Agent, AgentInstance, AgentInstances, ConfigEdit, CredentialSource,
     EnvName, FileMode, HostPath, Provider, SandboxPath, Sha256, sandbox_layout,
 };
-use jackin_openshell::{GatewayError, GatewayOp, TermSize};
+use jackin_openshell::{GatewayError, GatewayOp, TermSize, TerminalEvent};
 use jackin_session::{
     AgentNamesError, AttachError, AttachRequest, IntegrateError, LaunchError, LaunchRequest,
     SecondaryAttachError, plan_launch,
 };
-use jackin_testkit::{Fault, Outcome, ProgramScript, Rig, SandboxHandle, Trigger, launch_id};
+use jackin_testkit::{
+    Fault, Outcome, ProgramScript, Rig, SandboxHandle, Trigger, default_limits, launch_id,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::support::{
     LiveInstance, TestResult, failure, guard, identity_queries, launch_rig, multi_agent_rig, ready,
     stale_pid,
 };
+use super::tap::Tap;
 
 fn members(lead: Agent) -> Result<AgentInstances, Box<dyn std::error::Error>> {
     let codex = AgentInstance::new(
@@ -486,6 +489,107 @@ async fn a_failed_record_wait_settles_the_replacement_before_it_releases_the_ins
             .await?;
         assert_eq!(handle.shells().len(), 2);
         drop(reattached);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn terminal_output_does_not_starve_secondary_attach_record_polling() -> TestResult {
+    guard(async {
+        let rig = configured().await?;
+        let launch = rig.request(56)?.instances(members(Agent::ClaudeCode)?);
+        let target = ready(run(&rig, launch).await?)?;
+        let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
+        let record = handle.root().join(".jackin/run/codex/instance.pid");
+        let original = LiveInstance::spawn()?;
+        let replacement = LiveInstance::spawn()?;
+        std::fs::write(&record, original.record().await?)?;
+        let replacement_record = replacement.record().await?;
+        script_secondary_stop(&rig);
+
+        let tap = Tap::new(&rig);
+        let (terminal, release_exec) = tap.gate_next_exec();
+        let session = tap.session(&rig, default_limits());
+        let mut request = AttachRequest::owner(target.clone(), size()?);
+        request.agent = Some(Agent::Codex);
+        let open_work = rig.world.clock.working();
+        let attach = {
+            let session = session.clone();
+            tokio::spawn(async move { session.attach(request, &CancellationToken::new()).await })
+        };
+        let driver = terminal.await?;
+        rig.gateway().inject(Fault::FailNext {
+            op: GatewayOp::ReadFiles,
+            error: GatewayError::Protocol {
+                message: "injected record read".to_owned(),
+            },
+        });
+        release_exec.notify_one();
+        let result = attach.await?;
+        drop(open_work);
+        assert!(matches!(
+            result,
+            Err(AttachError::Secondary {
+                sandbox,
+                agent: Agent::Codex,
+                failure: SecondaryAttachError::RecordMissing(cause),
+                ..
+            }) if sandbox == target.sandbox && matches!(
+                cause.as_ref(),
+                GatewayError::Protocol { message } if message == "injected record read"
+            )
+        ));
+        assert!(!record.exists());
+        let cancel = CancellationToken::new();
+        let stop = || session.stop_instance(&target.sandbox, Agent::Codex, &cancel);
+        assert!(matches!(
+            stop().await,
+            Err(IntegrateError::Busy {
+                sandbox,
+                agent: Agent::Codex,
+            }) if sandbox == target.sandbox
+        ));
+
+        let events = &driver.events;
+        let pulse = || async {
+            events.send(TerminalEvent::Output(vec![b'x'])).await?;
+            drop(events.reserve().await?);
+            Ok::<(), jackin_testkit::FixtureError>(())
+        };
+        tokio::time::pause();
+        pulse().await?;
+        let poll = Trigger::Op(GatewayOp::ReadFiles);
+        rig.gateway().inject(Fault::HoldAt {
+            trigger: poll.clone(),
+        });
+        std::fs::write(&record, replacement_record)?;
+        let pulses = async {
+            for _ in 0..20 {
+                pulse().await?;
+                tokio::time::advance(Duration::from_millis(1)).await;
+            }
+            Ok::<(), jackin_testkit::FixtureError>(())
+        };
+        let poll_reached = tokio::select! {
+            biased;
+            reached = rig.gateway().until_held(&poll) => reached,
+            sent = pulses => {
+                sent?;
+                false
+            }
+        };
+        tokio::time::resume();
+        assert!(rig.gateway().release(&poll));
+        if poll_reached {
+            tokio::time::timeout(Duration::from_secs(20), events.closed()).await?;
+        }
+        assert!(
+            !record.exists(),
+            "terminal output prevented record settlement"
+        );
+        assert!(events.is_closed());
+        stop().await?;
         Ok(())
     })
     .await

@@ -696,10 +696,12 @@ impl Session {
             let _held = held;
             let cancel = CancellationToken::new();
             let mut events = true;
+            let record_poll = tokio::time::sleep(RECORD_POLL);
+            tokio::pin!(record_poll);
             loop {
                 tokio::select! {
                     biased;
-                    () = tokio::time::sleep(RECORD_POLL) => {
+                    () = &mut record_poll => {
                         let recorded = session_handle
                             .instance_recorded(&view.name, agent, &cancel)
                             .await
@@ -712,6 +714,9 @@ impl Session {
                             );
                             return;
                         }
+                        record_poll
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + RECORD_POLL);
                     }
                     event = session.next_event(), if events => match event {
                         Some(TerminalEvent::Exited(_)) => return,
