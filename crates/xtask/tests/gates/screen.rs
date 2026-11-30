@@ -478,7 +478,8 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! path { ($lint:path) => { #[allow($lint)] fn marker() {} }; }\n\
          macro_rules! forwarded_path { ($lint:path) => { attribute!(r#expect($lint)); }; }\n\
          macro_rules! strict_path { ($lint:path) => { #[deny($lint)] fn marker() {} }; }\n\
-         macro_rules! inert_path { ($lint:path) => { ::core::stringify!(#[allow($lint)] fn marker() {}); }; }\n",
+         macro_rules! inert_path { ($lint:path) => { ::core::stringify!(#[allow($lint)] fn marker() {}); }; }\n\
+         macro_rules! opaque_path { ($lint:path) => { discard_tokens!(#[allow($lint)] fn marker() {}); }; }\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),

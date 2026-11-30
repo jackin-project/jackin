@@ -3550,6 +3550,7 @@ fn uncertain_lint_meta(
         let dynamic_tool = simple_tool || repeated_tool.is_some();
         let tool_end = repeated_tool.map_or(position + 1 + usize::from(simple_tool), |end| end + 1);
         if start
+            && dual_eligible
             && simple_tool
             && (tool_end == end - 1
                 || tokens
