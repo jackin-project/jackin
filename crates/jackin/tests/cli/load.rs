@@ -561,6 +561,40 @@ async fn omp_default_zai_model_reaches_the_gateway_main_argv() -> TestResult {
 }
 
 #[tokio::test]
+async fn omp_explicit_mimo_flash_reaches_the_gateway_main_argv() -> TestResult {
+    guard(async {
+        let rig = Rig::builder().role(all_agent_role()?).build().await?;
+        let mut harness = Harness::new(&rig.world);
+        harness.cwd = rig.repo.root().clone();
+        harness.write_config(&tuple_account_config(&rig, jackin_core::Provider::Mimo))?;
+        let id = launch_id(9).to_string();
+        harness
+            .run(&[
+                "load",
+                "--agent",
+                "omp",
+                "--provider",
+                "mimo",
+                "--account",
+                "tuple",
+                "--model",
+                "mimo-v2.6-flash",
+                "--launch-id",
+                &id,
+            ])
+            .await?
+            .ok()?;
+        let handle = rig.handle(9).await?;
+        assert_eq!(
+            handle.main().args,
+            ["omp", "--model", "xiaomi-token-plan-sgp/mimo-v2.6-flash"]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn every_supported_tuple_launches_with_explicit_and_default_models() -> TestResult {
     guard(async {
         for (agent, provider) in [

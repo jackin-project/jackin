@@ -1072,7 +1072,7 @@ pub static TUPLES: [AgentTuple; 22] = [
         AuthClass::StaticKey,
         TupleState::Supported,
         None,
-        &["mimo-v2.6-pro"],
+        &["mimo-v2.6-pro", "mimo-v2.6-flash"],
         "mimo-v2.6-pro"
     ),
     tuple!(

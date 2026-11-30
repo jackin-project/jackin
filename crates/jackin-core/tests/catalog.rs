@@ -231,7 +231,12 @@ fn all_22_catalog_rows_match_the_approved_matrix() -> TestResult {
         assert_eq!(tuple.auth_class, row.auth_class, "{}", row.id);
         assert_eq!(tuple.state, row.state, "{}", row.id);
         assert_eq!(tuple.reason, row.reason, "{}", row.id);
-        assert_eq!(tuple.allowed_models, [row.model], "{}", row.id);
+        let allowed_models = if row.id == "T12" {
+            &["mimo-v2.6-pro", "mimo-v2.6-flash"][..]
+        } else {
+            &[row.model][..]
+        };
+        assert_eq!(tuple.allowed_models, allowed_models, "{}", row.id);
         assert_eq!(tuple.default_model, row.model, "{}", row.id);
         assert_eq!(tuple.check_model(row.model)?.id, row.id);
         assert!(
