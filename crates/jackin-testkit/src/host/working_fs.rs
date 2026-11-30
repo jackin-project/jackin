@@ -26,6 +26,7 @@ pub struct WorkingFs {
     clock: Arc<FakeClock>,
     fault: Mutex<Option<FsFault>>,
     cancel: Mutex<Option<(FsFault, CancellationToken)>>,
+    rewrite: Mutex<Option<(HostPath, Vec<u8>)>>,
 }
 
 impl WorkingFs {
@@ -35,7 +36,32 @@ impl WorkingFs {
             clock: Arc::clone(clock),
             fault: Mutex::new(None),
             cancel: Mutex::new(None),
+            rewrite: Mutex::new(None),
         }
+    }
+
+    pub fn rewrite_after_read(&self, path: HostPath, bytes: Vec<u8>) {
+        *self.rewrite.lock().unwrap_or_else(PoisonError::into_inner) = Some((path, bytes));
+    }
+
+    fn rewritten(&self, root: &HostPath, file: &RepoPath) -> Result<(), FsError> {
+        let armed = {
+            let mut slot = self.rewrite.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some((path, _)) if root.as_path().join(file.as_str()) == path.as_path() => {
+                    slot.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some((path, bytes)) = armed {
+            std::fs::write(path.as_path(), bytes).map_err(|error| FsError::Io {
+                kind: error.kind(),
+                message: error.to_string(),
+                path,
+            })?;
+        }
+        Ok(())
     }
 
     pub fn cancel_next(&self, fault: FsFault, token: &CancellationToken) {
@@ -201,7 +227,11 @@ impl FileSystem for WorkingFs {
         max_bytes: usize,
     ) -> Result<Result<RegularFile, RegularFileProblem>, FsError> {
         let _working = self.clock.working();
-        self.inner.read_regular(root, file, max_bytes).await
+        let read = self.inner.read_regular(root, file, max_bytes).await;
+        if matches!(read, Ok(Ok(_))) {
+            self.rewritten(root, file)?;
+        }
+        read
     }
 
     async fn read_regular_holding(

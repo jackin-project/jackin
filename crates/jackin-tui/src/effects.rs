@@ -70,6 +70,8 @@ enum Refused {
     ManifestCancelled,
     #[error("another jackin process is saving this role manifest")]
     ManifestBusy,
+    #[error("the role manifest changed while it was checked; check it again")]
+    ManifestChanged,
     #[error("{}", .0.iter().map(|error| text(error)).collect::<Vec<_>>().join("; "))]
     RoleErrors(Vec<RoleError>),
     #[error(transparent)]
@@ -991,14 +993,16 @@ impl Inputs {
                     }
                 }
             };
-            let unchanged = match (&first, self.roles.read_manifest(&root).await) {
-                (Ok(before), Ok(after)) => *before == after,
+            let second = self.roles.read_manifest(&root).await;
+            let unchanged = match (&first, &second) {
+                (Ok(before), Ok(after)) => *before == *after,
                 (Err(_), Err(_)) => true,
                 _ => false,
             };
-            if unchanged {
-                locked(&self.checks).insert(name, found);
+            if !unchanged {
+                return Err(Refused::ManifestChanged);
             }
+            locked(&self.checks).insert(name, found);
             Ok::<_, Refused>(self.snapshot_of(&config).await)
         }
         .await;
