@@ -224,6 +224,7 @@ pub fn locations(env: &EnvSnapshot) -> Result<Locations, CommandError> {
 
 pub fn launch_limits() -> LaunchLimits {
     LaunchLimits {
+        preparation: Duration::from_secs(2160),
         ready: Duration::from_secs(120),
         supervisor: Duration::from_secs(30),
         attempt: Duration::from_secs(30),

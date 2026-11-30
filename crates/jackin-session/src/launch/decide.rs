@@ -30,6 +30,7 @@ pub(super) enum Boot {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Waited {
+    pub(super) preparation: Duration,
     pub(super) ready: Duration,
     pub(super) supervisor: Duration,
     pub(super) attempt: Duration,
@@ -47,6 +48,7 @@ pub(super) struct Done {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Wait {
+    Preparation,
     Ready,
     Supervisor,
     Attempt,
@@ -117,6 +119,7 @@ impl Done {
 
     pub(super) fn wait(&mut self, kind: Wait, spent: Duration) {
         let slot = match kind {
+            Wait::Preparation => &mut self.waited.preparation,
             Wait::Ready => &mut self.waited.ready,
             Wait::Supervisor => &mut self.waited.supervisor,
             Wait::Attempt => &mut self.waited.attempt,
@@ -205,25 +208,27 @@ fn stale(
 fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision {
     let sandbox = view.name.clone();
     let recreatable = done.created >= 1 && !done.steps.contains(&LaunchStep::Ready);
-    let wait_ready = |phase: Phase| {
-        waiting(done.waited.ready, limits.ready, Wait::Ready, |after| {
+    let wait = |kind, spent, limit| {
+        waiting(spent, limit, kind, |after| {
             (
                 LaunchStep::Ready,
                 LaunchError::ReadyTimeout {
                     sandbox: sandbox.clone(),
-                    phase,
+                    phase: view.phase,
                     after,
                 },
             )
         })
     };
+    let wait_ready = || wait(Wait::Ready, done.waited.ready, limits.ready);
     match view.phase {
-        Phase::Provisioning
-        | Phase::Starting
-        | Phase::Stopping
-        | Phase::Suspending
-        | Phase::Unknown => wait_ready(view.phase),
-        Phase::Stopped if done.boot == Boot::Powered => wait_ready(Phase::Stopped),
+        Phase::Provisioning | Phase::Starting => wait(
+            Wait::Preparation,
+            done.waited.preparation,
+            limits.preparation,
+        ),
+        Phase::Stopping | Phase::Suspending | Phase::Unknown => wait_ready(),
+        Phase::Stopped if done.boot == Boot::Powered => wait_ready(),
         Phase::Stopped => Decision::Run(Act::Power(sandbox.clone())),
         Phase::Suspended => Decision::Fail(
             LaunchStep::Ready,
@@ -248,7 +253,7 @@ fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision 
                 )
             }
         }
-        Phase::Deleting if recreatable => wait_ready(Phase::Deleting),
+        Phase::Deleting if recreatable => wait_ready(),
         Phase::Ready | Phase::Completed { .. } | Phase::Error { .. } | Phase::Deleting => {
             ended(view)
         }

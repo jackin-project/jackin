@@ -96,6 +96,7 @@ pub const DEFAULT_EXPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchLimits {
+    pub preparation: Duration,
     pub ready: Duration,
     pub supervisor: Duration,
     pub attempt: Duration,

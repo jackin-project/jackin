@@ -664,7 +664,7 @@ impl Run<'_> {
 
     async fn wait(&mut self, kind: Wait) -> Result<(), Stop> {
         self.enter(match kind {
-            Wait::Ready => LaunchStep::Ready,
+            Wait::Preparation | Wait::Ready => LaunchStep::Ready,
             Wait::Supervisor => LaunchStep::Supervisor,
             Wait::Attempt => LaunchStep::Start,
         })
