@@ -65,6 +65,36 @@ async fn a_shell_that_exits_with_a_non_zero_code_fails_like_attach() -> TestResu
 }
 
 #[tokio::test]
+async fn a_shell_stream_without_an_exit_status_fails_and_leaves_the_main_process_running()
+-> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        rig.launch(1).await?;
+        let (harness, handle) = prepared(&rig).await?;
+        let before = handle.supervisor();
+        let name = handle.name();
+        let ran = harness
+            .command(&["shell", name.as_str()])
+            .terminal(typed(b"kill -TERM $$\n")?)
+            .run()
+            .await?;
+        failed(&ran, ExitClass::Failure, &["the terminal stream", "closed"])?;
+        while handle.shells().iter().any(|shell| !shell.closed) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(handle.supervisor(), before);
+        assert_eq!(handle.attachments(), 0);
+        assert_eq!(handle.shells().len(), 1);
+        assert_eq!(
+            handle.shells().iter().filter(|shell| !shell.closed).count(),
+            0
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_shell_needs_a_terminal_an_env_file_and_a_ready_sandbox() -> TestResult {
     guard(async {
         let rig = Rig::new().await?;
