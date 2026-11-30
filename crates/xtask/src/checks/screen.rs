@@ -6769,6 +6769,8 @@ impl<'a> TypeScopes<'a> {
                     work.charge_name(name)?;
                     if let Some(binding) = self.scopes[current].bindings.get(name) {
                         ((current, name), binding)
+                    } else if matches!(evidence, RootEvidence::ManifestOnly) {
+                        return Ok(None);
                     } else if current == self.scopes[scope].module
                         && self.scopes[current].generated_buffers.contains(name)
                     {

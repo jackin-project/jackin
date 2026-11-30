@@ -1849,7 +1849,10 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
          mod through_bridge { use crate::domain::*; macro_rules! install { () => { use crate::bridge::Buffer; }; } install!();\n\
          \x20   type ViaBridge = Buffer; }\n\
          mod nominal_bridge { pub use crate::domain::Buffer; }\n\
-         mod through_nominal { use crate::domain::*; macro_rules! install { () => { use crate::nominal_bridge::Buffer; }; } install!(); type Local = Buffer; }\n",
+         mod through_nominal { use crate::domain::*; macro_rules! install { () => { use crate::nominal_bridge::Buffer; }; } install!(); type Local = Buffer; }\n\
+         mod actual_exports { pub use ratatui::buffer::Buffer; }\n\
+         mod overridden { pub use crate::actual_exports::*; macro_rules! bind { () => { pub use crate::domain::Buffer; }; } bind!(); }\n\
+         mod through_override { use crate::domain::*; macro_rules! install { () => { use crate::overridden::Buffer; }; } install!(); type Local = Buffer; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
