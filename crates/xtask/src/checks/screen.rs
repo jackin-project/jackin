@@ -992,7 +992,7 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
         .filter(|(_, token)| token.is_ident("type"))
         .filter_map(|(index, token)| {
             let alias = TypeAlias::parse(tokens, index, source)?;
-            let message = alias.value.clone().find_map(|target| {
+            let message = alias_type_positions(file, alias.value.clone()).find_map(|target| {
                 let message = match types.may_be_ratatui_buffer(
                     source,
                     target,
@@ -1029,6 +1029,57 @@ fn type_alias_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, V
             ))
         })
         .collect()
+}
+
+fn alias_type_positions<'a>(
+    file: &'a ScreenFile<'_>,
+    value: Range<usize>,
+) -> impl Iterator<Item = usize> + 'a {
+    let tokens = &file.tokens;
+    let mut pending = vec![value];
+    std::iter::from_fn(move || {
+        loop {
+            let range = pending.last_mut()?;
+            if range.is_empty() {
+                pending.pop();
+                continue;
+            }
+            let index = range.start;
+            range.start += 1;
+            let token = &tokens[index];
+            let group = if token.ident().is_some()
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|token| token.is_punct('!'))
+            {
+                opaque_group_open(tokens, index + 1)
+            } else {
+                opaque_group_open(tokens, index)
+            };
+            if let Some(open) = group {
+                range.start = file.group_ends[open].unwrap_or(range.end).min(range.end);
+                continue;
+            }
+            if let Some(end) = file.group_ends[index].filter(|&end| end <= range.end) {
+                if token.is_punct('{') {
+                    range.start = end;
+                    continue;
+                }
+                if token.is_punct('[') {
+                    let mut boundary = index + 1;
+                    while boundary < end - 1 && !tokens[boundary].is_punct(';') {
+                        boundary = file.group_ends[boundary]
+                            .unwrap_or(boundary + 1)
+                            .min(end - 1);
+                    }
+                    range.start = end;
+                    pending.push(index + 1..boundary);
+                    continue;
+                }
+            }
+            return Some(index);
+        }
+    })
 }
 
 fn generic_slots(tokens: &[Token], open: usize) -> Option<(Vec<Range<usize>>, usize)> {
@@ -3305,7 +3356,7 @@ fn forwarded_drawing_meta(
         return false;
     };
     if dynamic
-        && active_attribute_matches(file, open + 1..end - 1, |range, nested| {
+        && active_attribute_matches(file, open + 1..end - 1, true, |range, nested| {
             uncertain_lint_meta(file, range, true, nested)
         })
     {
@@ -3437,6 +3488,7 @@ fn uncertain_macro_lint(
     index: usize,
     limit: usize,
     dual_eligible: bool,
+    substituted_wrapper: bool,
 ) -> bool {
     let tokens = &file.tokens;
     if !tokens[index].is_punct('#') {
@@ -3449,20 +3501,28 @@ fn uncertain_macro_lint(
     let Some(end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
-    active_attribute_matches(file, open + 1..end - 1, |range, nested| {
-        uncertain_lint_meta(file, range, dual_eligible, nested)
-    })
+    active_attribute_matches(
+        file,
+        open + 1..end - 1,
+        substituted_wrapper,
+        |range, nested| uncertain_lint_meta(file, range, dual_eligible, nested),
+    )
 }
 
 fn exported_macro(file: &ScreenFile<'_>, declaration: usize) -> bool {
     let tokens = &file.tokens;
     let mut boundary = before_visibility(tokens, declaration);
     while let Some(attribute) = outer_attribute_before(tokens, boundary) {
-        if active_attribute_matches(file, attribute.start + 2..attribute.end - 1, |range, _| {
-            tokens
-                .get(range.start)
-                .is_some_and(|token| token.is_ident("macro_export"))
-        }) {
+        if active_attribute_matches(
+            file,
+            attribute.start + 2..attribute.end - 1,
+            false,
+            |range, _| {
+                tokens
+                    .get(range.start)
+                    .is_some_and(|token| token.is_ident("macro_export"))
+            },
+        ) {
             return true;
         }
         boundary = attribute.start;
@@ -3498,20 +3558,27 @@ fn record_macro_declaration<'a>(
 fn active_attribute_matches(
     file: &ScreenFile<'_>,
     range: Range<usize>,
+    substituted_wrapper: bool,
     matches_meta: impl Fn(Range<usize>, bool) -> bool,
 ) -> bool {
     let tokens = &file.tokens;
     let mut pending = vec![(range, false)];
     while let Some((range, nested)) = pending.pop() {
-        if tokens
+        let literal = tokens
             .get(range.start)
-            .is_some_and(|token| token.is_ident("cfg_attr"))
-            && tokens
-                .get(range.start + 1)
-                .is_some_and(|token| token.is_punct('('))
-            && let Some(end) = macro_arm_group_end(file, range.start + 1, range.end)
+            .is_some_and(|token| token.is_ident("cfg_attr"));
+        let substituted = substituted_wrapper
+            && matches!(&tokens[range.clone()], [dollar, name, ..]
+                if dollar.is_punct('$') && name.ident().is_some_and(|name| name != "crate"));
+        let open = range.start + 1 + usize::from(substituted);
+        if (literal || substituted)
+            && tokens.get(open).is_some_and(|token| token.is_punct('('))
+            && let Some(end) = macro_arm_group_end(file, open, range.end)
         {
-            let predicate = range.start + 2;
+            if substituted && matches_meta(range.clone(), nested) {
+                return true;
+            }
+            let predicate = open + 1;
             let mut comma = predicate;
             while comma < end - 1 && !tokens[comma].is_punct(',') {
                 comma = macro_arm_group_end(file, comma, end - 1).unwrap_or(comma + 1);
@@ -3695,7 +3762,8 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     file,
                     index,
                     range.end,
-                    !inherited_opaque && index >= opaque_end,
+                    !opaque,
+                    active && !opaque && !macro_item_disabled(tokens, index),
                 )
             {
                 violations.push((
@@ -5633,6 +5701,7 @@ impl<'a> TypeScopes<'a> {
         mut owner: usize,
         name: &str,
         first: bool,
+        mut resolving_glob: Option<&ImportPath<'a>>,
         budget: &mut usize,
         work: &mut AliasWork,
     ) -> Result<Option<(usize, &TypeBinding<'a>)>, AliasResolutionError> {
@@ -5641,7 +5710,12 @@ impl<'a> TypeScopes<'a> {
             if let Some(binding) = local.bindings.get(name) {
                 return Ok(Some((owner, binding)));
             }
-            if !first || local.glob_import {
+            let only_own_glob = resolving_glob.is_some_and(|path| {
+                !local.glob_paths.unknown
+                    && matches!(local.glob_paths.known.as_slice(), [glob]
+                        if std::ptr::eq(path, &glob.path))
+            });
+            if !first || local.glob_import && !only_own_glob {
                 return Ok(None);
             }
             let Some(parent) = local.parent else {
@@ -5652,6 +5726,7 @@ impl<'a> TypeScopes<'a> {
                 .ok_or(AliasResolutionError::WorkLimit)?;
             work.charge(1)?;
             owner = parent;
+            resolving_glob = None;
         }
     }
 
@@ -5725,7 +5800,7 @@ impl<'a> TypeScopes<'a> {
                 continue;
             }
             let Some((owner, binding)) =
-                self.glob_module_binding(current, name, first, budget, work)?
+                self.glob_module_binding(current, name, first, None, budget, work)?
             else {
                 break;
             };
@@ -5835,7 +5910,7 @@ impl<'a> TypeScopes<'a> {
                 current = parent;
             } else {
                 let Some((owner, binding)) =
-                    self.glob_module_binding(current, name, first, budget, work)?
+                    self.glob_module_binding(current, name, first, Some(path), budget, work)?
                 else {
                     return Ok(None);
                 };
@@ -5933,7 +6008,7 @@ impl<'a> TypeScopes<'a> {
     ) -> Result<GlobNominalTarget<'_, 'a>, AliasResolutionError> {
         if prefix.is_empty() {
             return Ok(self
-                .glob_module_binding(owner, last, true, budget, work)?
+                .glob_module_binding(owner, last, true, None, budget, work)?
                 .map_or(GlobNominalTarget::Unknown, |(owner, binding)| {
                     GlobNominalTarget::Binding(owner, binding)
                 }));
@@ -5948,7 +6023,7 @@ impl<'a> TypeScopes<'a> {
         };
         Ok(match self.glob_module(owner, &path, budget, work)? {
             Some(GlobTarget::Module(module)) => self
-                .glob_module_binding(module, last, false, budget, work)?
+                .glob_module_binding(module, last, false, None, budget, work)?
                 .map_or(GlobNominalTarget::Unknown, |(owner, binding)| {
                     GlobNominalTarget::Binding(owner, binding)
                 }),
@@ -7810,7 +7885,7 @@ impl<'a> TypeScopes<'a> {
             } else {
                 prefix = false;
                 let Some((owner, binding)) =
-                    self.glob_module_binding(current, name, first, &mut budget, work)?
+                    self.glob_module_binding(current, name, first, None, &mut budget, work)?
                 else {
                     return Ok(false);
                 };

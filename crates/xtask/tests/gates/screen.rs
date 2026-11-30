@@ -150,11 +150,18 @@ fn nested_cfg_attr_dynamic_lint_target_reports_uncertainty() -> TestResult {
          macro_rules! single { ($lint:ident) => { #[cfg_attr(windows, expect(clippy::$lint))] fn marker() {} }; }\n\
          macro_rules! disabled { ($lint:ident) => { #[cfg_attr(any(), allow(clippy::$lint))] fn marker() {} }; }\n\
          macro_rules! inert { ($lint:ident) => { ::core::stringify!(#[cfg_attr(windows, allow(clippy::$lint))]) }; }\n\
-         macro_rules! transparent { ($lint:ident) => { ::core::matches!({ #[cfg_attr(windows, allow(clippy::$lint))] fn marker() {} 0 }, 0) }; }\n",
+         macro_rules! transparent { ($lint:ident) => { ::core::matches!({ #[cfg_attr(windows, allow(clippy::$lint))] fn marker() {} 0 }, 0) }; }\n\
+         macro_rules! substituted { ($attr:ident, $lint:ident) => { #[$attr(all(), allow(clippy::$lint))] fn marker() {} }; }\n\
+         macro_rules! inactive { ($attr:ident, $lint:ident) => { #[$attr(any(), allow(clippy::$lint))] fn marker() {} }; }\n\
+         macro_rules! strict { ($attr:ident, $lint:ident) => { #[$attr(all(), deny(clippy::$lint))] fn marker() {} }; }\n\
+         macro_rules! quoted { ($attr:ident, $lint:ident) => { ::core::stringify!(#[$attr(all(), allow(clippy::$lint))]); }; }\n\
+         macro_rules! discard { ($($tokens:tt)*) => { () }; }\n\
+         macro_rules! discarded { ($attr:ident, $lint:ident) => { discard!(#[$attr(all(), allow(clippy::$lint))] fn marker() {}); }; }\n",
         &[
             ("C1", 1, "cannot be proven"),
             ("C1", 2, "cannot be proven"),
             ("C1", 5, "cannot be proven"),
+            ("C1", 6, "cannot be proven"),
         ],
     )
 }
@@ -378,6 +385,17 @@ fn wildcard_facades_share_nominal_identity() -> TestResult {
          mod local { use super::first::*; use super::second::*; fn view(value: crate::domain::Buffer) { let Buffer { value } = value; } }\n\
          fn actual(value: ratatui::buffer::Buffer) { let ratatui::buffer::Buffer { content, .. } = value; }\n",
         &[("C1", 5, "destructures")],
+    )
+}
+
+#[test]
+fn relative_glob_root_uses_enclosing_lexical_binding() -> TestResult {
+    expect(
+        "mod domain { pub struct Buffer {} }\n\
+         fn relative(buf: domain::Buffer) { use domain::*; let Buffer { .. } = buf; }\n\
+         fn anchored(buf: domain::Buffer) { use crate::domain::*; let Buffer { .. } = buf; }\n\
+         fn nearby() { mod domain { pub struct Buffer {} } use domain::*; let Buffer { .. } = domain::Buffer {}; }\n",
+        &[],
     )
 }
 
@@ -1072,6 +1090,42 @@ fn empty_impl_receiver_preserves_buffer_provenance() -> TestResult {
          impl Inspect for ratatui::buffer::Buffer::<> { fn inspect(&self) { let Self { content, .. } = self; } }\n\
          impl Inspect for local::Buffer::<> { fn inspect(&self) { let Self { value } = self; } }\n",
         &[("C1", 3, "destructures")],
+    )
+}
+
+#[test]
+fn buffer_aliases_inspect_only_type_positions() -> TestResult {
+    let workspace = tui("const Buffer: usize = 4;\n\
+         type Length = [u8; Buffer];\n\
+         type Stringified = [u8; ::core::stringify!(Buffer).len()];\n\
+         type ConstBlock = [u8; { Buffer }];\n\
+         macro_rules! discard_type { ($($tokens:tt)*) => { u8 }; }\n\
+         type Opaque = discard_type!(Buffer);\n\
+         mod drawing {\n\
+         \x20   use ratatui::buffer::Buffer;\n\
+         \x20   type Array = [Buffer; 4];\n\
+         \x20   type Generic = Option<Buffer>;\n\
+         }\n")?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write(
+        "crates/ratatui/src/lib.rs",
+        "pub mod buffer { pub struct Buffer; }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 9, "renames"), ("C1", 10, "renames")],
     )
 }
 
