@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod details;
+mod exact;
 mod model;
 mod render;
 mod rows;
