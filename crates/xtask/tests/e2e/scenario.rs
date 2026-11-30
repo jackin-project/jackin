@@ -169,6 +169,7 @@ pub(crate) struct Knobs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum T14PlannedFileFault {
     MisleadingSettings,
+    FormattedSettingsWithReorderedEnvironment,
     UnrelatedAuthObject,
 }
 

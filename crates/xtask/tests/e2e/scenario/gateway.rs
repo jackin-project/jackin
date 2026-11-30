@@ -67,6 +67,13 @@ fn t14_planned_file_response(
             });
             settings.to_string().into_bytes()
         }
+        Some(super::T14PlannedFileFault::FormattedSettingsWithReorderedEnvironment)
+            if path == "/sandbox/.claude/settings.json" =>
+        {
+            let mut settings: Value = serde_json::from_str(contents).expect("settings JSON");
+            settings["env"]["A_HARMLESS"] = serde_json::json!("preserved");
+            serde_json::to_vec_pretty(&settings).expect("formatted settings JSON")
+        }
         Some(super::T14PlannedFileFault::UnrelatedAuthObject) if path == auth_file_path => {
             serde_json::json!({"unrelated": {"ANTHROPIC_API_KEY": "placeholder"}})
                 .to_string()

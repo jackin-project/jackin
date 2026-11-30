@@ -969,6 +969,19 @@ async fn j08_rejects_flash_settings_with_expected_fragments_only_in_unrelated_ch
 }
 
 #[tokio::test]
+async fn j08_accepts_formatted_t14_settings_with_reordered_environment() {
+    let mut scenario = zai_scenario("T14").await;
+    scenario.args.model = Some("glm-5.3-flash".to_owned());
+    scenario.knobs().t14_planned_file_fault =
+        Some(T14PlannedFileFault::FormattedSettingsWithReorderedEnvironment);
+    let ran = scenario.run_with_env(&[("ZAI_API_KEY", ZAI)]).await;
+    ran.expect(
+        "T14 formatted settings with reordered environment",
+        &[("J08", "PASS")],
+    );
+}
+
+#[tokio::test]
 async fn j08_rejects_unrelated_nonempty_planned_auth_object() {
     let scenario = zai_scenario("T14").await;
     scenario.knobs().t14_planned_file_fault = Some(T14PlannedFileFault::UnrelatedAuthObject);

@@ -324,16 +324,28 @@ async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
     let p = Provider::Codex;
     let http = http(&server, p)?;
     let usage = "/backend-api/wham/usage";
-    server.serve(
-        p,
-        Method::Get,
-        usage,
-        ok(json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":42}}})),
-    );
+    let usage_route = |used| {
+        ok(
+            json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":used}}}),
+        )
+    };
+    server.serve(p, Method::Get, usage, usage_route(42));
     let detail = |count| {
-        ok(json!({"available_count":count,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]}))
+        let credits = (1..=count)
+            .map(|index| {
+                json!({
+                    "id": if index == 1 { "one" } else { "two" },
+                    "status":"available",
+                    "expires_at":"2027-01-01T00:00:00Z"
+                })
+            })
+            .collect::<Vec<_>>();
+        ok(json!({"available_count":count,"credits":credits}))
             .requires_header("originator", "Codex Desktop")
     };
+    let t0 = 1_767_225_600;
+    let history =
+        ok(json!({"data":[{"date":"2026-01-01","totals":{"turns":2,"text_total_tokens":9}}]}));
     server.serve(
         p,
         Method::Get,
@@ -343,62 +355,108 @@ async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
     server.serve(
         p,
         Method::Get,
-        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-03&end_date=1970-01-01&group_by=day&workspace_user=true",
-        ok(json!({"data":[]})),
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-03&end_date=2026-01-01&group_by=day&workspace_user=true",
+        history.clone(),
     );
     server.serve(
         p,
         Method::Get,
-        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-31&end_date=1970-01-01&group_by=day&workspace_user=true",
-        ok(json!({"data":[]})),
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-31&end_date=2026-01-01&group_by=day&workspace_user=true",
+        history,
     );
     let first = read(
         UsageProvider::ChatGpt,
         &http,
         &key(),
         None,
-        Timestamp(0),
+        Timestamp(t0),
         None,
     )
     .await?;
     assert_eq!(first["resets"][0]["id"], "one");
     assert_eq!(first["resources"]["rateLimitResets"]["available"], 1);
+    assert_eq!(first["history"]["ranges"]["today"]["totals"]["tokens"], 9);
     server.replace(
         p,
         Method::Get,
         "/backend-api/wham/rate-limit-reset-credits",
         Route::status(503),
     );
+    server.replace(p, Method::Get, usage, usage_route(60));
     let later = read(
         UsageProvider::ChatGpt,
         &http,
         &key(),
         None,
-        Timestamp(3600),
+        Timestamp(t0 + 3600),
         Some(&first),
     )
     .await?;
+    assert_eq!(later["resources"]["weekly"]["used"], 60);
     assert_eq!(later["resetDetail"], first["resetDetail"]);
     assert_eq!(later["resetsReadAt"], first["resetsReadAt"]);
     assert_eq!(later["resets"][0]["id"], "one");
     assert_eq!(later["resources"]["rateLimitResets"]["available"], 1);
+    assert_eq!(later["history"]["ranges"]["today"]["totals"]["tokens"], 9);
+
     server.replace(
         p,
         Method::Get,
         "/backend-api/wham/rate-limit-reset-credits",
         detail(2),
     );
+    server.replace(p, Method::Get, usage, usage_route(84));
+    let manual = read_with_policy(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(t0 + 3900),
+        Some(&later),
+        true,
+    )
+    .await?;
+    assert_eq!(manual["resetDetail"]["count"], 2);
+    assert_eq!(manual["resetsReadAt"], t0 + 3900);
+
+    let scheduled = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(t0 + 3900),
+        Some(&later),
+    )
+    .await?;
+    assert_eq!(scheduled["resources"]["weekly"]["used"], 84);
+    assert_eq!(scheduled["resetDetail"], later["resetDetail"]);
+    assert_eq!(scheduled["resetsReadAt"], later["resetsReadAt"]);
+    assert_eq!(scheduled["resets"], later["resets"]);
+    assert_eq!(scheduled["resets"][0]["id"], "one");
+    assert_eq!(scheduled["resources"]["rateLimitResets"]["available"], 1);
+    assert_eq!(
+        scheduled["history"]["ranges"]["today"]["totals"]["tokens"],
+        9
+    );
+
+    server.replace(p, Method::Get, usage, usage_route(90));
     let recovered = read(
         UsageProvider::ChatGpt,
         &http,
         &key(),
         None,
-        Timestamp(7200),
-        Some(&later),
+        Timestamp(t0 + 7200),
+        Some(&scheduled),
     )
     .await?;
+    assert_eq!(recovered["resources"]["weekly"]["used"], 90);
     assert_eq!(recovered["resources"]["rateLimitResets"]["available"], 2);
-    assert_eq!(recovered["resetsReadAt"], 7200);
+    assert_eq!(recovered["resets"][1]["id"], "two");
+    assert_eq!(recovered["resetsReadAt"], t0 + 7200);
+    assert_eq!(
+        recovered["history"]["ranges"]["today"]["totals"]["tokens"],
+        9
+    );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
