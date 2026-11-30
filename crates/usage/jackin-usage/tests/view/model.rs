@@ -857,6 +857,7 @@ fn hidden_history_and_spend_periods_stay_out_of_the_notes() -> Result<()> {
     assert_eq!(spend(&["today", "week", "month"])?, None);
 
     let legacy = json!({"plan": "Pay", "resources": {}, "activity": {
+        "as_of": "2026-11-24",
         "yesterday": {"totals": {"tokens": 7}},
         "prior30Days": {"tokens": 70},
         "observed_days": 30, "expected_days": 30,
@@ -950,6 +951,7 @@ fn a_hidden_today_is_omitted_and_an_unreported_one_reads_n_a() -> Result<()> {
         Some(vec!["yesterday 20".to_owned(), "30 days 30".to_owned()])
     );
     let legacy = json!({"plan": "Pay", "resources": {}, "activity": {
+        "as_of": "2026-11-24",
         "yesterday": {"totals": {"tokens": 7}},
         "prior30Days": {"tokens": 70},
         "observed_days": 30, "expected_days": 30,

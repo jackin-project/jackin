@@ -323,6 +323,110 @@ fn exact_day(day: &Value) -> bool {
             .is_some_and(|models| models.values().all(exact_amounts))
 }
 
+fn valid_measures(measures: &Value) -> bool {
+    if !exact_amounts(measures) {
+        return false;
+    }
+    measures.as_object().is_some_and(|fields| {
+        fields.iter().all(|(name, value)| {
+            if MONEY.contains(&name.as_str()) {
+                value
+                    .as_str()
+                    .and_then(|text| Decimal::parse_text(text).ok())
+                    .is_some_and(|amount| !amount.is_negative())
+            } else {
+                value
+                    .as_f64()
+                    .is_some_and(|amount| amount.is_finite() && (0.0..=1e38).contains(&amount))
+            }
+        })
+    })
+}
+
+fn valid_activity_total(days: &Map<String, Value>, total: &Value) -> bool {
+    if total.is_null() {
+        return true;
+    }
+    if days.is_empty() || !valid_measures(total) {
+        return false;
+    }
+    for name in MONEY {
+        let mut sum: Option<Decimal> = None;
+        for day in days.values() {
+            if let Some(value) = day["totals"].get(name) {
+                let Some(amount) = value
+                    .as_str()
+                    .and_then(|text| Decimal::parse_text(text).ok())
+                else {
+                    return false;
+                };
+                sum = match sum {
+                    Some(current) => current.checked_add(&amount),
+                    None => Some(amount),
+                };
+                if sum.is_none() {
+                    return false;
+                }
+            }
+        }
+        let actual = total
+            .get(name)
+            .and_then(Value::as_str)
+            .and_then(|text| Decimal::parse_text(text).ok());
+        if sum != actual {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_activity(prior: &Value, now: i64) -> bool {
+    let Some(fields) = prior.as_object() else {
+        return false;
+    };
+    if !fields.contains_key("yesterday") || !fields.contains_key("prior30Days") {
+        return false;
+    }
+    let Some(as_of) = prior["as_of"].as_str().and_then(activity_day) else {
+        return false;
+    };
+    if prior["as_of"].as_str() != Some(as_of.to_string().as_str()) {
+        return false;
+    }
+    let Some(read_at) = prior["read_at"].as_i64().filter(|&at| at <= now) else {
+        return false;
+    };
+    if !OffsetDateTime::from_unix_timestamp(read_at).is_ok_and(|time| time.date() == as_of) {
+        return false;
+    }
+    let span: Vec<_> = (1..=30)
+        .filter_map(|day| as_of.checked_sub(Duration::days(day)))
+        .map(|day| day.to_string())
+        .collect();
+    let Some(days) = prior["days"].as_object() else {
+        return false;
+    };
+    if prior["expected_days"].as_u64() != u64::try_from(span.len()).ok()
+        || prior["observed_days"].as_u64() != u64::try_from(days.len()).ok()
+    {
+        return false;
+    }
+    if !days.iter().all(|(date, day)| {
+        span.contains(date)
+            && valid_measures(&day["totals"])
+            && day["by_model"]
+                .as_object()
+                .is_some_and(|models| models.values().all(valid_measures))
+    }) {
+        return false;
+    }
+    let yesterday = span
+        .first()
+        .and_then(|day| days.get(day))
+        .unwrap_or(&Value::Null);
+    prior["yesterday"] == *yesterday && valid_activity_total(days, &prior["prior30Days"])
+}
+
 fn total_of(days: &Map<String, Value>) -> Option<Measures> {
     let mut totals = Measures::new();
     for day in days.values() {
@@ -379,18 +483,23 @@ async fn activity(
     if let [date] = due.as_slice() {
         url.push_str(&format!("?date={date}"));
     }
-    let data = http
+    let Some(data) = http
         .get_exact(&url, Auth::Bearer(key), &[])
         .await
         .ok()
-        .and_then(|v| parse_activity(&v));
+        .and_then(|v| parse_activity(&v))
+    else {
+        return if valid_activity(prior, now) {
+            prior.clone()
+        } else {
+            Value::Null
+        };
+    };
     for date in &due {
         days.remove(*date);
-        if let Some(data) = &data {
-            let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
-                |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
-            days.insert((*date).clone(), payload);
-        }
+        let payload=data.get(*date).map_or_else(||json!({"totals":{"spend":"0","byokSpend":"0","tokens":0,"inputTokens":0,"cacheReadTokens":0,"outputTokens":0,"reasoningTokens":0},"by_model":{}}),
+            |(totals,models)|json!({"totals":measures_json(totals),"by_model":models.iter().map(|(name,measures)|(name.clone(),measures_json(measures))).collect::<Map<_,_>>()}));
+        days.insert((*date).clone(), payload);
     }
     let totals = if days.is_empty() {
         None
