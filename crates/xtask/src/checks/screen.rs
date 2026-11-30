@@ -1596,7 +1596,7 @@ struct TypeScope<'a> {
     aliased_include_imports: BTreeMap<&'a str, (&'a str, bool)>,
     deferred_macro_imports: Vec<DeferredMacroImport<'a>>,
     unknown_macro_imports: BTreeSet<&'a str>,
-    meta_forwarders: BTreeMap<&'a str, Vec<(usize, bool)>>,
+    macro_forwarders: BTreeMap<&'a str, Vec<(usize, ForwardedFragment)>>,
     matches_textual: bool,
     textual_macros: TextualMacros<'a>,
     potential_macro_exports: BTreeSet<&'a str>,
@@ -1628,7 +1628,7 @@ impl<'a> TypeScope<'a> {
         names.entry(name).or_insert(index);
     }
 
-    fn record_meta_forwarder(
+    fn record_macro_forwarder(
         &mut self,
         file: &ScreenFile<'_>,
         name: &'a str,
@@ -1636,14 +1636,18 @@ impl<'a> TypeScope<'a> {
         open: usize,
         end: usize,
     ) {
-        let known = !has_macro_attribute(&file.tokens, index - 1, |attribute| {
+        let fragment = if !has_macro_attribute(&file.tokens, index - 1, |attribute| {
             !inert_lint_attribute(attribute)
         }) && file.group_ends[open].is_some()
-            && meta_forwarder(file, open..end);
-        self.meta_forwarders
+        {
+            forwarded_fragment(file, open..end)
+        } else {
+            ForwardedFragment::Other
+        };
+        self.macro_forwarders
             .entry(name)
             .or_default()
-            .push((index, known));
+            .push((index, fragment));
     }
 
     fn bind(&mut self, name: &'a str, binding: TypeBinding<'a>) {
@@ -2486,6 +2490,16 @@ fn mark_matches_pattern(
     let Some(pattern) = matches_pattern(file, arguments) else {
         return;
     };
+    mark_pattern(file, pattern, position, has_self_receiver, enclosing);
+}
+
+fn mark_pattern(
+    file: &ScreenFile<'_>,
+    pattern: Range<usize>,
+    position: ScopePosition,
+    has_self_receiver: bool,
+    enclosing: &mut [Option<ScopePosition>],
+) {
     let mut index = pattern.start;
     while index < pattern.end {
         if let Some(open) = opaque_group_open(&file.tokens, index) {
@@ -2975,44 +2989,58 @@ fn macro_arm_group_end(file: &ScreenFile<'_>, open: usize, limit: usize) -> Opti
     file.group_ends[open].filter(|&end| end <= limit)
 }
 
-fn meta_forwarder(file: &ScreenFile<'_>, definition: Range<usize>) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForwardedFragment {
+    Other,
+    Meta,
+    Pattern,
+}
+
+fn forwarded_fragment(file: &ScreenFile<'_>, definition: Range<usize>) -> ForwardedFragment {
+    let Some((name, kind, body)) = single_fragment_arm(file, definition) else {
+        return ForwardedFragment::Other;
+    };
+    match kind {
+        "meta" if forwards_attribute(file, body, name) => ForwardedFragment::Meta,
+        "pat" | "pat_param" if forwards_pattern(file, body, name) => ForwardedFragment::Pattern,
+        _ => ForwardedFragment::Other,
+    }
+}
+
+fn single_fragment_arm<'a>(
+    file: &'a ScreenFile<'_>,
+    definition: Range<usize>,
+) -> Option<(&'a str, &'a str, Range<usize>)> {
     let tokens = &file.tokens;
     let matcher = definition.start + 1;
-    let Some(arrow) = macro_arm_group_end(file, matcher, definition.end - 1) else {
-        return false;
-    };
-    let parts = &tokens[matcher + 1..arrow - 1];
-    let [dollar, name, colon, meta] = parts else {
-        return false;
-    };
-    let Some(name) = name.ident() else {
-        return false;
+    let arrow = macro_arm_group_end(file, matcher, definition.end - 1)?;
+    let [dollar, name, colon, kind] = &tokens[matcher + 1..arrow - 1] else {
+        return None;
     };
     if !dollar.is_punct('$')
         || !colon.is_punct(':')
-        || !meta.is_ident("meta")
         || !tokens.get(arrow).is_some_and(|token| token.is_punct('='))
         || !tokens
             .get(arrow + 1)
             .is_some_and(|token| token.is_punct('>'))
     {
-        return false;
+        return None;
     }
     let open = arrow + 2;
-    let Some(end) = macro_arm_group_end(file, open, definition.end - 1) else {
-        return false;
-    };
+    let end = macro_arm_group_end(file, open, definition.end - 1)?;
     let after = end
         + usize::from(
             tokens
                 .get(end)
                 .is_some_and(|token| token.is_punct(';') || token.is_punct(',')),
         );
-    if after != definition.end - 1 {
-        return false;
-    }
-    let mut index = open + 1;
-    while index < end - 1 {
+    (after == definition.end - 1).then_some((name.ident()?, kind.ident()?, open + 1..end - 1))
+}
+
+fn forwards_attribute(file: &ScreenFile<'_>, body: Range<usize>, name: &str) -> bool {
+    let tokens = &file.tokens;
+    let mut index = body.start;
+    while index < body.end {
         if tokens[index].is_punct('#')
             && tokens
                 .get(index + 1)
@@ -3034,7 +3062,7 @@ fn meta_forwarder(file: &ScreenFile<'_>, definition: Range<usize>) -> bool {
             return true;
         }
         if let Some(group) = opaque_group_open(tokens, index) {
-            index = file.group_ends[group].unwrap_or(end).min(end);
+            index = file.group_ends[group].unwrap_or(body.end).min(body.end);
         } else {
             index += 1;
         }
@@ -3042,12 +3070,53 @@ fn meta_forwarder(file: &ScreenFile<'_>, definition: Range<usize>) -> bool {
     false
 }
 
-fn literal_drawing_meta(file: &ScreenFile<'_>, index: usize, limit: usize) -> bool {
+fn forwards_pattern(file: &ScreenFile<'_>, body: Range<usize>, name: &str) -> bool {
+    let tokens = &file.tokens;
+    let mut index = body.start;
+    while index + 1 < body.end {
+        let disabled = disabled_export_end(file, index, index);
+        if disabled > index {
+            index = disabled;
+            continue;
+        }
+        if let Some(group) = opaque_group_open(tokens, index) {
+            index = file.group_ends[group].unwrap_or(body.end).min(body.end);
+            continue;
+        }
+        if tokens[index].is_punct('$')
+            && tokens[index + 1].is_ident(name)
+            && !macro_item_disabled(tokens, index)
+            && (index == body.start && index + 2 == body.end
+                || index + 2 < body.end
+                    && tokens[index + 2].is_punct('=')
+                    && (index > body.start && tokens[index - 1].is_keyword("let")
+                        || index + 3 < body.end && tokens[index + 3].is_punct('>')))
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn forwarded_drawing_meta(
+    file: &ScreenFile<'_>,
+    index: usize,
+    limit: usize,
+    dynamic: Option<bool>,
+) -> bool {
     let tokens = &file.tokens;
     let open = index + 2;
     let Some(end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
+    if let Some(dual_eligible) = dynamic
+        && active_attribute_matches(file, open + 1..end - 1, |range, nested| {
+            uncertain_lint_meta(file, range, dual_eligible, nested)
+        })
+    {
+        return true;
+    }
     if !tokens.get(open + 1).is_some_and(is_silencing_attribute)
         || !tokens
             .get(open + 2)
@@ -3225,7 +3294,7 @@ fn record_macro_declaration<'a>(
         return Vec::new();
     };
     scope.record_textual_macro(tokens, name, index);
-    scope.record_meta_forwarder(file, name, index, group.start, group.end);
+    scope.record_macro_forwarder(file, name, index, group.start, group.end);
     if active && exported_macro(file, index - 1) {
         return macro_transcribers(file, group.start + 1, group.end);
     }
@@ -3444,8 +3513,14 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     | ScopePosition::Opaque(scope)
                     | ScopePosition::MatchesPattern(scope, _, _) => scope,
                 };
-                if types.meta_forwarder_visible(scope, index, name) != Some(false)
-                    && literal_drawing_meta(file, index, range.end)
+                let fragment = types.forwarded_fragment_at(scope, index, name);
+                if matches!(fragment, Some(ForwardedFragment::Meta) | None)
+                    && forwarded_drawing_meta(
+                        file,
+                        index,
+                        range.end,
+                        fragment.map(|_| !inherited_opaque && index >= opaque_end),
+                    )
                 {
                     violations.push((
                         index,
@@ -3471,7 +3546,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 && tokens
                     .get(index + 1)
                     .is_some_and(|token| token.is_punct('!'))
-                && literal_drawing_meta(file, index, range.end)
+                && forwarded_drawing_meta(file, index, range.end, None)
             {
                 violations.push((
                     index,
@@ -4766,7 +4841,7 @@ impl<'a> TypeScopes<'a> {
                     && let Some(name) = file.tokens.get(index + 1).and_then(Token::ident)
                 {
                     self.scopes[scope].record_textual_macro(&file.tokens, name, index);
-                    self.scopes[scope].record_meta_forwarder(
+                    self.scopes[scope].record_macro_forwarder(
                         file,
                         name,
                         index,
@@ -4901,6 +4976,25 @@ impl<'a> TypeScopes<'a> {
                         &mut enclosing,
                     );
                     self.guard_pending.push((source, open..end, scope, kind));
+                }
+                if active
+                    && scope_state.self_receiver.is_some()
+                    && token.is_punct('!')
+                    && file.group_ends[open].is_some()
+                    && !is_path_separator(tokens, index.wrapping_sub(3))
+                    && !macro_item_disabled(tokens, index - 1)
+                    && tokens[index - 1].ident().is_some_and(|name| {
+                        self.forwarded_fragment_at(scope, index - 1, name)
+                            == Some(ForwardedFragment::Pattern)
+                    })
+                {
+                    mark_pattern(
+                        file,
+                        open + 1..end - 1,
+                        ScopePosition::Rust(scope),
+                        true,
+                        &mut enclosing,
+                    );
                 }
                 index = end;
                 continue;
@@ -6983,17 +7077,17 @@ impl<'a> TypeScopes<'a> {
         }
     }
 
-    fn meta_forwarder_visible(
+    fn forwarded_fragment_at(
         &self,
         mut scope: usize,
         mut cutoff: usize,
         name: &str,
-    ) -> Option<bool> {
+    ) -> Option<ForwardedFragment> {
         let mut budget = 4096usize;
         loop {
             budget = budget.checked_sub(name.len().saturating_add(1))?;
             let current = &self.scopes[scope];
-            let event = current.meta_forwarders.get(name).and_then(|events| {
+            let event = current.macro_forwarders.get(name).and_then(|events| {
                 events
                     .partition_point(|(at, _)| *at < cutoff)
                     .checked_sub(1)
@@ -7004,13 +7098,13 @@ impl<'a> TypeScopes<'a> {
                 .unknown_at
                 .is_some_and(|at| at < cutoff)
             {
-                return Some(false);
+                return Some(ForwardedFragment::Other);
             }
-            if let Some((_, known)) = event {
-                return Some(known);
+            if let Some((_, fragment)) = event {
+                return Some(fragment);
             }
             let Some((parent, entered)) = current.textual_macros.parent else {
-                return Some(false);
+                return Some(ForwardedFragment::Other);
             };
             scope = parent;
             cutoff = entered;

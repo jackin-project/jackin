@@ -464,12 +464,48 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! qualified { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }\n\
          macro_rules! standard { ($level:ident) => { ::core::matches!({ #[$level(clippy::disallowed_fields)] fn marker() {} 0 }, 0) }; }\n\
          macro_rules! nested_opaque { () => { opaque!(macro_rules! nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; }); }; }\n\
-         opaque!(macro_rules! root_nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; });\n",
+         opaque!(macro_rules! root_nested { ($dependency:ident) => { $dependency::attribute!(allow(clippy::disallowed_fields)); }; });\n\
+         macro_rules! dynamic { ($lint:ident) => { attribute!(allow(clippy::$lint)); }; }\n\
+         macro_rules! dynamic_raw { ($lint:ident) => { attribute!(r#expect(clippy::$lint)); }; }\n\
+         macro_rules! dynamic_strict { ($lint:ident) => { attribute!(deny(clippy::$lint)); }; }\n\
+         macro_rules! dynamic_inert { ($lint:ident) => { ::core::stringify!(attribute!(allow(clippy::$lint))); }; }\n\
+         macro_rules! dynamic_disabled { ($lint:ident) => { disabled!(allow(clippy::$lint)); }; }\n\
+         macro_rules! discard { ($m:meta) => { () }; }\n\
+         macro_rules! dynamic_discard { ($lint:ident) => { discard!(allow(clippy::$lint)); }; }\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),
             ("C1", 12, "cannot be proven"),
+            ("C1", 15, "uncertain"),
+            ("C1", 16, "uncertain"),
         ],
+    )
+}
+
+#[test]
+fn forwarded_self_patterns_preserve_the_local_receiver() -> TestResult {
+    expect(
+        "trait Inspect { fn inspect(&self); }\n\
+         impl Inspect for ratatui::buffer::Buffer {\n\
+         \x20   fn inspect(&self) {\n\
+         \x20       macro_rules! forward { ($pat:pat) => { match self { $pat => () } }; }\n\
+         \x20       forward!(Self { .. });\n\
+         \x20       let Self { .. } = self;\n\
+         \x20       let _ = ::core::stringify!(forward!(Self { .. }));\n\
+         \x20       #[cfg(any())] forward!(Self { .. });\n\
+         \x20       macro_rules! discard { ($pat:pat) => { () }; }\n\
+         \x20       discard!(Self { .. });\n\
+         \x20       { macro_rules! forward { ($pat:pat) => { () }; } forward!(Self { .. }); }\n\
+         \x20   }\n\
+         }\n\
+         struct Local { value: u8 }\n\
+         impl Inspect for Local {\n\
+         \x20   fn inspect(&self) {\n\
+         \x20       macro_rules! forward { ($pat:pat) => { match self { $pat => () } }; }\n\
+         \x20       forward!(Self { .. });\n\
+         \x20   }\n\
+         }\n",
+        &[("C1", 5, "destructures"), ("C1", 6, "destructures")],
     )
 }
 
