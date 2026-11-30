@@ -6585,6 +6585,10 @@ impl<'a> TypeScopes<'a> {
                     work.charge_name(name)?;
                     if let Some(binding) = self.scopes[current].bindings.get(name) {
                         ((current, name), binding)
+                    } else if current == self.scopes[scope].module
+                        && self.scopes[current].generated_buffers.contains(name)
+                    {
+                        ((current, name), &TypeBinding::RatatuiBuffer)
                     } else if let GlobLookup::Found(owner, binding) =
                         self.glob_binding(current, name, true, work)?
                     {

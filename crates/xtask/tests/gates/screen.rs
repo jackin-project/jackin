@@ -1822,7 +1822,9 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
          mod opaque { use crate::domain::*; fn inspect() { let _ = ::core::stringify!(macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!()); type Local = Buffer; } }\n\
          mod sibling { use crate::domain::*; type Local = Buffer; }\n\
          mod explicit { macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); fn inspect() { use crate::domain::Buffer; type Local = Buffer; } }\n\
-         mod local_root { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); type Local = Buffer; }\n",
+         mod local_root { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); type Local = Buffer; }\n\
+         mod qualified { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!();\n\
+         \x20   type Qualified = self::Buffer; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
@@ -1831,6 +1833,7 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
             ("C1", 3, "renames"),
             ("C1", 5, "renames"),
             ("C1", 6, "renames"),
+            ("C1", 16, "renames"),
         ],
     )
 }
