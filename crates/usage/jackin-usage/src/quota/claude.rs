@@ -88,7 +88,9 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
     }
-    if !held {
+    if held {
+        ctx.restore(&mut out, &["plan", "planReadAt", "planAttemptAt"]);
+    } else {
         ctx.refresh_plan(
             &mut out,
             "https://api.anthropic.com/api/oauth/profile",
@@ -96,8 +98,6 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             |profile| plan(&profile["organization"]),
         )
         .await;
-    } else {
-        ctx.restore(&mut out, &["plan", "planReadAt", "planAttemptAt"]);
     }
     if out["plan"]
         .as_str()
