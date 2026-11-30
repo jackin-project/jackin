@@ -754,6 +754,12 @@ fn collect_instance_accounts(
             provider: instance.provider,
         })?;
         entry.check_credential_eligibility(instance.agent)?;
+        if let Some(mode) = entry.chatgpt_login_required_for(instance.agent) {
+            return Err(PlanError::Unsupported {
+                account: instance.account.clone(),
+                mode,
+            });
+        }
         entry.check_launchable()?;
         instance_accounts.push(entry.clone());
         if instance.agent == Agent::Codex
