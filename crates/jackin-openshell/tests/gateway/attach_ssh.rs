@@ -5,7 +5,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jackin_openshell::contract::NUDGE_CASES;
+use jackin_openshell::contract::{DETACH_REACTION, NUDGE_CASES};
 use jackin_openshell::{
     EndReason, Gateway, GatewayError, GatewayOp, GrpcGateway, InputLease, InputMode, RepaintPolicy,
     TermSize, TerminalEvent, TerminalKind, TerminalRequest, TerminalSession,
@@ -357,6 +357,123 @@ async fn the_detach_keys_end_the_session_without_an_exit_status() {
 }
 
 #[tokio::test]
+async fn a_detach_key_the_supervisor_ignores_does_not_disguise_a_later_exit() {
+    let ignored = good(Script {
+        reactions: vec![reaction(&[0x04], vec![])],
+        ..Script::default()
+    })
+    .await;
+    let mut session = ignored.open(InputMode::Owner).await;
+    take(&mut session, 2).await;
+    session.input(vec![0x04]).await.unwrap();
+    eventually("the detach key never reached the server", || {
+        ignored.model.log().data == b"\x04"
+    })
+    .await;
+    quiet(&mut session).await;
+    tokio::time::pause();
+    tokio::time::advance(DETACH_REACTION + Duration::from_millis(10)).await;
+    settled().await;
+    tokio::time::resume();
+    ignored
+        .model
+        .push(&[Action::ExitStatus(7), Action::Eof, Action::Close])
+        .await;
+    assert_eq!(
+        drain(&mut session).await,
+        vec![
+            TerminalEvent::Exited(Some(7)),
+            TerminalEvent::Ended(EndReason::StreamClosed),
+        ]
+    );
+
+    let resumed = good(Script {
+        reactions: vec![reaction(&[0x04], vec![]), reaction(&[0x03], then_end(0))],
+        ..Script::default()
+    })
+    .await;
+    let mut session = resumed.open(InputMode::Owner).await;
+    take(&mut session, 2).await;
+    session.input(vec![0x04]).await.unwrap();
+    eventually("the detach key never reached the server", || {
+        resumed.model.log().data == b"\x04"
+    })
+    .await;
+    quiet(&mut session).await;
+    tokio::time::pause();
+    tokio::time::advance(DETACH_REACTION + Duration::from_millis(10)).await;
+    settled().await;
+    tokio::time::resume();
+    resumed
+        .model
+        .push(&[Action::Notice(READ_ONLY_NOTICE)])
+        .await;
+    assert_eq!(
+        take(&mut session, 2).await,
+        vec![
+            TerminalEvent::Lease(InputLease::ReadOnly),
+            notice(READ_ONLY_NOTICE),
+        ]
+    );
+    session.input(vec![0x03]).await.unwrap();
+    assert_eq!(
+        drain(&mut session).await,
+        vec![TerminalEvent::Ended(EndReason::StreamClosed)]
+    );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_session_revocation_is_surfaced_before_the_end() {
+    let rig = good(Script {
+        reactions: vec![reaction(b"go", then_end(0))],
+        ..Script::default()
+    })
+    .await;
+    rig.env.server.state().faults.insert(
+        "revoke_ssh_session",
+        Fault::Status(Code::Unavailable, "revoke was unavailable".to_owned()),
+    );
+    let mut session = rig.open(InputMode::Owner).await;
+    session.input(b"go".to_vec()).await.unwrap();
+    assert_eq!(
+        drain(&mut session).await,
+        vec![
+            TerminalEvent::Attached,
+            TerminalEvent::Lease(InputLease::Owner),
+            TerminalEvent::Exited(Some(0)),
+            TerminalEvent::Notice(
+                "the SSH session token revocation was not confirmed; the token may stay valid until it expires"
+                    .to_owned(),
+            ),
+            TerminalEvent::Ended(EndReason::StreamClosed),
+        ]
+    );
+    assert!(rig.model.revoked().is_empty());
+}
+
+#[tokio::test]
+async fn an_open_whose_revocation_is_unconfirmed_names_it_in_the_error() {
+    let refused = rig(&WRONG_SEED, RIGHT_FINGERPRINT, Script::default()).await;
+    refused.env.server.state().faults.insert(
+        "revoke_ssh_session",
+        Fault::Status(Code::Unavailable, "revoke was unavailable".to_owned()),
+    );
+    let error = refused
+        .try_open(InputMode::Owner, RepaintPolicy::Never, size(100, 30))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GatewayError::CleanupUnconfirmed { cause }
+                if matches!(cause.as_ref(), GatewayError::HostKeyMismatch)
+        ),
+        "{error:?}"
+    );
+    assert!(refused.model.revoked().is_empty());
+}
+
+#[tokio::test]
 async fn exit_statuses_and_ctrl_c_under_a_read_only_lease_are_reported_as_sent() {
     let mut script = read_only();
     script.reactions = vec![reaction(&[0x03], then_end(0))];
@@ -693,7 +810,14 @@ async fn cancelling_the_main_handshake_reports_unconfirmed_revocation() {
     cancel.cancel();
     assert!(matches!(
         guard(open).await,
-        Err(GatewayError::TerminalCleanupUnconfirmed)
+        Err(GatewayError::CleanupUnconfirmed { cause })
+            if matches!(
+                cause.as_ref(),
+                GatewayError::Cancelled {
+                    op: GatewayOp::Terminal,
+                    group: None,
+                }
+            )
     ));
     assert!(stalled.model.revoked().is_empty());
 }

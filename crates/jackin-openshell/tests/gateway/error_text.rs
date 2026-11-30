@@ -328,6 +328,12 @@ fn text_supplied_by_the_gateway_is_shown_without_control_characters() {
             "/sandbox/x\\u{1b}[2J\\ny was replaced, but its directory could not be synced",
         ),
         (
+            GatewayError::CleanupUnconfirmed {
+                cause: Box::new(GatewayError::Protocol { message: hostile() }),
+            },
+            "protocol error: x\\u{1b}[2J\\ny; the SSH session token revocation was not confirmed",
+        ),
+        (
             GatewayError::Protocol { message: hostile() },
             "protocol error: x\\u{1b}[2J\\ny",
         ),
