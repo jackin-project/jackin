@@ -34,6 +34,17 @@ pub fn percent(used: UsedFraction) -> String {
     }
 }
 
+pub fn exact_percent(used: UsedFraction) -> String {
+    let points = used.percent();
+    if points < 0.005 {
+        "exact <0.01%".to_owned()
+    } else if points > 99.995 {
+        "exact >99.99%".to_owned()
+    } else {
+        format!("exact {points:.2}%")
+    }
+}
+
 pub fn bar_cells(used: UsedFraction) -> usize {
     let value = used.get();
     if value <= 0.0 {

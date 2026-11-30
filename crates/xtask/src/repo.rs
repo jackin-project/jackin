@@ -76,6 +76,14 @@ impl RepoFile {
     pub fn is_third_party_source(&self) -> bool {
         self.path.starts_with("vendor/sqlx-sqlite/")
     }
+
+    #[must_use]
+    pub(crate) fn is_generated(&self) -> bool {
+        self.text
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains(GENERATED_HEADER))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -388,12 +396,6 @@ fn shebang_kind(bytes: &[u8]) -> Option<FileKind> {
     bytes.starts_with(b"#!").then_some(FileKind::Shell)
 }
 
-fn is_generated(text: &str) -> bool {
-    text.lines()
-        .next()
-        .is_some_and(|line| line.contains(GENERATED_HEADER))
-}
-
 fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
     let output = capture(
         without_git_env(&mut Command::new("git"))
@@ -429,9 +431,6 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
         };
         let text = String::from_utf8(bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if is_generated(&text) {
-            continue;
-        }
         files.push(RepoFile {
             path: PathBuf::from(path),
             kind,

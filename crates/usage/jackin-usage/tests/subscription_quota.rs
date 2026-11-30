@@ -124,7 +124,48 @@ async fn claude_currency_grants_and_manual_read_floor() -> Result<()> {
 }
 
 #[tokio::test]
-async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<()> {
+async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/usage?cedar_ember=1&skip_spend=1", ok(json!({"cedar_ember":{"eligible":true,"grants":[
+        {"id":"active", "type":"weekly", "paused":false, "usable_now":true, "resets_left":2, "ends_at":1000},
+        {"id":"unusable", "type":"session", "paused":false, "usable_now":false, "resets_left":2, "ends_at":1000},
+        {"id":"paused", "type":"full", "paused":true, "usable_now":true, "resets_left":2, "ends_at":1000},
+        {"id":"implicit", "type":"session", "usable_now":true, "resets_left":3, "ends_at":1000},
+        {"id":"missing", "type":"full", "paused":false, "resets_left":4, "ends_at":1000}
+    ]}})));
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some("org"),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    let rows = out["resets"].as_array().ok_or("missing grant inventory")?;
+    assert_eq!(rows.len(), 5);
+    for (id, usable) in [
+        ("active", true),
+        ("unusable", false),
+        ("paused", false),
+        ("implicit", true),
+        ("missing", false),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["id"] == id)
+            .ok_or("missing grant")?;
+        assert_eq!(row["usable"], usable, "{id}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;
     let http = http(&server, p)?;
@@ -172,16 +213,94 @@ async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<
     )
     .await?;
     assert_eq!(later["resets"], json!([]));
-    assert_eq!(later["history"]["ranges"]["last30"]["observedDays"], 28);
-    assert_eq!(
-        later["history"]["ranges"]["last30"]["totals"]["tokens"],
-        9.0
-    );
-    assert_eq!(
-        later["history"]["ranges"]["last30"]["byModel"]["m"]["turns"],
-        2.0
-    );
+    assert_eq!(later["history"]["counts"], first["history"]["counts"]);
+    assert_eq!(later["history"]["ranges"], first["history"]["ranges"]);
     assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Codex;
+    let http = http(&server, p)?;
+    let usage = "/backend-api/wham/usage";
+    server.serve(
+        p,
+        Method::Get,
+        usage,
+        ok(json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":42}}})),
+    );
+    let detail = |count| {
+        ok(json!({"available_count":count,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]}))
+            .requires_header("originator", "Codex Desktop")
+    };
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(1),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-03&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-31&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    let first = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(first["resets"][0]["id"], "one");
+    assert_eq!(first["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        Route::status(503),
+    );
+    let later = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(3600),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(later["resetDetail"], first["resetDetail"]);
+    assert_eq!(later["resetsReadAt"], first["resetsReadAt"]);
+    assert_eq!(later["resets"][0]["id"], "one");
+    assert_eq!(later["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(2),
+    );
+    let recovered = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&later),
+    )
+    .await?;
+    assert_eq!(recovered["resources"]["rateLimitResets"]["available"], 2);
+    assert_eq!(recovered["resetsReadAt"], 7200);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
 

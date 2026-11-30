@@ -245,6 +245,25 @@ async fn usage_json_prints_the_report_compactly_and_unchanged() -> TestResult {
 }
 
 #[tokio::test]
+async fn usage_outer_json_flag_applies_to_host_subcommand() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let config = login_account(&world, "work", "acct-work")?;
+        let harness = started(&config, &world).await?;
+        let server = world.usage.get().await?;
+        server.serve(Provider::Codex, Method::Get, WHAM, codex_route(ONE, "acct-work"));
+        serve_reset_credits(server);
+        let ran = harness.run(&["usage", "--json", "host"]).await?;
+        ran.ok()?;
+        let expected = "{\"schema\":1,\"generated_at\":1767225600,\"accounts\":[{\"account\":\"work\",\"provider\":\"codex\",\"freshness\":{\"state\":\"fresh\"},\"outcome\":{\"state\":\"windows\",\"windows\":[{\"kind\":\"five_hour\",\"label\":\"5-hour\",\"used_percent\":42.0,\"remaining\":{\"kind\":\"percent\",\"value\":58.0},\"resets_at\":1767232800}]}}]}\n";
+        assert_eq!(ran.stdout, expected);
+        assert!(ran.stderr.is_empty(), "{}", ran.stderr);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn usage_without_accounts_prints_nothing_and_an_empty_json_report() -> TestResult {
     guard(async {
         let world = World::builder().build()?;

@@ -17,11 +17,11 @@ use jackin_openshell::{
     Gateway, GatewayError, GatewayHealth, GatewayOp, PowerAction, ProfileSync, ProgramOutcome,
     ProgramRun, ProviderProfile, ProviderSpec, ProviderState, ProviderWriteEffect,
     ProviderWriteError, SandboxCreate, SandboxDetail, SandboxFile, SandboxQuery, SandboxView,
-    TerminalRequest, TerminalSession,
+    TerminalDriver, TerminalKind, TerminalRequest, TerminalSession,
 };
 use jackin_session::{HostPorts, LaunchLimits, Session, SessionDeps};
 use jackin_testkit::{FakeClock, FakeEngine, FakeGateway, Rig, TestRunner};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 const RM: &str = "/usr/bin/rm";
@@ -43,6 +43,7 @@ struct Hooks {
     downloads: Vec<Vec<u8>>,
     after: Vec<(SandboxPath, SandboxFile)>,
     gates: Vec<(SandboxPath, Gate)>,
+    next_exec: Option<(oneshot::Sender<TerminalDriver>, Arc<Notify>)>,
     rm_clock: Option<Arc<dyn Clock>>,
     rm_runs: Vec<RmRun>,
     download_dir_modes: Vec<u32>,
@@ -136,6 +137,13 @@ impl Tap {
         };
         self.hooks().gates.push((program.clone(), gate.clone()));
         gate
+    }
+
+    pub(crate) fn gate_next_exec(&self) -> (oneshot::Receiver<TerminalDriver>, Arc<Notify>) {
+        let (sender, receiver) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        self.hooks().next_exec = Some((sender, Arc::clone(&release)));
+        (receiver, release)
     }
 
     pub(crate) fn stall_rm(&self, clock: Arc<dyn Clock>) {
@@ -444,6 +452,19 @@ impl Gateway for Tap {
         request: &TerminalRequest,
         cancel: &CancellationToken,
     ) -> Result<TerminalSession, GatewayError> {
+        let gated = if matches!(&request.kind, TerminalKind::Exec { .. }) {
+            self.hooks().next_exec.take()
+        } else {
+            None
+        };
+        if let Some((sender, release)) = gated {
+            let (session, driver) = TerminalSession::pair(1, request.kind.clone());
+            sender.send(driver).map_err(|_| GatewayError::Protocol {
+                message: "the gated terminal driver was dropped".to_owned(),
+            })?;
+            release.notified().await;
+            return Ok(session);
+        }
         self.inner.open_terminal(request, cancel).await
     }
 }
