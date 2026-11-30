@@ -1809,7 +1809,7 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
     }
     workspace.write(
         LIB,
-        "mod domain { pub struct Buffer; pub struct Imported; }\n\
+        "mod domain { pub struct Buffer; pub struct Imported; pub struct Marker; }\n\
          mod canonical { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!();\n\
          \x20   type Cells = Buffer; }\n\
          mod aliased { use crate::domain::*; macro_rules! install { () => { use ::rt::buffer::Buffer; }; } fn inspect() { install!();\n\
@@ -1827,7 +1827,7 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
          \x20   type Qualified = self::Buffer; }\n\
          mod grouped { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!();\n\
          \x20   type Grouped = Buffer; }\n\
-         mod grouped_alias { use crate::domain::*; macro_rules! install { () => { use {::rt::{buffer::{Buffer as Imported}, Frame}, ::core::marker::PhantomData}; }; } install!();\n\
+         mod grouped_alias { use crate::domain::*; macro_rules! install { () => { use {$crate::domain::Marker, ::rt::{buffer::{Buffer as Imported}, Frame}}; }; } install!();\n\
          \x20   type Renamed = Imported; }\n\
          mod grouped_local { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!(); type Local = Buffer; }\n",
     )?;

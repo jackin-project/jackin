@@ -613,6 +613,26 @@ fn path_tree<'a>(
     inherited_absolute: bool,
     out: &mut Vec<PathLeaf<'a>>,
 ) {
+    path_tree_inner(
+        tokens,
+        position,
+        prefix,
+        inherited_root,
+        inherited_absolute,
+        false,
+        out,
+    );
+}
+
+fn path_tree_inner<'a>(
+    tokens: &'a [Token],
+    position: &mut usize,
+    prefix: &[&'a str],
+    inherited_root: Option<usize>,
+    inherited_absolute: bool,
+    macro_roots: bool,
+    out: &mut Vec<PathLeaf<'a>>,
+) {
     let mut path = prefix.to_vec();
     let mut root = inherited_root;
     let mut absolute = inherited_absolute;
@@ -628,7 +648,7 @@ fn path_tree<'a>(
         if token.is_punct('{') {
             *position += 1;
             loop {
-                path_tree(tokens, position, &path, root, absolute, out);
+                path_tree_inner(tokens, position, &path, root, absolute, macro_roots, out);
                 match tokens.get(*position) {
                     Some(next) if next.is_punct(',') => *position += 1,
                     Some(next) if next.is_punct('}') => {
@@ -643,6 +663,16 @@ fn path_tree<'a>(
             "*"
         } else if let Some(ident) = token.ident() {
             ident
+        } else if macro_roots
+            && path.is_empty()
+            && !absolute
+            && token.is_punct('$')
+            && tokens
+                .get(*position + 1)
+                .is_some_and(|next| next.is_keyword("crate"))
+        {
+            *position += 1;
+            "crate"
         } else {
             break;
         };
@@ -2924,7 +2954,15 @@ fn local_macro_use_sites(
     }
     let mut position = start;
     let mut paths = Vec::new();
-    path_tree(&tokens[..=end], &mut position, &[], None, false, &mut paths);
+    path_tree_inner(
+        &tokens[..=end],
+        &mut position,
+        &[],
+        None,
+        false,
+        true,
+        &mut paths,
+    );
     if position == end {
         sites.extend(paths.into_iter().filter_map(|leaf| {
             let [root, "buffer", "Buffer"] = leaf.segments.as_slice() else {
