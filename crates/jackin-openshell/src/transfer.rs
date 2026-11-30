@@ -106,7 +106,7 @@ impl Inner {
     fn scope_args(&self) -> Scope<'_> {
         Scope {
             gateway: &self.name,
-            endpoint: &self.endpoint,
+            endpoint_authority: &self.endpoint_authority,
             workspace: &self.workspace,
         }
     }

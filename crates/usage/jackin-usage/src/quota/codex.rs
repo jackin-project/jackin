@@ -97,13 +97,12 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     if ctx.due("resetsReadAt", 3600, 0) {
         let mut extra = headers.clone();
         extra.extend([("OpenAI-Beta", "codex-1"), ("originator", "Codex Desktop")]);
-        out["resetDetail"] = ctx
-            .get(RESET_URL, &extra)
-            .await
-            .ok()
-            .and_then(|details| inventory(&details))
-            .unwrap_or(Value::Null);
-        out["resetsReadAt"] = json!(ctx.now);
+        if let Ok(details) = ctx.get(RESET_URL, &extra).await
+            && let Some(detail) = inventory(&details)
+        {
+            out["resetDetail"] = detail;
+            out["resetsReadAt"] = json!(ctx.now);
+        }
     }
     let embedded = inventory(&body["rate_limit_reset_credits"]);
     let detailed = &out["resetDetail"];

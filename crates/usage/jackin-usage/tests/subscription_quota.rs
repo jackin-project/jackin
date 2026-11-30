@@ -172,16 +172,234 @@ async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<
     )
     .await?;
     assert_eq!(later["resets"], json!([]));
-    assert_eq!(later["history"]["ranges"]["last30"]["observedDays"], 28);
+    assert_eq!(later["history"]["counts"]["readAt"], now.0);
+    assert_eq!(later["history"]["ranges"]["last30"]["observedDays"], 30);
     assert_eq!(
         later["history"]["ranges"]["last30"]["totals"]["tokens"],
-        9.0
+        17.0
     );
     assert_eq!(
         later["history"]["ranges"]["last30"]["byModel"]["m"]["turns"],
         2.0
     );
     assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_history_retains_observations_until_retry_deadline() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Codex;
+    let http = http(&server, p)?;
+    let full = "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-03&end_date=2026-01-01&group_by=day&workspace_user=true";
+    let recent = "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-31&end_date=2026-01-01&group_by=day&workspace_user=true";
+    let report = |tokens| {
+        ok(json!({"data":[{"date":"2026-01-01","totals":{"turns":1,"text_total_tokens":tokens}}]}))
+    };
+    let usage = |used| {
+        ok(
+            json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":used}}}),
+        )
+    };
+    server.serve(p, Method::Get, "/backend-api/wham/usage", usage(42));
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        ok(json!({"available_count":0})),
+    );
+    server.serve(p, Method::Get, full, report(9));
+    let t0 = 1_767_225_600;
+    let key = key();
+    let first = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key,
+        None,
+        Timestamp(t0),
+        None,
+    )
+    .await?;
+    let read_at = async |offset, prior: &Value| {
+        read(
+            UsageProvider::ChatGpt,
+            &http,
+            &key,
+            None,
+            Timestamp(t0 + offset),
+            Some(prior),
+        )
+        .await
+    };
+    let counts = &first["history"]["counts"];
+    let assert_cached = |snapshot: &Value, retry_at| {
+        let cached = &snapshot["history"]["counts"];
+        assert_eq!(cached["readAt"].as_i64(), Some(t0));
+        assert_eq!(cached["retryAt"].as_i64(), retry_at);
+        assert_eq!(
+            snapshot["history"]["ranges"]["today"]["totals"]["tokens"].as_f64(),
+            Some(9.0)
+        );
+        assert!(
+            cached["days"] == counts["days"],
+            "history changed before a valid observation"
+        );
+    };
+    assert_cached(&first, None);
+    assert_eq!(
+        first["history"]["ranges"]["today"]["totals"]["tokens"].as_f64(),
+        Some(9.0)
+    );
+
+    server.replace(p, Method::Get, recent, ok(json!({"data":{}})));
+    let malformed = read_at(3600, &first).await?;
+    assert_cached(&malformed, None);
+
+    server.replace(p, Method::Get, "/backend-api/wham/usage", usage(84));
+    server.replace(p, Method::Get, recent, report(12));
+    let held_before_retry = read_at(7199, &malformed).await?;
+    assert_cached(&held_before_retry, None);
+    assert_eq!(
+        held_before_retry["resources"]["weekly"]["used"].as_f64(),
+        Some(84.0)
+    );
+
+    server.replace(
+        p,
+        Method::Get,
+        recent,
+        Route::status(429).reply_header("Retry-After", "17"),
+    );
+    let limited = read_at(7200, &held_before_retry).await?;
+    assert_cached(&limited, Some(t0 + 7217));
+
+    server.replace(p, Method::Get, recent, report(15));
+    let held_scheduled = read_at(7216, &limited).await?;
+    assert_cached(&held_scheduled, Some(t0 + 7217));
+    let held_manual = read_with_policy(
+        UsageProvider::ChatGpt,
+        &http,
+        &key,
+        None,
+        Timestamp(t0 + 7216),
+        Some(&held_scheduled),
+        true,
+    )
+    .await?;
+    assert_cached(&held_manual, Some(t0 + 7217));
+
+    let refreshed = read_at(7217, &held_manual).await?;
+    assert_eq!(
+        refreshed["history"]["counts"]["readAt"].as_i64(),
+        Some(t0 + 7217)
+    );
+    assert!(refreshed["history"]["counts"].get("retryAt").is_none());
+    assert_eq!(
+        refreshed["history"]["ranges"]["today"]["totals"]["tokens"].as_f64(),
+        Some(15.0)
+    );
+
+    server.replace(p, Method::Get, recent, ok(json!({"data":[]})));
+    let empty = read_at(10817, &refreshed).await?;
+    assert_eq!(
+        empty["history"]["counts"]["readAt"].as_i64(),
+        Some(t0 + 10817)
+    );
+    assert_eq!(
+        empty["history"]["ranges"]["today"]["observedDays"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        empty["history"]["ranges"]["last30"]["observedDays"].as_i64(),
+        Some(30)
+    );
+    assert!(empty["history"]["ranges"]["today"].get("totals").is_none());
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Codex;
+    let http = http(&server, p)?;
+    let usage = "/backend-api/wham/usage";
+    server.serve(
+        p,
+        Method::Get,
+        usage,
+        ok(json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":42}}})),
+    );
+    let detail = |count| {
+        ok(json!({"available_count":count,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]}))
+            .requires_header("originator", "Codex Desktop")
+    };
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(1),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-03&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=1969-12-31&end_date=1970-01-01&group_by=day&workspace_user=true",
+        ok(json!({"data":[]})),
+    );
+    let first = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(first["resets"][0]["id"], "one");
+    assert_eq!(first["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        Route::status(503),
+    );
+    let later = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(3600),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(later["resetDetail"], first["resetDetail"]);
+    assert_eq!(later["resetsReadAt"], first["resetsReadAt"]);
+    assert_eq!(later["resets"][0]["id"], "one");
+    assert_eq!(later["resources"]["rateLimitResets"]["available"], 1);
+    server.replace(
+        p,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        detail(2),
+    );
+    let recovered = read(
+        UsageProvider::ChatGpt,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&later),
+    )
+    .await?;
+    assert_eq!(recovered["resources"]["rateLimitResets"]["available"], 2);
+    assert_eq!(recovered["resetsReadAt"], 7200);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
 
@@ -254,6 +472,164 @@ async fn grok_distinguishes_team_and_proto_zero_from_invalid_personal_quota() ->
     read_grok()
         .await
         .expect_err("invalid quota percentages must be rejected");
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+fn assert_plan_observation(out: &Value, used: f64, plan: &str, read_at: i64) {
+    assert_eq!(out["resources"]["weekly"]["used"].as_f64(), Some(used));
+    assert_eq!(
+        (out["plan"].as_str(), out["planReadAt"].as_i64()),
+        (Some(plan), Some(read_at))
+    );
+}
+
+#[tokio::test]
+async fn open_code_keeps_plan_after_failed_status_refresh() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Opencode;
+    let http = http(&server, p)?;
+    let product = |name| ok(json!({"product":name}));
+    let key = key();
+    let mut prior = None;
+    for (now, used, status, plan, read_at) in [
+        (1, 10.0, product("go-plus"), "Go Plus", 1),
+        (3601, 20.0, Route::status(503), "Go Plus", 1),
+        (7200, 30.0, product("go-teams"), "Go Plus", 1),
+        (7201, 40.0, product("go-teams"), "Go Teams", 7201),
+    ] {
+        server.replace(
+            p,
+            Method::Get,
+            "/zen/go/v1/usage",
+            ok(json!({"usage":{
+                "rolling":{"percent":0,"resetsAt":"2026-01-01T05:00:00Z"},
+                "weekly":{"percent":used,"resetsAt":"2026-01-08T00:00:00Z"},
+                "monthly":{"percent":0,"resetsAt":"2026-02-01T00:00:00Z"}
+            }}))
+            .requires_header("x-opencode-org-id", "work"),
+        );
+        server.replace(
+            p,
+            Method::Get,
+            "/console/api/go/status",
+            status.requires_header("x-org-id", "work"),
+        );
+        let out = read(
+            UsageProvider::OpenCode,
+            &http,
+            &key,
+            Some("work"),
+            Timestamp(now),
+            prior.as_ref(),
+        )
+        .await?;
+        assert_plan_observation(&out, used, plan, read_at);
+        prior = Some(out);
+    }
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn grok_keeps_plan_after_settings_without_tier() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Grok;
+    let http = http(&server, p)?;
+    let settings = |name| ok(json!({"subscription_tier_display":name}));
+    let key = key();
+    let mut prior = None;
+    for (now, used, status, plan, read_at) in [
+        (1, 10.0, settings("SuperGrok"), "SuperGrok", 1),
+        (3601, 20.0, ok(json!({})), "SuperGrok", 1),
+        (7200, 30.0, settings("SuperGrok Heavy"), "SuperGrok", 1),
+        (
+            7201,
+            40.0,
+            settings("SuperGrok Heavy"),
+            "SuperGrok Heavy",
+            7201,
+        ),
+    ] {
+        server.replace(
+            p,
+            Method::Get,
+            "/v1/billing?format=credits",
+            ok(json!({"config":{"currentPeriod":{
+                "type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"
+            },"creditUsagePercent":used}})).requires_header("X-XAI-Token-Auth", "xai-grok-cli"),
+        );
+        server.replace(
+            p,
+            Method::Get,
+            "/v1/settings",
+            status.requires_header("X-XAI-Token-Auth", "xai-grok-cli"),
+        );
+        let out = read(
+            UsageProvider::Grok,
+            &http,
+            &key,
+            None,
+            Timestamp(now),
+            prior.as_ref(),
+        )
+        .await?;
+        assert_plan_observation(&out, used, plan, read_at);
+        prior = Some(out);
+    }
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_keeps_plan_after_failed_profile_refresh() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":true,"grants":[{"id":"fixture-session","type":"session","paused":false,"usable_now":true,"resets_left":2,"ends_at":10000,"clears":["five_hour"]}]}})),
+    );
+    let profile = |name| ok(json!({"organization":{"organization_type":name}}));
+    let key = key();
+    let mut prior = None;
+    for (now, used, status, plan, read_at) in [
+        (1, 10.0, profile("claude_enterprise"), "Enterprise", 1),
+        (3601, 20.0, Route::status(503), "Enterprise", 1),
+        (7200, 30.0, profile("claude_max"), "Enterprise", 1),
+        (7201, 40.0, profile("claude_max"), "Max", 7201),
+    ] {
+        server.replace(
+            p,
+            Method::Get,
+            "/api/oauth/usage",
+            ok(json!({"seven_day":{"utilization":used}}))
+                .requires_header("anthropic-beta", "oauth-2025-04-20"),
+        );
+        server.replace(
+            p,
+            Method::Get,
+            "/api/oauth/profile",
+            status.requires_header("anthropic-beta", "oauth-2025-04-20"),
+        );
+        let out = read(
+            UsageProvider::Claude,
+            &http,
+            &key,
+            Some("org"),
+            Timestamp(now),
+            prior.as_ref(),
+        )
+        .await?;
+        assert_plan_observation(&out, used, plan, read_at);
+        assert_eq!(
+            out["resources"]["rateLimitResets"]["available"].as_u64(),
+            Some(2)
+        );
+        prior = Some(out);
+    }
     assert!(server.mismatches().is_empty());
     Ok(())
 }
