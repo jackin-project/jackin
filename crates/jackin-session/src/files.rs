@@ -3,7 +3,8 @@
 
 use crate::credentials::KimiRegion;
 use jackin_core::{
-    CODEX_PLACEHOLDER_ID_TOKEN, ChatgptAccountId, FileMode, ModelName, SandboxPath, Timestamp,
+    CODEX_PLACEHOLDER_ID_TOKEN, ChatgptAccountId, CodexModelRecipe, FileMode, ModelName,
+    SandboxPath, Timestamp,
 };
 use serde_json::json;
 use toml::{Table, Value};
@@ -15,6 +16,16 @@ pub fn render_codex_config(
     chatgpt_model: Option<&ModelName>,
     model: Option<&str>,
     workdir: &SandboxPath,
+) -> Result<String, crate::plan::PlanError> {
+    render_codex_config_with_catalog(tuple, chatgpt_model, model, workdir, None)
+}
+
+pub(crate) fn render_codex_config_with_catalog(
+    tuple: &'static jackin_core::AgentTuple,
+    chatgpt_model: Option<&ModelName>,
+    model: Option<&str>,
+    workdir: &SandboxPath,
+    model_catalog_json: Option<&SandboxPath>,
 ) -> Result<String, crate::plan::PlanError> {
     let mut config = Table::new();
     if let Some(id) = tuple.codex_provider_id() {
@@ -30,6 +41,17 @@ pub fn render_codex_config(
                 model
             }
             None => tuple.default_model,
+        };
+        let catalog_path = if tuple.codex_model_recipe(model).is_some() {
+            Some(
+                model_catalog_json.ok_or_else(|| crate::plan::PlanError::TupleNotSupported {
+                    agent: tuple.agent,
+                    provider: tuple.provider,
+                    reason: format!("model {model} requires a linked Codex model catalog"),
+                })?,
+            )
+        } else {
+            None
         };
         config.insert("model".to_owned(), Value::String(model.to_owned()));
         config.insert("model_provider".to_owned(), Value::String(id.to_owned()));
@@ -56,6 +78,16 @@ pub fn render_codex_config(
         let mut providers = Table::new();
         providers.insert(id.to_owned(), Value::Table(provider));
         config.insert("model_providers".to_owned(), Value::Table(providers));
+        if let Some(path) = catalog_path {
+            config.insert(
+                "model_reasoning_effort".to_owned(),
+                Value::String("none".to_owned()),
+            );
+            config.insert(
+                "model_catalog_json".to_owned(),
+                Value::String(path.as_str().to_owned()),
+            );
+        }
     } else if let Some(model) = chatgpt_model {
         config.insert("model".to_owned(), Value::String(model.as_str().to_owned()));
     }
@@ -68,6 +100,41 @@ pub fn render_codex_config(
     projects.insert(workdir.as_str().to_owned(), Value::Table(trusted));
     config.insert("projects".to_owned(), Value::Table(projects));
     Ok(toml::to_string(&config)?)
+}
+
+pub(crate) fn render_codex_model_catalog(recipe: &CodexModelRecipe) -> String {
+    let reasoning_levels = recipe
+        .supported_reasoning_levels
+        .iter()
+        .map(|level| {
+            json!({
+                "effort": level.effort,
+                "description": level.description,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "models": [{
+            "slug": recipe.slug,
+            "display_name": recipe.display_name,
+            "default_reasoning_level": recipe.default_reasoning_level,
+            "supported_reasoning_levels": reasoning_levels,
+            "shell_type": recipe.shell_type,
+            "visibility": recipe.visibility,
+            "supported_in_api": recipe.supported_in_api,
+            "priority": recipe.priority,
+            "support_verbosity": recipe.support_verbosity,
+            "truncation_policy": {
+                "mode": recipe.truncation_policy.mode,
+                "limit": recipe.truncation_policy.limit,
+            },
+            "experimental_supported_tools": [],
+            "model_messages": { "instructions_template": "" },
+            "use_responses_lite": recipe.use_responses_lite,
+            "tool_mode": recipe.tool_mode,
+        }]
+    })
+    .to_string()
 }
 
 pub(crate) fn render_auth_json(
@@ -113,14 +180,7 @@ pub fn render_omp_config(
         None => tuple.default_model,
     };
     let provider = tuple.omp_provider_id().unwrap_or_default();
-    let env = tuple.omp_credential_env().unwrap_or_default();
-    let base_url = match tuple.omp_base_url() {
-        Some(url) => format!("    baseUrl: {url}\n"),
-        None => String::new(),
-    };
-    Ok(format!(
-        "providers:\n  {provider}:\n{base_url}    apiKey: placeholder\ncredentialEnv: {env}\nmodelRoles:\n  default: {provider}/{model}\n"
-    ))
+    Ok(format!("modelRoles:\n  default: {provider}/{model}\n"))
 }
 
 pub fn render_claude_config(
@@ -186,7 +246,10 @@ pub fn render_omp_models(
     if tuple.omp_auth_header() {
         text.push_str("    authHeader: true\n");
     }
-    if tuple.omp_custom_model() {
+    if tuple.omp_custom_model(model) {
+        if tuple.omp_model_api() == Some("anthropic-messages") {
+            text.push_str("    auth: apiKey\n");
+        }
         text.push_str("    models:\n      - id: ");
         text.push_str(model);
         text.push('\n');
