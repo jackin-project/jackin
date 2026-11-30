@@ -1844,7 +1844,12 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
          \x20   type Grouped = Buffer; }\n\
          mod grouped_alias { use crate::domain::*; macro_rules! install { () => { use {$crate::domain::Marker, ::rt::{buffer::{Buffer as Imported}, Frame}}; }; } install!();\n\
          \x20   type Renamed = Imported; }\n\
-         mod grouped_local { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!(); type Local = Buffer; }\n",
+         mod grouped_local { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::{Buffer}; }; } install!(); type Local = Buffer; }\n\
+         mod bridge { pub use ratatui::buffer::Buffer; }\n\
+         mod through_bridge { use crate::domain::*; macro_rules! install { () => { use crate::bridge::Buffer; }; } install!();\n\
+         \x20   type ViaBridge = Buffer; }\n\
+         mod nominal_bridge { pub use crate::domain::Buffer; }\n\
+         mod through_nominal { use crate::domain::*; macro_rules! install { () => { use crate::nominal_bridge::Buffer; }; } install!(); type Local = Buffer; }\n",
     )?;
     expect_workspace(
         ScreenCheck::with_allowed(&[]),
@@ -1856,6 +1861,7 @@ fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
             ("C1", 16, "renames"),
             ("C1", 18, "renames"),
             ("C1", 20, "renames"),
+            ("C1", 24, "renames"),
         ],
     )
 }
@@ -2184,6 +2190,55 @@ fn reached_macro_path_uses_invocation_scope() -> TestResult {
             ("C1", 7, "widgets"),
             ("C1", 15, "widgets"),
         ],
+    )
+}
+
+#[test]
+fn reached_macro_path_survives_an_unrelated_use() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\n",
+        ),
+    )?;
+    workspace.write("crates/ratatui/Cargo.toml", &member_manifest("ratatui", ""))?;
+    workspace.write(
+        "crates/ratatui/src/lib.rs",
+        "pub mod widgets { pub struct Block; }\n",
+    )?;
+    workspace.write(
+        LIB,
+        "mod model { pub mod widgets { pub struct Block; } }\n\
+         mod definition {\n\
+         mod ratatui { pub mod widgets { pub struct Block; } }\n\
+         macro_rules! inspected { () => {\n\
+         \x20   use std::marker::PhantomData;\n\
+         \x20   let _: Option<ratatui::widgets::Block> = None;\n\
+         }; }\n\
+         macro_rules! local { () => { use std::marker::PhantomData; let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         fn local_scope() { local!(); }\n\
+         macro_rules! unused { () => { use std::marker::PhantomData; let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         macro_rules! opaque { () => { use std::marker::PhantomData; let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         macro_rules! disabled { () => { use std::marker::PhantomData; let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         macro_rules! changes_root { () => { use crate::model as ratatui; let _: Option<ratatui::widgets::Block> = None; }; }\n\
+         mod consumer {\n\
+         \x20   fn external() { extern crate ratatui; inspected!(); }\n\
+         \x20   fn opaque_call() { let _ = ::core::stringify!(opaque!()); }\n\
+         \x20   fn disabled_call() { #[cfg(any())] disabled!(); }\n\
+         \x20   fn generated_local_root() { changes_root!(); }\n\
+         }\n\
+         }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 6, "widgets")],
     )
 }
 
