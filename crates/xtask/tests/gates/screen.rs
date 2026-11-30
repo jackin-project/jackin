@@ -474,13 +474,19 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! dynamic_discard { ($lint:ident) => { discard!(allow(clippy::$lint)); }; }\n\
          macro_rules! dynamic_inactive { ($lint:ident) => { #[cfg(any())] attribute!(allow(clippy::$lint)); }; }\n\
          macro_rules! discard_tokens { ($($tokens:tt)*) => { () }; }\n\
-         macro_rules! dynamic_opaque { ($lint:ident) => { discard_tokens!(attribute!(allow(clippy::$lint))); }; }\n",
+         macro_rules! dynamic_opaque { ($lint:ident) => { discard_tokens!(attribute!(allow(clippy::$lint))); }; }\n\
+         macro_rules! path { ($lint:path) => { #[allow($lint)] fn marker() {} }; }\n\
+         macro_rules! forwarded_path { ($lint:path) => { attribute!(r#expect($lint)); }; }\n\
+         macro_rules! strict_path { ($lint:path) => { #[deny($lint)] fn marker() {} }; }\n\
+         macro_rules! inert_path { ($lint:path) => { ::core::stringify!(#[allow($lint)] fn marker() {}); }; }\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),
             ("C1", 12, "cannot be proven"),
             ("C1", 15, "uncertain"),
             ("C1", 16, "uncertain"),
+            ("C1", 25, "cannot be proven"),
+            ("C1", 26, "uncertain"),
         ],
     )
 }
@@ -597,7 +603,13 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
         fn alias_shadow() { mod standard { pub use core::stringify as include; } standard::include!(safe); }\n\
         extern crate core as runtime; use runtime::include as load_file; fn aliased_import() { load_file!(\"fragment.rs\"); }\n\
         use ::runtime::include as runtime; fn absolute_import() { runtime!(\"fragment.rs\"); }\n\
-        mod unrelated { #[cfg(unix)] macro_rules! include { () => {} } } fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n")?;
+        mod unrelated { #[cfg(unix)] macro_rules! include { () => {} } } fn globbed_include() { use crate::unrelated::*; include!(\"fragment.rs\"); }\n\
+        mod facade { pub use ::std::include as inject; }\n\
+        fn qualified() { facade::inject!(\"fragment.inc\"); }\n\
+        mod nested_include { fn qualified() { crate::facade::inject!(\"fragment.rs\"); } }\n\
+        mod discard { pub use ::core::stringify as inject; }\n\
+        fn ignored_reexport() { let _ = discard::inject!(\"fragment.inc\"); }\n\
+        fn disabled_reexport() { #[cfg(any())] facade::inject!(\"fragment.inc\"); }\n")?;
     workspace.write(
         "crates/jackin-tui/src/fragment.inc",
         "const FIRST_ITEM: u8 = 0;\n",
@@ -618,6 +630,8 @@ fn builtin_include_reports_unchecked_source() -> TestResult {
             ("C1", 18, "include"),
             ("C1", 19, "include"),
             ("C1", 20, "include"),
+            ("C1", 22, "include"),
+            ("C1", 23, "include"),
         ],
     )
 }
@@ -1970,6 +1984,29 @@ fn canonical_cargo_alias_keeps_ratatui_policy() -> TestResult {
         ScreenCheck::with_allowed(&[]),
         &workspace,
         &[("C1", 1, "widgets"), ("C1", 2, "widgets")],
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nfacade = { path = \"../facade\" }\n",
+        ),
+    )?;
+    workspace.write(
+        LIB,
+        "extern crate facade as ratatui;\n\
+         use ratatui::widgets::Block;\n\
+         type Widget = ::ratatui::widgets::Block;\n\
+         use ratatui::buffer::Buffer;\n\
+         type Facade = facade::widgets::Block;\n\
+         mod local { mod ratatui { pub mod widgets { pub struct Block; } } type Local = ratatui::widgets::Block; }\n\
+         mod widgets { pub struct Block; }\n\
+         mod local_extern { extern crate self as ratatui; type Local = ratatui::widgets::Block; }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 2, "widgets"), ("C1", 3, "widgets")],
     )
 }
 

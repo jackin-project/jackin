@@ -108,11 +108,12 @@ impl Check for ScreenCheck {
             .filter(|dependency| dependency.kind() != DependencyKind::Build)
         {
             let name = dependency.alias().replace('-', "_");
-            let root = match (dependency.name(), name.as_str()) {
-                ("ratatui" | "ratatui-core", _) => DependencyRoot::Ratatui,
-                (_, "ratatui") => DependencyRoot::CanonicalAlias,
-                _ => DependencyRoot::Other,
-            };
+            let root = if matches!(dependency.name(), "ratatui" | "ratatui-core") {
+                DependencyRoot::Ratatui
+            } else {
+                DependencyRoot::Other
+            }
+            .with_visible_name(&name);
             roots
                 .entry(name)
                 .and_modify(|value| {
@@ -1347,6 +1348,14 @@ enum RootEvidence {
 }
 
 impl DependencyRoot {
+    fn with_visible_name(self, name: &str) -> Self {
+        if self == Self::Other && name == "ratatui" {
+            Self::CanonicalAlias
+        } else {
+            self
+        }
+    }
+
     fn may_be_ratatui(self) -> bool {
         self != Self::Other
     }
@@ -1621,6 +1630,7 @@ struct TypeScope<'a> {
     imports: Vec<PathLeaf<'a>>,
     macro_import_visibility: BTreeMap<&'a str, Option<bool>>,
     standard_matches_visibility: BTreeMap<&'a str, Option<bool>>,
+    standard_include_visibility: BTreeMap<&'a str, Option<bool>>,
     glob_import: bool,
     glob_paths: GlobPaths<'a>,
     public_bindings: BTreeSet<&'a str>,
@@ -2321,8 +2331,15 @@ enum MatchesImport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MacroGlobLookup {
     Absent,
-    StandardMatches,
+    Standard,
     Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MacroLookup {
+    Unqualified,
+    QualifiedMatches,
+    QualifiedInclude,
 }
 
 impl MatchesImport {
@@ -2909,20 +2926,20 @@ fn local_macro_binding_sites(
         if let [external, krate, dependency, after, ..] = &tokens[index..range.end]
             && external.is_keyword("extern")
             && krate.is_keyword("crate")
-            && matches!(
-                dependency.ident().and_then(|name| roots.get(name)).copied(),
-                Some(
-                    DependencyRoot::Ratatui
-                        | DependencyRoot::CanonicalAlias
-                        | DependencyRoot::Mixed
-                )
-            )
+            && let Some(root) = dependency.ident().and_then(|name| roots.get(name)).copied()
             && !macro_item_disabled(tokens, index)
         {
             let name = index + if after.is_keyword("as") { 4 } else { 2 };
             if name + 1 < range.end
-                && tokens[name].ident().is_some_and(|name| name != "_")
+                && let Some(visible) = tokens[name].ident()
+                && visible != "_"
                 && tokens[name + 1].is_punct(';')
+                && matches!(
+                    root.with_visible_name(visible),
+                    DependencyRoot::Ratatui
+                        | DependencyRoot::CanonicalAlias
+                        | DependencyRoot::Mixed
+                )
             {
                 sites.push(LocalMacroSite::Extern(name));
             }
@@ -3533,6 +3550,15 @@ fn uncertain_lint_meta(
         let dynamic_tool = simple_tool || repeated_tool.is_some();
         let tool_end = repeated_tool.map_or(position + 1 + usize::from(simple_tool), |end| end + 1);
         if start
+            && simple_tool
+            && (tool_end == end - 1
+                || tokens
+                    .get(tool_end)
+                    .is_some_and(|token| token.is_punct(',')))
+        {
+            return true;
+        }
+        if start
             && tool_end + 3 < end
             && (tokens[position].is_ident("clippy") || dynamic_tool)
             && is_path_separator(tokens, tool_end)
@@ -3780,27 +3806,37 @@ fn include_site_visible(
     if !is_path_separator(&file.tokens, index.wrapping_sub(2)) {
         return types.include_name_visible(scope, cutoff, name, work);
     }
-    let Some(root_index) = index.checked_sub(3) else {
-        return Ok(false);
-    };
-    let Some(root_name) = file.tokens[root_index].ident() else {
-        return Ok(false);
-    };
-    if name != "include" {
+    let (start, absolute) = path_start(&file.tokens, index, work)?;
+    if absolute && !expression_path_boundary(file.tokens.get(start.wrapping_sub(3))) {
         return Ok(false);
     }
-    let absolute = is_path_separator(&file.tokens, root_index.wrapping_sub(2));
-    if absolute && !expression_path_boundary(file.tokens.get(root_index.wrapping_sub(3))) {
-        return Ok(false);
-    }
-    if let Some(root) = StandardMacroRoot::from_name(root_name) {
-        if absolute {
-            types.matches_absolute_root_visible(scope, root, work)
+    if name == "include" && index == start + 3 {
+        let Some(root_name) = file.tokens[start].ident() else {
+            return Ok(false);
+        };
+        let visible = if let Some(root) = StandardMacroRoot::from_name(root_name) {
+            if absolute {
+                types.matches_absolute_root_visible(scope, root, work)
+            } else {
+                types.matches_standard_root_visible(scope, root, work)
+            }
         } else {
-            types.matches_standard_root_visible(scope, root, work)
+            types.matches_aliased_root_visible(scope, root_name, absolute, work)
+        }?;
+        if visible {
+            return Ok(true);
         }
+    }
+    if absolute {
+        Ok(false)
     } else {
-        types.matches_aliased_root_visible(scope, root_name, absolute, work)
+        types.standard_local_qualified_bounded(
+            scope,
+            start,
+            index,
+            MacroLookup::QualifiedInclude,
+            work,
+        )
     }
 }
 
@@ -4685,7 +4721,7 @@ impl<'a> TypeScopes<'a> {
                     (name != "_"
                         && dependency
                             .and_then(|dependency| self.roots.get(dependency))
-                            .is_some_and(|root| root.may_be_ratatui()))
+                            .is_some_and(|root| root.with_visible_name(name).may_be_ratatui()))
                     .then_some(name)
                 }),
         );
@@ -4720,6 +4756,11 @@ impl<'a> TypeScopes<'a> {
                 || !self.other_imports_are_types(*scope, deferred.name)
             {
                 continue;
+            }
+            if deferred.leaf.segments[1] == "include" {
+                self.scopes[*scope]
+                    .standard_include_visibility
+                    .insert(deferred.name, deferred.visibility);
             }
             let root = StandardMacroRoot::from_name(deferred.leaf.segments[0]);
             let Some(root) = root else {
@@ -6115,11 +6156,13 @@ impl<'a> TypeScopes<'a> {
     fn dependency_root_resolution(
         &self,
         name: Option<&str>,
+        visible_name: &str,
         evidence: RootEvidence,
     ) -> Result<bool, AliasResolutionError> {
         let dependency = name
             .and_then(|name| self.roots.get(name))
             .copied()
+            .map(|root| root.with_visible_name(visible_name))
             .unwrap_or(DependencyRoot::Other);
         if matches!(
             (dependency, evidence),
@@ -6165,9 +6208,9 @@ impl<'a> TypeScopes<'a> {
                 source
             };
             if let Some(source) = self.scopes[root].extern_roots.get(name) {
-                return self.dependency_root_resolution(*source, evidence);
+                return self.dependency_root_resolution(*source, name, evidence);
             }
-            return self.dependency_root_resolution(Some(name), evidence);
+            return self.dependency_root_resolution(Some(name), name, evidence);
         }
         let mut unknown_glob = false;
         let mut generated_extern = false;
@@ -6176,7 +6219,7 @@ impl<'a> TypeScopes<'a> {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
             if let Some(source) = current.extern_roots.get(name) {
-                let visible = self.dependency_root_resolution(*source, evidence)?;
+                let visible = self.dependency_root_resolution(*source, name, evidence)?;
                 return if visible && unknown_glob {
                     Err(AliasResolutionError::UncertainGlobRoot)
                 } else {
@@ -7212,8 +7255,9 @@ impl<'a> TypeScopes<'a> {
         name: &str,
         budget: &mut usize,
         work: &mut AliasWork,
-        qualified: bool,
+        lookup: MacroLookup,
     ) -> Result<MacroGlobLookup, AliasResolutionError> {
+        let qualified = lookup != MacroLookup::Unqualified;
         let mut pending = vec![MacroGlobVisit::Enter(scope, qualified, false)];
         let mut active = BTreeSet::new();
         let mut complete = BTreeSet::new();
@@ -7253,7 +7297,12 @@ impl<'a> TypeScopes<'a> {
             }
             let mut hidden_unclassified_import = tainted;
             if current != scope || qualified {
-                if let Some(visibility) = entry.standard_matches_visibility.get(name) {
+                let standard_visibility = if lookup == MacroLookup::QualifiedInclude {
+                    &entry.standard_include_visibility
+                } else {
+                    &entry.standard_matches_visibility
+                };
+                if let Some(visibility) = standard_visibility.get(name) {
                     match visibility {
                         Some(false) if !private_visible(budget, work)? => continue,
                         None => return Ok(MacroGlobLookup::Unknown),
@@ -7295,7 +7344,7 @@ impl<'a> TypeScopes<'a> {
             }
         }
         Ok(if standard {
-            MacroGlobLookup::StandardMatches
+            MacroGlobLookup::Standard
         } else {
             MacroGlobLookup::Absent
         })
@@ -7339,10 +7388,10 @@ impl<'a> TypeScopes<'a> {
                         name,
                         &mut glob_budget,
                         work,
-                        false,
+                        MacroLookup::Unqualified,
                     )? {
                         MacroGlobLookup::Absent => {}
-                        MacroGlobLookup::StandardMatches | MacroGlobLookup::Unknown => {
+                        MacroGlobLookup::Standard | MacroGlobLookup::Unknown => {
                             return Ok(false);
                         }
                     }
@@ -7435,10 +7484,10 @@ impl<'a> TypeScopes<'a> {
                         name,
                         &mut glob_budget,
                         work,
-                        false,
+                        MacroLookup::Unqualified,
                     )? {
                         MacroGlobLookup::Absent => {}
-                        MacroGlobLookup::StandardMatches => {
+                        MacroGlobLookup::Standard => {
                             return self.textual_name_visible(
                                 invocation_scope,
                                 invocation,
@@ -7568,10 +7617,10 @@ impl<'a> TypeScopes<'a> {
                     "matches",
                     &mut glob_budget,
                     work,
-                    false,
+                    MacroLookup::Unqualified,
                 )? {
                     MacroGlobLookup::Absent => {}
-                    MacroGlobLookup::StandardMatches => return Ok(true),
+                    MacroGlobLookup::Standard => return Ok(true),
                     MacroGlobLookup::Unknown => return Ok(false),
                 },
                 MatchesImport::Absent => {}
@@ -7593,7 +7642,13 @@ impl<'a> TypeScopes<'a> {
         if self.matches_standard_root_visible(scope, root, work)? {
             return Ok(true);
         }
-        self.matches_local_qualified_bounded(scope, start, start + 3, work)
+        self.standard_local_qualified_bounded(
+            scope,
+            start,
+            start + 3,
+            MacroLookup::QualifiedMatches,
+            work,
+        )
     }
 
     fn matches_qualified_visible(
@@ -7614,29 +7669,37 @@ impl<'a> TypeScopes<'a> {
         if absolute {
             return Ok(false);
         }
-        self.matches_local_qualified_bounded(scope, start, terminal, work)
+        self.standard_local_qualified_bounded(
+            scope,
+            start,
+            terminal,
+            MacroLookup::QualifiedMatches,
+            work,
+        )
     }
 
-    fn matches_local_qualified_bounded(
+    fn standard_local_qualified_bounded(
         &self,
         scope: usize,
         start: usize,
         terminal: usize,
+        lookup: MacroLookup,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         let mut bounded = AliasWork::Limited(4096);
-        let result = self.matches_local_qualified(scope, start, terminal, &mut bounded);
+        let result = self.standard_local_qualified(scope, start, terminal, lookup, &mut bounded);
         if let AliasWork::Limited(remaining) = bounded {
             work.charge(4096 - remaining)?;
         }
         result
     }
 
-    fn matches_local_qualified(
+    fn standard_local_qualified(
         &self,
         scope: usize,
         start: usize,
         terminal: usize,
+        lookup: MacroLookup,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         let file = &self.files[self.scopes[scope].source];
@@ -7708,8 +7771,8 @@ impl<'a> TypeScopes<'a> {
             return Ok(false);
         };
         Ok(matches!(
-            self.macro_glob_lookup(current, requester, name, &mut budget, work, true)?,
-            MacroGlobLookup::StandardMatches
+            self.macro_glob_lookup(current, requester, name, &mut budget, work, lookup)?,
+            MacroGlobLookup::Standard
         ))
     }
 
