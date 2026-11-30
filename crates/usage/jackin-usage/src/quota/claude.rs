@@ -88,17 +88,16 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
     }
-    if !held && ctx.due("planReadAt", 3600, 0) {
-        if let Ok(profile) = ctx
-            .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
-            .await
-            && let Some(name) = plan(&profile["organization"])
-        {
-            out["plan"] = json!(name);
-        }
-        out["planReadAt"] = json!(ctx.now);
+    if !held {
+        ctx.refresh_plan(
+            &mut out,
+            "https://api.anthropic.com/api/oauth/profile",
+            &[HEADERS[0]],
+            |profile| plan(&profile["organization"]),
+        )
+        .await;
     } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
+        ctx.restore(&mut out, &["plan", "planReadAt", "planAttemptAt"]);
     }
     if out["plan"]
         .as_str()
