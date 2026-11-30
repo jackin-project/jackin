@@ -207,7 +207,9 @@ fn quota(
                 )
             })
             .unwrap_or_default(),
-        facts: body.map(facts).unwrap_or_default(),
+        facts: body
+            .map(|body| facts(body, source.account.provider))
+            .unwrap_or_default(),
     }
 }
 
@@ -738,7 +740,7 @@ fn spend(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
     })
 }
 
-fn facts(body: &Value) -> Vec<Fact> {
+fn facts(body: &Value, provider: UsageProvider) -> Vec<Fact> {
     let text = |key: &str| body[key].as_str().map(plain);
     let mut facts = Vec::new();
     facts.extend(text("region").map(Fact::Region));
@@ -756,6 +758,24 @@ fn facts(body: &Value) -> Vec<Fact> {
             .as_i64()
             .map(|at| Fact::PeriodStart(Timestamp(at))),
     );
+    let freshness = &body["activity_freshness"];
+    if provider == UsageProvider::OpenRouter
+        && body["key_type"] == "management"
+        && matches!(freshness["outcome"].as_str(), Some("failed" | "cached"))
+        && let Some(failed_at) = freshness["last_failed_at"].as_i64()
+    {
+        facts.push(Fact::ActivityFailure {
+            failed_at: Timestamp(failed_at),
+            as_of: body["activity"]["as_of"].as_str().and_then(|date| {
+                time::Date::parse(
+                    date,
+                    time::macros::format_description!("[year]-[month]-[day]"),
+                )
+                .ok()
+            }),
+            read_at: freshness["read_at"].as_i64().map(Timestamp),
+        });
+    }
     facts
 }
 

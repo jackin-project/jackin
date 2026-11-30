@@ -51,6 +51,7 @@ struct Hooks {
     stalled_listing: bool,
     relabel_after_failed_delete: Option<(String, String)>,
     stalled_only: Vec<SandboxName>,
+    provider_state_gate: Option<Gate>,
     pause: Duration,
     active: BTreeMap<SandboxName, usize>,
     peak: usize,
@@ -135,6 +136,15 @@ impl Tap {
             release: Arc::new(Notify::new()),
         };
         self.hooks().gates.push((program.clone(), gate.clone()));
+        gate
+    }
+
+    pub(crate) fn gate_provider_state(&self) -> Gate {
+        let gate = Gate {
+            entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        };
+        self.hooks().provider_state_gate = Some(gate.clone());
         gate
     }
 
@@ -298,6 +308,11 @@ impl Gateway for Tap {
     }
 
     async fn provider_state(&self, name: &ProviderName) -> Result<ProviderState, GatewayError> {
+        let gate = self.hooks().provider_state_gate.take();
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         self.inner.provider_state(name).await
     }
 

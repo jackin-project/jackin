@@ -3,14 +3,19 @@
 
 use super::support::{Harness, failed};
 use jackin::ExitClass;
-use jackin_core::{Clock, SecretBytes};
-use jackin_testkit::{TestResult, World, guard, set_usage_identity_blob, truncate_usage_snapshot};
+use jackin_core::{Clock, Provider, Secret, SecretBytes, Timestamp};
+use jackin_testkit::{
+    Method, Route, TestResult, UsageServer, World, guard, set_usage_identity_blob,
+    truncate_usage_snapshot,
+};
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, FailureKind,
     UsageProvider,
 };
+use jackin_usage::connected::KeyConnection;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -26,6 +31,132 @@ impl CredentialVault for WriteOnly {
     fn delete(&self, _: Uuid) -> Result<(), ConnectionError> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn openrouter_snapshot_shows_retained_activity_and_fresh_spend() -> TestResult {
+    guard(async {
+        const PROVIDER: Provider = Provider::Openrouter;
+        const KEYS: &str = "/api/v1/keys?include_disabled=true&include_expired=true&offset=0";
+        const RECENT: &str = "/api/v1/activity?date=2025-12-31";
+        const SNAPSHOT: &[&str] = &["usage", "snapshot", "--provider", "openrouter"];
+        const SNAPSHOT_JSON: &[&str] = &["usage", "snapshot", "--provider", "openrouter", "--json"];
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let now = world.clock.now();
+        let observed_at = Timestamp(now.0 - 600);
+        let server = UsageServer::start().await?;
+        let endpoints = server.endpoints();
+        let method = KeyConnection::OpenRouter;
+        let key = Secret::new("fixture-router".into());
+        for (path, body) in [
+            ("/api/v1/key", r#"{"data":{"is_management_key":true}}"#),
+            ("/api/v1/credits", r#"{"data":{"total_credits":30,"total_usage":10}}"#),
+            (KEYS, r#"{"data":[]}"#),
+            (
+                "/api/v1/activity",
+                r#"{"data":[{"date":"2025-12-30","model":"fixture-activity-model","usage":1,"prompt_tokens":13,"completion_tokens":17}]}"#,
+            ),
+        ] {
+            server.serve(PROVIDER, Method::Get, path, Route::json(200, body));
+        }
+        let first = method
+            .read_with_policy(&endpoints, &key, observed_at, None, false)
+            .await?;
+        server.replace(
+            PROVIDER,
+            Method::Get,
+            "/api/v1/credits",
+            Route::json(200, r#"{"data":{"total_credits":30,"total_usage":12}}"#),
+        );
+        server.replace(
+            PROVIDER,
+            Method::Get,
+            KEYS,
+            Route::json(200, r#"{"data":[{"usage_daily":4.75,"usage_weekly":9,"usage_monthly":11}]}"#),
+        );
+        server.serve(
+            PROVIDER,
+            Method::Get,
+            RECENT,
+            Route::json(503, r#"{"error":"fixture-activity-failure"}"#),
+        );
+        let retained = method
+            .read_with_policy(&endpoints, &key, now, Some(&first), false)
+            .await?;
+        let root = cli.config_path.as_path().parent().ok_or("config directory")?;
+        let mut db =
+            AccountRegistry::with_vault(&root.join("usage/accounts.sqlite3"), Arc::new(WriteOnly))?;
+        let id = db.add_with_snapshot(
+            &jackin_core::CriticalWrite::begin(),
+            UsageProvider::OpenRouter,
+            "Router",
+            &CandidateIdentity::api_key(&key),
+            &method.encode(&key)?,
+            (now.0, &retained),
+        )?;
+
+        let output = cli.run(SNAPSHOT_JSON).await?;
+        output.ok()?;
+        let snapshot: Value = serde_json::from_str(&output.stdout)?;
+        let row = &snapshot["accounts"][0];
+        assert_eq!(snapshot["schema"], 1);
+        assert_eq!(row["stale"], false);
+        assert_eq!(row["fetched_at"], now.0);
+        assert!(row.get("failure").is_none(), "{row}");
+        assert_eq!(row["usage"]["resources"]["balance"]["available"], "18");
+        assert_eq!(
+            row["usage"]["activity_freshness"],
+            json!({"outcome":"failed","read_at":observed_at.0,"last_failed_at":now.0})
+        );
+        assert!(row["usage"].get("activity").is_none(), "{row}");
+        for private in ["fixture-activity-model", "fixture-activity-failure"] {
+            assert!(!output.stdout.contains(private), "{}", output.stdout);
+        }
+
+        let text = cli.run(SNAPSHOT).await?;
+        text.ok()?;
+        for expected in [
+            "today 4.75 USD",
+            "yesterday 30",
+            "Activity refresh failed",
+            "Activity as of 2025-12-31",
+            &observed_at.rfc3339(),
+            &now.rfc3339(),
+        ] {
+            assert!(text.stdout.contains(expected), "{expected}: {}", text.stdout);
+        }
+
+        server.replace(
+            PROVIDER,
+            Method::Get,
+            RECENT,
+            Route::json(
+                200,
+                r#"{"data":[{"date":"2025-12-31","model":"fixture-activity-model","usage":2,"prompt_tokens":23,"completion_tokens":27}]}"#,
+            ),
+        );
+        world.clock.advance(Duration::from_secs(60));
+        let recovered_at = world.clock.now();
+        let recovered = method
+            .read_with_policy(&endpoints, &key, recovered_at, Some(&retained), false)
+            .await?;
+        db.put_snapshot(id, db.version(id)?, recovered_at.0, &recovered)?;
+        let output = cli.run(SNAPSHOT_JSON).await?;
+        output.ok()?;
+        let snapshot: Value = serde_json::from_str(&output.stdout)?;
+        assert_eq!(
+            snapshot["accounts"][0]["usage"]["activity_freshness"],
+            json!({"outcome":"refreshed","read_at":recovered_at.0})
+        );
+        let text = cli.run(SNAPSHOT).await?;
+        text.ok()?;
+        assert!(text.stdout.contains("yesterday 50"), "{}", text.stdout);
+        assert!(!text.stdout.contains("Activity refresh failed"), "{}", text.stdout);
+        assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
