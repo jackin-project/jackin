@@ -1784,6 +1784,58 @@ fn reached_macro_binding_prevents_a_definite_glob_shadow() -> TestResult {
 }
 
 #[test]
+fn reached_macro_buffer_import_precedes_nominal_glob() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "ratatui", "ratatui-core"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { path = \"../ratatui\" }\nrt = { package = \"ratatui-core\", path = \"../ratatui-core\" }\n",
+        ),
+    )?;
+    for name in ["ratatui", "ratatui-core"] {
+        workspace.write(
+            &format!("crates/{name}/Cargo.toml"),
+            &member_manifest(name, ""),
+        )?;
+        workspace.write(
+            &format!("crates/{name}/src/lib.rs"),
+            "pub mod buffer { pub struct Buffer; }\n",
+        )?;
+    }
+    workspace.write(
+        LIB,
+        "mod domain { pub struct Buffer; }\n\
+         mod canonical { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!();\n\
+         \x20   type Cells = Buffer; }\n\
+         mod aliased { use crate::domain::*; macro_rules! install { () => { use ::rt::buffer::Buffer; }; } fn inspect() { install!();\n\
+         \x20   type Alias = Buffer; } }\n\
+         mod ordinary { use crate::domain::*; use ratatui::buffer::Buffer; type Textual = Buffer; }\n\
+         mod noop { use crate::domain::*; macro_rules! install { () => {}; } install!(); type Local = Buffer; }\n\
+         mod uninvoked { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } type Local = Buffer; }\n\
+         mod disabled { use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } #[cfg(any())] install!(); type Local = Buffer; }\n\
+         mod disabled_item { use crate::domain::*; macro_rules! install { () => { #[cfg(any())] use ratatui::buffer::Buffer; }; } install!(); type Local = Buffer; }\n\
+         mod opaque { use crate::domain::*; fn inspect() { let _ = ::core::stringify!(macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!()); type Local = Buffer; } }\n\
+         mod sibling { use crate::domain::*; type Local = Buffer; }\n\
+         mod explicit { macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); fn inspect() { use crate::domain::Buffer; type Local = Buffer; } }\n\
+         mod local_root { mod ratatui { pub mod buffer { pub struct Buffer; } } use crate::domain::*; macro_rules! install { () => { use ratatui::buffer::Buffer; }; } install!(); type Local = Buffer; }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[
+            ("C1", 3, "renames"),
+            ("C1", 5, "renames"),
+            ("C1", 6, "renames"),
+        ],
+    )
+}
+
+#[test]
 fn cargo_aliases_preserve_ratatui_provenance() -> TestResult {
     let workspace = Workspace::empty()?;
     workspace.write(

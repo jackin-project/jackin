@@ -1308,6 +1308,12 @@ enum DependencyRoot {
     Mixed,
 }
 
+#[derive(Clone, Copy)]
+enum RootEvidence {
+    AllowInferred,
+    ManifestOnly,
+}
+
 impl DependencyRoot {
     fn may_be_ratatui(self) -> bool {
         self != Self::Other
@@ -1605,6 +1611,7 @@ struct TypeScope<'a> {
     extern_macro_roots: [Option<bool>; 2],
     extern_roots: BTreeMap<&'a str, Option<&'a str>>,
     generated_extern_roots: BTreeSet<&'a str>,
+    generated_buffers: BTreeSet<&'a str>,
     standard_extern_aliases: BTreeMap<&'a str, Option<StandardMacroRoot>>,
     local_extern_aliases: BTreeMap<&'a str, bool>,
 }
@@ -2596,7 +2603,27 @@ struct LocalMacroTemplates<'a> {
 struct LocalIncludeTemplate<'a> {
     scope: usize,
     declaration: usize,
-    arms: BTreeMap<MacroLiteral<'a>, Vec<usize>>,
+    arms: BTreeMap<MacroLiteral<'a>, Vec<LocalMacroSite>>,
+}
+
+#[derive(Clone, Copy)]
+enum LocalMacroSite {
+    Reference(usize),
+    Extern(usize),
+    BufferImport {
+        root: usize,
+        name: usize,
+        absolute: bool,
+    },
+}
+
+impl LocalMacroSite {
+    fn token(self) -> usize {
+        match self {
+            Self::Reference(index) | Self::Extern(index) => index,
+            Self::BufferImport { name, .. } => name,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -2618,7 +2645,7 @@ impl<'a> LocalIncludeTemplates<'a> {
         group: Range<usize>,
         scope: usize,
         roots: &BTreeMap<String, DependencyRoot>,
-    ) -> Vec<(usize, usize)> {
+    ) -> Vec<(usize, LocalMacroSite)> {
         self.observe(file, bang, group, scope, |file, range| {
             local_path_sites(file, range, roots)
         })
@@ -2652,8 +2679,8 @@ impl<'a> LocalIncludeTemplates<'a> {
         bang: usize,
         group: Range<usize>,
         scope: usize,
-        sites_in: impl Fn(&ScreenFile<'_>, Range<usize>) -> Vec<usize>,
-    ) -> Vec<(usize, usize)> {
+        sites_in: impl Fn(&ScreenFile<'_>, Range<usize>) -> Vec<LocalMacroSite>,
+    ) -> Vec<(usize, LocalMacroSite)> {
         if self.overflow_at.is_some() {
             return Vec::new();
         }
@@ -2710,7 +2737,7 @@ impl<'a> LocalIncludeTemplates<'a> {
         let Some(&first) = sites.first() else {
             return Vec::new();
         };
-        let key = (template.declaration, scope, first);
+        let key = (template.declaration, scope, first.token());
         if self.seen.contains(&key) {
             return Vec::new();
         }
@@ -2725,7 +2752,7 @@ impl<'a> LocalIncludeTemplates<'a> {
     }
 }
 
-fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize> {
+fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<LocalMacroSite> {
     let tokens = &file.tokens;
     let mut result = Vec::new();
     let mut index = range.start;
@@ -2757,7 +2784,7 @@ fn local_include_sites(file: &ScreenFile<'_>, range: Range<usize>) -> Vec<usize>
                     path_start(tokens, name, &mut work).unwrap_or((name, false));
                 let invocation = start.saturating_sub(usize::from(absolute) * 2);
                 if !macro_item_disabled(tokens, invocation) {
-                    result.push(name);
+                    result.push(LocalMacroSite::Reference(name));
                 }
             }
             index = file.group_ends[open].unwrap_or(range.end).min(range.end);
@@ -2782,7 +2809,7 @@ fn local_path_sites(
     file: &ScreenFile<'_>,
     range: Range<usize>,
     roots: &BTreeMap<String, DependencyRoot>,
-) -> Vec<usize> {
+) -> Vec<LocalMacroSite> {
     let tokens = &file.tokens;
     let mut result = Vec::new();
     let mut index = range.start;
@@ -2808,7 +2835,7 @@ fn local_path_sites(
         .iter()
         .any(|keyword| tokens[index].is_keyword(keyword))
         {
-            return local_macro_extern_sites(file, range, roots);
+            return local_macro_binding_sites(file, range, roots);
         }
         if let Some(end) = template_item_end(file, index, range.end) {
             index = end;
@@ -2822,7 +2849,7 @@ fn local_path_sites(
             && is_path_separator(tokens, index + 1)
             && !is_path_separator(tokens, index.wrapping_sub(2))
         {
-            result.push(index);
+            result.push(LocalMacroSite::Reference(index));
             index += 1;
         } else {
             index += 1;
@@ -2831,11 +2858,11 @@ fn local_path_sites(
     result
 }
 
-fn local_macro_extern_sites(
+fn local_macro_binding_sites(
     file: &ScreenFile<'_>,
     range: Range<usize>,
     roots: &BTreeMap<String, DependencyRoot>,
-) -> Vec<usize> {
+) -> Vec<LocalMacroSite> {
     let tokens = &file.tokens;
     let mut sites = Vec::new();
     let mut index = range.start;
@@ -2854,12 +2881,47 @@ fn local_macro_extern_sites(
                 && tokens[name].ident().is_some_and(|name| name != "_")
                 && tokens[name + 1].is_punct(';')
             {
-                sites.push(name);
+                sites.push(LocalMacroSite::Extern(name));
             }
+        }
+        if let Some(site) = direct_macro_buffer_import(tokens, index, range.end) {
+            sites.push(site);
         }
         index = file.group_ends[index].unwrap_or(index + 1);
     }
     sites
+}
+
+fn direct_macro_buffer_import(
+    tokens: &[Token],
+    index: usize,
+    limit: usize,
+) -> Option<LocalMacroSite> {
+    if !tokens[index].is_keyword("use") || macro_item_disabled(tokens, index) {
+        return None;
+    }
+    let absolute = is_path_separator(tokens, index + 1);
+    let root = index + 1 + 2 * usize::from(absolute);
+    let [source, _, _, module, _, _, buffer, after, ..] = tokens.get(root..limit)? else {
+        return None;
+    };
+    if matches!(source.ident()?, "crate" | "self" | "super")
+        || !is_path_separator(tokens, root + 1)
+        || !module.is_ident("buffer")
+        || !is_path_separator(tokens, root + 4)
+        || !buffer.is_ident("Buffer")
+    {
+        return None;
+    }
+    let name = root + if after.is_keyword("as") { 8 } else { 6 };
+    (name + 1 < limit
+        && tokens[name].ident().is_some_and(|name| name != "_")
+        && tokens[name + 1].is_punct(';'))
+    .then_some(LocalMacroSite::BufferImport {
+        root,
+        name,
+        absolute,
+    })
 }
 
 impl<'a> LocalMacroTemplates<'a> {
@@ -4307,6 +4369,14 @@ struct SourceScopes {
     explicit_attachment: bool,
 }
 
+struct GeneratedBufferImport<'a> {
+    scope: usize,
+    root: &'a str,
+    name: &'a str,
+    absolute: bool,
+    invocation: usize,
+}
+
 struct TypeScopes<'a> {
     files: &'a [ScreenFile<'a>],
     roots: BTreeMap<String, DependencyRoot>,
@@ -4324,6 +4394,7 @@ struct TypeScopes<'a> {
     reached_includes: Vec<BTreeSet<(usize, usize, usize, usize)>>,
     include_tracking_limits: Vec<Option<usize>>,
     reached_paths: Vec<BTreeSet<(usize, usize, usize, usize)>>,
+    generated_buffer_imports: Vec<GeneratedBufferImport<'a>>,
     path_tracking_limits: Vec<Option<usize>>,
 }
 
@@ -4367,6 +4438,7 @@ impl<'a> TypeScopes<'a> {
             reached_includes: (0..files.len()).map(|_| BTreeSet::new()).collect(),
             include_tracking_limits: vec![None; files.len()],
             reached_paths: (0..files.len()).map(|_| BTreeSet::new()).collect(),
+            generated_buffer_imports: Vec::new(),
             path_tracking_limits: vec![None; files.len()],
         };
         if let Some(root) = graph.crate_root {
@@ -4385,6 +4457,7 @@ impl<'a> TypeScopes<'a> {
         graph.index_macro_exports();
         graph.index_scope_names(0);
         graph.resolve_deferred_macro_imports(0..graph.scopes.len());
+        graph.resolve_generated_buffer_imports();
         let mut proven = Vec::new();
         for (scope, current) in graph.scopes.iter().enumerate() {
             for (&name, binding) in &current.bindings {
@@ -4486,6 +4559,35 @@ impl<'a> TypeScopes<'a> {
             .flat_map(|scope| scope.potential_macro_exports.iter().copied())
             .collect();
         self.scopes[root].potential_macro_exports.extend(names);
+    }
+
+    fn resolve_generated_buffer_imports(&mut self) {
+        let mut proven = Vec::new();
+        for import in std::mem::take(&mut self.generated_buffer_imports) {
+            match self.resolve_external_root(
+                import.scope,
+                import.root,
+                import.absolute,
+                false,
+                RootEvidence::ManifestOnly,
+                &mut AliasWork::Limited(ALIAS_WORK_LIMIT),
+            ) {
+                Ok(true)
+                | Err(
+                    AliasResolutionError::AmbiguousCargoRoot
+                    | AliasResolutionError::UncertainGlobRoot
+                    | AliasResolutionError::UncertainGeneratedExternRoot,
+                ) => proven.push((import.scope, import.name)),
+                Err(AliasResolutionError::WorkLimit) => {
+                    let source = self.scopes[import.scope].source;
+                    self.path_tracking_limits[source].get_or_insert(import.invocation);
+                }
+                _ => {}
+            }
+        }
+        for (scope, name) in proven {
+            self.scopes[scope].generated_buffers.insert(name);
+        }
     }
 
     fn exports_active(&self, scope: &TypeScope<'_>) -> bool {
@@ -5086,19 +5188,44 @@ impl<'a> TypeScopes<'a> {
                 .local_includes
                 .observe(file, index, open..end, scope, local_include_sites)
                 .into_iter()
-                .map(|pair| include_occurrence(pair, scope, index)),
+                .map(|(definition, site)| {
+                    include_occurrence((definition, site.token()), scope, index)
+                }),
         );
-        for pair @ (_, site) in
+        for (definition, site) in
             tracking
                 .local_paths
                 .observe_paths(file, index, open..end, scope, &self.roots)
         {
-            if tokens[site + 1].is_punct(';') {
-                if active && let Some(name) = tokens[site].ident() {
-                    scope_state.generated_extern_roots.insert(name);
+            match site {
+                LocalMacroSite::Reference(site) => {
+                    self.reached_paths[source].insert(include_occurrence(
+                        (definition, site),
+                        scope,
+                        index,
+                    ));
                 }
-            } else {
-                self.reached_paths[source].insert(include_occurrence(pair, scope, index));
+                LocalMacroSite::Extern(site) if active => {
+                    if let Some(name) = tokens[site].ident() {
+                        scope_state.generated_extern_roots.insert(name);
+                    }
+                }
+                LocalMacroSite::BufferImport {
+                    root,
+                    name,
+                    absolute,
+                } if active => {
+                    if let (Some(root), Some(name)) = (tokens[root].ident(), tokens[name].ident()) {
+                        self.generated_buffer_imports.push(GeneratedBufferImport {
+                            scope,
+                            root,
+                            name,
+                            absolute,
+                            invocation: index - 1,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(kind) = matches_macro(tokens, index)
@@ -5856,6 +5983,9 @@ impl<'a> TypeScopes<'a> {
             if let Some(binding) = current.bindings.get(name) {
                 return Ok(Some((scope, binding)));
             }
+            if current.generated_buffers.contains(name) {
+                return Ok(Some((scope, &TypeBinding::RatatuiBuffer)));
+            }
             if current.glob_import {
                 match self.glob_binding(scope, name, false, work)? {
                     GlobLookup::Found(owner, binding) => return Ok(Some((owner, binding))),
@@ -5915,19 +6045,49 @@ impl<'a> TypeScopes<'a> {
         self.external_root_visible_ignoring_globs(scope, name, absolute, false, work)
     }
 
-    fn dependency_root_resolution(&self, name: Option<&str>) -> Result<bool, AliasResolutionError> {
-        name.and_then(|name| self.roots.get(name))
+    fn dependency_root_resolution(
+        &self,
+        name: Option<&str>,
+        evidence: RootEvidence,
+    ) -> Result<bool, AliasResolutionError> {
+        let dependency = name
+            .and_then(|name| self.roots.get(name))
             .copied()
-            .unwrap_or(DependencyRoot::Other)
-            .resolution()
+            .unwrap_or(DependencyRoot::Other);
+        if matches!(
+            (dependency, evidence),
+            (DependencyRoot::InferredRatatui, RootEvidence::ManifestOnly)
+        ) {
+            return Ok(false);
+        }
+        dependency.resolution()
     }
 
     fn external_root_visible_ignoring_globs(
+        &self,
+        scope: usize,
+        name: &str,
+        absolute: bool,
+        ignore_globs: bool,
+        work: &mut AliasWork,
+    ) -> Result<bool, AliasResolutionError> {
+        self.resolve_external_root(
+            scope,
+            name,
+            absolute,
+            ignore_globs,
+            RootEvidence::AllowInferred,
+            work,
+        )
+    }
+
+    fn resolve_external_root(
         &self,
         mut scope: usize,
         name: &str,
         absolute: bool,
         ignore_globs: bool,
+        evidence: RootEvidence,
         work: &mut AliasWork,
     ) -> Result<bool, AliasResolutionError> {
         if absolute {
@@ -5938,9 +6098,9 @@ impl<'a> TypeScopes<'a> {
                 source
             };
             if let Some(source) = self.scopes[root].extern_roots.get(name) {
-                return self.dependency_root_resolution(*source);
+                return self.dependency_root_resolution(*source, evidence);
             }
-            return self.dependency_root_resolution(Some(name));
+            return self.dependency_root_resolution(Some(name), evidence);
         }
         let mut unknown_glob = false;
         let mut generated_extern = false;
@@ -5949,7 +6109,7 @@ impl<'a> TypeScopes<'a> {
             work.charge_name(name)?;
             let current = &self.scopes[scope];
             if let Some(source) = current.extern_roots.get(name) {
-                let visible = self.dependency_root_resolution(*source)?;
+                let visible = self.dependency_root_resolution(*source, evidence)?;
                 return if visible && unknown_glob {
                     Err(AliasResolutionError::UncertainGlobRoot)
                 } else {
@@ -5995,13 +6155,8 @@ impl<'a> TypeScopes<'a> {
                 }
             }
             let Some(parent) = current.parent else {
-                let visible = self.external_root_visible_ignoring_globs(
-                    scope,
-                    name,
-                    true,
-                    ignore_globs,
-                    work,
-                )?;
+                let visible =
+                    self.resolve_external_root(scope, name, true, ignore_globs, evidence, work)?;
                 return if visible && unknown_glob {
                     Err(AliasResolutionError::UncertainGlobRoot)
                 } else {
