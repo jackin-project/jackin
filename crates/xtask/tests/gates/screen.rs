@@ -1914,6 +1914,59 @@ fn ratatui_core_package_alias_preserves_buffer_provenance() -> TestResult {
 }
 
 #[test]
+fn canonical_cargo_alias_keeps_ratatui_policy() -> TestResult {
+    let workspace = Workspace::empty()?;
+    workspace.write(
+        "Cargo.toml",
+        &workspace_manifest(&["jackin-tui", "facade", "ratatui-core", "other"], &[]),
+    )?;
+    workspace.write(
+        "crates/jackin-tui/Cargo.toml",
+        &member_manifest(
+            "jackin-tui",
+            "[dependencies]\nratatui = { package = \"facade\", path = \"../facade\" }\ndomain = { package = \"other\", path = \"../other\" }\n",
+        ),
+    )?;
+    workspace.write(
+        "crates/facade/Cargo.toml",
+        &member_manifest(
+            "facade",
+            "[dependencies]\nratatui-core = { path = \"../ratatui-core\" }\n",
+        ),
+    )?;
+    workspace.write(
+        "crates/facade/src/lib.rs",
+        "pub use ratatui_core::{buffer, widgets};\n",
+    )?;
+    workspace.write(
+        "crates/ratatui-core/Cargo.toml",
+        &member_manifest("ratatui-core", ""),
+    )?;
+    workspace.write(
+        "crates/ratatui-core/src/lib.rs",
+        "pub mod buffer { pub struct Buffer; }\npub mod widgets { pub struct Block; }\n",
+    )?;
+    workspace.write("crates/other/Cargo.toml", &member_manifest("other", ""))?;
+    workspace.write(
+        "crates/other/src/lib.rs",
+        "pub mod widgets { pub struct Block; }\n",
+    )?;
+    workspace.write(
+        LIB,
+        "use ratatui::widgets::Block;\n\
+         type Widget = ::ratatui::widgets::Block;\n\
+         use ratatui::buffer::Buffer;\n\
+         type Domain = ::domain::widgets::Block;\n\
+         mod local { mod ratatui { pub mod widgets { pub struct Block; } } type Local = ratatui::widgets::Block; }\n",
+    )?;
+    expect_workspace(
+        ScreenCheck::with_allowed(&[]),
+        &workspace,
+        &[("C1", 1, "widgets"), ("C1", 2, "widgets")],
+    )
+}
+
+#[test]
 fn target_dependent_cargo_alias_reports_uncertainty() -> TestResult {
     let workspace = Workspace::empty()?;
     workspace.write("Cargo.toml", &workspace_manifest(&["jackin-tui"], &[]))?;

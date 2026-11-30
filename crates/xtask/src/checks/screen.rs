@@ -107,10 +107,10 @@ impl Check for ScreenCheck {
             .filter(|dependency| dependency.kind() != DependencyKind::Build)
         {
             let name = dependency.alias().replace('-', "_");
-            let root = if matches!(dependency.name(), "ratatui" | "ratatui-core") {
-                DependencyRoot::Ratatui
-            } else {
-                DependencyRoot::Other
+            let root = match (dependency.name(), name.as_str()) {
+                ("ratatui" | "ratatui-core", _) => DependencyRoot::Ratatui,
+                (_, "ratatui") => DependencyRoot::CanonicalAlias,
+                _ => DependencyRoot::Other,
             };
             roots
                 .entry(name)
@@ -1303,6 +1303,7 @@ fn glob_shadow(generated_extern: bool) -> Result<bool, AliasResolutionError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DependencyRoot {
     Ratatui,
+    CanonicalAlias,
     InferredRatatui,
     Other,
     Mixed,
@@ -1321,7 +1322,7 @@ impl DependencyRoot {
 
     fn resolution(self) -> Result<bool, AliasResolutionError> {
         match self {
-            Self::Ratatui | Self::InferredRatatui => Ok(true),
+            Self::Ratatui | Self::CanonicalAlias | Self::InferredRatatui => Ok(true),
             Self::Other => Ok(false),
             Self::Mixed => Err(AliasResolutionError::AmbiguousCargoRoot),
         }
@@ -2872,7 +2873,11 @@ fn local_macro_binding_sites(
             && krate.is_keyword("crate")
             && matches!(
                 dependency.ident().and_then(|name| roots.get(name)).copied(),
-                Some(DependencyRoot::Ratatui | DependencyRoot::Mixed)
+                Some(
+                    DependencyRoot::Ratatui
+                        | DependencyRoot::CanonicalAlias
+                        | DependencyRoot::Mixed
+                )
             )
             && !macro_item_disabled(tokens, index)
         {
