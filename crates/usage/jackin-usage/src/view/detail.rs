@@ -125,17 +125,7 @@ fn left(used: UsedFraction) -> String {
 }
 
 fn exact_percent(used: UsedFraction) -> Option<String> {
-    if !matches!(text::percent(used).as_str(), "<1%" | ">99%") {
-        return None;
-    }
-    let points = used.percent();
-    Some(if points < 0.005 {
-        "exact <0.01%".to_owned()
-    } else if points > 99.995 {
-        "exact >99.99%".to_owned()
-    } else {
-        format!("exact {points:.2}%")
-    })
+    matches!(text::percent(used).as_str(), "<1%" | ">99%").then(|| text::exact_percent(used))
 }
 
 fn window_label(seconds: u32) -> Option<String> {

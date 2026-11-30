@@ -9,52 +9,52 @@ use openshell_sdk::{ClientConfig, ClientIdentity, OpenShellClient, SdkError};
 use tokio::net::TcpStream;
 use tonic::codegen::http::Uri;
 
-use super::{GrpcGateway, GrpcGatewayConfig, Inner, endpoint_authority, parse_authority};
+use super::{GrpcGateway, GrpcGatewayConfig, Inner, parse_authority};
 use crate::error::{GatewayError, GatewayOp};
 use crate::gateway::GatewayHealth;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTPS_PORT: u16 = 443;
 
-fn unreachable(endpoint: &str, message: impl ToString) -> GatewayError {
+fn unreachable(endpoint_authority: &str, message: impl ToString) -> GatewayError {
     GatewayError::Unreachable {
-        endpoint: endpoint_authority(endpoint),
+        endpoint: endpoint_authority.to_owned(),
         message: message.to_string(),
     }
 }
 
-async fn probe(endpoint: &str) -> Result<(), GatewayError> {
-    parse_authority(endpoint).map_err(|reason| GatewayError::InvalidArgument {
-        field: "endpoint".to_owned(),
-        message: reason.to_owned(),
-    })?;
+async fn probe(endpoint: &str) -> Result<String, GatewayError> {
+    let endpoint_authority =
+        parse_authority(endpoint).map_err(|reason| GatewayError::InvalidArgument {
+            field: "endpoint".to_owned(),
+            message: reason.to_owned(),
+        })?;
     let uri: Uri = endpoint
         .parse()
-        .map_err(|error| unreachable(endpoint, format!("invalid endpoint: {error}")))?;
+        .map_err(|error| unreachable(&endpoint_authority, format!("invalid endpoint: {error}")))?;
     let host = uri
         .host()
-        .ok_or_else(|| unreachable(endpoint, "the endpoint has no host"))?
+        .ok_or_else(|| unreachable(&endpoint_authority, "the endpoint has no host"))?
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
     let port = uri.port_u16().unwrap_or(HTTPS_PORT);
     match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
-        Err(_) => Err(unreachable(endpoint, "the connection timed out")),
-        Ok(Err(error)) => Err(unreachable(endpoint, error)),
-        Ok(Ok(_)) => Ok(()),
+        Err(_) => Err(unreachable(&endpoint_authority, "the connection timed out")),
+        Ok(Err(error)) => Err(unreachable(&endpoint_authority, error)),
+        Ok(Ok(_)) => Ok(endpoint_authority),
     }
 }
 
-fn classify(endpoint: &str, error: SdkError) -> GatewayError {
+fn classify(endpoint_authority: &str, error: SdkError) -> GatewayError {
     match error {
         SdkError::Tls { message } => GatewayError::Tls { message },
         SdkError::Connect { .. } => GatewayError::Tls {
             message: format!(
-                "the TLS handshake with {} failed; check that its certificate is signed by the registered ca.crt",
-                endpoint_authority(endpoint)
+                "the TLS handshake with {endpoint_authority} failed; check that its certificate is signed by the registered ca.crt"
             ),
         },
-        SdkError::Io { source } => unreachable(endpoint, source),
+        SdkError::Io { source } => unreachable(endpoint_authority, source),
         other => GatewayError::Protocol {
             message: other.to_string(),
         },
@@ -77,8 +77,8 @@ impl GrpcGateway {
     async fn establish(config: GrpcGatewayConfig) -> Result<GrpcGateway, GatewayError> {
         let gateway = &config.gateway;
         let endpoint = gateway.endpoint().to_owned();
-        probe(&endpoint).await?;
-        let mut client_config = ClientConfig::new(endpoint.clone());
+        let endpoint_authority = probe(&endpoint).await?;
+        let mut client_config = ClientConfig::new(endpoint);
         client_config.ca_cert = Some(gateway.ca().to_vec());
         client_config.client_identity = Some(ClientIdentity::new(
             gateway.certificate().to_vec(),
@@ -86,11 +86,11 @@ impl GrpcGateway {
         ));
         let client = OpenShellClient::connect(client_config)
             .await
-            .map_err(|error| classify(&endpoint, error))?;
+            .map_err(|error| classify(&endpoint_authority, error))?;
         Ok(GrpcGateway {
             inner: Arc::new(Inner {
                 name: gateway.name().clone(),
-                endpoint,
+                endpoint_authority,
                 workspace: config.workspace,
                 client,
                 runner: config.runner,

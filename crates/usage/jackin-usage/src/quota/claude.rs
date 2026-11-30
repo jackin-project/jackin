@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Robin Ebers
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
+use jackin_usage_provider_claude::grant_usable;
 use jackin_usage_provider_core::{ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
@@ -171,7 +172,7 @@ pub(crate) fn inventory(block: &Value) -> Option<(Vec<Value>, Value)> {
                     },
                 }
             };
-            let mut row = json!({"id":id,"kind":kind,"remaining":u64::try_from(remaining as i64).ok()?,"usable":grant["usable_now"]==true && grant["paused"]!=true,"clears":clears,"givesBackWeekly":grant["gives_back_weekly"]==true});
+            let mut row = json!({"id":id,"kind":kind,"remaining":u64::try_from(remaining as i64).ok()?,"usable":grant_usable(grant),"clears":clears,"givesBackWeekly":grant["gives_back_weekly"]==true});
             if let Some(t) = json_epoch(&grant["ends_at"]) {
                 row["expiresAt"] = json!(t);
             }
