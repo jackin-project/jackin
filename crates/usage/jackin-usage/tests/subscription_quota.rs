@@ -220,6 +220,49 @@ async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -
 }
 
 #[tokio::test]
+async fn chatgpt_rate_limited_history_accepts_malformed_and_valid_prior() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Codex;
+    let http = http(&server, p)?;
+    let now = Timestamp(1_767_225_600);
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/usage",
+        ok(json!({"plan_type":"pro","rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":42}}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2025-12-03&end_date=2026-01-01&group_by=day&workspace_user=true",
+        Route::status(429).reply_header("Retry-After", "120"),
+    );
+    let valid = json!({"today":"2026-01-01","readAt":now.0 - 3600,"days":{"2025-12-29":{"totals":{"tokens":9}}},"marker":"retained"});
+    for prior_counts in [json!([1]), json!(7), valid.clone()] {
+        let is_valid = prior_counts.is_object();
+        let prior = json!({"resetsReadAt":now.0,"history":{"counts":prior_counts}});
+        let out = read(
+            UsageProvider::ChatGpt,
+            &http,
+            &key(),
+            Some("work"),
+            now,
+            Some(&prior),
+        )
+        .await?;
+        let mut expected = valid.as_object().cloned().unwrap_or_default();
+        if !is_valid {
+            expected.clear();
+        }
+        expected.insert("retryAt".into(), json!(now.0 + 120));
+        assert_eq!(out["history"]["counts"], Value::Object(expected));
+        assert_eq!(out["resources"]["weekly"]["used"], 42.0);
+    }
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn chatgpt_failed_reset_fetch_keeps_last_good_detail() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;

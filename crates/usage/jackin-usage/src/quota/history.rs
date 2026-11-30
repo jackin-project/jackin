@@ -143,7 +143,7 @@ async fn ledger(
         }
     }
     let Some((mut readings, quiet)) = fetched else {
-        let mut result = prior.clone();
+        let mut result = Value::Object(prior.as_object().cloned().unwrap_or_default());
         if let Some(t) = hold {
             result["retryAt"] = json!(t);
         }
