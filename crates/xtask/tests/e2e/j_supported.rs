@@ -12,7 +12,7 @@ use jackin_xtask::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::scenario::{Ran, Scenario};
+use super::scenario::{Ran, Scenario, T14PlannedFileFault};
 use super::support::hex;
 
 const ZAI: &str = "synthetic-zai-plan-key-0123456789abcdef";
@@ -951,6 +951,35 @@ async fn j08_enforces_exact_target_credential_delivery_and_reflection() {
         let ran = scenario.run_with_env(&[("ZAI_API_KEY", ZAI)]).await;
         ran.expect(id, &[("J08", "FAIL")]);
     }
+}
+
+#[tokio::test]
+async fn j08_rejects_flash_settings_with_expected_fragments_only_in_unrelated_child() {
+    let mut scenario = zai_scenario("T14").await;
+    scenario.args.model = Some("glm-5.3-flash".to_owned());
+    scenario.knobs().t14_planned_file_fault = Some(T14PlannedFileFault::MisleadingSettings);
+    let ran = scenario.run_with_env(&[("ZAI_API_KEY", ZAI)]).await;
+    ran.expect("T14 misleading planned settings", &[("J08", "FAIL")]);
+    ran.reason_has("T14 misleading planned settings", "J08", "settings model");
+    ran.reason_has(
+        "T14 misleading planned settings",
+        "J08",
+        "settings endpoint",
+    );
+}
+
+#[tokio::test]
+async fn j08_rejects_unrelated_nonempty_planned_auth_object() {
+    let scenario = zai_scenario("T14").await;
+    scenario.knobs().t14_planned_file_fault = Some(T14PlannedFileFault::UnrelatedAuthObject);
+    let ran = scenario.run_with_env(&[("ZAI_API_KEY", ZAI)]).await;
+    ran.expect("T14 unrelated planned auth object", &[("J08", "FAIL")]);
+    ran.reason_has("T14 unrelated planned auth object", "J08", "auth file");
+    ran.reason_has(
+        "T14 unrelated planned auth object",
+        "J08",
+        "empty JSON object",
+    );
 }
 
 #[tokio::test]

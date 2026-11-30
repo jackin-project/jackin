@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::e2e::adapter::{AuthFieldKind, ConfigFileBehavior, CredentialBehavior, EnvironmentKind};
 use crate::e2e::probe::FactsJ08;
 use crate::e2e::run::{Fail, Res, Run, fail, tail_of, text_of};
+use crate::e2e::target::E2eTarget;
 use crate::e2e::verdict::Verdict;
 
 pub(crate) const PLACEHOLDER: &str = "openshell:resolve:";
@@ -375,6 +376,28 @@ fn judge_config_text(bytes: &[u8], config: &ConfigFileBehavior) -> Vec<String> {
     problems
 }
 
+fn judge_t14_settings(bytes: &[u8], target: &E2eTarget) -> Vec<String> {
+    let settings = serde_json::from_slice::<Value>(bytes).ok();
+    let field = |pointer| {
+        settings
+            .as_ref()
+            .and_then(|value| value.pointer(pointer))
+            .and_then(Value::as_str)
+    };
+    let mut problems = Vec::new();
+    if field("/model") != Some(target.model().as_str()) {
+        problems.push("Claude settings model does not match the selected model".to_owned());
+    }
+    if !target
+        .tuple()
+        .claude_base_url()
+        .is_some_and(|url| field("/env/ANTHROPIC_BASE_URL") == Some(url))
+    {
+        problems.push("Claude settings endpoint does not match the selected endpoint".to_owned());
+    }
+    problems
+}
+
 fn judge_missing_file(path: &str, behavior: &CredentialBehavior) -> Vec<String> {
     let mut problems = Vec::new();
     if behavior.auth_file.required_state == "present" && path == behavior.auth_file.path {
@@ -427,8 +450,17 @@ impl Run<'_> {
                 path.as_str()
             };
             self.capture(&format!("J08 {label}"), &bytes);
+            let target = &self.credentials.target;
+            let tuple = target.tuple();
+            let is_t14 = tuple.id == "T14";
             if *path == behavior.auth_file.path {
                 problems.extend(judge_auth_text(&bytes, &behavior));
+                if is_t14
+                    && !serde_json::from_slice::<Value>(&bytes)
+                        .is_ok_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty))
+                {
+                    problems.push("Claude auth file must contain an empty JSON object".to_owned());
+                }
             }
             if let Some(config) = behavior
                 .config_files
@@ -436,6 +468,9 @@ impl Run<'_> {
                 .find(|config| *path == config.path)
             {
                 problems.extend(judge_config_text(&bytes, config));
+                if is_t14 && path.as_str() == tuple.agent.spec().user_config.path.as_str() {
+                    problems.extend(judge_t14_settings(&bytes, target));
+                }
             }
         }
         Ok(problems)

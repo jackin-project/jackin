@@ -26,6 +26,7 @@ pub(crate) fn path(text: &str) -> Result<SandboxPath, Box<dyn Error>> {
 
 pub(crate) fn limits(ready_secs: u64, supervisor_secs: u64) -> LaunchLimits {
     LaunchLimits {
+        preparation: Duration::from_secs(ready_secs),
         ready: Duration::from_secs(ready_secs),
         supervisor: Duration::from_secs(supervisor_secs),
         attempt: Duration::from_secs(20),

@@ -40,8 +40,10 @@ impl Tracker {
         self.open.map(|(step, _)| step)
     }
 
-    pub(super) fn skip(&mut self, reason: SkipReason) {
-        if let Some((_, result)) = &mut self.open {
+    pub(super) fn skip(&mut self, step: LaunchStep, reason: SkipReason) {
+        if let Some((open, result)) = &mut self.open
+            && *open == step
+        {
             *result = StepResult::Skipped(reason);
         }
     }
@@ -51,16 +53,17 @@ impl Tracker {
         events: &LaunchEvents,
         step: LaunchStep,
         known: Option<&SandboxName>,
-    ) {
+    ) -> bool {
         let index = position(step);
         if index < self.next {
-            return;
+            return false;
         }
         self.close(events, known).await;
         self.fill(events, index, false, known).await;
         events.emit(LaunchEvent::StepStarted(step)).await;
         self.open = Some((step, StepResult::Done));
         self.next = index + 1;
+        true
     }
 
     pub(super) async fn finish(

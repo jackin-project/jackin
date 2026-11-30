@@ -36,6 +36,12 @@ pub(super) struct Expected<'a> {
     pub(super) absent: &'a [&'a str],
 }
 
+pub(super) struct ExpectedMetric<'a> {
+    pub(super) name: &'a str,
+    pub(super) present: &'a [&'a str],
+    pub(super) absent: &'a [&'a str],
+}
+
 pub(super) async fn focus(lab: &mut Lab, dialog: &str, action: &str) -> TestResult {
     let button = WidgetId::of(dialog).sub(action);
     for _ in 0..24 {
@@ -77,6 +83,20 @@ pub(super) async fn journey(
     snapshot: Value,
     expected: Expected<'_>,
     metric: Option<(&str, &[&str])>,
+) -> TestResult {
+    let metric = metric.map(|(name, present)| ExpectedMetric {
+        name,
+        present,
+        absent: &[],
+    });
+    journey_metrics(provider, snapshot, expected, metric.as_slice()).await
+}
+
+pub(super) async fn journey_metrics(
+    provider: UsageProvider,
+    snapshot: Value,
+    expected: Expected<'_>,
+    metrics: &[ExpectedMetric<'_>],
 ) -> TestResult {
     let mut lab = Lab::open().await?;
     let path = lab
@@ -159,26 +179,73 @@ pub(super) async fn journey(
             "unexpected {text:?}\n{account}\n{board}"
         );
     }
-    if let Some((name, details)) = metric {
-        for index in 0..total {
-            if total > 1 {
-                select_reading(&mut lab, index).await?;
-            } else {
-                activate(&mut lab, BOARD, "save").await?;
-            }
-            let view = lab.console.screen_at(180, 100);
-            if view.contains(&format!("{label} · {name}")) {
-                for value in details {
-                    assert!(
-                        view.contains(value),
-                        "missing metric detail {value:?}\n{view}"
-                    );
-                }
-                return Ok(());
-            }
+    let mut remaining: Vec<_> = metrics.iter().collect();
+    for index in 0..total {
+        if remaining.is_empty() {
+            return Ok(());
+        }
+        if total > 1 {
+            select_reading(&mut lab, index).await?;
+        } else {
             activate(&mut lab, BOARD, "save").await?;
         }
-        return Err(format!("metric {name} unavailable").into());
+        let screen = lab.console.screen_at(180, 100);
+        if let Some((position, view)) =
+            remaining.iter().enumerate().find_map(|(position, metric)| {
+                metric_dialog(&screen, &format!("{label} · {}", metric.name))
+                    .map(|view| (position, view))
+            })
+        {
+            let metric = remaining.remove(position);
+            for value in metric.present {
+                assert!(
+                    view.contains(value),
+                    "missing metric detail {value:?}\n{view}"
+                );
+            }
+            for value in metric.absent {
+                assert!(
+                    !view.contains(value),
+                    "unexpected metric detail {value:?}\n{view}"
+                );
+            }
+        }
+        if !remaining.is_empty() {
+            activate(&mut lab, BOARD, "save").await?;
+        }
+    }
+    if let Some(metric) = remaining.first() {
+        return Err(format!("metric {} unavailable", metric.name).into());
     }
     Ok(())
+}
+
+fn metric_dialog(screen: &str, title: &str) -> Option<String> {
+    let decorated_title = format!("╭─ {title} ─");
+    let mut headers = screen.lines().enumerate().flat_map(|(row, line)| {
+        line.match_indices(decorated_title.as_str())
+            .map(move |(start, _)| (row, line, start))
+    });
+    let (top, header, start) = headers.next()?;
+    if headers.next().is_some() {
+        return None;
+    }
+    let left = header[..start].chars().count();
+    let width = header[start..].chars().position(|ch| ch == '╮')? + 1;
+    let mut rows = screen
+        .lines()
+        .skip(top)
+        .map(|line| line.chars().skip(left).take(width).collect::<String>());
+    let mut dialog = vec![rows.next()?];
+    for row in rows {
+        if row.starts_with('╰') && row.ends_with('╯') {
+            dialog.push(row);
+            return Some(dialog.join("\n"));
+        }
+        if !row.starts_with('│') || !row.ends_with('│') {
+            return None;
+        }
+        dialog.push(row);
+    }
+    None
 }

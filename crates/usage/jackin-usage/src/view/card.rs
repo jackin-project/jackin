@@ -5,7 +5,7 @@ use jackin_core::Timestamp;
 
 use super::detail;
 use super::model::{
-    AccountQuota, Feed, Meter, Note, Reading, ResetStatus, TodayTokens, UsageView, Used,
+    AccountQuota, Fact, Feed, Meter, Note, Reading, ResetStatus, TodayTokens, UsageView, Used,
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
@@ -48,6 +48,7 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
             lines.extend(detail::note_lines(account, note, view, &ctx));
         }
     }
+    lines.extend(activity_failure_lines(account, ctx));
     lines.extend(failure_lines(account, view, ctx));
     lines.extend(feed_lines(account, view, ctx));
     lines.extend(duplicate_lines(account));
@@ -360,6 +361,31 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             (label.clone(), parts)
         }
     }
+}
+
+pub(crate) fn activity_failure_lines(account: &AccountQuota, ctx: Ctx) -> Vec<Line> {
+    let Some((failed_at, as_of, read_at)) = account.facts.iter().find_map(|fact| match fact {
+        Fact::ActivityFailure {
+            failed_at,
+            as_of,
+            read_at,
+        } => Some((*failed_at, *as_of, *read_at)),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let mut parts = vec![Part::new(
+        format!("Activity refresh failed at {}", failed_at.rfc3339()),
+        Tone::Warn,
+    )];
+    parts.extend(as_of.map(|date| Part::new(format!("Activity as of {date}"), Tone::Dim)));
+    parts.extend(read_at.map(|at| Part::new(format!("read at {}", at.rfc3339()), Tone::Dim)));
+    text::wrap(
+        vec![Span::plain(" ".repeat(FAILURE_INDENT))],
+        FAILURE_INDENT,
+        &parts,
+        ctx.columns(),
+    )
 }
 
 fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {

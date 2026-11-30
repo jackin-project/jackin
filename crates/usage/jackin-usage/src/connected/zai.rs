@@ -51,14 +51,14 @@ pub(super) async fn read(
                 2_592_000,
             ),
             Some("TOKENS_LIMIT" | "CREDIT_LIMIT") => {
-                let n = json_integer(&row["number"])
-                    .filter(|n| *n > 0)
-                    .ok_or(invalid.clone())?;
-                let seconds = match json_integer(&row["unit"]).ok_or(invalid.clone())? {
-                    3 => 3600,
-                    4 => 86400,
-                    5 => 2_592_000,
-                    6 => 604800,
+                let Some(n) = json_integer(&row["number"]).filter(|n| *n > 0) else {
+                    continue;
+                };
+                let seconds = match json_integer(&row["unit"]) {
+                    Some(3) => 3600,
+                    Some(4) => 86400,
+                    Some(5) => 2_592_000,
+                    Some(6) => 604800,
                     _ => continue,
                 };
                 let span = n.checked_mul(seconds).ok_or(invalid.clone())?;

@@ -78,6 +78,7 @@ pub struct ShellWitness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trigger {
     Op(GatewayOp),
+    DeleteProvider,
     Write(SandboxPath),
     Program(SandboxPath),
 }
@@ -441,6 +442,10 @@ impl FakeGateway {
         self.registry().profiles.keys().cloned().collect()
     }
 
+    pub fn profile(&self, id: &ProfileId) -> Option<ProviderProfile> {
+        self.registry().profiles.get(id).cloned()
+    }
+
     fn registry(&self) -> MutexGuard<'_, Registry> {
         locked(&self.registry)
     }
@@ -743,9 +748,10 @@ impl Gateway for FakeGateway {
 
     async fn delete_provider(&self, name: &ProviderName) -> Result<(), GatewayError> {
         tokio::task::yield_now().await;
-        self.pause(GatewayOp::Provider, None, None).await?;
+        self.pause(GatewayOp::Provider, Some(&Trigger::DeleteProvider), None)
+            .await?;
         let mut registry = self.registry();
-        registry.strike(GatewayOp::Provider)?;
+        registry.strike_at(GatewayOp::Provider, Some(&Trigger::DeleteProvider))?;
         let attached: Vec<String> = registry
             .sandboxes
             .values()

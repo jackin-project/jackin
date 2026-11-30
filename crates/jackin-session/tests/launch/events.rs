@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_image::{BuildStage, ImageEvent};
-use jackin_openshell::GatewayOp;
-use jackin_session::{LaunchEvent, LaunchOutcome, LaunchStep, SkipReason, StepResult};
+use jackin_openshell::{Gateway, GatewayOp};
+use jackin_session::{
+    LaunchEvent, LaunchOutcome, LaunchStep, LineDelivery, SkipReason, StepResult,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::support::{TestResult, guard, launch_rig, ready, unreachable};
-use jackin_testkit::{Fault, Outcome, Trigger};
+use jackin_testkit::{Fault, Outcome, SupervisorModel, Trigger};
 
 fn checked(events: &[LaunchEvent]) -> Result<Vec<(LaunchStep, StepResult)>, String> {
     let mut results = Vec::new();
@@ -198,6 +200,68 @@ async fn a_recreated_sandbox_keeps_the_events_forward_only() -> TestResult {
         let run = rig.launch_observed(1).await?;
         checked(&run.events)?;
         ready(run)?;
+        Ok(())
+    })
+    .await
+}
+
+async fn until_supervisor_starts(
+    feed: &mut jackin_session::LaunchFeed,
+    seen: &mut Vec<LaunchEvent>,
+) -> bool {
+    while let Some(event) = feed.recv().await {
+        let supervisor = event == LaunchEvent::StepStarted(LaunchStep::Supervisor);
+        seen.push(event);
+        if supervisor {
+            return true;
+        }
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_sandbox_deleted_during_the_supervisor_wait_keeps_the_events_well_formed() -> TestResult {
+    guard(async {
+        let rig = launch_rig().await?;
+        rig.gateway()
+            .set_supervisor(SupervisorModel::NeverWritesState);
+        let name = rig.sandbox_name(1)?;
+        let plan = rig.plan(1)?;
+        let (events, mut feed) = jackin_session::launch_events(LineDelivery::Reliable);
+        let peer = async {
+            let mut seen = Vec::new();
+            let deleted = until_supervisor_starts(&mut feed, &mut seen).await;
+            if deleted {
+                rig.gateway().set_supervisor(SupervisorModel::Cooperative);
+                rig.gateway().delete_sandbox(&name).await?;
+            }
+            while let Some(event) = feed.recv().await {
+                seen.push(event);
+            }
+            if deleted {
+                Ok::<_, Box<dyn std::error::Error>>(seen)
+            } else {
+                Err("the supervisor step never started".into())
+            }
+        };
+        let (result, seen) = tokio::join!(
+            rig.world
+                .session
+                .launch(plan, events, CancellationToken::new()),
+            peer
+        );
+        let seen = seen?;
+        let result = result.map_err(|failure| format!("{failure:?}"))?;
+        assert!(matches!(result, LaunchOutcome::Ready(_)), "{result:?}");
+        let results = checked(&seen)?;
+        assert_eq!(results.len(), 9);
+        assert!(!seen.iter().any(|event| matches!(
+            event,
+            LaunchEvent::StepFinished {
+                result: StepResult::Skipped(SkipReason::ImageCached),
+                ..
+            }
+        )));
         Ok(())
     })
     .await

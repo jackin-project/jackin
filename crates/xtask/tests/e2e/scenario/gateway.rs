@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jackin_core::{
-    Agent, GatewayName, HostPath, Labels, Phase, ProfileId, ProjectRoot, ProviderName, SandboxName,
-    SandboxPath, Secret, Sha256,
+    AccountName, Agent, GatewayName, HostPath, Labels, Phase, ProfileId, ProjectRoot, ProviderName,
+    SandboxName, SandboxPath, Secret, Sha256,
 };
 use jackin_openshell::{
     Gateway, GatewayError, GatewayHealth, GatewayOp, Missing, PowerAction, ProfileSync,
@@ -14,6 +14,7 @@ use jackin_openshell::{
     ProviderWriteEffect, ProviderWriteError, SandboxCreate, SandboxDetail, SandboxFile,
     SandboxQuery, SandboxView, TerminalRequest, TerminalSession,
 };
+use jackin_session::plan_static_files;
 use jackin_testkit::FakeGateway;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +43,37 @@ fn outcome(code: i32, stdout: &str) -> ProgramOutcome {
 fn selects_agent_under_jackin_start(script: &str, comm: &str) -> bool {
     script.contains("awk '$2 == \"jackin-start\" {print $1; exit}'")
         && script.contains(&format!(" -v comm=\"{comm}\" "))
+}
+
+fn t14_planned_file_response(
+    contents: &str,
+    path: &str,
+    auth_file_path: &str,
+    fault: Option<super::T14PlannedFileFault>,
+) -> Vec<u8> {
+    match fault {
+        Some(super::T14PlannedFileFault::MisleadingSettings)
+            if path == "/sandbox/.claude/settings.json" =>
+        {
+            let mut settings: Value = serde_json::from_str(contents).expect("settings JSON");
+            let expected_model = settings["model"].clone();
+            let expected_env = settings["env"].clone();
+            settings["model"] = Value::String("glm-5.3".to_owned());
+            settings["env"]["ANTHROPIC_BASE_URL"] =
+                Value::String("https://synthetic.invalid".to_owned());
+            settings["unrelated"] = serde_json::json!({
+                "model": expected_model,
+                "env": expected_env,
+            });
+            settings.to_string().into_bytes()
+        }
+        Some(super::T14PlannedFileFault::UnrelatedAuthObject) if path == auth_file_path => {
+            serde_json::json!({"unrelated": {"ANTHROPIC_API_KEY": "placeholder"}})
+                .to_string()
+                .into_bytes()
+        }
+        _ => contents.as_bytes().to_vec(),
+    }
 }
 
 impl ScenarioGateway {
@@ -138,7 +170,7 @@ impl ScenarioGateway {
         let profile = ProviderProfile::parse(jackin_core::tuple_profile_asset(target.tuple()))
             .expect("profile");
         self.fake.ensure_profile(&profile).await?;
-        let account_name = jackin_core::AccountName::parse(account).expect("account");
+        let account_name = AccountName::parse(account).expect("account");
         self.shared
             .state()
             .static_provider_keys
@@ -361,7 +393,7 @@ impl Gateway for ScenarioGateway {
                 Some((from, to)) if from == model.account => to,
                 _ => model.account.clone(),
             };
-            let account = jackin_core::AccountName::parse(&account).expect("account");
+            let account = AccountName::parse(&account).expect("account");
             let providers = vec![self.target().provider_name(&account)];
             detail.providers = providers;
         }
@@ -466,6 +498,24 @@ impl Gateway for ScenarioGateway {
     ) -> Result<Vec<Option<Vec<u8>>>, GatewayError> {
         let knobs = self.shared.knobs().clone();
         let target = self.target();
+        let planned_t14_files = if target.tuple().id == "T14" {
+            let synthetic_account =
+                AccountName::parse("synthetic-zai").expect("synthetic account name");
+            let instances = target
+                .instances(&synthetic_account)
+                .expect("resolved agent instance");
+            Some(
+                plan_static_files(
+                    instances.lead(),
+                    &SandboxPath::from_static("/sandbox"),
+                    &SandboxPath::from_static("/sandbox/project"),
+                    None,
+                )
+                .expect("planned agent files"),
+            )
+        } else {
+            None
+        };
         let _ = sandbox;
         Ok(paths
             .iter()
@@ -479,6 +529,28 @@ impl Gateway for ScenarioGateway {
                             .map_or_else(|| "JACKIN_LAUNCH_ID=x\n".to_owned(), |leak| format!("LEAK={leak}\n"))
                             .into_bytes(),
                     )
+                } else if target.tuple().id == "T14"
+                    && (text == target.behavior().credential.auth_file.path
+                        || target
+                            .behavior()
+                            .credential
+                            .config_files
+                            .iter()
+                            .any(|config| config.path == text))
+                {
+                    planned_t14_files.as_ref().and_then(|files| {
+                        files
+                            .iter()
+                            .find(|file| file.path.as_str() == text)
+                            .map(|file| {
+                                t14_planned_file_response(
+                                    &file.text,
+                                    text,
+                                    &target.behavior().credential.auth_file.path,
+                                    knobs.t14_planned_file_fault,
+                                )
+                            })
+                    })
                 } else if text == target.behavior().credential.auth_file.path {
                     let body = match target.tuple().id {
                         "T01" => {
@@ -489,7 +561,6 @@ impl Gateway for ScenarioGateway {
                             serde_json::json!({"auth_mode":"chatgptAuthTokens","tokens":{"access_token":token,"refresh_token":"","id_token":knobs.auth_id_token.clone().unwrap_or_else(|| jackin_core::CODEX_PLACEHOLDER_ID_TOKEN.to_owned())}})
                         }
                         "T09" => serde_json::json!({"zai": {"type": "api_key", "key": "placeholder"}}),
-                        "T14" => serde_json::json!({"ANTHROPIC_API_KEY": "placeholder"}),
                         _ => Value::Null,
                     };
                     Some(body.to_string().into_bytes())

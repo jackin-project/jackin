@@ -163,6 +163,13 @@ pub(crate) struct Knobs {
     pub create_env_extra: Option<(String, String)>,
     pub target_args_fault: Option<String>,
     pub age_reply: Option<AgeReply>,
+    pub t14_planned_file_fault: Option<T14PlannedFileFault>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum T14PlannedFileFault {
+    MisleadingSettings,
+    UnrelatedAuthObject,
 }
 
 #[derive(Clone, Copy, Debug)]
