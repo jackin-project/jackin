@@ -386,7 +386,7 @@ pub fn meter_reading(view: &UsageView, account: &AccountQuota, meter: &Meter) ->
         exact.push(text::quantity(*used, limit.get(), *unit));
     }
     if !meter.rolled_over && shown.starts_with(['<', '>']) {
-        exact.push(format!("exact {:.2}%", fraction.percent()));
+        exact.push(text::exact_percent(fraction));
     }
     let level = if meter.rolled_over {
         Level::Muted

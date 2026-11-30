@@ -340,6 +340,23 @@ async fn the_grants_of_the_cedar_ember_block_are_windows_port_fidelity() -> Test
     .await
 }
 
+#[tokio::test]
+async fn only_currently_usable_grants_become_windows() -> TestResult {
+    guard(async {
+        let body = r#"{"cedar_ember":{"eligible":true,"grants":[
+            {"type":"weekly","paused":false,"usable_now":true,"resets_left":2,"ends_at":"2026-01-08T00:00:00Z"},
+            {"type":"session","paused":false,"usable_now":false,"resets_left":2,"ends_at":"2026-01-08T00:00:00Z"},
+            {"type":"full","paused":true,"usable_now":true,"resets_left":2,"ends_at":"2026-01-08T00:00:00Z"},
+            {"type":"session","usable_now":true,"resets_left":3,"ends_at":"2026-01-08T00:00:00Z"},
+            {"type":"full","paused":false,"resets_left":4,"ends_at":"2026-01-08T00:00:00Z"}
+        ]}}"#;
+        let weekly = want(WindowKind::Other, "weekly resets", None, Left::Amount("2", "resets"), Some(1_767_830_400));
+        let session = want(WindowKind::Other, "session resets", None, Left::Amount("3", "resets"), Some(1_767_830_400));
+        assert_windows(&windows_for(body).await?, &[weekly, session]);
+        Ok(())
+    }).await
+}
+
 fn used_first(usage: &jackin_usage::AccountUsage) -> f64 {
     windows_of(&usage.outcome)[0]
         .used

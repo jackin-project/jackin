@@ -38,6 +38,18 @@ pub(crate) enum HostProgram {
 }
 
 impl HostProgram {
+    pub(crate) fn at(path: &str) -> Option<Self> {
+        match path {
+            "/bin/sh" => Some(HostProgram::Shell),
+            "/usr/bin/git" => Some(HostProgram::Git),
+            "/usr/bin/printenv" => Some(HostProgram::Printenv),
+            "/usr/bin/find" => Some(HostProgram::Find),
+            "/usr/bin/mkdir" => Some(HostProgram::Mkdir),
+            "/usr/bin/rm" => Some(HostProgram::Rm),
+            _ => None,
+        }
+    }
+
     pub(crate) fn command(self) -> Command {
         let mut command = match self {
             HostProgram::Shell => Command::new("/bin/sh"),

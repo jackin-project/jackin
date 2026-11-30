@@ -80,8 +80,13 @@ fn grants(body: &Value, now: i64) -> Result<Vec<Bucket>, ProviderError> {
     Ok(out)
 }
 
+pub fn grant_usable(grant: &Value) -> bool {
+    grant.get("usable_now").and_then(Value::as_bool) == Some(true)
+        && grant.get("paused").and_then(Value::as_bool) != Some(true)
+}
+
 fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError> {
-    if grant.get("paused").and_then(Value::as_bool) != Some(false) {
+    if !grant_usable(grant) {
         return Ok(None);
     }
     let Some(left) = grant

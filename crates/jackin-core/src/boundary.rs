@@ -4,6 +4,8 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -70,6 +72,14 @@ pub trait Clock: Send + Sync + Debug {
         ANCHOR.get_or_init(Instant::now).elapsed()
     }
     async fn sleep(&self, duration: Duration);
+
+    fn timeout<'a>(
+        &'a self,
+        duration: Duration,
+        work: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move { tokio::time::timeout(duration, work).await.is_ok() })
+    }
 }
 
 pub const UNBOUNDED_READ: usize = usize::MAX;
