@@ -377,3 +377,73 @@ async fn resolve_gateway_refuses_an_https_endpoint_with_credentials_without_echo
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn resolve_gateway_refuses_https_endpoints_with_queries_or_fragments() {
+    let cancel = CancellationToken::new();
+    let home = host("/home/test/.config/openshell");
+    let fs = RegistryFs::default();
+    for file in ["ca.crt", "tls.crt", "tls.key"] {
+        fs.put(
+            &host(&format!(
+                "/home/test/.config/openshell/gateways/{GATEWAY}/mtls/{file}"
+            )),
+            file.as_bytes(),
+        );
+    }
+    let reads_before = fs.reads().len();
+    for (endpoint, host_marker, suffix_marker) in [
+        (
+            "https://query-gateway.example:17670?mode=fast",
+            "query-gateway.example",
+            Some("mode=fast"),
+        ),
+        (
+            "https://empty-query-gateway.example:17670?",
+            "empty-query-gateway.example",
+            None,
+        ),
+        (
+            "https://fragment-gateway.example:17670#overview",
+            "fragment-gateway.example",
+            Some("overview"),
+        ),
+        (
+            "https://empty-fragment-gateway.example:17670#",
+            "empty-fragment-gateway.example",
+            None,
+        ),
+        (
+            "https://path-query-gateway.example:17670/path-query?query-secret",
+            "path-query-gateway.example",
+            Some("query-secret"),
+        ),
+        (
+            "https://path-fragment-gateway.example:17670/path-fragment#fragment-secret",
+            "path-fragment-gateway.example",
+            Some("fragment-secret"),
+        ),
+    ] {
+        let runner = ScriptedRunner::always(exited(0, single(endpoint, "mtls").as_bytes(), b""));
+        let error = resolve_gateway(&runner, &fs, &home, &name(GATEWAY), &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, DiscoveryError::EndpointDelimiters { name } if name.as_str() == GATEWAY),
+            "{endpoint}: {error:?}"
+        );
+        let display = error.to_string();
+        let debug = format!("{error:?}");
+        assert!(
+            display.contains("query or fragment"),
+            "{endpoint}: {display}"
+        );
+        assert!(!display.contains(host_marker), "{endpoint}: {display}");
+        assert!(!debug.contains(host_marker), "{endpoint}: {debug}");
+        if let Some(suffix_marker) = suffix_marker {
+            assert!(!display.contains(suffix_marker), "{endpoint}: {display}");
+            assert!(!debug.contains(suffix_marker), "{endpoint}: {debug}");
+        }
+        assert_eq!(fs.reads().len(), reads_before, "{endpoint}");
+    }
+}
