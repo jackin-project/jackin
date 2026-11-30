@@ -165,7 +165,7 @@ async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()>
 }
 
 #[tokio::test]
-async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<()> {
+async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;
     let http = http(&server, p)?;
@@ -213,15 +213,8 @@ async fn chatgpt_dual_windows_credits_partial_history_and_inventory() -> Result<
     )
     .await?;
     assert_eq!(later["resets"], json!([]));
-    assert_eq!(later["history"]["ranges"]["last30"]["observedDays"], 28);
-    assert_eq!(
-        later["history"]["ranges"]["last30"]["totals"]["tokens"],
-        9.0
-    );
-    assert_eq!(
-        later["history"]["ranges"]["last30"]["byModel"]["m"]["turns"],
-        2.0
-    );
+    assert_eq!(later["history"]["counts"], first["history"]["counts"]);
+    assert_eq!(later["history"]["ranges"], first["history"]["ranges"]);
     assert!(server.mismatches().is_empty());
     Ok(())
 }

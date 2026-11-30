@@ -119,10 +119,8 @@ async fn ledger(
         .filter(|(i, d)| *i < 2 || !days.contains_key(*d) || prior["today"].as_str() == Some(*d))
         .map(|(_, d)| d)
         .collect();
-    for day in &due {
-        days.remove(*day);
-    }
     let mut hold = prior["retryAt"].as_i64().filter(|at| *at > ctx.now);
+    let mut fetched = None;
     if hold.is_none() {
         let (path, query) = report.endpoint();
         let url = format!(
@@ -130,16 +128,10 @@ async fn ledger(
             due.last().unwrap_or(&today)
         );
         match ctx.get(&url, headers).await {
-            Ok(body) => {
-                if let Some((mut readings, quiet)) = parse(&body, report) {
-                    for day in due {
-                        days.insert(
-                            day.clone(),
-                            readings.remove(day).unwrap_or_else(|| quiet.clone()),
-                        );
-                    }
-                }
-            }
+            Ok(body) => match parse(&body, report) {
+                Some(readings) => fetched = Some(readings),
+                None => return prior.clone(),
+            },
             Err(ProviderError::RateLimited {
                 retry_after_seconds,
             }) => {
@@ -147,8 +139,23 @@ async fn ledger(
                     i64::try_from(retry_after_seconds.unwrap_or(3600)).unwrap_or(i64::MAX),
                 ));
             }
-            Err(_) => {}
+            Err(_) => return prior.clone(),
         }
+    }
+    let Some((mut readings, quiet)) = fetched else {
+        let mut result = prior.clone();
+        if let Some(t) = hold {
+            result["retryAt"] = json!(t);
+        }
+        return result;
+    };
+    for day in due {
+        days.insert(
+            day.clone(),
+            readings
+                .remove(day.as_str())
+                .unwrap_or_else(|| quiet.clone()),
+        );
     }
     let mut result = json!({"days":days,"readAt":ctx.now,"today":today});
     if let Some(t) = hold {
