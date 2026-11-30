@@ -11,13 +11,13 @@ use jackin_core::{
 };
 use jackin_image::{BuiltImage, ImageHold, ImageSource, ensure_held};
 use jackin_openshell::{
-    GatewayError, GatewayOp, Missing, PowerAction, ProgramRun, ProgramStdin, ProviderState,
-    SandboxFile, SandboxQuery, SandboxView,
+    GatewayError, GatewayOp, Missing, PowerAction, ProgramRun, ProgramStdin, SandboxFile,
+    SandboxQuery, SandboxView,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::accounts::AccountError;
+use crate::accounts::{AccountError, LaunchProviderError};
 use crate::credentials::KimiLoginMetadata;
 use crate::files::render_auth_json;
 use crate::launch::certs::{self, Bound};
@@ -459,53 +459,32 @@ impl Run<'_> {
                 .map(|((name, account), agent)| (name, account, *agent))
                 .collect()
         };
+        let mut changed = false;
         for (name, account, agent) in &names {
-            let metadata = self
+            let (synced, metadata) = self
                 .session
-                .launch_metadata(account, *agent, self.cancel)
+                .sync_provider(account, name, *agent, self.cancel)
                 .await
-                .map_err(|source| match source {
-                    cancelled if cancelled.is_cancelled() => Stop::Cancelled,
-                    other => failed(
+                .map_err(|error| match error {
+                    LaunchProviderError::Inspect(source) => failed(LaunchStep::Provider, source),
+                    LaunchProviderError::Prepare(source) if source.is_cancelled() => {
+                        Stop::Cancelled
+                    }
+                    LaunchProviderError::Prepare(source) => failed(
                         LaunchStep::Provider,
                         LaunchError::ProviderUnavailable {
                             account: account.name().clone(),
-                            source: Box::new(other),
+                            source: Box::new(source),
                         },
                     ),
                 })?;
-            if let Some(metadata) = &metadata {
-                self.kimi.insert(account.name().clone(), metadata.clone());
+            if let Some(metadata) = metadata {
+                self.kimi.insert(account.name().clone(), metadata);
             }
-            let state = read_until_cancelled(
-                self.cancel,
-                GatewayOp::Provider,
-                self.session.deps.gateway.provider_state(name),
-            )
-            .await
-            .map_err(|error| failed(LaunchStep::Provider, error))?;
-            self.live()?;
-            if state == ProviderState::Present && !Session::holds_static_key(account, *agent) {
-                self.tracker.skip(SkipReason::ProviderPresent);
-                continue;
-            }
-            let synced = self
-                .session
-                .sync_provider(account, name, *agent, metadata.as_ref(), self.cancel)
-                .await
-                .map_err(|source| match source {
-                    cancelled if cancelled.is_cancelled() => Stop::Cancelled,
-                    other => failed(
-                        LaunchStep::Provider,
-                        LaunchError::ProviderUnavailable {
-                            account: account.name().clone(),
-                            source: Box::new(other),
-                        },
-                    ),
-                })?;
-            if !synced {
-                self.tracker.skip(SkipReason::ProviderPresent);
-            }
+            changed |= synced;
+        }
+        if !changed {
+            self.tracker.skip(SkipReason::ProviderPresent);
         }
         self.done.steps.insert(LaunchStep::Provider);
         Ok(())
@@ -664,7 +643,7 @@ impl Run<'_> {
 
     async fn wait(&mut self, kind: Wait) -> Result<(), Stop> {
         self.enter(match kind {
-            Wait::Ready => LaunchStep::Ready,
+            Wait::Preparation | Wait::Ready => LaunchStep::Ready,
             Wait::Supervisor => LaunchStep::Supervisor,
             Wait::Attempt => LaunchStep::Start,
         })
