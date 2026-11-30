@@ -4,11 +4,12 @@
 use std::time::Duration;
 
 use jackin_core::{
-    CREDENTIAL_FILE_MAX_BYTES, FsError, HostPath, ProcessError, ProcessStatus, Program,
-    StdFileSystem,
+    CREDENTIAL_FILE_MAX_BYTES, FsError, GatewayName, HostPath, ProcessError, ProcessStatus,
+    Program, StdFileSystem,
 };
 use jackin_openshell::{
-    DiscoveryError, GatewayAuth, RegisteredGateway, registered_gateways, resolve_gateway,
+    DiscoveryError, GatewayAuth, RegisteredGateway, SkippedGateway, gateway_listing,
+    registered_gateways, resolve_gateway,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +34,16 @@ const THREE: &str = r#"[
   {"name": "jackin-local", "endpoint": "https://localhost:17670", "auth": "mtls", "extra": {"nested": 1}},
   {"name": "cloud", "endpoint": "https://gw.example.com", "auth": "oidc", "future_field": true},
   {"name": "other", "endpoint": "https://other.example.com:8443", "auth": "mtls"}
+]"#;
+
+const MIXED: &str = r#"[
+  {"name": "jackin-local", "endpoint": "https://localhost:17670", "auth": "mtls"},
+  {"name": "broken", "auth": "mtls"}
+]"#;
+
+const REJECTED: &str = r#"[
+  {"name": "bad name", "endpoint": "https://localhost:17670", "auth": "mtls"},
+  {"name": "jackin-local", "endpoint": "https://localhost:17670", "auth": "mtls"}
 ]"#;
 
 fn entry(name_text: &str, endpoint: &str, auth: GatewayAuth) -> RegisteredGateway {
@@ -88,6 +99,118 @@ async fn registered_gateways_parses_the_cli_json_without_connecting() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_entry_does_not_stop_the_valid_ones() {
+    let cancel = CancellationToken::new();
+    let home = host("/home/test/.config/openshell");
+    let fs = RegistryFs::default();
+    for file in ["ca.crt", "tls.crt", "tls.key"] {
+        fs.put(
+            &host(&format!(
+                "/home/test/.config/openshell/gateways/{GATEWAY}/mtls/{file}"
+            )),
+            file.as_bytes(),
+        );
+    }
+    let runner = ScriptedRunner::always(exited(0, MIXED.as_bytes(), b""));
+
+    let resolved = resolve_gateway(&runner, &fs, &home, &name(GATEWAY), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(resolved.name().as_str(), GATEWAY);
+    assert_eq!(resolved.endpoint(), "https://localhost:17670");
+
+    assert_eq!(
+        registered_gateways(&runner, &cancel).await.unwrap(),
+        vec![entry(
+            "jackin-local",
+            "https://localhost:17670",
+            GatewayAuth::Mtls
+        )]
+    );
+
+    let listing = gateway_listing(&runner, &cancel).await.unwrap();
+    assert_eq!(
+        listing.gateways,
+        vec![entry(
+            "jackin-local",
+            "https://localhost:17670",
+            GatewayAuth::Mtls
+        )]
+    );
+    assert_eq!(
+        listing.skipped,
+        vec![SkippedGateway {
+            name: Some("broken".to_owned()),
+            reason: "the entry has no string field endpoint".to_owned(),
+        }]
+    );
+
+    let error = resolve_gateway(&runner, &fs, &home, "broken", &cancel)
+        .await
+        .unwrap_err();
+    let unusable = match &error {
+        DiscoveryError::UnusableGateway { name, reason } => (name.as_str(), reason.as_str()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        unusable,
+        ("broken", "the entry has no string field endpoint")
+    );
+    assert!(!error.to_string().contains("not registered"), "{error}");
+
+    let nameless = ScriptedRunner::always(exited(0, b"[{\"auth\": \"mtls\"}]", b""));
+    let listing = gateway_listing(&nameless, &cancel).await.unwrap();
+    assert_eq!(
+        listing.skipped,
+        vec![SkippedGateway {
+            name: None,
+            reason: "the entry has no string field name".to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_name_the_rule_rejects_is_reported_distinctly() {
+    let cancel = CancellationToken::new();
+    let home = host("/home/test/.config/openshell");
+    let fs = RegistryFs::default();
+    let runner = ScriptedRunner::always(exited(0, REJECTED.as_bytes(), b""));
+
+    let error = resolve_gateway(&runner, &fs, &home, "bad name", &cancel)
+        .await
+        .unwrap_err();
+    let rejected = match &error {
+        DiscoveryError::RejectedGatewayName { name, reason } => (name.as_str(), reason.as_str()),
+        other => panic!("{other:?}"),
+    };
+    let rule = GatewayName::parse("bad name").unwrap_err().to_string();
+    assert_eq!(rejected, ("bad name", rule.as_str()));
+    let shown = format!("{error} {error:?}");
+    assert!(shown.contains("is not valid"), "{shown}");
+    assert!(!shown.contains("not registered"), "{shown}");
+
+    let listing = gateway_listing(&runner, &cancel).await.unwrap();
+    assert_eq!(
+        listing.gateways,
+        vec![entry(
+            "jackin-local",
+            "https://localhost:17670",
+            GatewayAuth::Mtls
+        )]
+    );
+    assert_eq!(
+        listing.skipped,
+        vec![SkippedGateway {
+            name: Some("bad name".to_owned()),
+            reason: format!(
+                "the name is not a valid gateway name: {}",
+                GatewayName::parse("bad name").unwrap_err()
+            ),
+        }]
     );
 }
 
