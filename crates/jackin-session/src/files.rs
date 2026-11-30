@@ -113,14 +113,7 @@ pub fn render_omp_config(
         None => tuple.default_model,
     };
     let provider = tuple.omp_provider_id().unwrap_or_default();
-    let env = tuple.omp_credential_env().unwrap_or_default();
-    let base_url = match tuple.omp_base_url() {
-        Some(url) => format!("    baseUrl: {url}\n"),
-        None => String::new(),
-    };
-    Ok(format!(
-        "providers:\n  {provider}:\n{base_url}    apiKey: placeholder\ncredentialEnv: {env}\nmodelRoles:\n  default: {provider}/{model}\n"
-    ))
+    Ok(format!("modelRoles:\n  default: {provider}/{model}\n"))
 }
 
 pub fn render_claude_config(
@@ -186,7 +179,10 @@ pub fn render_omp_models(
     if tuple.omp_auth_header() {
         text.push_str("    authHeader: true\n");
     }
-    if tuple.omp_custom_model() {
+    if tuple.omp_custom_model(model) {
+        if tuple.omp_model_api() == Some("anthropic-messages") {
+            text.push_str("    auth: apiKey\n");
+        }
         text.push_str("    models:\n      - id: ");
         text.push_str(model);
         text.push('\n');

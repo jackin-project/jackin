@@ -438,7 +438,7 @@ async fn preselected(
                 agent: jackin_console::domain::agent::Agent::Codex,
                 provider: Provider::Zai,
                 account: None,
-                model: "glm-5.3".to_owned(),
+                model: jackin_console::domain::tuple::ModelChoice::Explicit("glm-5.3".to_owned()),
             }],
             task: None,
         },

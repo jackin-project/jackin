@@ -275,7 +275,9 @@ async fn a_launch_runs_on_the_new_default_after_the_default_left_the_config() ->
                     agent: jackin_console::domain::agent::Agent::Codex,
                     provider: Provider::Zai,
                     account: None,
-                    model: "glm-5.3".to_owned(),
+                    model: jackin_console::domain::tuple::ModelChoice::Explicit(
+                        "glm-5.3".to_owned(),
+                    ),
                 }],
                 task: None,
             },

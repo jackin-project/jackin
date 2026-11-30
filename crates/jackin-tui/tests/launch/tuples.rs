@@ -41,7 +41,7 @@ async fn launch(
                 agent,
                 provider,
                 account: None,
-                model: String::new(),
+                model: jackin_console::domain::tuple::ModelChoice::Automatic(String::new()),
             }],
             task: None,
         },

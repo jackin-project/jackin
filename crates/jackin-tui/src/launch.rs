@@ -12,6 +12,7 @@ use jackin_console::domain::agent::Agent;
 use jackin_console::domain::docker::DockerCapability;
 use jackin_console::domain::instance::InstanceEntry;
 use jackin_console::domain::launch::{LaunchContent, LaunchFailure, NextStep, RefusalReason};
+use jackin_console::domain::tuple::ModelChoice;
 use jackin_console::launch::{
     EnvAnswer, EnvQuestion, FailedLaunch, LaunchEvent, LaunchFeed, LaunchTarget, ReadyInstance,
     TypedKey,
@@ -27,9 +28,9 @@ use jackin_openshell::GatewayError;
 use jackin_session::{
     AccountError, LaunchError, LaunchEvent as SessionEvent, LaunchFailure as SessionFailure,
     LaunchNextStep, LaunchOutcome, LaunchPlan, LaunchRequest, LaunchStep, LaunchWarning,
-    LineDelivery, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate, RestoreFinding,
-    RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name, error_chain,
-    launch_events, lookup_workspace, plan_launch,
+    LineDelivery, NativeCodexModel, PlanError, Prompting, RECOVERY_LOOKUP_BUDGET, RestoreCandidate,
+    RestoreFinding, RoleError, Session, StepResult, WorkspaceLookup, adhoc_workspace_name,
+    error_chain, launch_events, lookup_workspace, plan_launch,
 };
 use termrock::widgets::steps::StepState;
 use thiserror::Error;
@@ -381,6 +382,7 @@ type Choice = (
     jackin_core::Provider,
     Option<AccountName>,
     String,
+    bool,
 );
 
 fn resolve_choices(
@@ -414,7 +416,19 @@ fn resolve_choices(
                 .ok()
                 .or_else(|| config.default_account(core_provider).cloned()),
         };
-        choices.push((core, core_provider, account, choice.model.clone()));
+        let (model, explicit_model) = match &choice.model {
+            ModelChoice::Automatic(model) => (model.clone(), false),
+            ModelChoice::Explicit(model) => (model.clone(), true),
+        };
+        choices.push((
+            core,
+            core_provider,
+            account,
+            model,
+            explicit_model
+                && core == jackin_core::Agent::Codex
+                && core_provider == jackin_core::Provider::Codex,
+        ));
     }
     if choices.is_empty() {
         choices.push((
@@ -422,6 +436,7 @@ fn resolve_choices(
             jackin_core::Provider::Codex,
             None,
             String::new(),
+            false,
         ));
     }
     Ok(choices)
@@ -429,7 +444,7 @@ fn resolve_choices(
 
 fn instances_of(choices: &[Choice]) -> Option<jackin_core::AgentInstances> {
     let mut items = Vec::new();
-    for (core, core_provider, account, model) in choices {
+    for (core, core_provider, account, model, _) in choices {
         let account = account.clone()?;
         let model = if model.is_empty() {
             jackin_core::lookup_tuple(*core, *core_provider)
@@ -553,11 +568,11 @@ impl Run {
         let choices = resolve_choices(&self.wanted, &config, &name, &role_name)?;
         let account = choices
             .first()
-            .and_then(|(_, _, account, _)| account.clone());
+            .and_then(|(_, _, account, _, _)| account.clone());
         let mut values = BTreeMap::new();
         let (agent, provider) = choices.first().map_or(
             (jackin_core::Agent::Codex, jackin_core::Provider::Codex),
-            |(agent, provider, _, _)| (*agent, *provider),
+            |(agent, provider, _, _, _)| (*agent, *provider),
         );
         loop {
             let mut request = LaunchRequest::new(
@@ -571,12 +586,19 @@ impl Run {
             .prompting(Prompting::Interactive)
             .env(values.clone())
             .task(self.wanted.task.clone());
-            if let Some((core, provider, _, _)) = choices.first() {
+            if let Some((core, provider, _, _, _)) = choices.first() {
                 request = request.tuple(*core, *provider);
+            }
+            if choices.iter().any(|(core, provider, _, _, explicit)| {
+                *explicit
+                    && *core == jackin_core::Agent::Codex
+                    && *provider == jackin_core::Provider::Codex
+            }) {
+                request = request.native_codex_model(NativeCodexModel::ExplicitInstance);
             }
             let first_has_account = choices
                 .first()
-                .is_some_and(|(_, _, account, _)| account.is_some());
+                .is_some_and(|(_, _, account, _, _)| account.is_some());
             if (self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account)
                 && let Some(instances) = instances_of(&choices)
             {
