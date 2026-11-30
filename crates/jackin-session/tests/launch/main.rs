@@ -35,5 +35,9 @@ mod upload_timeout;
 mod workspace_fence;
 mod worktree;
 
+#[path = "../common/tap.rs"]
+#[expect(dead_code, reason = "the launch tests use part of the shared tap")]
+mod tap;
+
 #[path = "../support/trap.rs"]
 mod trap;
