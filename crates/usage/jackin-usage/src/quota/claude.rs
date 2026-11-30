@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Robin Ebers
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
+use jackin_usage_provider_claude::grant_usable;
 use jackin_usage_provider_core::{ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
@@ -87,17 +88,16 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
     }
-    if !held && ctx.due("planReadAt", 3600, 0) {
-        if let Ok(profile) = ctx
-            .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
-            .await
-            && let Some(name) = plan(&profile["organization"])
-        {
-            out["plan"] = json!(name);
-        }
-        out["planReadAt"] = json!(ctx.now);
+    if held {
+        ctx.restore(&mut out, &["plan", "planReadAt", "planAttemptAt"]);
     } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
+        ctx.refresh_plan(
+            &mut out,
+            "https://api.anthropic.com/api/oauth/profile",
+            &[HEADERS[0]],
+            |profile| plan(&profile["organization"]),
+        )
+        .await;
     }
     if out["plan"]
         .as_str()
@@ -171,7 +171,7 @@ pub(crate) fn inventory(block: &Value) -> Option<(Vec<Value>, Value)> {
                     },
                 }
             };
-            let mut row = json!({"id":id,"kind":kind,"remaining":u64::try_from(remaining as i64).ok()?,"usable":grant["usable_now"]==true && grant["paused"]!=true,"clears":clears,"givesBackWeekly":grant["gives_back_weekly"]==true});
+            let mut row = json!({"id":id,"kind":kind,"remaining":u64::try_from(remaining as i64).ok()?,"usable":grant_usable(grant),"clears":clears,"givesBackWeekly":grant["gives_back_weekly"]==true});
             if let Some(t) = json_epoch(&grant["ends_at"]) {
                 row["expiresAt"] = json!(t);
             }
