@@ -421,6 +421,7 @@ fn attach_fault(error: &AttachError) -> LinkFault {
                 SecondaryAttachError::StopUnconfirmed(gateway)
                 | SecondaryAttachError::RecordCleanup(gateway)
                 | SecondaryAttachError::OpenUnconfirmed(gateway)
+                | SecondaryAttachError::RecordMissing(gateway)
                 | SecondaryAttachError::OpenFailedAfterStop(gateway),
             ..
         } => fault(error, Some(gateway)),
@@ -429,7 +430,11 @@ fn attach_fault(error: &AttachError) -> LinkFault {
         | AttachError::MainProcessEnded { .. }
         | AttachError::EnvFile { .. }
         | AttachError::Secondary {
-            failure: SecondaryAttachError::CancelledAfterStop,
+            failure:
+                SecondaryAttachError::Busy
+                | SecondaryAttachError::Fs(_)
+                | SecondaryAttachError::Path(_)
+                | SecondaryAttachError::CancelledAfterStop,
             ..
         } => fault(error, None),
     }

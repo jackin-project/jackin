@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::Path;
 use std::time::Duration;
 
 use jackin_core::{
-    Agent, AgentInstance, AgentInstances, SandboxLabels, SandboxName, SandboxPath, TerminalText,
-    plain,
+    Agent, AgentInstance, AgentInstances, FileLock, FsError, HostPath, PathError, SandboxLabels,
+    SandboxName, SandboxPath, TerminalText, plain,
 };
 use jackin_openshell::{
     GatewayError, GatewayOp, Missing, ProgramOutcome, ProgramRun, ProgramStdin, SandboxView,
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::service::{Located, Session, read_until_cancelled};
 
 const KILL_POLL: Duration = Duration::from_millis(100);
-const KILL_EXIT: Duration = Duration::from_secs(30);
+pub(crate) const KILL_EXIT: Duration = Duration::from_secs(30);
 
 const INSTANCE_WRAPPER: &str = r#"token=''
 for candidate in /usr/bin/ps /bin/ps; do
@@ -128,6 +129,25 @@ pub enum IntegrateError {
     Conflict { branch: String },
     #[error("agent {} is not in this sandbox", plain(.agent))]
     UnknownAgent { agent: String },
+    #[error(
+        "another operation on {} in sandbox {sandbox} is in progress; retry after it finishes",
+        .agent.as_str()
+    )]
+    Busy { sandbox: SandboxName, agent: Agent },
+    #[error(transparent)]
+    Fs(#[from] FsError),
+    #[error(transparent)]
+    Path(#[from] PathError),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum InstanceLockError {
+    #[error("another operation on this instance is in progress")]
+    Busy,
+    #[error(transparent)]
+    Fs(#[from] FsError),
+    #[error(transparent)]
+    Path(#[from] PathError),
 }
 
 impl From<AgentNamesError> for IntegrateError {
@@ -149,7 +169,7 @@ fn invalid_instance_identity() -> GatewayError {
     }
 }
 
-fn instance_record(agent: Agent) -> SandboxPath {
+pub(crate) fn instance_record(agent: Agent) -> SandboxPath {
     SandboxPath::parse(&format!(
         "/sandbox/.jackin/run/{}/instance.pid",
         agent.as_str()
@@ -503,6 +523,19 @@ impl Session {
         parse_instance_identity(held).map(Some)
     }
 
+    pub(crate) async fn instance_recorded(
+        &self,
+        sandbox: &SandboxName,
+        agent: Agent,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GatewayError> {
+        let record = instance_record(agent);
+        Ok(self
+            .read_instance_identity(sandbox, &record, cancel)
+            .await?
+            .is_some())
+    }
+
     pub(crate) async fn kill_instance(
         &self,
         view: &SandboxView,
@@ -731,6 +764,26 @@ impl Session {
             .await
     }
 
+    pub(crate) async fn lock_instance(
+        &self,
+        sandbox: &SandboxName,
+        agent: Agent,
+    ) -> Result<FileLock, InstanceLockError> {
+        let fs = self.deps.host.fs.as_ref();
+        fs.create_private_dir_all(&self.deps.cache_dir).await?;
+        let file = format!(
+            "instance-{}-{sandbox}-{}.lock",
+            self.gateway_name().as_str(),
+            agent.as_str()
+        );
+        let path = HostPath::resolve(Path::new(&file), &self.deps.cache_dir)?;
+        match fs.lock(&path).await {
+            Ok(lock) => Ok(lock),
+            Err(FsError::LockHeld(_)) => Err(InstanceLockError::Busy),
+            Err(error) => Err(InstanceLockError::Fs(error)),
+        }
+    }
+
     pub async fn stop_instance(
         &self,
         sandbox: &SandboxName,
@@ -744,6 +797,17 @@ impl Session {
                 agent: agent.as_str().to_owned(),
             });
         }
+        let _held = self
+            .lock_instance(sandbox, agent)
+            .await
+            .map_err(|error| match error {
+                InstanceLockError::Busy => IntegrateError::Busy {
+                    sandbox: sandbox.clone(),
+                    agent,
+                },
+                InstanceLockError::Fs(error) => IntegrateError::Fs(error),
+                InstanceLockError::Path(error) => IntegrateError::Path(error),
+            })?;
         self.kill_instance(&view, agent, cancel, || {})
             .await
             .map(drop)

@@ -407,6 +407,54 @@ async fn blocked_vendor_agent_is_refused_before_any_stage() -> TestResult {
     .await
 }
 
+#[tokio::test]
+async fn an_out_of_catalog_agent_is_refused_before_any_stage() -> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        let mut console = console(&rig).await?;
+        let world = &console.console().app().world;
+        let workspace = world
+            .workspaces
+            .iter()
+            .find(|found| found.name == "platform-backend")
+            .map(|found| found.id)
+            .ok_or("no platform-backend workspace")?;
+        let events = direct_launch(
+            world,
+            &LaunchTarget {
+                workspace: Some(workspace),
+                role: "sentinel".to_owned(),
+                instances: vec![InstanceChoice {
+                    agent: ConsoleAgent::Amp,
+                    provider: ConsoleAgent::Amp.provider(),
+                    account: None,
+                    model: String::new(),
+                }],
+                task: None,
+            },
+        )
+        .await?;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [LaunchEvent::Refused(RefusalReason::AgentNotLaunchable {
+                    agent: ConsoleAgent::Amp,
+                    launchable: ConsoleAgent::Codex,
+                })]
+            ),
+            "{events:?}"
+        );
+        let sandboxes = rig.gateway().sandboxes();
+        let providers = rig.gateway().providers();
+        let builds = rig.world.engine.builds();
+        assert!(sandboxes.is_empty(), "sandboxes: {}", sandboxes.len());
+        assert!(providers.is_empty(), "providers: {}", providers.len());
+        assert!(builds.is_empty(), "builds: {}", builds.len());
+        Ok(())
+    })
+    .await
+}
+
 async fn elsewhere(rig: &Rig) -> Result<(ConsoleRig, String, RepoFixture), Failure> {
     elsewhere_in(rig, RepoFixture::new().await?).await
 }

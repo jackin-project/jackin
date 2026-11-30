@@ -101,7 +101,7 @@ pub(super) fn default_order(id: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-pub(super) fn read(body: &Value) -> Vec<(String, Measure)> {
+pub(super) fn read(body: &Value, now: Option<i64>) -> Vec<(String, Measure)> {
     let mut readings: Vec<_> = body["resources"]
         .as_object()
         .into_iter()
@@ -148,7 +148,7 @@ pub(super) fn read(body: &Value) -> Vec<(String, Measure)> {
         }
     }
     let activity = &body["activity"];
-    if activity.is_object() {
+    if activity.is_object() && now.is_none_or(|at| crate::current_activity(activity, at)) {
         let yesterday = &activity["yesterday"];
         let prior = json!({"totals":activity["prior30Days"], "by_model":prior_models(&activity["days"]),"observedDays":activity["observed_days"],"expectedDays":activity["expected_days"]});
         for (id, range) in [("yesterday", yesterday), ("prior30", &prior)] {
