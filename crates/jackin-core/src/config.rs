@@ -413,6 +413,10 @@ pub enum ConfigError {
     CredentialNotAllowed { provider: Provider },
     #[error("the credential of account {account} cannot serve agent {}", .agent.as_str())]
     CredentialNotEligible { account: AccountName, agent: Agent },
+    #[error(
+        "account {account} requires a ChatGPT login for native Codex; pass --chatgpt-from to select the login"
+    )]
+    ChatgptLoginRequired { account: AccountName },
     #[error("account {account} only reports usage and cannot launch an agent")]
     UsageOnlyAccount { account: AccountName },
     #[error("account {account} is still referenced by {}", join_display(.by))]
@@ -641,6 +645,17 @@ impl Account {
         } else {
             CodexAuthMode::ApiKey
         })
+    }
+
+    pub fn chatgpt_login_required_for(&self, agent: Agent) -> Option<CodexAuthMode> {
+        if agent == Agent::Codex
+            && self.provider == Provider::Codex
+            && self.auth_class() == Some(AuthClass::ApiKey)
+        {
+            Some(CodexAuthMode::ApiKey)
+        } else {
+            None
+        }
     }
 }
 
