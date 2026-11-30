@@ -1,8 +1,8 @@
 Destination: https://github.com/jackin-project/jackin.git
 Primary checkpoint ref: refs/heads/checkpoint/codex-integrated-candidate-20261130
-Exact code checkpoint (handoff commit parent): 06ec710ab554387aaaa76975b1e71f6674b02751
+Exact code checkpoint (ancestor of the handoff tip): 06ec710ab554387aaaa76975b1e71f6674b02751
 All Jackin code snapshots, source bases and notes are indexed in the sibling CHECKPOINTS.tsv.
-The integrated ref advertises the containing handoff commit. Use its parent for the exact tested-source tree.
+The integrated ref advertises the containing handoff commit. Use the exact code SHA above for the stopped-source tree.
 Independent Jackin worktree and archived regression variants use the other checkpoint refs. They are intentionally unfinished or superseded.
 
 Fresh checkout:
@@ -50,3 +50,15 @@ Recovery boundaries
 Checkpoint refs preserve unique staged and working-tree state with separate signed-off commits where both differed. The checkpoint index marks original local HEAD and checkpoint parent; for the two synthetic test worker bases the integrated code commit preserves the same original staged tree. The untracked usage test source was separately included when attributable. Ordinary ignored build output is regenerable; no Git submodules or Git LFS paths were found in the Jackin checkpoint scope. Termrock and OpenShell are pinned external source dependencies, not checked-in submodules. No merge, release, or deployment was requested. The original operator main, tool lock edits, operator notes and other people's checkouts/jobs were left intact. No workspace cleanup is part of this checkpoint.
 
 The host retains the detailed private run ledger under the JackinVerification log root for the run ID stated above. It was not uploaded. Actual Rex/session metadata, restricted provider and account evidence, credentials, exact profile mappings, raw logs, local binaries, VM/registry state and operator-only notes cannot be recovered from Git. Retrieve a sanitized extract through an operator-approved channel if historical evidence is essential, or rerun the applicable gates from the checkpoint with fresh Mac/Rex access and dedicated resources. No secret from the earlier host may be placed in Git or handed to a worker. Grok workers use standard grok-4.7 at medium by default. No Astra use.
+
+Reconstruct an original index and working tree
+Read the direct snapshot base and code SHA from CHECKPOINTS.tsv. Existing history refs can be checked out directly. For a captured worktree, use a new disposable local branch from its direct snapshot base. Inspect the checkpoint commits with:
+  git log --first-parent --reverse --format='%H %s' <direct-snapshot-base>..<code-checkpoint-sha>
+An "index" checkpoint is the original staged tree; if there is none, the direct snapshot base is the staged tree. A later "worktree" checkpoint is the combined working state. To restore them distinctly:
+  git switch -c reconstruct-worktree <direct-snapshot-base>
+  git diff --binary --full-index <direct-snapshot-base> <index-checkpoint-or-base> | git apply --index
+  git diff --binary --full-index <index-checkpoint-or-base> <code-checkpoint-sha> | git apply
+Skip an empty diff. For the one usage-aggregate fixture that was originally untracked, the second apply leaves it untracked. The test archives may be used as code branches without applying any patch. No current task stash or interrupted Git operation needed an additional recovery artifact.
+
+Publication evidence
+Direct HTTPS origin advertised 72 exact checkpoint refs. A new empty Git repository fetched the code refs, their reachable bases, and the initial integrated-branch handoff/index. Both files matched byte-for-byte. A second original-worktree inventory found no late or uncaptured state among the selected task worktrees. Public code readback was verified with current access; successor host permissions and access to local-only evidence remain unknown. The historical Sentinel candidate could not be verified at its upstream commit endpoint. The minimum replacement is a separately approved role snapshot or a newly verified public role revision, followed by fresh scoped role and live checks.
