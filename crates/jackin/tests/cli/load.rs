@@ -684,14 +684,9 @@ async fn native_codex_secondary_writes_its_model_for_in_its_own_config() -> Test
         let handle = only_sandbox(&rig)?;
         let root = jackin_core::SandboxPath::from_static("/sandbox/.codex/config.toml");
         assert!(handle.file(&root).is_none());
-        let lead = jackin_core::SandboxPath::from_static("/sandbox/.omp/config.toml");
+        let lead = jackin_core::SandboxPath::from_static("/sandbox/.omp/agent/config.yml");
         let lead_config = String::from_utf8(handle.file(&lead).ok_or("omp config")?)?;
-        assert!(
-            lead_config
-                .lines()
-                .any(|line| line.trim() == "default: zai/glm-5.3"),
-            "{lead_config}"
-        );
+        assert_eq!(lead_config, "modelRoles:\n  default: zai/glm-5.3\n");
         let secondary = jackin_core::SandboxPath::from_static(
             "/sandbox/.jackin/homes/codex/.codex/config.toml",
         );

@@ -915,7 +915,7 @@ static OMP_SPEC: AgentSpec = agent_spec!(
     "/usr/local/bin/omp",
     "/sandbox/.omp",
     "/sandbox/.omp/auth.json",
-    "/sandbox/.omp/config.toml",
+    "/sandbox/.omp/agent/config.yml",
     &["omp"],
     "18.18.3",
     "https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-linux-{target}",
