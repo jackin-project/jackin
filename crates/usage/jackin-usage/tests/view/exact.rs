@@ -41,12 +41,49 @@ fn reading(percent: f64) -> presentation::ReadingText {
 
 #[test]
 fn a_meter_just_under_full_keeps_the_exact_percent_below_100() {
-    let reading = reading(99.999);
-    assert_eq!(reading.exact, ">99% used · exact >99.99%");
-    assert!(
-        reading
-            .details
-            .iter()
-            .any(|line| line.contains("exact >99.99%"))
-    );
+    let cases = [
+        (
+            99.995,
+            ">99% used · exact >99.99%",
+            "<1% left · exact >99.99%",
+        ),
+        (
+            99.9949,
+            ">99% used · exact 99.99%",
+            "<1% left · exact 99.99%",
+        ),
+        (
+            99.999,
+            ">99% used · exact >99.99%",
+            "<1% left · exact >99.99%",
+        ),
+        (
+            0.004,
+            "<1% used · exact <0.01%",
+            ">99% left · exact <0.01%",
+        ),
+        (0.0, "0% used", "100% left"),
+        (100.0, "100% used", "0% left"),
+    ];
+
+    for (percent, expected_exact, expected_detail) in cases {
+        let reading = reading(percent);
+        assert_eq!(
+            reading.exact, expected_exact,
+            "unexpected console reading for {percent}% used"
+        );
+        assert!(
+            reading
+                .details
+                .iter()
+                .any(|line| line.trim() == expected_detail),
+            "unexpected CLI details for {percent}% used"
+        );
+        if percent == 0.0 || percent == 100.0 {
+            assert!(
+                reading.details.iter().all(|line| !line.contains("exact")),
+                "endpoint CLI details must omit exact suffix for {percent}% used"
+            );
+        }
+    }
 }
