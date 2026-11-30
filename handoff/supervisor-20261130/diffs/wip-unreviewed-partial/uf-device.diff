@@ -1,0 +1,52 @@
+diff --git a/crates/usage/jackin-usage-provider-core/src/device.rs b/crates/usage/jackin-usage-provider-core/src/device.rs
+index afa236595..c634e7502 100644
+--- a/crates/usage/jackin-usage-provider-core/src/device.rs
++++ b/crates/usage/jackin-usage-provider-core/src/device.rs
+@@ -49,6 +49,10 @@ pub enum DevicePollError {
+     Provider(#[from] ProviderError),
+ }
+ 
++const MIN_INTERVAL: Duration = Duration::from_millis(1);
++const MAX_INTERVAL: Duration = Duration::from_secs(60);
++const MAX_POLL: Duration = Duration::from_secs(3600);
++
+ pub async fn poll_device<T, F>(
+     interval: Duration,
+     deadline: Instant,
+@@ -58,11 +62,18 @@ pub async fn poll_device<T, F>(
+ where
+     F: Future<Output = Result<DevicePoll<T>, ProviderError>>,
+ {
+-    let mut interval = interval.max(Duration::from_millis(1));
++    let mut interval = interval.clamp(MIN_INTERVAL, MAX_INTERVAL);
++    let deadline = deadline.min(Instant::now() + MAX_POLL);
+     let polling = async {
+         loop {
+             sleep(interval).await;
+-            match poll().await? {
++            let outcome = match poll().await {
++                Ok(outcome) => outcome,
++                Err(ProviderError::Network(_)) => continue,
++                Err(ProviderError::Status(status)) if (500..600).contains(&status) => continue,
++                Err(error) => return Err(DevicePollError::from(error)),
++            };
++            match outcome {
+                 DevicePoll::Pending => {}
+                 DevicePoll::SlowDown => interval = interval.saturating_add(Duration::from_secs(5)),
+                 DevicePoll::Expired => return Err(DevicePollError::Expired),
+diff --git a/crates/usage/jackin-usage/src/device_login.rs b/crates/usage/jackin-usage/src/device_login.rs
+index c678f8f59..fcccbacbb 100644
+--- a/crates/usage/jackin-usage/src/device_login.rs
++++ b/crates/usage/jackin-usage/src/device_login.rs
+@@ -227,10 +227,7 @@ impl DeviceLogin {
+             )
+             .await
+         };
+-        let reply = match reply {
+-            Err(ProviderError::Network(_)) => return Ok(DevicePoll::Pending),
+-            other => other?,
+-        };
++        let reply = reply?;
+         if (200..300).contains(&reply.status) && error_code(&reply.body).is_none() {
+             return Ok(DevicePoll::Granted(reply));
+         }

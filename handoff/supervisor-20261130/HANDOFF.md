@@ -99,3 +99,12 @@ Read `AGENTS.md`, `CONTRIBUTING.md` and `BRANCHING.md` first: Conventional Commi
 - The full workspace gate was never run by the supervisor (host load); CI is the gate of record for each PR.
 - Unknown: why #1352/#1355/#1356 were closed.
 - The unfinished diffs were made against `eb4d6b8` (recorded per diff in `diffs/BASES.tsv`); verified from a fresh clone that P1r2, P3r2 and T5 apply cleanly there. They do not all apply to current `main` directly.
+
+## 7. Partial work kept for reference (WIP, not reviewed to PASS)
+
+`diffs/wip-unreviewed-partial/` holds partial fixes whose workers timed out; base `eb4d6b8`. Each is a starting point, not a finished fix:
+
+- `bundle.diff` — `git bundle create` failures mapped to "partial clone"; Kimi review FAIL (`reviews/kr-bundle.md`).
+- `uf-report.diff` — usage report robustness (credential-read failure wipes last-good usage, unbounded `Retry-After`, cache failure fails the whole report); review in `reviews/zr-uf-report.md`.
+- `uf-device.diff` — device sign-in aborting on one transient 5xx; failed before review.
+- `endpoint.diff` — an alternative gateway-endpoint leak fix; the Codex agent's own fix (`checkpoint/codex-endpoint-20261130`) supersedes it, but this one also limits the `openshell` CLI argv to `scheme://authority` with transfer tests — check whether Codex's version covers that.

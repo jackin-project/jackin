@@ -1,0 +1,224 @@
+diff --git a/crates/jackin-openshell/src/discovery.rs b/crates/jackin-openshell/src/discovery.rs
+index b9bf10b3a..bd9f3ce42 100644
+--- a/crates/jackin-openshell/src/discovery.rs
++++ b/crates/jackin-openshell/src/discovery.rs
+@@ -217,6 +217,11 @@ fn require_secure(entry: &RegisteredGateway) -> Result<(), DiscoveryError> {
+             name: entry.name.clone(),
+         });
+     }
++    if entry.endpoint.contains(['?', '#']) {
++        return Err(DiscoveryError::EndpointQueryOrFragment {
++            name: entry.name.clone(),
++        });
++    }
+     match &entry.auth {
+         GatewayAuth::Mtls => Ok(()),
+         GatewayAuth::Other(auth) => Err(DiscoveryError::UnsupportedAuth {
+diff --git a/crates/jackin-openshell/src/error.rs b/crates/jackin-openshell/src/error.rs
+index d3279053a..224bfbbbf 100644
+--- a/crates/jackin-openshell/src/error.rs
++++ b/crates/jackin-openshell/src/error.rs
+@@ -202,6 +202,8 @@ pub enum DiscoveryError {
+         "gateway {name} has an endpoint with credentials; register it without a user or password"
+     )]
+     EndpointCredentials { name: GatewayName },
++    #[error("gateway {name} has an endpoint with a query or fragment; register it without either")]
++    EndpointQueryOrFragment { name: GatewayName },
+     #[error("gateway {name} uses the authentication {}; only mtls is accepted", plain(.auth))]
+     UnsupportedAuth { name: GatewayName, auth: String },
+     #[error("missing certificate {path}")]
+diff --git a/crates/jackin-openshell/src/grpc/connect.rs b/crates/jackin-openshell/src/grpc/connect.rs
+index e2d79ad34..24ede791c 100644
+--- a/crates/jackin-openshell/src/grpc/connect.rs
++++ b/crates/jackin-openshell/src/grpc/connect.rs
+@@ -78,6 +78,7 @@ impl GrpcGateway {
+         let gateway = &config.gateway;
+         let endpoint = gateway.endpoint().to_owned();
+         probe(&endpoint).await?;
++        let authority = endpoint_authority(&endpoint);
+         let mut client_config = ClientConfig::new(endpoint.clone());
+         client_config.ca_cert = Some(gateway.ca().to_vec());
+         client_config.client_identity = Some(ClientIdentity::new(
+@@ -90,7 +91,7 @@ impl GrpcGateway {
+         Ok(GrpcGateway {
+             inner: Arc::new(Inner {
+                 name: gateway.name().clone(),
+-                endpoint,
++                endpoint: authority,
+                 workspace: config.workspace,
+                 client,
+                 runner: config.runner,
+diff --git a/crates/jackin-openshell/tests/gateway/connect.rs b/crates/jackin-openshell/tests/gateway/connect.rs
+index bf853e763..a224d4806 100644
+--- a/crates/jackin-openshell/tests/gateway/connect.rs
++++ b/crates/jackin-openshell/tests/gateway/connect.rs
+@@ -197,7 +197,7 @@ async fn a_malformed_endpoint_refuses_to_connect_and_never_carries_its_secret()
+ async fn the_resolved_gateway_debug_keeps_only_the_authority() {
+     let env = env().await;
+     let authority = env.server.endpoint();
+-    let registered = format!("{authority}/path-secret?token=query-secret");
++    let registered = format!("{authority}/path-secret");
+     let runner = ScriptedRunner::always(exited(0, list_json(&registered).as_bytes(), b""));
+     let resolved_gateway = resolve_gateway(
+         &runner,
+@@ -211,7 +211,6 @@ async fn the_resolved_gateway_debug_keeps_only_the_authority() {
+     let debug = format!("{resolved_gateway:?}");
+     assert!(debug.contains(&authority), "{debug}");
+     assert!(!debug.contains("path-secret"), "{debug}");
+-    assert!(!debug.contains("query-secret"), "{debug}");
+ }
+ 
+ #[tokio::test]
+diff --git a/crates/jackin-openshell/tests/gateway/discovery.rs b/crates/jackin-openshell/tests/gateway/discovery.rs
+index ca05b8a6a..88ce42d7c 100644
+--- a/crates/jackin-openshell/tests/gateway/discovery.rs
++++ b/crates/jackin-openshell/tests/gateway/discovery.rs
+@@ -377,3 +377,53 @@ async fn resolve_gateway_refuses_an_https_endpoint_with_credentials_without_echo
+         .await
+         .unwrap();
+ }
++
++#[tokio::test]
++async fn resolve_gateway_refuses_a_query_or_fragment_without_echoing_it() {
++    let cancel = CancellationToken::new();
++    let home = host("/home/test/.config/openshell");
++    let fs = RegistryFs::default();
++    let resolve = |listing: String| {
++        let runner = ScriptedRunner::always(exited(0, listing.as_bytes(), b""));
++        let (fs, home, cancel) = (&fs, &home, &cancel);
++        async move { resolve_gateway(&runner, fs, home, &name(GATEWAY), cancel).await }
++    };
++
++    for endpoint in [
++        "https://gateway.example:17670/?token=query-secret",
++        "https://gateway.example:17670/#fragment-secret",
++        "https://gateway.example:17670?token=query-secret",
++        "https://gateway.example:17670#fragment-secret",
++    ] {
++        let error = resolve(single(endpoint, "mtls")).await.unwrap_err();
++        assert!(
++            matches!(&error, DiscoveryError::EndpointQueryOrFragment { name: named } if named.as_str() == GATEWAY),
++            "{endpoint}: {error:?}"
++        );
++        let shown = format!("{error} {error:?}");
++        for secret in [
++            "query-secret",
++            "fragment-secret",
++            "gateway.example",
++            "token",
++        ] {
++            assert!(!shown.contains(secret), "{endpoint}: {shown}");
++        }
++    }
++    assert!(fs.reads().is_empty(), "{:?}", fs.reads());
++
++    for file in ["ca.crt", "tls.crt", "tls.key"] {
++        fs.put(
++            &host(&format!(
++                "/home/test/.config/openshell/gateways/{GATEWAY}/mtls/{file}"
++            )),
++            file.as_bytes(),
++        );
++    }
++    for endpoint in [
++        "https://gateway.example:17670",
++        "https://gateway.example:17670/path-secret",
++    ] {
++        resolve(single(endpoint, "mtls")).await.unwrap();
++    }
++}
+diff --git a/crates/jackin-openshell/tests/gateway/transfer.rs b/crates/jackin-openshell/tests/gateway/transfer.rs
+index 22c52e926..8f07c4ee2 100644
+--- a/crates/jackin-openshell/tests/gateway/transfer.rs
++++ b/crates/jackin-openshell/tests/gateway/transfer.rs
+@@ -13,14 +13,16 @@ use jackin_core::{
+     GroupFault, HostPath, ProcessError, ProcessRunner, ProcessStatus, Program, ProjectRoot,
+     SandboxPath, Sha256, StdFileSystem,
+ };
+-use jackin_openshell::{Gateway, GatewayError, GatewayOp, TransferOp};
++use jackin_openshell::{
++    Gateway, GatewayError, GatewayOp, GrpcGateway, TransferOp, resolve_gateway,
++};
+ use openshell_sdk::raw::proto::SandboxPhase;
+ use tempfile::TempDir;
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::exec_rpc::{Step, scripted};
+ use super::fakes::{Recorded, ScriptedRunner, exited};
+-use super::harness::{Env, config, env, guard, resolved};
++use super::harness::{Env, GATEWAY, config, env, guard, list_json, name, resolved};
+ use super::support::{add_sandbox, sandbox_name};
+ 
+ pub(super) const TRANSFER_WORKSPACE: &str = "jackin-ws";
+@@ -29,12 +31,9 @@ pub(super) const STAT: &str = "/usr/bin/stat";
+ const SUMS: &str = "/usr/bin/sha256sum";
+ pub(super) const FOUR_GIB: u64 = 4 * 1024 * 1024 * 1024;
+ 
+-pub(super) async fn gateway_with(
+-    env: &Env,
+-    runner: impl ProcessRunner + 'static,
+-) -> jackin_openshell::GrpcGateway {
++pub(super) async fn gateway_with(env: &Env, runner: impl ProcessRunner + 'static) -> GrpcGateway {
+     let resolved = resolved(env).await;
+-    guard(jackin_openshell::GrpcGateway::connect(config(
++    guard(GrpcGateway::connect(config(
+         env,
+         resolved,
+         TRANSFER_WORKSPACE,
+@@ -280,6 +279,56 @@ fn model_listing(cwd: &Path, home: &Path, pairs: &[(String, String)]) -> Vec<Str
+     names
+ }
+ 
++#[tokio::test]
++async fn a_path_bearing_gateway_spawns_only_the_endpoint_authority() {
++    let env = env().await;
++    let authority = env.server.endpoint();
++    let registered = format!("{authority}/path-secret");
++    let listing = ScriptedRunner::always(exited(0, list_json(&registered).as_bytes(), b""));
++    let resolved_gateway = resolve_gateway(
++        &listing,
++        env.fs.as_ref(),
++        &env.home,
++        &name(GATEWAY),
++        &CancellationToken::new(),
++    )
++    .await
++    .unwrap();
++    let runner = ScriptedRunner::always(exited(0, b"", b""));
++    let gateway = guard(GrpcGateway::connect(config(
++        &env,
++        resolved_gateway,
++        TRANSFER_WORKSPACE,
++        runner.clone(),
++    )))
++    .await
++    .unwrap();
++    let (_dir, root) = project().await;
++    let dest = SandboxPath::parse("/sandbox/project").unwrap();
++
++    guard(gateway.upload_tree(
++        &sandbox_name(TRANSFER_SANDBOX),
++        &root,
++        &dest,
++        &CancellationToken::new(),
++    ))
++    .await
++    .unwrap();
++
++    let call = runner.calls().remove(0);
++    let index = call
++        .args
++        .iter()
++        .position(|arg| arg == "--gateway-endpoint")
++        .expect("a gateway endpoint");
++    assert_eq!(call.args[index + 1], authority, "{:?}", call.args);
++    assert!(
++        !call.args.iter().any(|arg| arg.contains("path-secret")),
++        "{:?}",
++        call.args
++    );
++}
++
+ #[tokio::test]
+ async fn the_upload_env_makes_the_cli_git_ignore_a_hostile_project_config_and_keep_the_user_excludes()
+  {

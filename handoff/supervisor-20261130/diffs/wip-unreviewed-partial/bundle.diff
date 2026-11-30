@@ -1,0 +1,348 @@
+diff --git a/crates/jackin-session/src/accounts.rs b/crates/jackin-session/src/accounts.rs
+index bb185f091..f8188dc23 100644
+--- a/crates/jackin-session/src/accounts.rs
++++ b/crates/jackin-session/src/accounts.rs
+@@ -1419,6 +1419,10 @@ async fn sync_claude_login(
+             CredentialError::KeychainUnavailable => AccountError::HostLoginStoreUnsupported {
+                 account: account.name().clone(),
+             },
++            file @ (CredentialError::LoginNotRegular { .. }
++            | CredentialError::LoginTooLarge { .. }
++            | CredentialError::AuthJsonInvalid { .. }
++            | CredentialError::Fs(_)) => AccountError::Credential(file),
+             cancelled @ CredentialError::Cancelled { .. } => AccountError::Credential(cancelled),
+             _ => AccountError::MissingCredential {
+                 account: account.name().clone(),
+diff --git a/crates/jackin-session/src/credentials.rs b/crates/jackin-session/src/credentials.rs
+index ab85e6d7d..1df4f4bb1 100644
+--- a/crates/jackin-session/src/credentials.rs
++++ b/crates/jackin-session/src/credentials.rs
+@@ -1149,16 +1149,31 @@ async fn keychain_secret(
+     Ok(output.stdout)
+ }
+ 
++fn unusable_login(file: CredentialError, store: CredentialError) -> CredentialError {
++    match (file, store) {
++        (_, cancelled @ CredentialError::Cancelled { .. }) => cancelled,
++        (CredentialError::LoginUnreadable { .. }, store) => store,
++        (file, _) => file,
++    }
++}
++
+ pub async fn read_claude_host_login(
+     host: &HostPorts,
+     path: &HostPath,
+     cancel: &CancellationToken,
+ ) -> Result<ClaudeLogin, CredentialError> {
+-    if let Ok(login) = read_claude_login(host.fs.as_ref(), path).await {
+-        return Ok(login);
+-    }
+-    let stdout = keychain_secret(host, cancel, &CLAUDE_KEYCHAIN_ARGS).await?;
+-    parse_claude_keychain_secret(&stdout).ok_or(CredentialError::KeychainLoginMissing)
++    let file = match read_claude_login(host.fs.as_ref(), path).await {
++        Ok(login) => return Ok(login),
++        Err(error) => error,
++    };
++    let store = match keychain_secret(host, cancel, &CLAUDE_KEYCHAIN_ARGS).await {
++        Ok(stdout) => match parse_claude_keychain_secret(&stdout) {
++            Some(login) => return Ok(login),
++            None => CredentialError::KeychainLoginMissing,
++        },
++        Err(error) => error,
++    };
++    Err(unusable_login(file, store))
+ }
+ 
+ pub async fn read_antigravity_host_login(
+diff --git a/crates/jackin-session/src/project/bundle.rs b/crates/jackin-session/src/project/bundle.rs
+index 1db9ab519..8a5e10068 100644
+--- a/crates/jackin-session/src/project/bundle.rs
++++ b/crates/jackin-session/src/project/bundle.rs
+@@ -28,6 +28,51 @@ async fn has_refs(git: &HostGit<'_>) -> Result<bool, LaunchError> {
+     Ok(!listed.is_empty())
+ }
+ 
++async fn promisor_remote(git: &HostGit<'_>) -> bool {
++    let listed = git
++        .capture(
++            Pace::Quick,
++            words(&[
++                "config",
++                "--type=bool",
++                "--get-regexp",
++                "^remote\\..*\\.promisor$",
++            ]),
++            Vec::new(),
++        )
++        .await;
++    matches!(listed, Ok(output) if output.status == ProcessStatus::Exited(0)
++        && output
++            .stdout
++            .split(|byte| *byte == b'\n')
++            .any(|line| line.ends_with(b" true")))
++}
++
++async fn missing_objects(git: &HostGit<'_>, head: &Head) -> bool {
++    let mut args = words(&["rev-list", "--objects", "--missing=print"]);
++    if head.is_born() {
++        args.push("HEAD".to_owned());
++    }
++    args.extend(words(&[
++        "--exclude=jackin/*",
++        "--branches",
++        "--tags",
++        "--remotes",
++    ]));
++    let Ok(output) = git.capture(Pace::Long, args, Vec::new()).await else {
++        return false;
++    };
++    output.status == ProcessStatus::Exited(0)
++        && output
++            .stdout
++            .split(|byte| *byte == b'\n')
++            .any(|line| line.starts_with(b"?"))
++}
++
++async fn partial_clone(git: &HostGit<'_>, head: &Head) -> bool {
++    promisor_remote(git).await && missing_objects(git, head).await
++}
++
+ pub(super) async fn create(
+     git: &HostGit<'_>,
+     head: &Head,
+@@ -50,10 +95,16 @@ pub(super) async fn create(
+     let output = git.capture(Pace::Long, args, Vec::new()).await?;
+     match output.status {
+         ProcessStatus::Exited(0) => Ok(Some(file.clone())),
+-        ProcessStatus::Exited(_) => Err(UnsupportedProject::PartialClone {
+-            output: TerminalText::sanitize(&output.stderr),
++        ProcessStatus::Exited(_) => {
++            if partial_clone(git, head).await {
++                Err(UnsupportedProject::PartialClone {
++                    output: TerminalText::sanitize(&output.stderr),
++                }
++                .into())
++            } else {
++                Err(failure(ProjectStep::Bundle, &output))
++            }
+         }
+-        .into()),
+         ProcessStatus::Signaled(_) => Err(failure(ProjectStep::Bundle, &output)),
+     }
+ }
+diff --git a/crates/jackin-session/tests/accounts/host_login.rs b/crates/jackin-session/tests/accounts/host_login.rs
+index 26f69e6d0..f8af5665f 100644
+--- a/crates/jackin-session/tests/accounts/host_login.rs
++++ b/crates/jackin-session/tests/accounts/host_login.rs
+@@ -1006,6 +1006,46 @@ async fn antigravity_keychain_error_taxonomy_is_typed_and_secret_free() -> TestR
+     .await
+ }
+ 
++#[tokio::test]
++async fn claude_sync_names_a_broken_credentials_file_instead_of_the_store() -> TestResult {
++    guard(async {
++        for reply in [None, Some(ProcessReply::exited(44, b"", b"not found"))] {
++            let world = World::builder().build()?;
++            let dir = tempfile::tempdir()?;
++            let file = dir.path().join(".credentials.json");
++            write_file(&file, &"x".repeat(1024 * 1024 + 1)).await?;
++            let path = HostPath::parse(&file)?;
++            let account = host_login_account("claudefile", Provider::Claude, &path)?;
++            register(&world, &account).await?;
++            if let Some(reply) = reply {
++                world.runner.scripted().expect(
++                    ScriptedProgram::Security,
++                    &CLAUDE_KEYCHAIN_ARGS,
++                    reply,
++                );
++            }
++            let error = world
++                .session
++                .sync_account(&account, Agent::ClaudeCode, &CancellationToken::new())
++                .await
++                .err()
++                .ok_or("expected an error")?;
++            assert!(
++                !matches!(error, AccountError::HostLoginStoreUnsupported { .. }),
++                "{error:?}"
++            );
++            assert!(
++                format!("{error}").contains(&file.display().to_string()),
++                "{error}"
++            );
++            assert!(world.gateway.providers().is_empty());
++            assert!(world.gateway.profiles().is_empty());
++        }
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn claude_and_antigravity_host_login_accounts_plan_no_gateway_sync() -> TestResult {
+     guard(async {
+diff --git a/crates/jackin-session/tests/project/refuse.rs b/crates/jackin-session/tests/project/refuse.rs
+index ef4e76914..bb637582e 100644
+--- a/crates/jackin-session/tests/project/refuse.rs
++++ b/crates/jackin-session/tests/project/refuse.rs
+@@ -1,12 +1,18 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use jackin_core::RepoPath;
+-use jackin_session::UnsupportedProject;
++use std::os::unix::fs::PermissionsExt;
++use std::sync::Arc;
++
++use jackin_core::{ProcessRunner, RepoPath};
++use jackin_session::{LaunchError, ProjectStep, UnsupportedProject};
+ use jackin_testkit::RepoFixture;
++use tokio_util::sync::CancellationToken;
+ 
+ use super::oracle::arrived;
+-use super::support::{Rig, TestResult, assert_nothing_created, guard, ready, unsupported};
++use super::support::{
++    Point, Rig, Tamper, TestResult, assert_nothing_created, failure, guard, ready, unsupported,
++};
+ 
+ async fn base() -> Result<RepoFixture, Box<dyn std::error::Error>> {
+     let repo = RepoFixture::new().await?;
+@@ -200,6 +206,67 @@ async fn a_partial_clone_is_refused_with_the_git_output_and_a_promisor_config_al
+     .await
+ }
+ 
++#[derive(Clone, Copy)]
++enum Damage {
++    Corrupt,
++    Delete,
++}
++
++async fn broken_object(damage: Damage, promisor: Option<bool>) -> TestResult {
++    let repo = base().await?;
++    if let Some(value) = promisor {
++        repo.git(&["config", "remote.origin.promisor", &value.to_string()])
++            .await?;
++        repo.git(&["config", "remote.origin.partialclonefilter", "blob:none"])
++            .await?;
++    }
++    let oid = repo
++        .git(&["rev-parse", "HEAD:a.txt"])
++        .await?
++        .trim()
++        .to_owned();
++    let object = repo
++        .root()
++        .as_path()
++        .join(".git/objects")
++        .join(&oid[..2])
++        .join(&oid[2..]);
++    assert!(object.is_file(), "{}", object.display());
++    let rig = Rig::new(repo).await?;
++    let target = object.clone();
++    let tamper = Tamper::new(&rig, Point::AfterOpen, move || {
++        let mut permissions = std::fs::metadata(&target)?.permissions();
++        permissions.set_mode(0o644);
++        std::fs::set_permissions(&target, permissions)?;
++        match damage {
++            Damage::Corrupt => std::fs::write(&target, b"garbage"),
++            Damage::Delete => std::fs::remove_file(&target),
++        }
++    });
++    let runner: Arc<dyn ProcessRunner> = Arc::<Tamper>::clone(&tamper);
++    let outcome = rig.launch_over(1, runner, CancellationToken::new()).await?;
++    tamper.done()?;
++    let failed = failure(outcome)?;
++    let LaunchError::ProjectFailed { step, output, .. } = &*failed.error else {
++        return Err(format!("expected a bundle failure, saw {:?}", failed.error).into());
++    };
++    assert_eq!(*step, ProjectStep::Bundle);
++    assert!(output.as_str().contains(&oid), "{}", output.as_str());
++    assert_nothing_created(&rig)
++}
++
++#[tokio::test]
++async fn a_broken_object_store_fails_the_bundle_with_the_git_cause_and_not_as_a_partial_clone()
++-> TestResult {
++    guard(async {
++        broken_object(Damage::Corrupt, None).await?;
++        broken_object(Damage::Delete, None).await?;
++        broken_object(Damage::Corrupt, Some(true)).await?;
++        broken_object(Damage::Delete, Some(false)).await
++    })
++    .await
++}
++
+ async fn secret_repository() -> Result<(RepoFixture, String), Box<dyn std::error::Error>> {
+     let other = RepoFixture::new().await?;
+     other.file("private.txt", b"TOP-SECRET-TOKEN\n").await?;
+diff --git a/crates/jackin/src/commands/account.rs b/crates/jackin/src/commands/account.rs
+index 43f3ab335..8f61f396b 100644
+--- a/crates/jackin/src/commands/account.rs
++++ b/crates/jackin/src/commands/account.rs
+@@ -71,7 +71,9 @@ async fn host_login_source(
+                     cancelled @ jackin_session::CredentialError::Cancelled { .. } => {
+                         CommandError::Cancelled(cancelled.to_string())
+                     }
+-                    _ => CommandError::Argument("no claude host login is available".to_owned()),
++                    other => CommandError::Argument(format!(
++                        "the claude host login is unusable: {other}"
++                    )),
+                 })?;
+         }
+         jackin_core::Provider::Antigravity => {
+diff --git a/crates/jackin/tests/cli/account_add.rs b/crates/jackin/tests/cli/account_add.rs
+index 3c2946062..e633c3f5e 100644
+--- a/crates/jackin/tests/cli/account_add.rs
++++ b/crates/jackin/tests/cli/account_add.rs
+@@ -439,6 +439,51 @@ async fn a_credential_file_link_is_followed_and_an_oversized_file_or_a_link_to_a
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_broken_claude_credentials_file_is_named_when_no_keychain_exists() -> TestResult {
++    guard(async {
++        let world = World::builder().build()?;
++        let harness = Harness::new(&world);
++        harness.write_config(GATEWAY_CONFIG)?;
++        let before = harness.config_bytes()?;
++        let file = world.home().as_path().join(".claude/.credentials.json");
++        std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
++        std::fs::write(&file, b"{not json")?;
++        let refused = harness
++            .run(&[
++                "account",
++                "add",
++                "claude",
++                "--name",
++                "native",
++                "--from-host-login",
++            ])
++            .await?;
++        assert_eq!(refused.exit, ExitClass::Usage, "{}", refused.stderr);
++        assert!(
++            refused.stderr.contains(".credentials.json"),
++            "{}",
++            refused.stderr
++        );
++        assert!(
++            !refused.stderr.contains("no claude host login is available"),
++            "{}",
++            refused.stderr
++        );
++        assert_eq!(harness.config_bytes()?, before);
++        assert!(
++            harness
++                .stored()
++                .await?
++                .account(&account("native")?)
++                .is_none()
++        );
++        assert!(world.gateway.providers().is_empty());
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn native_kimi_discovery_never_falls_back_to_a_static_credential() -> TestResult {
+     guard(async {

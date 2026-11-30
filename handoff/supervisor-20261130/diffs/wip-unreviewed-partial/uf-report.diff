@@ -1,0 +1,967 @@
+diff --git a/crates/usage/jackin-usage/src/cache.rs b/crates/usage/jackin-usage/src/cache.rs
+index 2366dfef8..0ee371024 100644
+--- a/crates/usage/jackin-usage/src/cache.rs
++++ b/crates/usage/jackin-usage/src/cache.rs
+@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
+ use tokio_util::sync::CancellationToken;
+ 
+ use crate::deps::UsageDeps;
+-use crate::model::{LimitWindow, UsageError};
++use crate::model::{LimitWindow, MAX_HOLD_SECONDS, UsageError};
+ use crate::request::UsageAccount;
+ 
+ const CACHE_FILE: &str = "usage.json";
+@@ -42,6 +42,8 @@ pub(crate) struct Hold {
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ pub(crate) struct Entry {
+     pub(crate) fingerprint: String,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub(crate) source: Option<String>,
+     pub(crate) good: Option<Good>,
+     pub(crate) hold: Hold,
+     #[serde(skip_serializing_if = "Option::is_none")]
+@@ -49,9 +51,10 @@ pub(crate) struct Entry {
+ }
+ 
+ impl Entry {
+-    pub(crate) fn cleared(fingerprint: String, at: i64) -> Entry {
++    pub(crate) fn cleared(fingerprint: String, source: String, at: i64) -> Entry {
+         Entry {
+             fingerprint,
++            source: Some(source),
+             good: None,
+             hold: Hold {
+                 observed_at: at,
+@@ -64,6 +67,8 @@ impl Entry {
+     fn not_after(mut self, now: i64) -> Entry {
+         self.good = self.good.filter(|good| good.fetched_at <= now);
+         self.hold.observed_at = self.hold.observed_at.min(now);
++        let horizon = self.hold.observed_at.saturating_add(MAX_HOLD_SECONDS);
++        self.hold.until = self.hold.until.map(|at| at.min(horizon));
+         self.cleared_at = self.cleared_at.filter(|at| *at <= now);
+         self
+     }
+@@ -93,6 +98,7 @@ impl Entry {
+         }
+         Entry {
+             fingerprint: edit.fingerprint.clone(),
++            source: edit.source.clone().or_else(|| self.source.clone()),
+             good,
+             hold,
+             cleared_at,
+@@ -108,21 +114,25 @@ struct CacheFile {
+ 
+ #[derive(Debug)]
+ pub(crate) struct Cache {
+-    path: HostPath,
++    path: Option<HostPath>,
+     file: CacheFile,
+     edits: Vec<(String, Entry)>,
+ }
+ 
++enum Persist {
++    Saved,
++    Cancelled,
++    Failed,
++}
++
+ impl Cache {
+-    pub(crate) async fn load(deps: &UsageDeps) -> Result<Cache, UsageError> {
+-        let path = HostPath::resolve(Path::new(CACHE_FILE), &deps.state_dir)
+-            .map_err(|error| UsageError::Internal(error.to_string()))?;
+-        let file = read(deps, &path).await?;
+-        Ok(Cache {
++    pub(crate) async fn load(deps: &UsageDeps) -> Cache {
++        let path = HostPath::resolve(Path::new(CACHE_FILE), &deps.state_dir).ok();
++        Cache {
+             path,
+-            file,
++            file: read(deps).await.unwrap_or_default(),
+             edits: Vec::new(),
+-        })
++        }
+     }
+ 
+     pub(crate) fn entry(&self, account: &UsageAccount) -> Option<Entry> {
+@@ -138,30 +148,50 @@ impl Cache {
+         deps: &UsageDeps,
+         cancel: &CancellationToken,
+     ) -> Result<(), UsageError> {
+-        deps.fs
+-            .create_private_dir_all(&deps.state_dir)
+-            .await
+-            .map_err(|error| store(&self.path, &error))?;
+-        let lock_path = lock_path(&self.path).map_err(|error| store(&self.path, &error))?;
+-        let lock = hold_lock(&*deps.fs, &*deps.clock, &lock_path, LOCK_PLAN, cancel)
+-            .await
+-            .map_err(|error| match error {
+-                PollError::Cancelled => UsageError::Cancelled,
+-                PollError::Timeout { after } => UsageError::Store {
+-                    path: lock_path.clone(),
+-                    message: format!("timed out after {after:?} waiting for the cache lock"),
+-                },
+-                PollError::Probe(error) => store(&lock_path, &error),
+-            })?;
+-        let mut file = read(deps, &self.path).await?;
+-        for (key, edit) in &self.edits {
+-            apply(&mut file.entries, key, edit);
++        let Some(path) = &self.path else {
++            return Ok(());
++        };
++        match persist(deps, path, &self.edits, cancel).await {
++            Persist::Cancelled => Err(UsageError::Cancelled),
++            Persist::Saved | Persist::Failed => Ok(()),
+         }
+-        let bytes =
+-            serde_json::to_vec(&file).map_err(|error| UsageError::Internal(error.to_string()))?;
+-        write_atomic_locked(&*deps.fs, &self.path, &bytes, CACHE_MODE, &lock)
+-            .await
+-            .map_err(|error| store(&self.path, &error))
++    }
++}
++
++async fn persist(
++    deps: &UsageDeps,
++    path: &HostPath,
++    edits: &[(String, Entry)],
++    cancel: &CancellationToken,
++) -> Persist {
++    if deps
++        .fs
++        .create_private_dir_all(&deps.state_dir)
++        .await
++        .is_err()
++    {
++        return Persist::Failed;
++    }
++    let Ok(lock_path) = lock_path(path) else {
++        return Persist::Failed;
++    };
++    let lock = match hold_lock(&*deps.fs, &*deps.clock, &lock_path, LOCK_PLAN, cancel).await {
++        Ok(lock) => lock,
++        Err(PollError::Cancelled) => return Persist::Cancelled,
++        Err(_) => return Persist::Failed,
++    };
++    let Some(mut file) = read(deps).await else {
++        return Persist::Failed;
++    };
++    for (key, edit) in edits {
++        apply(&mut file.entries, key, edit);
++    }
++    let Ok(bytes) = serde_json::to_vec(&file) else {
++        return Persist::Failed;
++    };
++    match write_atomic_locked(&*deps.fs, path, &bytes, CACHE_MODE, &lock).await {
++        Ok(()) => Persist::Saved,
++        Err(_) => Persist::Failed,
+     }
+ }
+ 
+@@ -174,13 +204,8 @@ fn apply(entries: &mut BTreeMap<String, Entry>, key: &str, edit: &Entry) {
+     entries.insert(key.to_owned(), next);
+ }
+ 
+-async fn read(deps: &UsageDeps, path: &HostPath) -> Result<CacheFile, UsageError> {
+-    let refuse = |message: &str| UsageError::Store {
+-        path: path.clone(),
+-        message: message.to_owned(),
+-    };
+-    let name =
+-        RepoPath::parse(CACHE_FILE).map_err(|error| UsageError::Internal(error.to_string()))?;
++async fn read(deps: &UsageDeps) -> Option<CacheFile> {
++    let name = RepoPath::parse(CACHE_FILE).ok()?;
+     let bytes = match deps
+         .fs
+         .read_regular(&deps.state_dir, &name, CACHE_MAX_BYTES)
+@@ -188,14 +213,12 @@ async fn read(deps: &UsageDeps, path: &HostPath) -> Result<CacheFile, UsageError
+     {
+         Ok(Ok(file)) if file.bytes.len() <= CACHE_MAX_BYTES => Some(file.bytes),
+         Ok(Ok(_) | Err(RegularFileProblem::Missing)) => None,
+-        Ok(Err(RegularFileProblem::Symlink | RegularFileProblem::NotARegularFile)) => {
+-            return Err(refuse("the cache is not a regular file"));
+-        }
++        Ok(Err(RegularFileProblem::Symlink | RegularFileProblem::NotARegularFile)) => return None,
+         Err(FsError::Io {
+             kind: ErrorKind::NotFound,
+             ..
+         }) => None,
+-        Err(error) => return Err(store(path, &error)),
++        Err(_) => return None,
+     };
+     let now = deps.clock.now().0;
+     let mut file: CacheFile = bytes
+@@ -206,14 +229,7 @@ async fn read(deps: &UsageDeps, path: &HostPath) -> Result<CacheFile, UsageError
+         .into_iter()
+         .map(|(key, entry)| (key, entry.not_after(now)))
+         .collect();
+-    Ok(file)
+-}
+-
+-fn store(path: &HostPath, error: &FsError) -> UsageError {
+-    UsageError::Store {
+-        path: path.clone(),
+-        message: error.to_string(),
+-    }
++    Some(file)
+ }
+ 
+ pub(crate) fn fingerprint(
+diff --git a/crates/usage/jackin-usage/src/credential.rs b/crates/usage/jackin-usage/src/credential.rs
+index 0587c468d..4764f10e4 100644
+--- a/crates/usage/jackin-usage/src/credential.rs
++++ b/crates/usage/jackin-usage/src/credential.rs
+@@ -6,7 +6,7 @@ use std::time::Duration;
+ 
+ use jackin_core::{
+     Agent, CaptureLimits, CaptureProblem, CredentialFileProblem, CredentialSource, FileIdentity,
+-    HostPath, OMP_CAPTURE_LIMITS, ProcessSpec, ProcessStatus, ProcessStdin, Program,
++    HostPath, OMP_CAPTURE_LIMITS, ProcessError, ProcessSpec, ProcessStatus, ProcessStdin, Program,
+     STORE_LENGTH_LIMIT, STORE_PRAGMAS, STORE_QUERY_DEADLINE, STORE_QUERY_STEP,
+     STORE_VALUE_MAX_BYTES, Secret, StoreImage, capture, lookup_tuple, read_credential_file,
+     run_bounded,
+@@ -120,6 +120,7 @@ impl Material {
+ pub(crate) enum Unresolved {
+     Missing,
+     Unreadable(&'static str),
++    Transient(&'static str),
+ }
+ 
+ pub(crate) async fn resolve(
+@@ -151,13 +152,19 @@ pub(crate) async fn resolve(
+                 stdin: ProcessStdin::Null,
+                 timeout: OP_TIMEOUT,
+             };
+-            let output = deps
+-                .runner
+-                .run_secret(&spec, cancel)
+-                .await
+-                .map_err(|_| Unresolved::Missing)?;
++            let output = match deps.runner.run_secret(&spec, cancel).await {
++                Ok(output) => output,
++                Err(ProcessError::Spawn { .. }) => return Err(Unresolved::Missing),
++                Err(ProcessError::Timeout { .. }) => {
++                    return Err(Unresolved::Transient("the 1Password read timed out"));
++                }
++                Err(ProcessError::Cancelled { .. }) => {
++                    return Err(Unresolved::Transient("the 1Password read was cancelled"));
++                }
++                Err(_) => return Err(Unresolved::Transient("the 1Password read failed")),
++            };
+             if output.status != ProcessStatus::Exited(0) {
+-                return Err(Unresolved::Missing);
++                return Err(Unresolved::Transient("the 1Password read failed"));
+             }
+             let text = std::str::from_utf8(output.stdout.expose())
+                 .map_err(|_| Unresolved::Unreadable("the 1Password value is not text"))?;
+@@ -692,7 +699,7 @@ async fn present_credential(
+ ) -> Result<Option<(String, String)>, Unresolved> {
+     let bytes = match read_credential_file(deps.fs.as_ref(), path).await {
+         Err(_) => {
+-            return Err(Unresolved::Unreadable(
++            return Err(Unresolved::Transient(
+                 "the credential file could not be read",
+             ));
+         }
+diff --git a/crates/usage/jackin-usage/src/dispatch.rs b/crates/usage/jackin-usage/src/dispatch.rs
+index a58df4129..c4d8e8759 100644
+--- a/crates/usage/jackin-usage/src/dispatch.rs
++++ b/crates/usage/jackin-usage/src/dispatch.rs
+@@ -14,7 +14,7 @@ use jackin_usage_provider_openrouter as openrouter;
+ use jackin_usage_provider_zai as zai;
+ 
+ use crate::credential::{Material, Shape};
+-use crate::model::UnavailableReason;
++use crate::model::{MAX_HOLD_SECONDS, UnavailableReason};
+ use crate::request::UsageAccount;
+ 
+ pub(crate) struct Call<'a> {
+@@ -190,6 +190,7 @@ fn reason(error: ProviderError, now: i64) -> UnavailableReason {
+             retry_after_seconds,
+         } => UnavailableReason::RateLimited {
+             retry_at: retry_after_seconds
++                .map(|seconds| seconds.min(MAX_HOLD_SECONDS.unsigned_abs()))
+                 .and_then(|seconds| i64::try_from(seconds).ok())
+                 .and_then(|seconds| now.checked_add(seconds))
+                 .map(Timestamp),
+diff --git a/crates/usage/jackin-usage/src/host.rs b/crates/usage/jackin-usage/src/host.rs
+index d6a76a01e..624abf112 100644
+--- a/crates/usage/jackin-usage/src/host.rs
++++ b/crates/usage/jackin-usage/src/host.rs
+@@ -54,7 +54,7 @@ impl HostUsage {
+         cancel: &CancellationToken,
+     ) -> Result<UsageReport, UsageError> {
+         let now = self.deps.clock.now();
+-        let mut cache = Cache::load(&self.deps).await?;
++        let mut cache = Cache::load(&self.deps).await;
+         let jobs: Vec<(&UsageAccount, Option<Entry>)> = request
+             .accounts
+             .iter()
+@@ -94,33 +94,35 @@ impl HostUsage {
+         now: i64,
+         cancel: &CancellationToken,
+     ) -> Settled {
++        let source = fingerprint(account, None, None);
+         if let Some(reason) = unsupported_without_credentials(account) {
+             return settled(
+                 account,
+                 Freshness::Fresh,
+                 UsageOutcome::Unavailable(reason),
+-                Update::Set(Entry::cleared(fingerprint(account, None, None), now)),
++                Update::Set(Entry::cleared(source.clone(), source, now)),
+             );
+         }
+         let material = match resolve(&self.deps, account, cancel).await {
+             Ok(material) => material,
+             Err(unresolved) => {
+-                let reason = match unresolved {
+-                    Unresolved::Missing => UnavailableReason::NoCredentials,
++                let (reason, transient) = match unresolved {
++                    Unresolved::Missing => (UnavailableReason::NoCredentials, false),
+                     Unresolved::Unreadable(message) => {
+-                        UnavailableReason::Provider(message.to_owned())
++                        (UnavailableReason::Provider(message.to_owned()), false)
++                    }
++                    Unresolved::Transient(message) => {
++                        (UnavailableReason::Provider(message.to_owned()), true)
+                     }
+                 };
++                let entry = entry.filter(|entry| entry.source.as_deref() == Some(source.as_str()));
+                 return failed(
+                     account,
+-                    Failure {
+-                        reason,
+-                        transient: false,
+-                    },
++                    Failure { reason, transient },
+                     entry,
+-                    fingerprint(account, None, None),
++                    source,
+                     now,
+-                    false,
++                    true,
+                 );
+             }
+         };
+@@ -153,6 +155,7 @@ impl HostUsage {
+             Ok(found) => {
+                 let next = Entry {
+                     fingerprint: print,
++                    source: Some(source),
+                     good: Some(Good {
+                         fetched_at: now,
+                         windows: found.clone(),
+@@ -248,12 +251,13 @@ fn failed(
+     established: bool,
+ ) -> Settled {
+     let Failure { reason, transient } = failure;
++    let source = fingerprint(account, None, None);
+     if !transient {
+         return settled(
+             account,
+             Freshness::Fresh,
+             UsageOutcome::Unavailable(reason),
+-            Update::Set(Entry::cleared(print, now)),
++            Update::Set(Entry::cleared(print, source, now)),
+         );
+     }
+     let hold = match &reason {
+@@ -276,6 +280,7 @@ fn failed(
+         hold,
+         ..entry.unwrap_or(Entry {
+             fingerprint: print,
++            source: Some(source),
+             good: None,
+             hold,
+             cleared_at: None,
+diff --git a/crates/usage/jackin-usage/src/model.rs b/crates/usage/jackin-usage/src/model.rs
+index ce8e858d3..574baa22b 100644
+--- a/crates/usage/jackin-usage/src/model.rs
++++ b/crates/usage/jackin-usage/src/model.rs
+@@ -1,11 +1,12 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use jackin_core::{AccountName, HostPath, Provider, Timestamp, plain};
++use jackin_core::{AccountName, Provider, Timestamp};
+ use serde::{Deserialize, Serialize};
+ use thiserror::Error;
+ 
+ pub const SCHEMA: u32 = 1;
++pub(crate) const MAX_HOLD_SECONDS: i64 = 3_600;
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ pub struct UsageReport {
+@@ -87,10 +88,6 @@ pub enum UsageError {
+     Cancelled,
+     #[error("{0} is not a percentage between 0 and 100")]
+     InvalidPercent(f64),
+-    #[error("the usage cache at {path} failed: {}", plain(.message))]
+-    Store { path: HostPath, message: String },
+-    #[error("{}", plain(.0))]
+-    Internal(String),
+ }
+ 
+ impl WindowKind {
+diff --git a/crates/usage/jackin-usage/tests/usage/cache.rs b/crates/usage/jackin-usage/tests/usage/cache.rs
+index c88c75a35..3f057f699 100644
+--- a/crates/usage/jackin-usage/tests/usage/cache.rs
++++ b/crates/usage/jackin-usage/tests/usage/cache.rs
+@@ -7,8 +7,7 @@ use std::time::Duration;
+ use jackin_core::{FileMode, FileSystem, FsError, Provider, Timestamp};
+ use jackin_testkit::{FsOp, Held, Method, Route, UsageServer};
+ use jackin_usage::{
+-    AccountUsage, Freshness, Percent, Refresh, UnavailableReason, UsageAccount, UsageError,
+-    UsageOutcome,
++    AccountUsage, Freshness, Percent, Refresh, UnavailableReason, UsageAccount, UsageOutcome,
+ };
+ 
+ use crate::support::{
+@@ -499,34 +498,55 @@ fn denied() -> FsError {
+ }
+ 
+ #[tokio::test]
+-async fn a_cache_write_error_is_a_store_error_naming_the_path() -> TestResult {
++async fn a_cache_write_error_still_shows_the_windows_and_persists_nothing() -> TestResult {
+     guard(async {
+         let (harness, account) = start(10).await?;
+         harness.fs.fail_at(FsOp::WriteNew, 1, denied());
+-        let result = harness.report(&[account], Refresh::Cached).await;
+-        match result {
+-            Err(UsageError::Store { path, .. }) => {
+-                assert_eq!(path, host_path("/state/usage/usage.json"));
+-            }
+-            other => panic!("expected a store error, found {other:?}"),
+-        }
++        let first = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!((first.freshness, used_of(&first)), (Freshness::Fresh, 10.0));
++        serve(&harness, codex_route(&codex_body(90)));
++        let again = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!((again.freshness, used_of(&again)), (Freshness::Fresh, 90.0));
+         Ok(())
+     })
+     .await
+ }
+ 
+ #[tokio::test]
+-async fn a_cache_read_error_is_a_store_error_naming_the_path() -> TestResult {
++async fn a_cache_read_error_still_shows_the_windows_and_the_next_run_saves() -> TestResult {
+     guard(async {
+         let (harness, account) = crate::providers::openrouter_started().await?;
+         harness.fs.fail_at(FsOp::Read, 1, denied());
+-        let result = harness.report(&[account], Refresh::Cached).await;
+-        match result {
+-            Err(UsageError::Store { path, .. }) => {
+-                assert_eq!(path, host_path("/state/usage/usage.json"));
+-            }
+-            other => panic!("expected a store error, found {other:?}"),
+-        }
++        let first = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(windows_of(&first.outcome).len(), 5);
++        let again = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(windows_of(&again.outcome).len(), 5);
++        assert!(harness.cache_text().is_some());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_symlinked_cache_does_not_fail_the_report() -> TestResult {
++    guard(async {
++        let (harness, account) = start(10).await?;
++        let link = host_path("/state/usage/usage.json");
++        let target = host_path("/state/usage/real.json");
++        harness
++            .put("/state/usage/real.json", "{\"entries\":{}}")
++            .await?;
++        harness.fs.link(&link, &target);
++        let usage = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!((usage.freshness, used_of(&usage)), (Freshness::Fresh, 10.0));
++        assert_eq!(
++            harness.fs.stat(&link).await?,
++            Some(jackin_core::FileKind::Symlink)
++        );
++        assert_eq!(
++            harness.fs.read_string(&target),
++            Some("{\"entries\":{}}".to_owned())
++        );
+         Ok(())
+     })
+     .await
+diff --git a/crates/usage/jackin-usage/tests/usage/credential_files.rs b/crates/usage/jackin-usage/tests/usage/credential_files.rs
+index 4a21b0f12..37a5c131b 100644
+--- a/crates/usage/jackin-usage/tests/usage/credential_files.rs
++++ b/crates/usage/jackin-usage/tests/usage/credential_files.rs
+@@ -1,19 +1,21 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::os::unix::fs::symlink;
++use std::os::unix::fs::{PermissionsExt, symlink};
+ use std::path::Path;
+ use std::sync::Arc;
+ 
+-use jackin_core::{CredentialSource, FileSystem, HostPath, Provider, StdFileSystem};
++use jackin_core::{CredentialSource, FileSystem, HostPath, Provider, StdFileSystem, Timestamp};
+ use jackin_testkit::{Method, Route, WorkingFs};
+-use jackin_usage::{AccountUsage, Refresh, UnavailableReason, UsageAccount, UsageRequest};
++use jackin_usage::{
++    AccountUsage, Freshness, Percent, Refresh, UnavailableReason, UsageAccount, UsageRequest,
++};
+ use tokio_util::sync::CancellationToken;
+ 
+ use crate::providers::openrouter_serve;
+ use crate::support::{
+-    AUTH_CHATGPT, CODEX_TOKEN, TestResult, UsageHarness, account, codex_body, codex_login,
+-    codex_route, guard, serve_codex, unavailable, windows_of,
++    AUTH_CHATGPT, CODEX_PATH, CODEX_TOKEN, T0, TestResult, UsageHarness, account, codex_body,
++    codex_login, codex_route, guard, serve_codex, unavailable, windows_of,
+ };
+ 
+ const TOKEN: &str = "SECRET_TOKEN_FILE";
+@@ -205,6 +207,79 @@ async fn a_symbolic_link_in_place_of_a_codex_auth_json_is_the_login() -> TestRes
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_credential_file_that_cannot_be_read_after_a_good_report_keeps_the_windows_as_stale()
++-> TestResult {
++    guard(async {
++        let directory = tempfile::tempdir()?;
++        let home = directory.path().join(".codex");
++        std::fs::create_dir(&home)?;
++        let login = home.join("auth.json");
++        std::fs::write(&login, AUTH_CHATGPT)?;
++        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600))?;
++        let harness = UsageHarness::new().await?;
++        serve_codex(&harness, CODEX_TOKEN, codex_route(&codex_body(10)));
++        let account = codex_login("work", &home.display().to_string(), "acct-1");
++        let host = working_host(&harness, &directory);
++        let request = |refresh| UsageRequest {
++            accounts: vec![account.clone()],
++            refresh,
++        };
++        let first = host
++            .report(&request(Refresh::Cached), &CancellationToken::new())
++            .await?;
++        assert_eq!(windows_of(&first.accounts[0].outcome).len(), 1);
++        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o000))?;
++        if std::fs::read(&login).is_ok() {
++            std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600))?;
++            return Err(
++                "the credential file is readable despite mode 000 (running as root?)".into(),
++            );
++        }
++        harness.advance(121);
++        let stale = host
++            .report(&request(Refresh::Cached), &CancellationToken::new())
++            .await?;
++        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600))?;
++        assert_eq!(
++            stale.accounts[0].freshness,
++            Freshness::Stale {
++                since: Timestamp(T0)
++            }
++        );
++        assert_eq!(windows_of(&stale.accounts[0].outcome).len(), 1);
++        harness.server.replace(
++            Provider::Codex,
++            Method::Get,
++            CODEX_PATH,
++            codex_route(&codex_body(90)),
++        );
++        harness.advance(121);
++        let recovered = host
++            .report(&request(Refresh::Cached), &CancellationToken::new())
++            .await?;
++        assert_eq!(recovered.accounts[0].freshness, Freshness::Fresh);
++        assert_eq!(
++            windows_of(&recovered.accounts[0].outcome)[0]
++                .used
++                .map_or(-1.0, Percent::get),
++            90.0
++        );
++        std::fs::remove_file(&login)?;
++        std::fs::create_dir(&login)?;
++        harness.advance(121);
++        let permanent = host
++            .report(&request(Refresh::Cached), &CancellationToken::new())
++            .await?;
++        assert_eq!(
++            unavailable(&permanent.accounts[0].outcome),
++            &UnavailableReason::Provider("the credential file is not a regular file".to_owned())
++        );
++        Ok(())
++    })
++    .await
++}
++
+ const KIMI_USAGES: &str = "{\"usages\":{\"limit_5h\":{\"used_ratio\":0.25}}}";
+ const KIMI_PATH: &str = "/coding/v1/usages";
+ 
+diff --git a/crates/usage/jackin-usage/tests/usage/credentials.rs b/crates/usage/jackin-usage/tests/usage/credentials.rs
+index 0e05780ea..cba579af6 100644
+--- a/crates/usage/jackin-usage/tests/usage/credentials.rs
++++ b/crates/usage/jackin-usage/tests/usage/credentials.rs
+@@ -1,13 +1,13 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use jackin_core::Provider;
+-use jackin_testkit::{ProcessReply, ScriptedProgram};
+-use jackin_usage::{Refresh, UnavailableReason, UsageAccount};
++use jackin_core::{Provider, Timestamp};
++use jackin_testkit::{Method, ProcessReply, Route, ScriptedProgram};
++use jackin_usage::{Freshness, Refresh, UnavailableReason, UsageAccount};
+ 
+ use crate::providers::openrouter_serve;
+ use crate::support::{
+-    TestResult, UsageHarness, account, env_source, file_source, guard, op_source, op_source_in,
++    T0, TestResult, UsageHarness, account, env_source, file_source, guard, op_source, op_source_in,
+     unavailable, windows_of,
+ };
+ 
+@@ -188,14 +188,22 @@ async fn an_op_script_for_another_reference_is_no_credentials() -> TestResult {
+ }
+ 
+ #[tokio::test]
+-async fn a_failing_op_is_no_credentials_and_its_stderr_stays_out_of_the_report() -> TestResult {
++async fn a_failing_op_is_a_read_failure_and_its_stderr_stays_out_of_the_report() -> TestResult {
+     guard(async {
+         let stderr = b"[ERROR] item \"SECRET_TOKEN_OP-LEAK\" not found";
+-        let harness = op_without_credential(
++        let harness = serving("SECRET_TOKEN_OP").await?;
++        script_op(
++            &harness,
+             &["read", REFERENCE],
+             ProcessReply::exited(1, b"SECRET_TOKEN_OP\n", stderr),
+-        )
+-        .await?;
++        );
++        let usage = harness
++            .one(&router(op_source(REFERENCE)), Refresh::Cached)
++            .await?;
++        assert_eq!(
++            unavailable(&usage.outcome),
++            &UnavailableReason::Provider("the 1Password read failed".to_owned())
++        );
+         let report = harness
+             .report(&[router(op_source(REFERENCE))], Refresh::Force)
+             .await?;
+@@ -207,9 +215,109 @@ async fn a_failing_op_is_no_credentials_and_its_stderr_stays_out_of_the_report()
+ }
+ 
+ #[tokio::test]
+-async fn an_op_timeout_is_no_credentials() -> TestResult {
++async fn an_op_timeout_is_a_read_failure() -> TestResult {
+     guard(async {
+-        op_without_credential(&["read", REFERENCE], ProcessReply::timeout()).await?;
++        let harness = serving("SECRET_TOKEN_OP").await?;
++        script_op(&harness, &["read", REFERENCE], ProcessReply::timeout());
++        let usage = harness
++            .one(&router(op_source(REFERENCE)), Refresh::Cached)
++            .await?;
++        assert_eq!(
++            unavailable(&usage.outcome),
++            &UnavailableReason::Provider("the 1Password read timed out".to_owned())
++        );
++        Ok(())
++    })
++    .await
++}
++
++const REFERENCE_A: &str = "op://v/i/a";
++const REFERENCE_B: &str = "op://v/i/b";
++const TOKEN_A: &str = "SECRET_TOKEN_OP_A";
++
++#[tokio::test]
++async fn a_one_password_timeout_after_a_good_report_keeps_the_windows_as_stale() -> TestResult {
++    guard(async {
++        let harness = serving(TOKEN_A).await?;
++        script_op(
++            &harness,
++            &["read", REFERENCE_A],
++            ProcessReply::exited(0, b"SECRET_TOKEN_OP_A\n", b""),
++        );
++        let first = harness
++            .one(&router(op_source(REFERENCE_A)), Refresh::Cached)
++            .await?;
++        assert_eq!(windows_of(&first.outcome).len(), 5);
++        script_op(&harness, &["read", REFERENCE_A], ProcessReply::timeout());
++        harness.advance(121);
++        let stale = harness
++            .one(&router(op_source(REFERENCE_A)), Refresh::Cached)
++            .await?;
++        assert_eq!(
++            stale.freshness,
++            Freshness::Stale {
++                since: Timestamp(T0)
++            }
++        );
++        assert_eq!(windows_of(&stale.outcome).len(), 5);
++        script_op(
++            &harness,
++            &["read", REFERENCE_A],
++            ProcessReply::exited(0, b"SECRET_TOKEN_OP_A\n", b""),
++        );
++        harness.server.replace(
++            Provider::Openrouter,
++            Method::Get,
++            "/api/v1/key",
++            Route::json(200, include_str!("fixtures/openrouter/key_unlimited.json")),
++        );
++        harness.advance(121);
++        let recovered = harness
++            .one(&router(op_source(REFERENCE_A)), Refresh::Cached)
++            .await?;
++        assert_eq!(recovered.freshness, Freshness::Fresh);
++        assert_eq!(windows_of(&recovered.outcome).len(), 4);
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_transient_failure_of_another_source_does_not_show_the_old_sources_windows() -> TestResult
++{
++    guard(async {
++        let harness = serving(TOKEN_A).await?;
++        script_op(
++            &harness,
++            &["read", REFERENCE_A],
++            ProcessReply::exited(0, b"SECRET_TOKEN_OP_A\n", b""),
++        );
++        let first = harness
++            .one(&router(op_source(REFERENCE_A)), Refresh::Cached)
++            .await?;
++        assert_eq!(windows_of(&first.outcome).len(), 5);
++        harness.server.replace(
++            Provider::Openrouter,
++            Method::Get,
++            "/api/v1/key",
++            Route::status(500),
++        );
++        script_op(&harness, &["read", REFERENCE_B], ProcessReply::timeout());
++        let other = harness
++            .one(&router(op_source(REFERENCE_B)), Refresh::Cached)
++            .await?;
++        assert_eq!(
++            unavailable(&other.outcome),
++            &UnavailableReason::Provider("the 1Password read timed out".to_owned())
++        );
++        let back = harness
++            .one(&router(op_source(REFERENCE_A)), Refresh::Cached)
++            .await?;
++        assert_eq!(windows_of(&back.outcome).len(), 5);
++        assert_eq!(
++            windows_of(&back.outcome)[0].used,
++            windows_of(&first.outcome)[0].used
++        );
+         Ok(())
+     })
+     .await
+diff --git a/crates/usage/jackin-usage/tests/usage/rate.rs b/crates/usage/jackin-usage/tests/usage/rate.rs
+index d58922bc0..f9e786aa9 100644
+--- a/crates/usage/jackin-usage/tests/usage/rate.rs
++++ b/crates/usage/jackin-usage/tests/usage/rate.rs
+@@ -1,17 +1,17 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use jackin_core::{Provider, Timestamp};
++use jackin_core::{FileSystem, Provider, Timestamp};
+ use jackin_testkit::{Method, Route};
+-use jackin_usage::{AccountUsage, Freshness, Refresh, UnavailableReason};
++use jackin_usage::{AccountUsage, Freshness, Percent, Refresh, UnavailableReason};
+ use jackin_usage_provider_core::retry_after_text;
+ use time::{
+     Duration, OffsetDateTime, format_description::well_known::Rfc2822, macros::format_description,
+ };
+ 
+ use crate::support::{
+-    CODEX_PATH, T0, TestResult, UsageHarness, codex_body, codex_route, guard, unavailable,
+-    windows_of,
++    CODEX_PATH, T0, TestResult, UsageHarness, codex_body, codex_route, guard, host_path,
++    unavailable, windows_of,
+ };
+ 
+ async fn limited(
+@@ -221,6 +221,109 @@ fn instant(text: &str) -> OffsetDateTime {
+     OffsetDateTime::parse(text, &Rfc2822).expect("an HTTP date")
+ }
+ 
++fn used_of(usage: &AccountUsage) -> f64 {
++    windows_of(&usage.outcome)[0]
++        .used
++        .map_or(-1.0, Percent::get)
++}
++
++async fn edit_entries(harness: &UsageHarness, edit: impl Fn(&mut serde_json::Value)) -> TestResult {
++    let mut file: serde_json::Value =
++        serde_json::from_str(&harness.cache_text().ok_or("no cache file")?)?;
++    for entry in file["entries"]
++        .as_object_mut()
++        .ok_or("no entries")?
++        .values_mut()
++    {
++        edit(entry);
++    }
++    let path = host_path("/state/usage/usage.json");
++    harness.fs.remove_file(&path).await?;
++    harness
++        .put("/state/usage/usage.json", &file.to_string())
++        .await?;
++    Ok(())
++}
++
++#[tokio::test]
++async fn a_retry_after_beyond_the_cap_does_not_pin_the_account() -> TestResult {
++    guard(async {
++        let (harness, account, first) = limited("31536000").await?;
++        assert_eq!(unavailable(&first.outcome), &limited_until(T0 + 3600));
++        harness.advance(3601);
++        let again = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(windows_of(&again.outcome).len(), 1);
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_poisoned_persisted_hold_is_clamped_and_the_account_recovers() -> TestResult {
++    guard(async {
++        let (harness, account) = UsageHarness::with_codex(&codex_body(10)).await?;
++        harness.one(&account, Refresh::Cached).await?;
++        edit_entries(&harness, |entry| {
++            entry["hold"]["observed_at"] = T0.into();
++            entry["hold"]["until"] = (T0 + 31_536_000).into();
++        })
++        .await?;
++        harness.server.replace(
++            Provider::Codex,
++            Method::Get,
++            CODEX_PATH,
++            codex_route(&codex_body(90)),
++        );
++        harness.advance(1800);
++        let held = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(
++            held.freshness,
++            Freshness::Stale {
++                since: Timestamp(T0)
++            }
++        );
++        assert_eq!(used_of(&held), 10.0);
++        harness.advance(1801);
++        let recovered = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(
++            (recovered.freshness, used_of(&recovered)),
++            (Freshness::Fresh, 90.0)
++        );
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_persisted_hold_within_the_cap_is_kept() -> TestResult {
++    guard(async {
++        let (harness, account) = UsageHarness::with_codex(&codex_body(10)).await?;
++        harness.one(&account, Refresh::Cached).await?;
++        edit_entries(&harness, |entry| {
++            entry["hold"]["observed_at"] = T0.into();
++            entry["hold"]["until"] = (T0 + 600).into();
++        })
++        .await?;
++        harness.server.replace(
++            Provider::Codex,
++            Method::Get,
++            CODEX_PATH,
++            codex_route(&codex_body(90)),
++        );
++        harness.advance(300);
++        let held = harness.one(&account, Refresh::Cached).await?;
++        assert_eq!(
++            held.freshness,
++            Freshness::Stale {
++                since: Timestamp(T0)
++            }
++        );
++        assert_eq!(used_of(&held), 10.0);
++        Ok(())
++    })
++    .await
++}
++
+ #[test]
+ fn an_http_date_inside_the_current_second_is_already_past() {
+     let now = instant("Thu, 01 Jan 2026 00:00:00 GMT") + Duration::milliseconds(500);
+diff --git a/crates/usage/jackin-usage/tests/usage/secrets.rs b/crates/usage/jackin-usage/tests/usage/secrets.rs
+index 32ffda013..b7a3c8f02 100644
+--- a/crates/usage/jackin-usage/tests/usage/secrets.rs
++++ b/crates/usage/jackin-usage/tests/usage/secrets.rs
+@@ -1,12 +1,11 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::io::ErrorKind;
+ use std::sync::Arc;
+ 
+-use jackin_core::{Clock, EnvSnapshot, FileSystem, FsError, ProcessRunner, Provider};
++use jackin_core::{Clock, EnvSnapshot, FileSystem, ProcessRunner, Provider};
+ use jackin_testkit::{
+-    FakeClock, FsOp, MemFs, Method, ProcessReply, Route, ScriptedProcessRunner, ScriptedProgram,
++    FakeClock, MemFs, Method, ProcessReply, Route, ScriptedProcessRunner, ScriptedProgram,
+ };
+ use jackin_usage::{
+     HostUsage, Refresh, UnavailableReason, UsageDeps, UsageError, UsageOutcome, UsageReport,
+@@ -108,7 +107,9 @@ async fn the_report_its_json_and_its_debug_output_hold_no_secret() -> TestResult
+         assert_eq!(windows_of(&report.accounts[3].outcome).len(), 5);
+         assert_eq!(
+             report.accounts[4].outcome,
+-            UsageOutcome::Unavailable(UnavailableReason::NoCredentials)
++            UsageOutcome::Unavailable(UnavailableReason::Provider(
++                "the 1Password read failed".to_owned()
++            ))
+         );
+         assert_clean("the report JSON", &serde_json::to_string(&report)?);
+         assert_clean("the report Debug", &format!("{report:?}"));
+@@ -122,15 +123,6 @@ async fn errors_and_the_dependency_bundle_hold_no_secret() -> TestResult {
+     guard(async {
+         let harness = UsageHarness::new().await?;
+         put_codex_auth(&harness, "/home/ok/.codex", "ok-id").await?;
+-        harness.fs.fail_at(
+-            FsOp::WriteNew,
+-            1,
+-            FsError::Io {
+-                path: host_path("/state/usage/usage.json"),
+-                kind: ErrorKind::PermissionDenied,
+-                message: "denied".to_owned(),
+-            },
+-        );
+         harness.server.serve(
+             Provider::Codex,
+             Method::Get,
+@@ -143,18 +135,14 @@ async fn errors_and_the_dependency_bundle_hold_no_secret() -> TestResult {
+             RESET_CREDITS_PATH,
+             crate::support::codex_reset_credits_route("SECRET_TOKEN_CODEX"),
+         );
+-        let failure = harness
++        let report = harness
+             .report(
+                 &[codex_login("echo-ok", "/home/ok/.codex", "ok-id")],
+                 Refresh::Cached,
+             )
+-            .await
+-            .expect_err("the cache write fails");
+-        for error in [
+-            failure,
+-            UsageError::Cancelled,
+-            UsageError::InvalidPercent(101.0),
+-        ] {
++            .await?;
++        assert_eq!(windows_of(&report.accounts[0].outcome).len(), 1);
++        for error in [UsageError::Cancelled, UsageError::InvalidPercent(101.0)] {
+             assert_clean("a UsageError", &format!("{error} {error:?}"));
+         }
+         let fs: Arc<dyn FileSystem> = Arc::<MemFs>::clone(&harness.fs);
