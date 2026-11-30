@@ -172,6 +172,23 @@ enum Unlaunchable {
     WorkspaceGone,
 }
 
+#[derive(Debug, Error)]
+enum InstanceSelectionError {
+    #[error(
+        "no account is selected for agent {} with provider {}",
+        .agent.as_str(),
+        .provider.as_str()
+    )]
+    MissingAccount {
+        agent: jackin_core::Agent,
+        provider: jackin_core::Provider,
+    },
+    #[error(transparent)]
+    Catalog(#[from] PlanError),
+    #[error(transparent)]
+    Instances(#[from] jackin_core::AgentInstanceError),
+}
+
 #[derive(Debug)]
 enum Stop {
     Refused(RefusalReason),
@@ -426,13 +443,22 @@ fn resolve_choices(
     Ok(choices)
 }
 
-fn instances_of(choices: &[Choice]) -> Option<jackin_core::AgentInstances> {
+fn instances_of(choices: &[Choice]) -> Result<jackin_core::AgentInstances, InstanceSelectionError> {
     let mut items = Vec::new();
     for (core, core_provider, account, model) in choices {
-        let account = account.clone()?;
+        let account = account
+            .clone()
+            .ok_or(InstanceSelectionError::MissingAccount {
+                agent: *core,
+                provider: *core_provider,
+            })?;
         let model = if model.is_empty() {
             jackin_core::lookup_tuple(*core, *core_provider)
-                .ok()?
+                .map_err(|_| PlanError::TupleNotSupported {
+                    agent: *core,
+                    provider: *core_provider,
+                    reason: "unknown tuple".to_owned(),
+                })?
                 .default_model
                 .to_owned()
         } else {
@@ -445,7 +471,7 @@ fn instances_of(choices: &[Choice]) -> Option<jackin_core::AgentInstances> {
             model,
         ));
     }
-    jackin_core::AgentInstances::new(items).ok()
+    Ok(jackin_core::AgentInstances::new(items)?)
 }
 
 impl Run {
@@ -576,9 +602,11 @@ impl Run {
             let first_has_account = choices
                 .first()
                 .is_some_and(|(_, _, account, _)| account.is_some());
-            if (self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account)
-                && let Some(instances) = instances_of(&choices)
-            {
+            if self.wanted.instances.len() > 1 || choices.len() != 1 || first_has_account {
+                let instances = instances_of(&choices).map_err(|error| match &error {
+                    InstanceSelectionError::Catalog(error) => Stop::at(plan_stage(error), error),
+                    _ => Stop::at(Stage::Credentials, &error),
+                })?;
                 request = request.instances(instances);
             }
             match plan_launch(&config, &role, request) {
