@@ -162,6 +162,97 @@ async fn ensure_profile_stale_version_keeps_the_concurrent_writers_content() {
 }
 
 #[tokio::test]
+async fn ensure_profile_stale_version_accepts_a_canonical_concurrent_writer() {
+    let env = env().await;
+    let gateway = connect(&env, WORKSPACE).await;
+    let profile = profile();
+    guard(gateway.ensure_profile(&profile)).await.unwrap();
+    let expected = {
+        let mut state = env.server.state();
+        let key = (WORKSPACE.to_owned(), "codex".to_owned());
+        let mut winner = state.profiles[&key].clone();
+        winner.resource_version += 1;
+        "builtin".clone_into(&mut winner.source);
+        let expected = winner.clone();
+        state.after_get_profile = Some(Box::new(move |state: &mut State| {
+            state.profiles.insert(key.clone(), winner.clone());
+        }));
+        expected
+    };
+
+    assert_eq!(
+        guard(gateway.ensure_profile(&profile)).await.unwrap(),
+        ProfileSync::Unchanged
+    );
+    assert_eq!(stored_profile(&env.server.state()), expected);
+}
+
+#[tokio::test]
+async fn ensure_profile_preserves_a_failed_precondition_from_the_update() {
+    let env = env().await;
+    let gateway = connect(&env, WORKSPACE).await;
+    let profile = profile();
+    guard(gateway.ensure_profile(&profile)).await.unwrap();
+    let expected = {
+        let mut state = env.server.state();
+        let key = (WORKSPACE.to_owned(), "codex".to_owned());
+        let mut winner = state.profiles[&key].clone();
+        winner.resource_version += 1;
+        "builtin".clone_into(&mut winner.source);
+        let expected = winner.clone();
+        state.after_get_profile = Some(Box::new(move |state: &mut State| {
+            state.profiles.insert(key.clone(), winner.clone());
+            state.faults.insert(
+                "update_provider_profiles",
+                Fault::Status(
+                    Code::FailedPrecondition,
+                    "resource version conflict".to_owned(),
+                ),
+            );
+        }));
+        expected
+    };
+
+    let error = guard(gateway.ensure_profile(&profile)).await.unwrap_err();
+    assert!(
+        matches!(error, GatewayError::FailedPrecondition { .. }),
+        "{error:?}"
+    );
+    assert_eq!(stored_profile(&env.server.state()), expected);
+}
+
+#[tokio::test]
+async fn ensure_profile_preserves_the_update_error_when_reconciliation_is_denied() {
+    let env = env().await;
+    let gateway = connect(&env, WORKSPACE).await;
+    let profile = profile();
+    guard(gateway.ensure_profile(&profile)).await.unwrap();
+    let expected = {
+        let mut state = env.server.state();
+        let key = (WORKSPACE.to_owned(), "codex".to_owned());
+        let mut winner = state.profiles[&key].clone();
+        "operator".clone_into(&mut winner.description);
+        winner.resource_version += 1;
+        let expected = winner.clone();
+        state.after_get_profile = Some(Box::new(move |state: &mut State| {
+            state.profiles.insert(key.clone(), winner.clone());
+            state.faults.insert(
+                "get_provider_profile",
+                Fault::Status(Code::PermissionDenied, "profile read denied".to_owned()),
+            );
+        }));
+        expected
+    };
+
+    let error = guard(gateway.ensure_profile(&profile)).await.unwrap_err();
+    assert!(
+        matches!(error, GatewayError::FailedPrecondition { .. }),
+        "{error:?}"
+    );
+    assert_eq!(stored_profile(&env.server.state()), expected);
+}
+
+#[tokio::test]
 async fn put_provider_creates_updates_and_configures_refresh() {
     let env = env().await;
     let gateway = connect(&env, WORKSPACE).await;
