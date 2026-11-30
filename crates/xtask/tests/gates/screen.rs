@@ -471,7 +471,10 @@ fn forwarded_drawing_lint_metadata_reports_uncertainty() -> TestResult {
          macro_rules! dynamic_inert { ($lint:ident) => { ::core::stringify!(attribute!(allow(clippy::$lint))); }; }\n\
          macro_rules! dynamic_disabled { ($lint:ident) => { disabled!(allow(clippy::$lint)); }; }\n\
          macro_rules! discard { ($m:meta) => { () }; }\n\
-         macro_rules! dynamic_discard { ($lint:ident) => { discard!(allow(clippy::$lint)); }; }\n",
+         macro_rules! dynamic_discard { ($lint:ident) => { discard!(allow(clippy::$lint)); }; }\n\
+         macro_rules! dynamic_inactive { ($lint:ident) => { #[cfg(any())] attribute!(allow(clippy::$lint)); }; }\n\
+         macro_rules! discard_tokens { ($($tokens:tt)*) => { () }; }\n\
+         macro_rules! dynamic_opaque { ($lint:ident) => { discard_tokens!(attribute!(allow(clippy::$lint))); }; }\n",
         &[
             ("C1", 3, "uncertain"),
             ("C1", 11, "uncertain"),

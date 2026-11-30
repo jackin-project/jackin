@@ -3103,16 +3103,16 @@ fn forwarded_drawing_meta(
     file: &ScreenFile<'_>,
     index: usize,
     limit: usize,
-    dynamic: Option<bool>,
+    dynamic: bool,
 ) -> bool {
     let tokens = &file.tokens;
     let open = index + 2;
     let Some(end) = macro_arm_group_end(file, open, limit) else {
         return false;
     };
-    if let Some(dual_eligible) = dynamic
+    if dynamic
         && active_attribute_matches(file, open + 1..end - 1, |range, nested| {
-            uncertain_lint_meta(file, range, dual_eligible, nested)
+            uncertain_lint_meta(file, range, true, nested)
         })
     {
         return true;
@@ -3452,12 +3452,17 @@ fn uncertain_lint_meta(
 fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(usize, Violation)> {
     let file = &types.files[source];
     let tokens = &file.tokens;
-    let mut pending = vec![(0..tokens.len(), false, false)];
+    let active = types.sources[source].export_activity == ExportActivity::Active;
+    let mut pending = vec![(0..tokens.len(), false, false, active)];
     let mut violations = Vec::new();
-    while let Some((range, transcriber, inherited_opaque)) = pending.pop() {
+    while let Some((range, transcriber, inherited_opaque, inherited_active)) = pending.pop() {
         let mut index = range.start;
         let mut opaque_end = range.start;
+        let mut disabled_end = range.start;
         while index < range.end {
+            disabled_end = disabled_export_end(file, index, disabled_end);
+            let active = inherited_active && index >= disabled_end;
+            let opaque = inherited_opaque || index < opaque_end;
             if tokens[index].is_ident("macro_rules")
                 && tokens
                     .get(index + 1)
@@ -3468,11 +3473,10 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 && let Some(end) = macro_arm_group_end(file, index + 3, range.end)
             {
                 if !macro_item_disabled(tokens, index) {
-                    let opaque = inherited_opaque || index < opaque_end;
                     pending.extend(
                         macro_transcribers(file, index + 4, end)
                             .into_iter()
-                            .map(|range| (range, true, opaque)),
+                            .map(|range| (range, true, opaque, active)),
                     );
                 }
                 index = end;
@@ -3514,13 +3518,12 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                     | ScopePosition::MatchesPattern(scope, _, _) => scope,
                 };
                 let fragment = types.forwarded_fragment_at(scope, index, name);
+                let dynamic = fragment == Some(ForwardedFragment::Meta)
+                    && active
+                    && !opaque
+                    && !macro_item_disabled(tokens, index);
                 if matches!(fragment, Some(ForwardedFragment::Meta) | None)
-                    && forwarded_drawing_meta(
-                        file,
-                        index,
-                        range.end,
-                        fragment.map(|_| !inherited_opaque && index >= opaque_end),
-                    )
+                    && forwarded_drawing_meta(file, index, range.end, dynamic)
                 {
                     violations.push((
                         index,
@@ -3546,7 +3549,7 @@ fn macro_lint_level_violations(source: usize, types: &TypeScopes<'_>) -> Vec<(us
                 && tokens
                     .get(index + 1)
                     .is_some_and(|token| token.is_punct('!'))
-                && forwarded_drawing_meta(file, index, range.end, None)
+                && forwarded_drawing_meta(file, index, range.end, false)
             {
                 violations.push((
                     index,
@@ -4262,6 +4265,35 @@ impl<'a> ModulePaths<'a> {
 }
 
 #[derive(Default)]
+struct FileMacroTracking<'a> {
+    enclosing: Vec<Option<ScopePosition>>,
+    exported_transcribers: Vec<Range<usize>>,
+    local_macros: LocalMacroTemplates<'a>,
+    local_includes: LocalIncludeTemplates<'a>,
+    local_paths: LocalIncludeTemplates<'a>,
+}
+
+impl FileMacroTracking<'_> {
+    fn enter_block(&mut self) {
+        self.local_macros.enter_block();
+        self.local_includes.enter_block();
+        self.local_paths.enter_block();
+    }
+
+    fn leave_block(&mut self) {
+        self.local_macros.leave_block();
+        self.local_includes.leave_block();
+        self.local_paths.leave_block();
+    }
+
+    fn observe_import(&mut self, index: usize) {
+        self.local_macros.observe_import(index);
+        self.local_includes.observe_import(index);
+        self.local_paths.observe_import(index);
+    }
+}
+
+#[derive(Default)]
 struct SourceScopes {
     enclosing: Vec<Option<ScopePosition>>,
     use_enclosing: Vec<Option<usize>>,
@@ -4908,115 +4940,39 @@ impl<'a> TypeScopes<'a> {
         let tokens = &file.tokens;
         let receiver_scopes = self_receiver_scopes(file);
         let inner_start = self.scopes.len();
-        let mut enclosing = vec![None; tokens.len()];
+        let mut tracking = FileMacroTracking {
+            enclosing: vec![None; tokens.len()],
+            ..FileMacroTracking::default()
+        };
         let mut use_enclosing = vec![None; tokens.len()];
-        let mut exported_transcribers = Vec::new();
         let mut stack = vec![source];
-        let mut local_macros = LocalMacroTemplates::default();
-        let mut local_includes = LocalIncludeTemplates::default();
-        let mut local_paths = LocalIncludeTemplates::default();
         let mut disabled_end = 0;
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
             let scope = *stack.last().unwrap_or(&source);
             if let Some(open) = opaque_group_open(tokens, index) {
-                let end = file.group_ends[open].unwrap_or(tokens.len());
-                enclosing[index..end].fill(Some(ScopePosition::Opaque(scope)));
-                let scope_state = &mut self.scopes[scope];
-                let active = index >= disabled_end
-                    && scope_state.export_activity == ExportActivity::Active
-                    && self.sources[source].export_activity == ExportActivity::Active;
-                exported_transcribers.extend(record_macro_declaration(
-                    file,
-                    scope_state,
+                index = self.collect_opaque_group(
+                    source,
+                    scope,
                     index,
-                    open..end,
-                    active,
-                ));
-                scope_state.matches_textual |= token.is_punct('!')
-                    && tokens[index - 1].is_ident("macro_rules")
-                    && tokens[index + 1].is_ident("matches")
-                    && !macro_conditionally_active(tokens, index - 1)
-                    && !macro_item_disabled(tokens, index - 1);
-                if file.group_ends[open].is_some()
-                    && let Some(transcriber) =
-                        local_macros.observe(file, index, open..end, scope_state.self_receiver)
-                {
-                    mark_local_macro_arm(file, transcriber, scope, &mut enclosing);
-                }
-                if file.group_ends[open].is_some() {
-                    self.reached_includes[source].extend(
-                        local_includes
-                            .observe(file, index, open..end, scope, local_include_sites)
-                            .into_iter()
-                            .map(|pair| include_occurrence(pair, scope, index)),
-                    );
-                    for pair @ (_, site) in
-                        local_paths.observe_paths(file, index, open..end, scope, &self.roots)
-                    {
-                        if tokens[site + 1].is_punct(';') {
-                            if active && let Some(name) = tokens[site].ident() {
-                                scope_state.generated_extern_roots.insert(name);
-                            }
-                        } else {
-                            self.reached_paths[source]
-                                .insert(include_occurrence(pair, scope, index));
-                        }
-                    }
-                }
-                if let Some(kind) = matches_macro(tokens, index)
-                    && (!matches!(kind, MatchesMacro::Prelude) || !scope_state.matches_textual)
-                    && file.group_ends[open].is_some()
-                {
-                    mark_matches_pattern(
-                        file,
-                        open..end,
-                        ScopePosition::MatchesPattern(scope, scope, kind),
-                        scope_state.self_receiver.is_some(),
-                        &mut enclosing,
-                    );
-                    self.guard_pending.push((source, open..end, scope, kind));
-                }
-                if active
-                    && scope_state.self_receiver.is_some()
-                    && token.is_punct('!')
-                    && file.group_ends[open].is_some()
-                    && !is_path_separator(tokens, index.wrapping_sub(3))
-                    && !macro_item_disabled(tokens, index - 1)
-                    && tokens[index - 1].ident().is_some_and(|name| {
-                        self.forwarded_fragment_at(scope, index - 1, name)
-                            == Some(ForwardedFragment::Pattern)
-                    })
-                {
-                    mark_pattern(
-                        file,
-                        open + 1..end - 1,
-                        ScopePosition::Rust(scope),
-                        true,
-                        &mut enclosing,
-                    );
-                }
-                index = end;
+                    open,
+                    disabled_end,
+                    &mut tracking,
+                );
                 continue;
             }
-            enclosing[index] = Some(ScopePosition::Rust(scope));
+            tracking.enclosing[index] = Some(ScopePosition::Rust(scope));
             disabled_end = disabled_export_end(file, index, disabled_end);
             if token.is_punct('{') {
                 let receiver = receiver_scopes[index];
                 stack.push(self.enter_scope(source, index, scope, paths, receiver, disabled_end));
-                local_macros.enter_block();
-                local_includes.enter_block();
-                local_paths.enter_block();
+                tracking.enter_block();
             } else if token.is_punct('}') && stack.len() > 1 {
                 stack.pop();
-                local_macros.leave_block();
-                local_includes.leave_block();
-                local_paths.leave_block();
+                tracking.leave_block();
                 let child = &self.scopes[scope];
                 if child.matches_to_parent {
-                    local_macros.observe_import(index);
-                    local_includes.observe_import(index);
-                    local_paths.observe_import(index);
+                    tracking.observe_import(index);
                     let imports_matches = child.matches_textual;
                     let parent = *stack.last().unwrap_or(&source);
                     self.scopes[parent].matches_textual |= imports_matches;
@@ -5036,9 +4992,7 @@ impl<'a> TypeScopes<'a> {
                     && imports_macro_rules(tokens, index)
                     && !macro_item_disabled(tokens, index)
                 {
-                    local_macros.observe_import(index);
-                    local_includes.observe_import(index);
-                    local_paths.observe_import(index);
+                    tracking.observe_import(index);
                     let imports_matches = self.file_may_import_matches(source, scope, index, paths);
                     self.scopes[scope].matches_textual |= imports_matches;
                     self.scopes[scope]
@@ -5050,8 +5004,8 @@ impl<'a> TypeScopes<'a> {
                     && has_macro_attribute(tokens, index, extern_macro_use_attribute)
                     && !macro_item_disabled(tokens, index)
                 {
-                    local_includes.observe_import(index);
-                    local_paths.observe_import(index);
+                    tracking.local_includes.observe_import(index);
+                    tracking.local_paths.observe_import(index);
                     self.record_extern_macro_use(tokens, index, scope);
                 }
                 if token.is_keyword("mod")
@@ -5073,12 +5027,108 @@ impl<'a> TypeScopes<'a> {
             }
             index += 1;
         }
-        self.sources[source].enclosing = enclosing;
-        self.include_tracking_limits[source] = local_includes.overflow_at;
-        self.path_tracking_limits[source] = local_paths.overflow_at;
+        self.sources[source].enclosing = tracking.enclosing;
+        self.include_tracking_limits[source] = tracking.local_includes.overflow_at;
+        self.path_tracking_limits[source] = tracking.local_paths.overflow_at;
         self.sources[source].use_enclosing = use_enclosing;
-        self.sources[source].exported_transcribers = exported_transcribers;
+        self.sources[source].exported_transcribers = tracking.exported_transcribers;
         self.sources[source].inner_scopes = inner_start..self.scopes.len();
+    }
+
+    fn collect_opaque_group(
+        &mut self,
+        source: usize,
+        scope: usize,
+        index: usize,
+        open: usize,
+        disabled_end: usize,
+        tracking: &mut FileMacroTracking<'a>,
+    ) -> usize {
+        let file = &self.files[source];
+        let tokens = &file.tokens;
+        let token = &tokens[index];
+        let group_end = file.group_ends[open];
+        let end = group_end.unwrap_or(tokens.len());
+        tracking.enclosing[index..end].fill(Some(ScopePosition::Opaque(scope)));
+        let scope_state = &mut self.scopes[scope];
+        let active = index >= disabled_end
+            && scope_state.export_activity == ExportActivity::Active
+            && self.sources[source].export_activity == ExportActivity::Active;
+        tracking
+            .exported_transcribers
+            .extend(record_macro_declaration(
+                file,
+                scope_state,
+                index,
+                open..end,
+                active,
+            ));
+        scope_state.matches_textual |= token.is_punct('!')
+            && tokens[index - 1].is_ident("macro_rules")
+            && tokens[index + 1].is_ident("matches")
+            && !macro_conditionally_active(tokens, index - 1)
+            && !macro_item_disabled(tokens, index - 1);
+        if group_end.is_none() {
+            return end;
+        }
+        if let Some(transcriber) =
+            tracking
+                .local_macros
+                .observe(file, index, open..end, scope_state.self_receiver)
+        {
+            mark_local_macro_arm(file, transcriber, scope, &mut tracking.enclosing);
+        }
+        self.reached_includes[source].extend(
+            tracking
+                .local_includes
+                .observe(file, index, open..end, scope, local_include_sites)
+                .into_iter()
+                .map(|pair| include_occurrence(pair, scope, index)),
+        );
+        for pair @ (_, site) in
+            tracking
+                .local_paths
+                .observe_paths(file, index, open..end, scope, &self.roots)
+        {
+            if tokens[site + 1].is_punct(';') {
+                if active && let Some(name) = tokens[site].ident() {
+                    scope_state.generated_extern_roots.insert(name);
+                }
+            } else {
+                self.reached_paths[source].insert(include_occurrence(pair, scope, index));
+            }
+        }
+        if let Some(kind) = matches_macro(tokens, index)
+            && (!matches!(kind, MatchesMacro::Prelude) || !scope_state.matches_textual)
+        {
+            mark_matches_pattern(
+                file,
+                open..end,
+                ScopePosition::MatchesPattern(scope, scope, kind),
+                scope_state.self_receiver.is_some(),
+                &mut tracking.enclosing,
+            );
+            self.guard_pending.push((source, open..end, scope, kind));
+        }
+        if active
+            && scope_state.self_receiver.is_some()
+            && token.is_punct('!')
+            && !is_path_separator(tokens, index.wrapping_sub(3))
+            && !macro_item_disabled(tokens, index - 1)
+            && tokens[index - 1].ident().is_some_and(|name| {
+                self.forwarded_fragment_at(scope, index - 1, name)
+                    == Some(ForwardedFragment::Pattern)
+            })
+        {
+            mark_pattern(
+                file,
+                open + 1..end - 1,
+                ScopePosition::Rust(scope),
+                true,
+                &mut tracking.enclosing,
+            );
+        }
+        end
     }
 
     fn record_extern_macro_use(&mut self, tokens: &[Token], index: usize, scope: usize) {
