@@ -4,12 +4,22 @@
 [test-groups.heavy-output]
 max-threads = 1
 
+# The Antigravity sign-in tests bind the fixed loopback callback port that the
+# registered Google client requires. Nextest runs each test in its own process,
+# so the in-process mutex in the test module does not serialize them.
+[test-groups.antigravity-oauth]
+max-threads = 1
+
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "5s" }
 
 [[profile.default.overrides]]
 filter = "binary(process_runner) & (test(a_128_mib) | test(streamed_output_is_lossless) | test(unstreamed_output_beyond))"
 test-group = "heavy-output"
+
+[[profile.default.overrides]]
+filter = "package(jackin-usage) & binary(connected_accounts) & test(antigravity_direct)"
+test-group = "antigravity-oauth"
 
 [profile.ci]
 failure-output = "immediate-final"

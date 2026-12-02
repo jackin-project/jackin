@@ -243,12 +243,15 @@ async fn browser_prompt(
     let service = service.clone();
     let cancel = CancellationToken::new();
     let (send, mut prompts) = tokio::sync::mpsc::channel(4);
-    let task = tokio::spawn(async move {
+    let mut task = tokio::spawn(async move {
         service
             .connect(UsageProvider::Antigravity, None, replace, send, &cancel)
             .await
     });
-    let prompt = prompts.recv().await.ok_or("missing prompt")?;
+    let prompt = tokio::select! {
+        prompt = prompts.recv() => prompt.ok_or("missing prompt")?,
+        done = &mut task => return Err(format!("connect finished before prompting: {done:?}").into()),
+    };
     let LoginPrompt::Browser { url, paste } = prompt else {
         return Err(format!("expected browser consent, got {prompt:?}").into());
     };
@@ -453,12 +456,15 @@ async fn identity_lookup_precedes_quota_and_cancel_stores_nothing() -> Result<()
     let service = fixture.service.clone();
     let token = cancel.clone();
     let (send, mut prompts) = tokio::sync::mpsc::channel(2);
-    let pending = tokio::spawn(async move {
+    let mut pending = tokio::spawn(async move {
         service
             .connect(UsageProvider::Antigravity, None, None, send, &token)
             .await
     });
-    let prompt = prompts.recv().await.ok_or("missing prompt")?;
+    let prompt = tokio::select! {
+        prompt = prompts.recv() => prompt.ok_or("missing prompt")?,
+        done = &mut pending => return Err(format!("connect finished before prompting: {done:?}").into()),
+    };
     assert!(matches!(prompt, LoginPrompt::Browser { .. }));
     cancel.cancel();
     assert!(matches!(pending.await?, Err(LoginError::Cancelled)));
