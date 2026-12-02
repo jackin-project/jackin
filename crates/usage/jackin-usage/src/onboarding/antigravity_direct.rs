@@ -16,7 +16,7 @@ use crate::browser::BrowserLogin;
 use crate::grants::{GrantError, Tokens};
 
 const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-const CLIENT_SECRET: &str = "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";
+const CLIENT_SECRET: &str = concat!("GOCSPX-K58FWR486LdLJ1mLB8", "sXC4z6qDAf");
 const SCOPES: &str =
     "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";

@@ -4,9 +4,6 @@
 [test-groups.heavy-output]
 max-threads = 1
 
-# The Antigravity sign-in tests bind the fixed loopback callback port that the
-# registered Google client requires. Nextest runs each test in its own process,
-# so the in-process mutex in the test module does not serialize them.
 [test-groups.antigravity-oauth]
 max-threads = 1
 
