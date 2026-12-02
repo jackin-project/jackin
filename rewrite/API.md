@@ -1629,6 +1629,8 @@ Main-process transport (`grpc/main_pty.rs`): `CreateSshSession` (one token per t
 ```rust
 pub struct RegisteredGateway { pub name: GatewayName, pub endpoint: String, pub auth: GatewayAuth }
 pub enum GatewayAuth { Mtls, Other(String) }
+pub struct SkippedGateway { pub name: Option<String>, pub reason: String }
+pub struct GatewayListing { pub gateways: Vec<RegisteredGateway>, pub skipped: Vec<SkippedGateway> }
 pub struct ResolvedGateway { }
 
 impl ResolvedGateway {
@@ -1636,13 +1638,14 @@ impl ResolvedGateway {
     pub fn endpoint(&self) -> &str;
 }
 
+pub async fn gateway_listing(runner: &dyn ProcessRunner, cancel: &CancellationToken) -> Result<GatewayListing, DiscoveryError>;
 pub async fn registered_gateways(runner: &dyn ProcessRunner, cancel: &CancellationToken) -> Result<Vec<RegisteredGateway>, DiscoveryError>;
 
 pub async fn resolve_gateway(
     runner: &dyn ProcessRunner,
     fs: &dyn FileSystem,
     openshell_config_home: &HostPath,
-    name: &GatewayName,
+    name: impl AsRef<str>,
     cancel: &CancellationToken,
 ) -> Result<ResolvedGateway, DiscoveryError>;
 
@@ -1660,7 +1663,7 @@ impl GrpcGateway {
 }
 ```
 
-`registered_gateways` runs `openshell gateway list -o json` through the runner (stdin from `/dev/null`, hard timeout) and needs no connection, so `jackin doctor` can tell "not registered" from "registered but down". `resolve_gateway` selects the entry by name from the same list and reads `ca.crt`, `tls.crt`, and `tls.key` of that entry through `FileSystem`. It does not write the registry and does not change the active gateway (D03). `GrpcGateway::connect` builds the SDK client from the parsed material once; every pane clones the shared HTTP/2 connection inside the adapter.
+`gateway_listing` runs `openshell gateway list -o json` through the runner (stdin from `/dev/null`, hard timeout) and needs no connection, so `jackin doctor` can tell "not registered" from "registered but down". It returns the usable entries and the entries it skipped with the reason for each. `registered_gateways` returns only the usable entries. `resolve_gateway` applies the `GatewayName` rule to the requested name, selects the entry by name from the same list, and reads `ca.crt`, `tls.crt`, and `tls.key` of that entry through `FileSystem`. It does not write the registry and does not change the active gateway (D03). `GrpcGateway::connect` builds the SDK client from the parsed material once; every pane clones the shared HTTP/2 connection inside the adapter.
 
 ### Policy model (D10, D12, D24)
 
@@ -1837,7 +1840,7 @@ Location: `crates/jackin-openshell/tests/*.rs`. Boundaries faked: the gateway ne
 | Repaint nudge | with `NudgeAfter(600ms)` the server sees one resize to `rows-1` and one to `rows`, in that order, after the delay in paused time, with the size the pane last set | `Never` sends none; a pane resize before the timer changes what the nudge restores |
 | Terminal shell (J12) | the start message carries `workdir` and `env`; the exit code arrives as `Exited` | dropping the session closes the stream and the server observes the process kill |
 | Limits | a fourth stream on one token surfaces `ResourceExhausted` | none |
-| Discovery (fix 6) | `registered_gateways` parses a `gateway list -o json` sample without any connection; `resolve_gateway` reads three certificate files | unknown name; missing `tls.key`; invalid JSON each give the right `DiscoveryError`; the registry is never written (no `write_new` reaches the fs fake) |
+| Discovery (fix 6) | `registered_gateways` parses a `gateway list -o json` sample without any connection; `resolve_gateway` reads three certificate files | unknown name; missing `tls.key`; invalid JSON each give the right `DiscoveryError`; an entry without a string field is skipped with its reason and the other entries still resolve; a name the `GatewayName` rule rejects gives `RejectedGatewayName`; the registry is never written (no `write_new` reaches the fs fake) |
 | Policy and closure (D10) | an authored role policy parses and `with_rule(docker_engine(p))` adds exactly one rule and keeps every other node; a live policy that holds `_provider_jackin-work-codex` passes when that key is in `generated` | `AuthoredPolicy::parse` rejects `_provider_x`; a rule with host `*.openai.com`, a rule with `api.openai.com` on port 8080, and a rule with host `**.openai.com` each give a `ClosureViolation`; `**`, `*`, `*.com`, and `[c]hatgpt.com` give `InvalidHost`; a policy with `landlock.compatibility: best_effort`, with no `landlock` section, or with no filesystem path is refused by `AuthoredPolicy::parse` and accepted by `parse`; a live rule named `_provider_other` that matches a Codex host is still reported |
 | Contract suite | `contract::run(.., Core)` passes against `GrpcGateway` on the in-process server | a deliberately broken server (drops labels) makes `ContractReport` list the failed check |
 | Name limit | `SandboxName::parse` accepts 19 characters (core) | a raw 20-character name sent through the tonic client gives `InvalidArgument { field: "name" }` |
@@ -3850,7 +3853,7 @@ This file records where U5 differs from `rewrite/API.md` section 3, and how each
 - Module map. The status mapper is in `grpc/status.rs`, not `grpc/sandbox.rs`. `policy/yaml.rs` holds the YAML work. The CLI argv builders are in `cli.rs` and the transfer in `transfer.rs` as planned.
 - `GatewayError::MainProcessFailed` is built from the returned phase of `Stop`; no RPC returns it (R4).
 - Sandbox views from a label listing skip a sandbox whose name is not a valid `SandboxName` or whose labels do not parse, because such a sandbox cannot be a jackin sandbox. `find_sandboxes(Name)`, `sandbox_detail`, `set_power`, and `create_sandbox` report `Protocol` instead.
-- `gateway list` entries whose name is not a valid `GatewayName` are skipped. A missing string field in an entry is `ListUnparsable`.
+- `gateway list` entries are parsed one by one. An entry whose name is not a valid `GatewayName`, or that lacks a string field, is skipped and recorded in the listing with its reason; the reason names the missing field or the rule and never the endpoint or auth value, so an endpoint that carries credentials never reaches it. The usable entries are still listed and still resolve. A requested name that the `GatewayName` rule rejects is `RejectedGatewayName`, and a requested entry that was skipped is `UnusableGateway`; both are distinct from `UnknownGateway` ("not registered").
 - `Phase::Completed` with no exit code in the reply is read as exit code 0.
 - `PolicyDocument::network_rules` maps the protocols `""` and `tcp` to `EndpointProtocol::Tcp` and every L7 protocol to `Rest`. It drops binaries that are not absolute paths, and it expands `ports` into one `RuleEndpoint` each. Closure checks ignore ports and binaries (D10).
 - `HostPattern::overlaps` treats `*` inside a label as one label and `**` as one or more labels. A label with a partial `*` (for example `a*`) counts as one wildcard label, which can flag more than the real matcher would.

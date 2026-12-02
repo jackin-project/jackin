@@ -354,6 +354,22 @@ fn policy_and_registry_text_fields_are_shown_without_control_characters() {
             format!("gateway list output cannot be parsed: {shown}"),
         ),
         (
+            DiscoveryError::RejectedGatewayName {
+                name: hostile(),
+                reason: hostile(),
+            }
+            .to_string(),
+            format!("the gateway name {shown} is not valid: {shown}"),
+        ),
+        (
+            DiscoveryError::UnusableGateway {
+                name: name(GATEWAY),
+                reason: hostile(),
+            }
+            .to_string(),
+            format!("the gateway {GATEWAY} is registered but unusable: {shown}"),
+        ),
+        (
             PolicyError::Syntax { message: hostile() }.to_string(),
             format!("policy syntax error: {shown}"),
         ),
