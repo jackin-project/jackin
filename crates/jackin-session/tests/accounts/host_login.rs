@@ -8,8 +8,9 @@ use jackin_core::{
     ProviderName, SecretBytes,
 };
 use jackin_session::{
-    ANTIGRAVITY_KEYCHAIN_ARGS, AccountError, CLAUDE_KEYCHAIN_ARGS, parse_claude_keychain_secret,
-    plan_account_edits_for_agent, read_claude_login, read_grok_login, read_muse_host_metadata,
+    ANTIGRAVITY_KEYCHAIN_ARGS, AccountError, CLAUDE_KEYCHAIN_ARGS, CredentialError,
+    parse_claude_keychain_secret, plan_account_edits_for_agent, read_claude_login, read_grok_login,
+    read_muse_host_metadata,
 };
 use jackin_testkit::{ProcessReply, ScriptedProgram, World};
 use tokio_util::sync::CancellationToken;
@@ -666,7 +667,6 @@ async fn claude_keychain_sync_creates_provider_when_no_file_login_exists() -> Te
         let world = World::builder().build()?;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join(".credentials.json");
-        write_file(&file, "{not json").await?;
         let account = host_login_account("claudekey", Provider::Claude, &HostPath::parse(&file)?)?;
         register(&world, &account).await?;
         let login = parse_claude_keychain_secret(&SecretBytes::new(claude_keychain_stdout()))
@@ -701,6 +701,42 @@ async fn claude_keychain_sync_creates_provider_when_no_file_login_exists() -> Te
         let debug = format!("{synced:?} {record:?}");
         assert!(!debug.contains(CLAUDE_ACCESS));
         assert!(!debug.contains(CLAUDE_REFRESH));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn claude_broken_file_propagates_file_error_without_keychain() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join(".credentials.json");
+        write_file(&file, "{not json").await?;
+        let account = host_login_account("claudekey", Provider::Claude, &HostPath::parse(&file)?)?;
+        register(&world, &account).await?;
+        world.runner.scripted().expect(
+            ScriptedProgram::Security,
+            &CLAUDE_KEYCHAIN_ARGS,
+            ProcessReply::exited(0, &claude_keychain_stdout(), b""),
+        );
+        let result = world
+            .session
+            .sync_account(&account, Agent::ClaudeCode, &CancellationToken::new())
+            .await;
+        let error = result.err().ok_or("expected error")?;
+        assert!(
+            matches!(
+                error,
+                AccountError::Credential(CredentialError::AuthJsonInvalid { .. })
+            ),
+            "{error:?}"
+        );
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains(CLAUDE_ACCESS), "{text}");
+        assert!(!text.contains(CLAUDE_REFRESH), "{text}");
+        assert!(security_seen(&world).is_empty());
+        assert!(world.gateway.providers().is_empty());
         Ok(())
     })
     .await
@@ -1072,7 +1108,6 @@ async fn a_cancel_during_a_keychain_read_is_a_cancel_not_a_missing_credential() 
         let world = World::builder().build()?;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join(".credentials.json");
-        write_file(&file, "{not json").await?;
         let account = host_login_account("claudekey", Provider::Claude, &HostPath::parse(&file)?)?;
         register(&world, &account).await?;
         world.runner.scripted().expect(
