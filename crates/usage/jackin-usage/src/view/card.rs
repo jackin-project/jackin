@@ -225,8 +225,9 @@ fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let (name, parts) = note_parts(note, view);
     let name = text::truncate(&name, SIDE_NAME);
     let prefix = vec![Span::plain(format!(
-        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
-        ""
+        "{}{} ",
+        " ".repeat(SIDE_INDENT),
+        text::pad(&name, SIDE_NAME)
     ))];
     let parts: Vec<Part> = parts
         .into_iter()
@@ -245,9 +246,9 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             ..
         } => {
             let mut parts = vec![if *rolled_over {
-                format!("{amount} left at fetch")
+                format!("{} left at fetch", text::number(*amount))
             } else {
-                format!("{amount} left")
+                format!("{} left", text::number(*amount))
             }];
             if resets_at.is_some() {
                 parts.push(reset_phrase(*resets_at, view, true));

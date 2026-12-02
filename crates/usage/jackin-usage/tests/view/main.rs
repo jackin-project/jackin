@@ -4,6 +4,7 @@
 mod details;
 mod exact;
 mod model;
+mod quota_cjk;
 mod render;
 mod rows;
 mod width;
