@@ -161,7 +161,9 @@ fn on_demand_window(config: &Value) -> Result<Option<Bucket>, ProviderError> {
     let Some(cap) = cents(config.get("onDemandCap"))?.filter(Money::is_positive) else {
         return Ok(None);
     };
-    let spent = cents(config.get("onDemandUsed"))?.unwrap_or_else(|| Money::cents(0, UNIT));
+    let Some(spent) = cents(config.get("onDemandUsed"))? else {
+        return Ok(None);
+    };
     let used = spent.percent_of(&cap).ok_or(ProviderError::OUT_OF_RANGE)?;
     let left = cap.minus(&spent).ok_or(ProviderError::OUT_OF_RANGE)?;
     Ok(Some(
