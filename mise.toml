@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 # SPDX-License-Identifier: Apache-2.0
 
-min_version = { hard = "2026.11.1", soft = "2026.11.1" }
+min_version = { hard = "2026.12.0", soft = "2026.12.0" }
 
 [tools]
 "aqua:betterleaks/betterleaks" = "1.10.0"
@@ -14,8 +14,8 @@ gh = "2.103.3"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 hk = { version = "2.12.0", workflow = "release.yml" }
 "github:mongodb/kingfisher" = { version = "2.16.0", matching_regex = "^kingfisher-(darwin|linux)-(arm64|x64)\\.tgz$|^kingfisher-windows-x64\\.zip$" }
-mr-boxington = { version = "1.30.0", workflow = "release.yml@refs/heads/main" }
-rust = { version = "1.99.1", profile = "minimal", components = [
+mr-boxington = { version = "1.32.0", workflow = "release.yml@refs/heads/main" }
+rust = { version = "1.100.1", profile = "minimal", components = [
   "clippy",
   "rustfmt",
 ], targets = [
