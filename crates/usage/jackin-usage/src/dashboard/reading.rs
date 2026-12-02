@@ -56,7 +56,7 @@ const LABELS: &[(&str, &str)] = &[
     ("gemini-5h", "Session"),
     ("gemini-weekly", "Weekly"),
     ("gemini-argon-wtu-weekly", "Argon Weekly"),
-    ("3p-5h", "Claude"),
+    ("3p-5h", "Claude Session"),
     ("3p-weekly", "Claude Weekly"),
     ("monthly", "Monthly"),
     ("monthlyTotal", "Monthly total"),

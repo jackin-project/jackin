@@ -72,14 +72,14 @@ MiMo                                                                   1 account
 Antigravity (Google AI)                                               2 accounts
   personal@example.com #a0000013 · Google AI Ultra     stale · fetched 1d 7h ago
     Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
       Weekly         █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
     ! also connected as #a0000014 (same provider and label)
 
   personal@example.com #a0000014 · Google AI Ultra    failed · fetched 1d 5h ago
     Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
       Weekly         █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
     ! refresh failed: HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28

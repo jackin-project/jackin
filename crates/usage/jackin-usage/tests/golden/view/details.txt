@@ -138,7 +138,7 @@ Antigravity (Google AI)                                               2 accounts
   personal@example.com #a0000013 · Google AI Ultra     stale · fetched 1d 7h ago
     Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
                      <1% left · 7d window from Thu 19 Nov 06:19 · exact 99.72%
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 12:15
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 12:15
@@ -151,7 +151,7 @@ Antigravity (Google AI)                                               2 accounts
   personal@example.com #a0000014 · Google AI Ultra    failed · fetched 1d 5h ago
     Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
                      <1% left · 7d window from Thu 19 Nov 06:19 · exact 99.72%
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 17:06
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 17:06

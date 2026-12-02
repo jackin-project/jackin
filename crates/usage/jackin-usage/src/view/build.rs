@@ -43,7 +43,7 @@ const TABLE: &[(&str, &str, Role)] = &[
     ("opus", "Opus weekly", Role::Scoped),
     ("spark", "Spark", Role::Scoped),
     ("sparkWeekly", "Spark weekly", Role::Scoped),
-    ("3p-5h", "Claude", Role::Scoped),
+    ("3p-5h", "Claude Session", Role::Scoped),
     ("3p-weekly", "Claude Weekly", Role::Scoped),
     ("gemini-5h", "Session", Role::Scoped),
     ("gemini-weekly", "Weekly", Role::Scoped),

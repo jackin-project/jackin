@@ -72,14 +72,14 @@
 [bold]Antigravity (Google AI)[/]                                               [dim]2 accounts[/]
   [bold]personal@example.com[/] [dim]#a0000013[/] · Google AI Ultra     [yellow]stale[/] · [dim]fetched 1d 7h ago[/]
     Claude Weekly    [red]███████[/][dim]░[/] [red]>99%[/] used  resets in 1d 7h · Thu 06:19
-      Claude         [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 5h ago · Mon 17:15[/] [dim]· was 0%[/]
+      Claude Session [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 5h ago · Mon 17:15[/] [dim]· was 0%[/]
       Session        [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 5h ago · Mon 17:15[/] [dim]· was 0%[/]
       Weekly         [green]█[/][dim]░░░░░░░[/]  <1% used  resets in 3d 20h · Sat 19:05
 [yellow]    ! also connected as #a0000014[/][dim] (same provider and label)[/]
 
   [bold]personal@example.com[/] [dim]#a0000014[/] · Google AI Ultra    [red]failed[/] · [dim]fetched 1d 5h ago[/]
     Claude Weekly    [red]███████[/][dim]░[/] [red]>99%[/] used  resets in 1d 7h · Thu 06:19
-      Claude         [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 0h ago · Mon 22:06[/] [dim]· was 0%[/]
+      Claude Session [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 0h ago · Mon 22:06[/] [dim]· was 0%[/]
       Session        [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1d 0h ago · Mon 22:06[/] [dim]· was 0%[/]
       Weekly         [green]█[/][dim]░░░░░░░[/]  <1% used  resets in 3d 20h · Sat 19:05
 [red]    ! refresh failed: HTTP 403 SERVICE_DISABLED[/][dim] · retry due since Mon 22:28[/]

@@ -13,7 +13,7 @@ const WINDOWS: [(&str, &str, i64); 5] = [
     ("gemini-5h", "Session", SESSION),
     ("gemini-weekly", "Weekly", WEEK),
     ("gemini-argon-wtu-weekly", "Argon Weekly", WEEK),
-    ("3p-5h", "Claude", SESSION),
+    ("3p-5h", "Claude Session", SESSION),
     ("3p-weekly", "Claude Weekly", WEEK),
 ];
 

@@ -236,7 +236,7 @@ async fn a_later_launch_replaces_the_saved_reading_with_the_new_quota() -> TestR
 }
 
 #[tokio::test]
-async fn details_lists_every_antigravity_window_with_the_openusage_labels() -> TestResult {
+async fn details_lists_every_antigravity_window() -> TestResult {
     guard(async {
         let lab = Lab::open().await?;
         lab.refresh().await?.ok()?;
@@ -255,7 +255,7 @@ async fn details_lists_every_antigravity_window_with_the_openusage_labels() -> T
                     "Argon Weekly",
                     "Session",
                     "Weekly",
-                    "Claude",
+                    "Claude Session",
                 ]
                 .into_iter()
                 .find(|label| line.trim_start().starts_with(&format!("{label} ")))
@@ -265,7 +265,7 @@ async fn details_lists_every_antigravity_window_with_the_openusage_labels() -> T
             labels,
             [
                 "Claude Weekly",
-                "Claude",
+                "Claude Session",
                 "Session",
                 "Argon Weekly",
                 "Weekly"
@@ -305,7 +305,7 @@ async fn the_console_board_lists_every_bucket_of_the_account_the_cli_refreshed()
             titles,
             [
                 "Personal · Argon Weekly",
-                "Personal · Claude",
+                "Personal · Claude Session",
                 "Personal · Claude Weekly",
                 "Personal · Session",
                 "Personal · Weekly"

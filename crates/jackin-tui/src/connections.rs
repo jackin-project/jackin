@@ -794,7 +794,7 @@ mod tui_refresh {
             "{rendered:?}"
         );
         assert!(
-            rendered.iter().any(|line| line.contains("Claude")),
+            rendered.iter().any(|line| line.contains("Claude Session")),
             "{rendered:?}"
         );
     }

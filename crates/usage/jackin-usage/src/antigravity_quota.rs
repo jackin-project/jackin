@@ -10,7 +10,7 @@ const WEEK: i64 = 7 * 24 * 60 * 60;
 const WINDOWS: [(&str, &str, i64); 4] = [
     ("gemini-5h", "Session", SESSION),
     ("gemini-weekly", "Weekly", WEEK),
-    ("3p-5h", "Claude", SESSION),
+    ("3p-5h", "Claude Session", SESSION),
     ("3p-weekly", "Claude Weekly", WEEK),
 ];
 const ARGON_GROUP: &str = "Gemini 4 Argon";

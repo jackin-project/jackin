@@ -119,7 +119,7 @@ fn secondary_meters_sort_by_role_then_window_then_name() -> Result<()> {
     );
     assert_eq!(
         secondary("antigravity", "personal@example.com", 1)?,
-        ["Claude", "Session", "Weekly"]
+        ["Claude Session", "Session", "Weekly"]
     );
     assert_eq!(
         secondary("zai", "Z.ai Account", 0)?,

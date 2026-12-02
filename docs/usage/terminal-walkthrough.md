@@ -17,7 +17,7 @@ Open **Accounts** in the jackin console. With a provider selected in the tree, p
 
 Esc dismisses an active sign-in. After a successful connection, the dialog displays the account and its usage. When you return to **Accounts**, select its saved name under **Usage accounts** to open its readings again. A saved account awaiting its first quota response displays a waiting message. Open **Usage accounts…** in Accounts, or press **N**, to inspect it again. The account opens on its plan and key readings. Choose **Full details** for its complete readings and history. The same dialog offers refresh, sign in again, rename, and remove. When the provider reports reset inventory, select an available reset and review its confirmation before redeeming it.
 
-To check your Ultra subscription, open the saved Antigravity account. Compare **Session**, **Weekly**, **Claude** and **Claude Weekly** with the quotas in Antigravity. An **Argon Weekly** window, when Google reports one, sits between the Weekly and Claude windows. Each percentage is the amount used.
+To check your Ultra subscription, open the saved Antigravity account. Compare **Session**, **Weekly**, **Claude Session** and **Claude Weekly** with the quotas in Antigravity. An **Argon Weekly** window, when Google reports one, sits between the Weekly and Claude windows. Each percentage is the amount used.
 
 A fresh installation opens **Priority**. Under **All Usage**, scroll with the arrow keys or **PgUp/PgDn**. An account with several metrics opens a chooser. A single reading opens directly. For a combined metric, choose a member to inspect its account.
 

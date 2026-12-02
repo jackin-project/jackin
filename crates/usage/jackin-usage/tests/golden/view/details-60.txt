@@ -180,7 +180,7 @@ Antigravity (Google AI)                           2 accounts
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 12:15
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
@@ -199,7 +199,7 @@ Antigravity (Google AI)                           2 accounts
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
-      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 17:06
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
