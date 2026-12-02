@@ -316,7 +316,7 @@ async fn account_summary_surfaces_a_limiting_fourth_window_and_counts_visible_ex
         entry.summary,
         [
             "plan not reported · fetched <1m ago",
-            "Claude weekly >99% used · reset not reported",
+            "Claude Weekly >99% used · reset not reported",
         ]
     );
     Ok(())
@@ -712,7 +712,7 @@ async fn an_amount_only_status_line_bucket_shows_the_amount_without_a_percent() 
         .iter()
         .find(|row| row.account == Some(id))
         .ok_or("missing row")?;
-    assert_eq!(row.metric_label, "Gemini 5h");
+    assert_eq!(row.metric_label, "Session");
     assert_eq!(row.value, "42 count");
     assert!(!row.value.contains('%'));
     Ok(())

@@ -172,8 +172,7 @@ impl JackinBackend {
             self.inputs.usage.endpoints().clone(),
             Arc::clone(&self.inputs.host.clock),
             Arc::clone(&self.inputs.vault),
-        )
-        .with_google_registration(self.inputs.google_registration.clone()))
+        ))
     }
 
     fn prompt(&self, ticket: Ticket, prompt: LoginPrompt) {
@@ -787,11 +786,11 @@ mod tui_refresh {
             "{rendered:?}"
         );
         assert!(
-            rendered.iter().any(|line| line.contains("Gemini weekly")),
+            rendered.iter().any(|line| line.contains("Weekly")),
             "{rendered:?}"
         );
         assert!(
-            rendered.iter().any(|line| line.contains("Argon weekly")),
+            rendered.iter().any(|line| line.contains("Argon Weekly")),
             "{rendered:?}"
         );
         assert!(

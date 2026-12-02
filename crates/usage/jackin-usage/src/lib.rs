@@ -13,7 +13,6 @@ mod deps;
 pub mod device_login;
 mod dispatch;
 pub mod export;
-pub mod gemini_login;
 pub mod grants;
 mod host;
 mod model;

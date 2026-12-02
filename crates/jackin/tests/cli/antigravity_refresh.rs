@@ -236,7 +236,7 @@ async fn a_later_launch_replaces_the_saved_reading_with_the_new_quota() -> TestR
 }
 
 #[tokio::test]
-async fn details_lists_claude_5h_before_argon_weekly_before_gemini_weekly() -> TestResult {
+async fn details_lists_every_antigravity_window_with_the_openusage_labels() -> TestResult {
     guard(async {
         let lab = Lab::open().await?;
         lab.refresh().await?.ok()?;
@@ -246,15 +246,40 @@ async fn details_lists_claude_5h_before_argon_weekly_before_gemini_weekly() -> T
             .await?;
         details.ok()?;
         assert!(!details.stdout.contains('\x1b'));
-        let at = |label: &str| {
-            details
-                .stdout
-                .find(label)
-                .ok_or_else(|| format!("missing {label}\n{}", details.stdout))
-        };
-        at("Claude weekly")?;
-        assert!(at("Claude 5h")? < at("Argon weekly")?);
-        assert!(at("Argon weekly")? < at("Gemini weekly")?);
+        let labels: Vec<&str> = details
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                [
+                    "Claude Weekly",
+                    "Argon Weekly",
+                    "Session",
+                    "Weekly",
+                    "Claude",
+                ]
+                .into_iter()
+                .find(|label| line.trim_start().starts_with(&format!("{label} ")))
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Claude Weekly",
+                "Claude",
+                "Session",
+                "Argon Weekly",
+                "Weekly"
+            ],
+            "{}",
+            details.stdout
+        );
+        for stale in ["Claude 5h", "Gemini 5h", "Gemini weekly", "Argon weekly"] {
+            assert!(
+                !details.stdout.contains(stale),
+                "{stale} is not an OpenUsage label\n{}",
+                details.stdout
+            );
+        }
         Ok(())
     })
     .await
@@ -271,21 +296,22 @@ async fn the_console_board_lists_every_bucket_of_the_account_the_cli_refreshed()
         let vault: Arc<dyn CredentialVault> = vault;
         let login = OwnedLogin::new(lab.path.clone(), lab.server.endpoints(), clock, vault);
         let board = jackin_tui::reload_usage_board(&login).await?;
-        let titles: Vec<&str> = board
+        let mut titles: Vec<&str> = board
             .iter()
             .map(|(_, title, _, _)| title.as_str())
             .collect();
-        for label in [
-            "Gemini weekly",
-            "Argon weekly",
-            "Claude 5h",
-            "Claude weekly",
-        ] {
-            assert!(
-                titles.iter().any(|title| title.contains(label)),
-                "{label} in {titles:?}"
-            );
-        }
+        titles.sort_unstable();
+        assert_eq!(
+            titles,
+            [
+                "Personal · Argon Weekly",
+                "Personal · Claude",
+                "Personal · Claude Weekly",
+                "Personal · Session",
+                "Personal · Weekly"
+            ],
+            "{board:?}"
+        );
         let id = lab.id.to_string();
         assert!(
             board
@@ -354,33 +380,46 @@ async fn a_failed_refresh_prints_no_credential_material() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_disabled_quota_api_is_a_limitation_that_waits_an_hour_and_never_escalates() -> TestResult
-{
+async fn a_generic_403_asks_for_a_reconnect_and_keeps_the_last_reading() -> TestResult {
     guard(async {
         let lab = Lab::open().await?;
+        let first = lab.refresh().await?;
+        first.ok()?;
+        let fetched = first.value()?["accounts"][0]["fetched_at"].clone();
+        let fraction =
+            first.value()?["accounts"][0]["usage"]["resources"]["gemini-5h"]["remaining_fraction"]
+                .clone();
         lab.fail_quota(|| Route::json(403, DENIED));
         let command = format!("jackin account usage reconnect {}", lab.id);
         for round in 0..2 {
-            let refreshed = lab
-                .cli
-                .run(&["usage", "refresh", "--account", &lab.id.to_string()])
-                .await?;
+            let refreshed = lab.refresh().await?;
             assert_eq!(
                 refreshed.exit,
                 ExitClass::Failure,
                 "{round}: {}",
                 refreshed.stderr
             );
+            let body = refreshed.value()?;
+            let account = &body["accounts"][0];
+            assert_eq!(account["fetched_at"], fetched, "{round}");
+            assert_eq!(
+                account["usage"]["resources"]["gemini-5h"]["remaining_fraction"], fraction,
+                "{round}"
+            );
             let usage = lab.cli.run(&["usage"]).await?;
             assert!(
-                usage
-                    .stdout
-                    .contains("HTTP 403 SERVICE_DISABLED · next retry in 1h"),
+                usage.stdout.contains("the login was rejected"),
+                "{round}: {}",
+                usage.stdout
+            );
+            assert!(usage.stdout.contains(&command), "{round}: {}", usage.stdout);
+            assert!(
+                usage.stdout.contains("Session"),
                 "{round}: {}",
                 usage.stdout
             );
             assert!(
-                !usage.stdout.contains(&command),
+                !usage.stdout.contains("HTTP 403 SERVICE_DISABLED"),
                 "{round}: {}",
                 usage.stdout
             );

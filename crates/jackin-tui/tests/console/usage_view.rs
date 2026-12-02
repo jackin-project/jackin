@@ -454,8 +454,8 @@ async fn all_usage_rows_carry_the_freshness_failure_and_duplicate_flags() -> Tes
             .ok_or_else(|| format!("missing row {title}"))
     };
     assert!(value("work@example.com · Weekly")?.starts_with("stale · "));
-    assert!(value(&format!("#{} · Claude weekly", short(12)?))?.starts_with("stale · dup · "));
-    assert!(value(&format!("#{} · Claude weekly", short(13)?))?.starts_with("failed · dup · "));
+    assert!(value(&format!("#{} · Claude Weekly", short(12)?))?.starts_with("stale · dup · "));
+    assert!(value(&format!("#{} · Claude Weekly", short(13)?))?.starts_with("failed · dup · "));
     for row in &all.rows {
         assert!(
             text::width(&row.value) <= 32,
@@ -560,7 +560,7 @@ async fn amount_only_quota_resets_follow_board_settings() -> TestResult {
                 "resources": {
                     "3p-weekly": {
                         "kind": "quota",
-                        "label": "Claude weekly",
+                        "label": "Claude Weekly",
                         "remaining": 7,
                         "resets_at": USAGE_VIEW_NOW + 86_400,
                         "unit": "count"
@@ -629,7 +629,7 @@ async fn a_duplicate_only_registry_does_not_claim_all_clear() -> TestResult {
         "resources": {
             "3p-weekly": {
                 "kind": "quota",
-                "label": "Claude weekly",
+                "label": "Claude Weekly",
                 "remaining_fraction": 0.9,
                 "resets_at": USAGE_VIEW_NOW + 86_400,
                 "unit": "percent",

@@ -47,7 +47,6 @@ pub const EXPOSE_ALLOWLIST: &[&str] = &[
     "crates/usage/jackin-usage/src/browser.rs",
     "crates/usage/jackin-usage/src/connected.rs",
     "crates/usage/jackin-usage/src/device_login.rs",
-    "crates/usage/jackin-usage/src/gemini_login.rs",
     "crates/usage/jackin-usage/src/grants.rs",
     "crates/usage/jackin-usage/src/onboarding.rs",
     "crates/usage/jackin-usage/src/onboarding/antigravity_direct.rs",

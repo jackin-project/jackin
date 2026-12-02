@@ -9,7 +9,7 @@ Needs attention (4)
               Weekly 99% used · resets in 5d 8h · Mon 07:00
   NEAR LIMIT  Antigravity (Google AI)
               personal@example.com #a0000013 #a0000014
-              Claude weekly >99% used · resets in 1d 7h
+              Claude Weekly >99% used · resets in 1d 7h
               Thu 06:19
   DUPLICATE   Antigravity (Google AI)
               personal@example.com #a0000013 #a0000014
@@ -79,17 +79,17 @@ MiMo                                               1 account
 
 Antigravity (Google AI)                           2 accounts
   personal@example.com #a0000013 · Google AI U…  stale 1d 7h
-    Claude weekly    ███████░ >99% used  resets in 1d 7h
-      Claude 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
-      Gemini 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
-      Gemini weekly  █░░░░░░░  <1% used  resets in 3d 20h
+    Claude Weekly    ███████░ >99% used  resets in 1d 7h
+      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
+      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
+      Weekly         █░░░░░░░  <1% used  resets in 3d 20h
     ! also connected as #a0000014 (same provider and label)
 
   personal@example.com #a0000014 · Google AI …  failed 1d 5h
-    Claude weekly    ███████░ >99% used  resets in 1d 7h
-      Claude 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
-      Gemini 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
-      Gemini weekly  █░░░░░░░  <1% used  resets in 3d 20h
+    Claude Weekly    ███████░ >99% used  resets in 1d 7h
+      Claude         ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
+      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
+      Weekly         █░░░░░░░  <1% used  resets in 3d 20h
     ! refresh failed: HTTP 403 SERVICE_DISABLED
       retry due since Mon 22:28
     ! also connected as #a0000013 (same provider and label)

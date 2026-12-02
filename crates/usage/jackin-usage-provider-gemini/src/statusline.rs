@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 const SESSION: i64 = 5 * 60 * 60;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const WINDOWS: [(&str, &str, i64); 5] = [
-    ("gemini-5h", "Gemini 5h", SESSION),
-    ("gemini-weekly", "Gemini weekly", WEEK),
-    ("gemini-argon-wtu-weekly", "Gemini Argon weekly", WEEK),
-    ("3p-5h", "Claude 5h", SESSION),
-    ("3p-weekly", "Claude weekly", WEEK),
+    ("gemini-5h", "Session", SESSION),
+    ("gemini-weekly", "Weekly", WEEK),
+    ("gemini-argon-wtu-weekly", "Argon Weekly", WEEK),
+    ("3p-5h", "Claude", SESSION),
+    ("3p-weekly", "Claude Weekly", WEEK),
 ];
 
 #[derive(Debug)]

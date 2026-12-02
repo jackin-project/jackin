@@ -4,22 +4,24 @@
 use std::io::IsTerminal;
 
 use jackin_core::{Secret, SecretBytes, Timestamp};
-use jackin_usage_provider_core::{Auth, Http, JsonReply, PostFields, ProviderError};
+use jackin_usage_provider_core::{Auth, Http, JsonReply, ProviderError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Candidate, GoogleRegistrationFile, LoginError, LoginPrompt, open_browser};
+use super::{Candidate, LoginError, LoginPrompt, open_browser};
 use crate::accounts::CandidateIdentity;
 use crate::antigravity_quota::{is_complete, merge, plan_name, project_id};
 use crate::browser::BrowserLogin;
-use crate::gemini_login::DesktopClient;
 use crate::grants::{GrantError, Tokens};
 
+const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+const CLIENT_SECRET: &str = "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";
 const SCOPES: &str =
     "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
-const USERINFO: &str = "https://www.googleapis.com/oauth2/v1/userinfo";
+const USERINFO: &str = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json";
+const CALLBACK_PORT: u16 = 51121;
 const PRODUCTION: &str = "cloudcode-pa.googleapis.com";
 const DAILY: &str = "daily-cloudcode-pa.googleapis.com";
 const LOAD: &str = "/v1internal:loadCodeAssist";
@@ -34,18 +36,24 @@ const NO_SUBSCRIPTION: &str = "Google reports no Antigravity quota subscription 
 const UNAVAILABLE: &str = "Antigravity usage is temporarily unavailable. Try again shortly.";
 
 pub(super) struct Credential {
-    client: DesktopClient,
     tokens: Tokens,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
     product: String,
-    client_id: String,
-    client_secret: Option<String>,
     access: String,
     refresh: Option<String>,
     expires_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct TokenBody {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<f64>,
 }
 
 pub(super) enum ReadError {
@@ -61,7 +69,6 @@ impl Credential {
             return Err(LoginError::Encoding);
         }
         Ok(Self {
-            client: DesktopClient::new(stored.client_id, stored.client_secret.map(Secret::new))?,
             tokens: Tokens {
                 access: Secret::new(stored.access),
                 refresh: stored.refresh.map(Secret::new),
@@ -73,12 +80,6 @@ impl Credential {
     fn encode(&self) -> Result<SecretBytes, LoginError> {
         let stored = Stored {
             product: "antigravity".to_owned(),
-            client_id: self.client.id.clone(),
-            client_secret: self
-                .client
-                .secret
-                .as_ref()
-                .map(|secret| secret.expose().to_owned()),
             access: self.tokens.access.expose().to_owned(),
             refresh: self
                 .tokens
@@ -109,7 +110,7 @@ impl Credential {
             .refresh
             .as_ref()
             .ok_or(GrantError::SignInAgain)?;
-        match exchange_refresh(http, &self.client, refresh, now).await {
+        match exchange_refresh(http, refresh, now).await {
             Ok(tokens) => {
                 self.tokens = tokens;
                 Ok(Some(self.encode()?))
@@ -133,7 +134,7 @@ impl Credential {
             .refresh
             .as_ref()
             .ok_or(GrantError::SignInAgain)?;
-        self.tokens = exchange_refresh(http, &self.client, refresh, now).await?;
+        self.tokens = exchange_refresh(http, refresh, now).await?;
         self.encode()
     }
 
@@ -241,12 +242,7 @@ async fn load_plan(http: &Http, token: &str) -> Result<Value, LoadFailure> {
         };
         match post_cloud(http, host, marker, LOAD, token, &payload).await {
             Ok(reply) if (200..300).contains(&reply.status) => return Ok(reply.body),
-            Ok(reply) if reply.status == 401 || reply.status == 403 => {
-                return Err(LoadFailure::Auth);
-            }
-            Err(ProviderError::Unauthorized | ProviderError::Forbidden) => {
-                return Err(LoadFailure::Auth);
-            }
+            Ok(reply) if is_auth_failure(&reply) => return Err(LoadFailure::Auth),
             Ok(_) | Err(_) => {}
         }
     }
@@ -277,8 +273,7 @@ async fn quota_bodies(
                     break;
                 }
             }
-            Err(error @ ProviderError::Network(_)) => transport = Some(error),
-            Err(_) => {}
+            Err(error) => transport = Some(error),
         }
     }
     if replies.is_empty() {
@@ -309,8 +304,8 @@ async fn quota_bodies(
             ProviderError::Unsupported(message).into(),
         ));
     }
-    if let Some(reply) = replies.iter().find(|reply| reply.status == 403) {
-        return Err(ReadError::Failed(quota_denied(reply)));
+    if replies.iter().any(is_auth_failure) {
+        return Err(ReadError::Failed(ProviderError::Unauthorized.into()));
     }
     if let Some(reply) = replies.iter().find(|reply| reply.status == 429) {
         return Err(ReadError::Failed(
@@ -328,40 +323,15 @@ async fn quota_bodies(
     ))
 }
 
-fn quota_denied(reply: &JsonReply) -> LoginError {
-    ProviderError::Denied {
-        status: reply.status,
-        reason: provider_reason(&reply.body),
-    }
-    .into()
+fn is_auth_failure(reply: &JsonReply) -> bool {
+    reply.status == 401 || (reply.status == 403 && !is_rate_limit(reply))
 }
 
-fn provider_reason(body: &Value) -> String {
-    let first = body
-        .pointer("/error/details")
-        .and_then(Value::as_array)
-        .and_then(|details| {
-            details
-                .iter()
-                .find_map(|item| item.get("reason").and_then(Value::as_str))
-        });
-    first
-        .and_then(safe_reason)
-        .or_else(|| {
-            body.pointer("/error/status")
-                .and_then(Value::as_str)
-                .and_then(safe_reason)
-        })
-        .unwrap_or_else(|| "DENIED".to_owned())
-}
-
-fn safe_reason(value: &str) -> Option<String> {
-    let usable = !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
-    usable.then(|| value.to_owned())
+fn is_rate_limit(reply: &JsonReply) -> bool {
+    reply.status == 429
+        || (reply.status == 403
+            && (reply.header("x-ratelimit-remaining") == Some("0")
+                || reply.header("retry-after").is_some()))
 }
 
 fn subscription_required(reply: &JsonReply) -> bool {
@@ -398,38 +368,24 @@ async fn post_cloud(
 fn user_agent() -> String {
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
-    } else if cfg!(target_arch = "x86_64") {
+    } else {
         "amd64"
-    } else {
-        "unknown"
     };
-    let os = if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "unknown"
-    };
-    format!("antigravity/hub/2.24.0 (aidev_client; os_type={os}; arch={arch})")
+    format!("antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch={arch})")
 }
 
 async fn exchange_refresh(
     http: &Http,
-    client: &DesktopClient,
     refresh: &Secret,
     now: Timestamp,
 ) -> Result<Tokens, LoginError> {
-    let mut fields = vec![
-        ("grant_type", "refresh_token"),
+    let fields = [
+        ("client_id", CLIENT_ID),
+        ("client_secret", CLIENT_SECRET),
         ("refresh_token", refresh.expose()),
-        ("client_id", client.id.as_str()),
+        ("grant_type", "refresh_token"),
     ];
-    if let Some(secret) = &client.secret {
-        fields.push(("client_secret", secret.expose()));
-    }
-    let mut tokens = token_response(http, &fields, now).await?;
+    let mut tokens = token_response(http, &fields, now, true, false).await?;
     if tokens.refresh.is_none() {
         tokens.refresh = Some(Secret::new(refresh.expose().to_owned()));
     }
@@ -438,82 +394,105 @@ async fn exchange_refresh(
 
 async fn exchange_code(
     http: &Http,
-    client: &DesktopClient,
     code: &str,
     verifier: &str,
     redirect: &str,
     now: Timestamp,
 ) -> Result<Tokens, LoginError> {
-    let mut fields = vec![
-        ("grant_type", "authorization_code"),
+    let fields = [
+        ("client_id", CLIENT_ID),
+        ("client_secret", CLIENT_SECRET),
         ("code", code),
         ("code_verifier", verifier),
+        ("grant_type", "authorization_code"),
         ("redirect_uri", redirect),
-        ("client_id", client.id.as_str()),
     ];
-    if let Some(secret) = &client.secret {
-        fields.push(("client_secret", secret.expose()));
-    }
-    let tokens = token_response(http, &fields, now).await?;
-    if tokens.refresh.is_none() {
-        return Err(ProviderError::Decode("Google did not grant offline access").into());
-    }
-    Ok(tokens)
+    token_response(http, &fields, now, false, true).await
 }
 
 async fn token_response(
     http: &Http,
     fields: &[(&str, &str)],
     now: Timestamp,
+    renewal: bool,
+    accept_json: bool,
 ) -> Result<Tokens, LoginError> {
     let url = if http.rewrites_origin() {
         "https://jackin.invalid/token"
     } else {
         TOKEN
     };
-    let reply = http.post_fields(url, PostFields::Form(fields)).await?;
-    if reply.body.get("error").and_then(Value::as_str) == Some("invalid_grant") {
+    let reply = http.post_form(url, fields, accept_json).await?;
+    if renewal
+        && matches!(reply.status, 400 | 401 | 403)
+        && error_code(&reply.body).is_some_and(|code| {
+            matches!(
+                code,
+                "invalid_grant"
+                    | "refresh_token_expired"
+                    | "refresh_token_reused"
+                    | "refresh_token_invalidated"
+            )
+        })
+    {
         return Err(GrantError::SignInAgain.into());
     }
-    reply.ensure_success()?;
-    let expires = reply
-        .body
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .filter(|seconds| *seconds > 0)
-        .and_then(|seconds| now.0.checked_add(seconds))
-        .ok_or(ProviderError::Decode("invalid Google token lifetime"))?;
-    let access = reply
-        .body
-        .get("access_token")
-        .and_then(Value::as_str)
-        .ok_or(ProviderError::Decode("missing Google access token"))?;
+    if !(200..300).contains(&reply.status) {
+        if renewal && is_rate_limit(&reply) {
+            return Err(ProviderError::RateLimited {
+                retry_after_seconds: reply
+                    .retry_after_seconds
+                    .filter(|seconds| *seconds > 0)
+                    .map(|seconds| seconds.min(HOUR)),
+            }
+            .into());
+        }
+        return Err(ProviderError::Status(reply.status).into());
+    }
+    let body: TokenBody = serde_json::from_value(reply.body)
+        .map_err(|_| ProviderError::Decode("invalid Google token response"))?;
+    if body.access_token.is_empty() {
+        return Err(ProviderError::Decode("missing Google access token").into());
+    }
+    if body.expires_in.is_some_and(|seconds| !seconds.is_finite()) {
+        return Err(ProviderError::Decode("invalid Google token lifetime").into());
+    }
+    let expires = if renewal {
+        Some(Timestamp(now.0.saturating_add(
+            body.expires_in.unwrap_or(3600.0).floor() as i64,
+        )))
+    } else {
+        body.expires_in
+            .map(|seconds| Timestamp(now.0.saturating_add(seconds.floor() as i64)))
+    };
     Ok(Tokens {
-        access: Secret::new(access.to_owned()),
-        refresh: reply
-            .body
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .map(|value| Secret::new(value.to_owned())),
-        expires_at: Some(Timestamp(expires)),
+        access: Secret::new(body.access_token),
+        refresh: body.refresh_token.map(Secret::new),
+        expires_at: expires,
     })
+}
+
+fn error_code(body: &Value) -> Option<&str> {
+    let nested = match body.get("error") {
+        Some(Value::String(code)) => Some(code.as_str()),
+        Some(Value::Object(error)) => error.get("code").and_then(Value::as_str),
+        _ => None,
+    };
+    nested.or_else(|| body.get("code").and_then(Value::as_str))
 }
 
 pub(super) async fn connect(
     http: &Http,
     now: Timestamp,
-    existing: Option<&SecretBytes>,
-    registration: Option<&GoogleRegistrationFile>,
     prompts: mpsc::Sender<LoginPrompt>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<Candidate, LoginError> {
-    let client = client_for(existing, registration).await?;
     let mut login = BrowserLogin::listen(
-        0,
+        CALLBACK_PORT,
         "/oauth-callback",
-        "127.0.0.1",
+        "localhost",
         "https://accounts.google.com/o/oauth2/v2/auth",
-        &client.id,
+        CLIENT_ID,
         SCOPES,
     )
     .await?;
@@ -536,7 +515,6 @@ pub(super) async fn connect(
     let grant = login.wait(input, cancel).await?;
     let tokens = exchange_code(
         http,
-        &client,
         grant.code.expose(),
         grant.verifier.expose(),
         &grant.redirect,
@@ -544,7 +522,7 @@ pub(super) async fn connect(
     )
     .await?;
     let identity = identify(http, tokens.access.expose()).await?;
-    let credential = Credential { client, tokens };
+    let credential = Credential { tokens };
     let material = credential.encode()?;
     let snapshot = credential
         .read(http, None, now)
@@ -568,13 +546,11 @@ struct Identity {
 
 async fn identify(http: &Http, token: &str) -> Result<Identity, LoginError> {
     let url = if http.rewrites_origin() {
-        "https://jackin.invalid/userinfo"
+        "https://jackin.invalid/userinfo?alt=json"
     } else {
         USERINFO
     };
-    let reply = http
-        .get_reply(url, Auth::Bearer(token), &[("User-Agent", &user_agent())])
-        .await?;
+    let reply = http.get_reply(url, Auth::Bearer(token), &[]).await?;
     reply.ensure_success()?;
     let email = reply
         .body
@@ -599,20 +575,4 @@ async fn identify(http: &Http, token: &str) -> Result<Identity, LoginError> {
         ))?;
     let label = email.unwrap_or_else(|| "Google Account".to_owned());
     Ok(Identity { key, label })
-}
-
-async fn client_for(
-    existing: Option<&SecretBytes>,
-    registration: Option<&GoogleRegistrationFile>,
-) -> Result<DesktopClient, LoginError> {
-    if let Some(saved) = existing.and_then(|bytes| Credential::decode(bytes).ok()) {
-        return Ok(saved.client);
-    }
-    if let Some(file) = registration {
-        return file.client().await;
-    }
-    Err(ProviderError::Unsupported(
-        "Google has not authorized Jackin to use the Antigravity installed-app OAuth client; use jackin account usage connect antigravity --status-line",
-    )
-    .into())
 }

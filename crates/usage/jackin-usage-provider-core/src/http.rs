@@ -307,6 +307,24 @@ impl Http {
         json_reply(request).await
     }
 
+    pub async fn post_form(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+        accept_json: bool,
+    ) -> Result<JsonReply, ProviderError> {
+        let target = self.target(url)?;
+        let client = match &self.proxied {
+            Some(client) => client,
+            None => client_for(&target)?,
+        };
+        let mut request = client.request(Method::POST, target).timeout(self.timeout);
+        if accept_json {
+            request = request.header(ACCEPT, "application/json");
+        }
+        json_reply(request.form(fields)).await
+    }
+
     pub fn rewrites_origin(&self) -> bool {
         self.base.is_some()
     }

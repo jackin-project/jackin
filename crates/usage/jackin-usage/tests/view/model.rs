@@ -61,14 +61,14 @@ fn main_limit_is_the_binding_overall_window_or_the_scoped_fallback() -> Result<(
             "antigravity",
             "personal@example.com",
             0,
-            "Claude weekly",
+            "Claude Weekly",
             false,
         ),
         (
             "antigravity",
             "personal@example.com",
             1,
-            "Claude weekly",
+            "Claude Weekly",
             false,
         ),
         ("mimo", "MiMo Token Plan", 0, "Token Plan", false),
@@ -119,7 +119,7 @@ fn secondary_meters_sort_by_role_then_window_then_name() -> Result<()> {
     );
     assert_eq!(
         secondary("antigravity", "personal@example.com", 1)?,
-        ["Claude 5h", "Gemini 5h", "Gemini weekly"]
+        ["Claude", "Session", "Weekly"]
     );
     assert_eq!(
         secondary("zai", "Z.ai Account", 0)?,
@@ -282,7 +282,7 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
             },
             Attention::NearLimit {
                 accounts: vec![first, second],
-                meter: "Claude weekly".to_owned()
+                meter: "Claude Weekly".to_owned()
             },
             Attention::Duplicate {
                 accounts: vec![first, second],
@@ -304,7 +304,7 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
         only_first.attention,
         [Attention::NearLimit {
             accounts: vec![first],
-            meter: "Claude weekly".to_owned()
+            meter: "Claude Weekly".to_owned()
         }]
     );
     assert!(find(&only_first, first)?.duplicates.is_empty());

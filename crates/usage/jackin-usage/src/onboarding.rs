@@ -4,8 +4,6 @@
 mod antigravity;
 mod antigravity_direct;
 pub use antigravity::receive_antigravity_statusline;
-mod google_registration;
-pub use google_registration::GoogleRegistrationFile;
 mod hub;
 mod kimi_connection;
 mod minimax_connection;
@@ -39,7 +37,6 @@ pub struct OwnedLogin {
     path: PathBuf,
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
-    google_registration: Option<GoogleRegistrationFile>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
     store_wait: std::time::Duration,
 }
@@ -56,10 +53,6 @@ pub enum LoginError {
     CredentialStoreTimeout,
     #[error(transparent)]
     Reset(#[from] crate::resets::ResetError),
-    #[error(
-        "JACKIN_GOOGLE_OAUTH_CLIENT_FILE must name a readable Google Desktop app JSON file containing installed.client_id"
-    )]
-    GoogleRegistration,
     #[error("sign-in cancelled")]
     Cancelled,
     #[error(transparent)]
@@ -215,7 +208,6 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
-            google_registration: None,
             store_wait: std::time::Duration::from_secs(30),
         }
     }
@@ -223,14 +215,6 @@ impl OwnedLogin {
     #[must_use]
     pub fn with_store_wait(mut self, wait: std::time::Duration) -> Self {
         self.store_wait = wait;
-        self
-    }
-    #[must_use]
-    pub fn with_google_registration(
-        mut self,
-        registration: Option<GoogleRegistrationFile>,
-    ) -> Self {
-        self.google_registration = registration;
         self
     }
 
@@ -545,16 +529,7 @@ impl OwnedLogin {
         }
         let http = self.http(provider).await?;
         if provider == U::Antigravity {
-            let current = self.previous_material(replace).await?;
-            return antigravity_direct::connect(
-                &http,
-                self.clock.now(),
-                current.as_ref().map(|(_, bytes)| bytes),
-                self.google_registration.as_ref(),
-                prompts,
-                cancel,
-            )
-            .await;
+            return antigravity_direct::connect(&http, self.clock.now(), prompts, cancel).await;
         }
         let login = match provider {
             U::Claude => ChatGptLogin::Browser(BrowserLogin::start(BrowserProvider::Claude).await?),
