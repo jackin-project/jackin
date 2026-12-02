@@ -329,7 +329,6 @@ fn assemble_console(parts: ConsoleParts) -> Console {
     let backend = Arc::new(JackinBackend::new(
         Arc::clone(&inputs),
         bridge,
-        first.snapshot.surfaces.vocabulary.clone(),
         panes.clone(),
     ));
     let status = first.status(&first.snapshot.surfaces.vocabulary);
