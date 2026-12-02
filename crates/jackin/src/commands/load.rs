@@ -13,8 +13,9 @@ use jackin_core::{
 };
 use jackin_image::Rebuild;
 use jackin_session::{
-    AttachRequest, EnvQuestion, LaunchOutcome, LaunchPlan, LaunchRequest, LineDelivery, PlanError,
-    Prompting, RestoreCandidate, RestoreFinding, launch_events, lookup_workspace, plan_launch,
+    AttachRequest, EnvQuestion, LaunchOutcome, LaunchPlan, LaunchRequest, LineDelivery,
+    NativeCodexModel, PlanError, Prompting, RestoreCandidate, RestoreFinding, launch_events,
+    lookup_workspace, plan_launch,
 };
 use serde::Deserialize;
 
@@ -190,7 +191,9 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
     let providers_for = parse_for(&args.provider_for, "provider-for", &agents)?;
     let accounts_for = parse_for(&args.account_for, "account-for", &agents)?;
     let models_for = parse_for(&args.model_for, "model-for", &agents)?;
+    let single_model = args.model.as_ref().filter(|_| agents.len() == 1);
     let mut instances = Vec::new();
+    let mut native_codex_model = NativeCodexModel::RoleOrAccount;
     for (index, instance_agent) in agents.iter().enumerate() {
         let instance_provider = match providers_for.get(instance_agent.as_str()) {
             Some(text) => parse_provider(text)?,
@@ -234,25 +237,19 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
             })
             .map_err(|error| CommandError::Argument(error.to_string()))?
             .account;
-        let instance_model = models_for
-            .get(instance_agent.as_str())
-            .cloned()
-            .or_else(|| {
-                if agents.len() == 1 {
-                    args.model.clone()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| tuple.default_model.to_owned());
+        let explicit_model = models_for.get(instance_agent.as_str()).or(single_model);
+        let instance_model = explicit_model.map_or(tuple.default_model, String::as_str);
         tuple
-            .check_model(&instance_model)
+            .check_model(instance_model)
             .map_err(|error| CommandError::Argument(error.to_string()))?;
+        if tuple.id == "T01" && explicit_model.is_some() {
+            native_codex_model = NativeCodexModel::ExplicitInstance;
+        }
         instances.push(jackin_core::AgentInstance::new(
             *instance_agent,
             instance_provider,
             instance_account,
-            instance_model,
+            instance_model.to_owned(),
         ));
     }
     let instances = jackin_core::AgentInstances::new(instances)
@@ -270,6 +267,7 @@ pub(crate) async fn run(app: &mut App, args: LoadArgs) -> Result<(), CommandErro
         .instances(instances)
         .task(task)
         .model(args.model)
+        .native_codex_model(native_codex_model)
         .account(args.account)
         .rebuild(Rebuild::from(args.rebuild))
         .prompting(Prompting::for_terminal(app.terminal.is_some()));
