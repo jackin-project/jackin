@@ -55,11 +55,11 @@ run = "zizmor --offline --no-progress --min-severity low .github/workflows"
 
 [tasks."ci:fast"]
 description = "Run the repository gates without the docs build"
-run = "mbx +1.99.1 xtask ci --fast"
+run = "mbx +1.100.1 xtask ci --fast"
 
 [tasks."ci:full"]
 description = "Run the repository gates; the docs build joins at P12.1"
-run = "mbx +1.99.1 xtask ci --no-docs"
+run = "mbx +1.100.1 xtask ci --no-docs"
 
 [tasks."check:secrets-scan"]
 description = "Scan the indexed tree in a temporary linked worktree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; a shallow checkout is deepened first because the ignore files key findings by commit id"
