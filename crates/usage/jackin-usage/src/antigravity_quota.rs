@@ -2,40 +2,67 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_usage_provider_core::{ProviderError, parse_iso_epoch};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 const SESSION: i64 = 5 * 60 * 60;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const WINDOWS: [(&str, &str, i64); 4] = [
-    ("gemini-5h", "Gemini 5h", SESSION),
-    ("gemini-weekly", "Gemini weekly", WEEK),
-    ("3p-5h", "Claude 5h", SESSION),
-    ("3p-weekly", "Claude weekly", WEEK),
+    ("gemini-5h", "Session", SESSION),
+    ("gemini-weekly", "Weekly", WEEK),
+    ("3p-5h", "Claude Session", SESSION),
+    ("3p-weekly", "Claude Weekly", WEEK),
 ];
 const ARGON_GROUP: &str = "Gemini 4 Argon";
 const ARGON_ID: &str = "gemini-argon-wtu-weekly";
+const ARGON_LABEL: &str = "Argon Weekly";
 const PAID: [(&str, &str); 3] = [
     ("g1-pro-tier", "Google AI Pro"),
     ("g1-ultra-tier", "Google AI Ultra"),
     ("g1-ultra-lite-tier", "Google AI Ultra Lite"),
 ];
 
+#[derive(Deserialize)]
+struct LoadEnvelope {
+    #[serde(rename = "cloudaicompanionProject")]
+    project: Option<String>,
+    #[serde(rename = "currentTier")]
+    current_tier: Option<Tier>,
+    #[serde(rename = "paidTier")]
+    paid_tier: Option<Tier>,
+}
+
+#[derive(Deserialize)]
+struct Tier {
+    id: Option<String>,
+    name: Option<String>,
+}
+
+fn load_envelope(body: &Value) -> Option<LoadEnvelope> {
+    serde_json::from_value(body.clone()).ok()
+}
+
 pub(crate) fn plan_name(body: &Value) -> Option<String> {
-    if let Some(id) = text(body.pointer("/paidTier/id"))
+    let envelope = load_envelope(body)?;
+    if let Some(id) = envelope
+        .paid_tier
+        .as_ref()
+        .and_then(|tier| tier.id.as_deref())
         && let Some((_, name)) = PAID.iter().find(|(key, _)| *key == id)
     {
         return Some((*name).to_owned());
     }
-    text(body.pointer("/paidTier/name"))
-        .and_then(format_plan)
-        .or_else(|| text(body.pointer("/currentTier/name")).and_then(format_plan))
+    envelope
+        .paid_tier
+        .and_then(|tier| tier.name)
+        .or_else(|| envelope.current_tier.and_then(|tier| tier.name))
+        .and_then(|name| format_plan(&name))
 }
 
 pub(crate) fn project_id(body: &Value) -> Option<String> {
-    text(body.get("cloudaicompanionProject"))
-        .map(str::trim)
+    load_envelope(body)?
+        .project
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 pub(crate) fn is_complete(body: &Value) -> bool {
@@ -43,11 +70,8 @@ pub(crate) fn is_complete(body: &Value) -> bool {
         return false;
     };
     let present: Vec<&str> = shared_buckets(&groups)
-        .filter(|bucket| disabled(bucket) == Disabled::Open)
-        .filter_map(|bucket| {
-            finite_fraction(bucket)?;
-            bucket_id(bucket)
-        })
+        .filter(|bucket| finite_fraction(bucket).is_some())
+        .filter_map(bucket_id)
         .collect();
     WINDOWS
         .iter()
@@ -67,9 +91,6 @@ pub(crate) fn merge(bodies: &[Value]) -> Result<Map<String, Value>, ProviderErro
             let Some(id) = bucket_id(bucket).filter(|id| window_id(id).is_some()) else {
                 continue;
             };
-            if disabled(bucket) != Disabled::Open {
-                continue;
-            }
             if pooled.iter().any(|(found, _, _)| *found == id) {
                 continue;
             }
@@ -89,14 +110,6 @@ pub(crate) fn merge(bodies: &[Value]) -> Result<Map<String, Value>, ProviderErro
     }
     for (id, label, period) in WINDOWS.iter().skip(2) {
         insert_window(&mut resources, &pooled, id, label, *period);
-    }
-    let saw_bucket = lists
-        .iter()
-        .any(|groups| groups.iter().any(|group| buckets(group).next().is_some()));
-    if resources.is_empty() && saw_bucket {
-        return Err(ProviderError::Decode(
-            "Antigravity quota summary has no usable windows",
-        ));
     }
     Ok(resources)
 }
@@ -132,13 +145,15 @@ fn argon_window(groups: &[&Value]) -> Option<Value> {
         return None;
     }
     let bucket = weekly[0];
-    let id = bucket_id(bucket).filter(|id| !id.is_empty() && window_id(id).is_none())?;
-    let _id = id;
-    if disabled(bucket) != Disabled::Open {
+    bucket_id(bucket).filter(|id| !id.is_empty() && window_id(id).is_none())?;
+    if matches!(
+        disabled(bucket),
+        DisabledFlag::Disabled | DisabledFlag::Invalid
+    ) {
         return None;
     }
     let fraction = finite_fraction(bucket)?;
-    Some(window("Argon weekly", WEEK, fraction, reset_of(bucket)))
+    Some(window(ARGON_LABEL, WEEK, fraction, reset_of(bucket)))
 }
 
 fn window(label: &str, period: i64, fraction: f64, reset: Option<i64>) -> Value {
@@ -156,11 +171,35 @@ fn window(label: &str, period: i64, fraction: f64, reset: Option<i64>) -> Value 
 }
 
 fn groups(body: &Value) -> Option<Vec<&Value>> {
-    let root = body
-        .get("response")
-        .filter(|value| value.is_object())
-        .unwrap_or(body);
-    Some(root.get("groups")?.as_array()?.iter().collect())
+    let response_groups = match body.get("response") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(response)) => match response.get("groups") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(groups)) => Some(groups),
+            Some(_) => return None,
+        },
+        Some(_) => return None,
+    };
+    let groups = match response_groups {
+        Some(groups) => groups,
+        None => match body.get("groups") {
+            None | Some(Value::Null) => return None,
+            Some(Value::Array(groups)) => groups,
+            Some(_) => return None,
+        },
+    };
+    let mut checked = Vec::with_capacity(groups.len());
+    for group in groups {
+        if !group.is_object() {
+            return None;
+        }
+        match group.get("buckets") {
+            None | Some(Value::Null | Value::Array(_)) => {}
+            Some(_) => return None,
+        }
+        checked.push(group);
+    }
+    Some(checked)
 }
 
 fn shared_buckets<'a>(groups: &'a [&'a Value]) -> impl Iterator<Item = &'a Value> {
@@ -201,17 +240,19 @@ fn reset_of(bucket: &Value) -> Option<i64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Disabled {
-    Open,
-    Closed,
+enum DisabledFlag {
+    Unset,
+    Enabled,
+    Disabled,
+    Invalid,
 }
 
-fn disabled(bucket: &Value) -> Disabled {
+fn disabled(bucket: &Value) -> DisabledFlag {
     match bucket.get("disabled") {
-        None | Some(Value::Null) => Disabled::Open,
-        Some(Value::Bool(false)) => Disabled::Open,
-        Some(Value::Bool(true)) => Disabled::Closed,
-        Some(_) => Disabled::Closed,
+        None | Some(Value::Null) => DisabledFlag::Unset,
+        Some(Value::Bool(true)) => DisabledFlag::Disabled,
+        Some(Value::Bool(false)) => DisabledFlag::Enabled,
+        Some(_) => DisabledFlag::Invalid,
     }
 }
 

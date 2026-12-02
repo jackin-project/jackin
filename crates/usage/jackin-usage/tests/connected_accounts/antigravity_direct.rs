@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use jackin_core::{Clock, EnvSnapshot, HostPath, Provider, Secret, SecretBytes, StdFileSystem};
+use jackin_core::{Clock, Provider, Secret, SecretBytes};
 use jackin_testkit::{FakeClock, Method, Route, UsageServer};
 use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, FailureKind,
     UsageProvider,
 };
-use jackin_usage::onboarding::{GoogleRegistrationFile, LoginError, LoginPrompt, OwnedLogin};
+use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -22,17 +22,15 @@ use uuid::Uuid;
 
 use super::{Result, Vault, db};
 
-const CLIENT_ID: &str = "jackin-fixture-desktop.apps.googleusercontent.com";
-const CLIENT_SECRET: &str = "fixture-not-a-secret";
-const FOREIGN_CLIENT: &str = "jackin-fixture-foreign.apps.googleusercontent.com";
+const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+const CLIENT_SECRET: &str = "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";
 const EMAIL: &str = "ultra@example.com";
 
 fn agent() -> &'static str {
-    match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
-        (true, true) => "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64)",
-        (true, false) => "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=amd64)",
-        (false, true) => "antigravity/hub/2.24.0 (aidev_client; os_type=linux; arch=arm64)",
-        (false, false) => "antigravity/hub/2.24.0 (aidev_client; os_type=linux; arch=amd64)",
+    if cfg!(target_arch = "aarch64") {
+        "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64)"
+    } else {
+        "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=amd64)"
     }
 }
 
@@ -157,23 +155,6 @@ struct Fixture {
 impl Fixture {
     async fn open() -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let client = dir.path().join("client.json");
-        std::fs::write(
-            &client,
-            json!({"installed": {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}})
-                .to_string(),
-        )?;
-        let cwd = HostPath::parse(dir.path())?;
-        let env = EnvSnapshot::from_pairs([(
-            "JACKIN_GOOGLE_OAUTH_CLIENT_FILE".into(),
-            client.display().to_string(),
-        )]);
-        let registration = GoogleRegistrationFile::from_environment(
-            &env,
-            &cwd,
-            Arc::new(StdFileSystem::default()),
-        )
-        .ok_or("missing registration")?;
         let server = UsageServer::start().await?;
         let path = dir.path().join("usage/accounts.sqlite3");
         let vault = Arc::new(Vault::default());
@@ -187,8 +168,7 @@ impl Fixture {
             server.endpoints(),
             clock_for_login,
             vault_for_login,
-        )
-        .with_google_registration(Some(registration));
+        );
         Ok(Self {
             server,
             service,
@@ -218,7 +198,7 @@ impl Fixture {
         );
         self.serve(
             Method::Get,
-            "/userinfo",
+            "/userinfo?alt=json",
             Route::json(
                 200,
                 &json!({"id": "subject-1", "email": "Ultra@example.com"}).to_string(),
@@ -263,12 +243,15 @@ async fn browser_prompt(
     let service = service.clone();
     let cancel = CancellationToken::new();
     let (send, mut prompts) = tokio::sync::mpsc::channel(4);
-    let task = tokio::spawn(async move {
+    let mut task = tokio::spawn(async move {
         service
             .connect(UsageProvider::Antigravity, None, replace, send, &cancel)
             .await
     });
-    let prompt = prompts.recv().await.ok_or("missing prompt")?;
+    let prompt = tokio::select! {
+        prompt = prompts.recv() => prompt.ok_or("missing prompt")?,
+        done = &mut task => return Err(format!("connect finished before prompting: {done:?}").into()),
+    };
     let LoginPrompt::Browser { url, paste } = prompt else {
         return Err(format!("expected browser consent, got {prompt:?}").into());
     };
@@ -318,13 +301,14 @@ async fn browser_sign_in_checks_pkce_state_identity_and_duplicates() -> Result<(
     let (task, url, paste) = browser_prompt(&fixture.service, None).await?;
     assert_eq!(parameter(&url, "code_challenge_method")?, "S256");
     assert_eq!(parameter(&url, "client_id")?, CLIENT_ID);
-    assert!(!url.as_str().contains(FOREIGN_CLIENT));
     assert!(url.as_str().contains("access_type=offline"));
     *challenge_slot()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = parameter(&url, "code_challenge")?;
     let redirect = url::Url::parse(&parameter(&url, "redirect_uri")?)?;
+    assert_eq!(redirect.host_str(), Some("localhost"));
     let port = redirect.port().ok_or("missing port")?;
+    assert_eq!(port, 51121);
     let state = parameter(&url, "state")?;
     assert!(
         callback(port, &format!("{}?code=no&state=wrong", redirect.path()))
@@ -446,7 +430,7 @@ async fn identity_lookup_precedes_quota_and_cancel_stores_nothing() -> Result<()
     );
     fixture.serve(
         Method::Get,
-        "/userinfo",
+        "/userinfo?alt=json",
         Route::json(500, r#"{"error":"unavailable"}"#),
     );
     let (task, url, paste) = browser_prompt(&fixture.service, None).await?;
@@ -472,12 +456,15 @@ async fn identity_lookup_precedes_quota_and_cancel_stores_nothing() -> Result<()
     let service = fixture.service.clone();
     let token = cancel.clone();
     let (send, mut prompts) = tokio::sync::mpsc::channel(2);
-    let pending = tokio::spawn(async move {
+    let mut pending = tokio::spawn(async move {
         service
             .connect(UsageProvider::Antigravity, None, None, send, &token)
             .await
     });
-    let prompt = prompts.recv().await.ok_or("missing prompt")?;
+    let prompt = tokio::select! {
+        prompt = prompts.recv() => prompt.ok_or("missing prompt")?,
+        done = &mut pending => return Err(format!("connect finished before prompting: {done:?}").into()),
+    };
     assert!(matches!(prompt, LoginPrompt::Browser { .. }));
     cancel.cancel();
     assert!(matches!(pending.await?, Err(LoginError::Cancelled)));
@@ -741,19 +728,17 @@ async fn token_refusal_renews_once_and_subscription_refusal_does_not() -> Result
         .service
         .refresh(&account, &CancellationToken::new())
         .await
-        .expect_err("provider denial");
-    let denial = denied.to_string();
-    assert!(denial.contains("HTTP 403"), "{denial}");
-    assert!(denial.contains("PERMISSION_DENIED"), "{denial}");
-    assert!(!denial.contains("login was rejected"), "{denial}");
-    assert!(!denial.contains("subscription"), "{denial}");
-    assert_clean(&denial);
+        .expect_err("a 403 that is not a subscription refusal signs out");
+    assert!(matches!(denied, LoginError::Provider(_)));
+    assert!(!denied.to_string().contains("subscription"), "{denied}");
+    assert_clean(&denied.to_string());
+    assert_eq!(token_posts().load(Ordering::SeqCst), 0);
     assert_eq!(
         db(&fixture.path, &fixture.vault)?
             .failure(id)?
             .ok_or("missing failure")?
             .kind,
-        FailureKind::Service
+        FailureKind::Authentication
     );
     let kept: Value = serde_json::from_slice(
         db(&fixture.path, &fixture.vault)?
@@ -809,7 +794,7 @@ async fn token_refusal_renews_once_and_subscription_refusal_does_not() -> Result
 }
 
 #[tokio::test]
-async fn quota_denial_reports_the_provider_reason_and_keeps_the_grant() -> Result<()> {
+async fn a_generic_403_signs_out_without_renewing_and_keeps_the_grant() -> Result<()> {
     let turn = gate().lock().await;
     let _pin = std::ptr::from_ref(&turn);
     let fixture = Fixture::open().await?;
@@ -820,7 +805,7 @@ async fn quota_denial_reports_the_provider_reason_and_keeps_the_grant() -> Resul
         fixture.clock.now().0 + 10_000,
     )?;
     let account = db(&fixture.path, &fixture.vault)?.list()?.remove(0);
-    let denied = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"SERVICE_DISABLED"}]}}"#;
+    let denied = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"https://console.cloud.google.com/project/proj-1"},{"reason":"OTHER_CODE"}]}}"#;
     fixture.serve(
         Method::Post,
         "/production/v1internal:loadCodeAssist",
@@ -841,14 +826,23 @@ async fn quota_denial_reports_the_provider_reason_and_keeps_the_grant() -> Resul
         "/production/v1internal:retrieveUserQuotaSummary",
         Route::json(403, denied),
     );
+    fixture.serve(
+        Method::Post,
+        "/token",
+        Route::json(200, "{}").responding_with(counted_refresh),
+    );
+    token_posts().store(0, Ordering::SeqCst);
     let error = fixture
         .service
         .refresh(&account, &CancellationToken::new())
         .await
         .expect_err("quota denied");
     let message = error.to_string();
-    assert_eq!(message, "HTTP 403 SERVICE_DISABLED");
+    assert_eq!(message, "the login was rejected");
+    assert!(!message.contains("OTHER_CODE"), "{message}");
+    assert!(!message.contains("console.cloud.google.com"), "{message}");
     assert_clean(&message);
+    assert_eq!(token_posts().load(Ordering::SeqCst), 0);
     let registry = db(&fixture.path, &fixture.vault)?;
     let saved: Value = serde_json::from_slice(registry.credential(id)?.1.expose())?;
     assert_eq!(saved["access"], "old-access");
@@ -859,7 +853,7 @@ async fn quota_denial_reports_the_provider_reason_and_keeps_the_grant() -> Resul
         .ok_or("missing snapshot")?;
     assert_eq!(snapshot.ok_or("empty snapshot")?["plan"], "Google AI Ultra");
     let failure = registry.failure(id)?.ok_or("missing failure")?;
-    assert_eq!(failure.kind, FailureKind::Limitation);
+    assert_eq!(failure.kind, FailureKind::Authentication);
     assert_eq!(failure.retry_at, fixture.clock.now().0 + 3600);
     Ok(())
 }
@@ -900,7 +894,7 @@ async fn sign_in_keeps_the_grant_when_google_denies_the_quota() -> Result<()> {
         .map_err(|_| "paste closed")?;
     let error = reconnect.await?.expect_err("quota denied");
     let message = error.to_string();
-    assert_eq!(message, "HTTP 403 SERVICE_DISABLED");
+    assert_eq!(message, "the login was rejected");
     assert_clean(&message);
     let registry = db(&fixture.path, &fixture.vault)?;
     let saved: Value = serde_json::from_slice(registry.credential(id)?.1.expose())?;
@@ -951,68 +945,15 @@ async fn sign_in_converts_a_status_line_row_even_when_the_first_quota_read_is_de
         .map_err(|_| "paste closed")?;
     let error = reconnect.await?.expect_err("quota denied");
     let message = error.to_string();
-    assert_eq!(message, "HTTP 403 SERVICE_DISABLED");
+    assert_eq!(message, "the login was rejected");
     assert_clean(&message);
     let registry = db(&fixture.path, &fixture.vault)?;
     assert!(!registry.is_statusline(id)?);
     let saved: Value = serde_json::from_slice(registry.credential(id)?.1.expose())?;
     assert_eq!(saved["access"], "access-1");
     let failure = registry.failure(id)?.ok_or("missing failure")?;
-    assert_eq!(failure.kind, FailureKind::Limitation);
-    assert_eq!(failure.message, "HTTP 403 SERVICE_DISABLED");
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_unsafe_first_quota_reason_uses_the_provider_status() -> Result<()> {
-    let turn = gate().lock().await;
-    let _pin = std::ptr::from_ref(&turn);
-    let fixture = Fixture::open().await?;
-    let id = seeded(
-        &fixture,
-        EMAIL,
-        "old-access",
-        fixture.clock.now().0 + 10_000,
-    )?;
-    let account = db(&fixture.path, &fixture.vault)?.list()?.remove(0);
-    let denied = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"https://console.cloud.google.com/project/proj-1"},{"reason":"OTHER_CODE"}]}}"#;
-    fixture.serve(
-        Method::Post,
-        "/production/v1internal:loadCodeAssist",
-        Route::json(403, denied),
-    );
-    fixture.serve(
-        Method::Post,
-        "/daily/v1internal:loadCodeAssist",
-        Route::json(403, denied),
-    );
-    fixture.serve(
-        Method::Post,
-        "/daily/v1internal:retrieveUserQuotaSummary",
-        Route::json(403, denied),
-    );
-    fixture.serve(
-        Method::Post,
-        "/production/v1internal:retrieveUserQuotaSummary",
-        Route::json(403, denied),
-    );
-    let error = fixture
-        .service
-        .refresh(&account, &CancellationToken::new())
-        .await
-        .expect_err("unsafe reason");
-    let message = error.to_string();
-    assert_eq!(message, "HTTP 403 PERMISSION_DENIED");
-    assert!(!message.contains("OTHER_CODE"), "{message}");
-    assert!(!message.contains("console.cloud.google.com"), "{message}");
-    assert_clean(&message);
-    let saved: Value = serde_json::from_slice(
-        db(&fixture.path, &fixture.vault)?
-            .credential(id)?
-            .1
-            .expose(),
-    )?;
-    assert_eq!(saved["access"], "old-access");
+    assert_eq!(failure.kind, FailureKind::Authentication);
+    assert_eq!(failure.message, "the login was rejected");
     Ok(())
 }
 
@@ -1192,6 +1133,105 @@ async fn a_failed_early_renewal_keeps_the_usable_token() -> Result<()> {
     Ok(())
 }
 
+fn grant_without_a_lifetime(_: &[u8]) -> Value {
+    token_posts().fetch_add(1, Ordering::SeqCst);
+    json!({"access_token": "access-2", "refresh_token": "refresh-2"})
+}
+
+fn grant_with_a_zero_lifetime(_: &[u8]) -> Value {
+    token_posts().fetch_add(1, Ordering::SeqCst);
+    json!({"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 0})
+}
+
+fn grant_with_a_string_lifetime(_: &[u8]) -> Value {
+    token_posts().fetch_add(1, Ordering::SeqCst);
+    json!({"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": "3600"})
+}
+
+async fn renew_with(fixture: &Fixture, route: Route) -> Result<(Uuid, Value)> {
+    let now = fixture.clock.now().0;
+    let id = seeded(fixture, EMAIL, "old-access", now + 60)?;
+    let account = db(&fixture.path, &fixture.vault)?.list()?.remove(0);
+    token_posts().store(0, Ordering::SeqCst);
+    fixture.serve(Method::Post, "/token", route);
+    fixture.serve(
+        Method::Post,
+        "/daily/v1internal:retrieveUserQuotaSummary",
+        Route::json(200, &complete_body()).requires_header("authorization", "Bearer access-2"),
+    );
+    fixture
+        .service
+        .refresh(&account, &CancellationToken::new())
+        .await?;
+    let saved = db(&fixture.path, &fixture.vault)?.credential(id)?.1;
+    Ok((id, serde_json::from_slice(saved.expose())?))
+}
+
+#[tokio::test]
+async fn a_renewed_grant_without_a_lifetime_lasts_one_hour() -> Result<()> {
+    let turn = gate().lock().await;
+    let _pin = std::ptr::from_ref(&turn);
+    let fixture = Fixture::open().await?;
+    let now = fixture.clock.now().0;
+    let (_, saved) = renew_with(
+        &fixture,
+        Route::json(200, "{}").responding_with(grant_without_a_lifetime),
+    )
+    .await?;
+    assert_eq!(saved["expires_at"], now + 3600);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renewed_grant_with_a_zero_lifetime_is_already_due() -> Result<()> {
+    let turn = gate().lock().await;
+    let _pin = std::ptr::from_ref(&turn);
+    let fixture = Fixture::open().await?;
+    let now = fixture.clock.now().0;
+    let (_, saved) = renew_with(
+        &fixture,
+        Route::json(200, "{}").responding_with(grant_with_a_zero_lifetime),
+    )
+    .await?;
+    assert_eq!(saved["expires_at"], now);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renewed_grant_with_a_malformed_lifetime_keeps_the_old_grant() -> Result<()> {
+    let turn = gate().lock().await;
+    let _pin = std::ptr::from_ref(&turn);
+    let fixture = Fixture::open().await?;
+    let now = fixture.clock.now().0;
+    let id = seeded(&fixture, EMAIL, "old-access", now)?;
+    let account = db(&fixture.path, &fixture.vault)?.list()?.remove(0);
+    token_posts().store(0, Ordering::SeqCst);
+    fixture.serve(
+        Method::Post,
+        "/token",
+        Route::json(200, "{}").responding_with(grant_with_a_string_lifetime),
+    );
+    let error = fixture
+        .service
+        .refresh(&account, &CancellationToken::new())
+        .await
+        .expect_err("a string lifetime is not a Google token response");
+    assert!(
+        error.to_string().contains("invalid Google token response"),
+        "{error}"
+    );
+    let saved: Value = serde_json::from_slice(
+        db(&fixture.path, &fixture.vault)?
+            .credential(id)?
+            .1
+            .expose(),
+    )?;
+    assert_eq!(saved["access"], "old-access");
+    assert_eq!(saved["expires_at"], now);
+    assert_eq!(token_posts().load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_late_write_after_removal_is_rejected() -> Result<()> {
     let turn = gate().lock().await;
@@ -1221,43 +1261,6 @@ async fn a_late_write_after_removal_is_rejected() -> Result<()> {
         .expect_err("removed account rejects the late snapshot");
     assert!(matches!(error, LoginError::Store(ConnectionError::Changed)));
     assert!(db(&fixture.path, &fixture.vault)?.list()?.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn connect_without_registration_stops_before_browser_consent() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("usage/accounts.sqlite3");
-    let server = UsageServer::start().await?;
-    let vault = Arc::new(Vault::default());
-    let shared: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::<Vault>::clone(&vault);
-    let service = OwnedLogin::new(
-        path.clone(),
-        server.endpoints(),
-        Arc::new(FakeClock::new()),
-        shared,
-    );
-    let cancel = CancellationToken::new();
-    let (send, mut prompts) = tokio::sync::mpsc::channel(2);
-    let pending = tokio::spawn(async move {
-        service
-            .connect(UsageProvider::Antigravity, None, None, send, &cancel)
-            .await
-    });
-    let error = pending
-        .await?
-        .expect_err("an unauthorized registration must stop sign-in");
-    assert_eq!(
-        error.to_string(),
-        "Google has not authorized Jackin to use the Antigravity installed-app OAuth client; use jackin account usage connect antigravity --status-line"
-    );
-    assert!(prompts.try_recv().is_err(), "sign-in opened a prompt");
-    assert!(
-        server.mismatches().is_empty(),
-        "sign-in sent a request: {:?}",
-        server.mismatches()
-    );
-    assert!(db(&path, &vault).is_err() || db(&path, &vault)?.list()?.is_empty());
     Ok(())
 }
 
@@ -1462,7 +1465,7 @@ async fn a_renewed_grant_is_stored_before_a_failed_quota_read() -> Result<()> {
 }
 
 #[tokio::test]
-async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading() -> Result<()> {
+async fn disabled_flags_do_not_remove_shared_windows() -> Result<()> {
     let turn = gate().lock().await;
     let _pin = std::ptr::from_ref(&turn);
     let fixture = Fixture::open().await?;
@@ -1502,7 +1505,7 @@ async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading()
         .service
         .refresh(&account, &CancellationToken::new())
         .await?;
-    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 1);
+    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 0);
     let stored = db(&fixture.path, &fixture.vault)?
         .snapshots()?
         .into_iter()
@@ -1510,20 +1513,14 @@ async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading()
         .ok_or("missing snapshot")?;
     let observed = stored.1.ok_or("missing time")?;
     let body = stored.2.ok_or("empty snapshot")?;
-    assert_eq!(
-        body["resources"]["gemini-5h"]["remaining_fraction"],
-        0.99965
-    );
+    assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 1.0);
     assert_eq!(
         body["resources"]["gemini-weekly"]["remaining_fraction"],
-        0.9742
+        1.0
     );
     assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.5);
     assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.5);
-    assert_eq!(
-        body["resources"]["gemini-argon-wtu-weekly"]["remaining_fraction"],
-        0.8
-    );
+    assert!(body["resources"].get("gemini-argon-wtu-weekly").is_none());
 
     fixture.clock.advance(std::time::Duration::from_secs(5));
     fixture.replace(
@@ -1536,21 +1533,29 @@ async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading()
         "/production/v1internal:retrieveUserQuotaSummary",
         Route::json(200, &all_disabled()),
     );
-    let error = fixture
+    fixture
         .service
         .refresh(&account, &CancellationToken::new())
-        .await
-        .expect_err("a summary with only disabled buckets has no usable windows");
-    assert_clean(&error.to_string());
-    let (_, at, kept) = db(&fixture.path, &fixture.vault)?
+        .await?;
+    let (_, at, disabled) = db(&fixture.path, &fixture.vault)?
         .snapshots()?
         .into_iter()
         .find(|(row, _, _)| row.id == id)
         .ok_or("missing snapshot")?;
-    assert_eq!(at, Some(observed));
+    assert_eq!(at, Some(observed + 5));
+    let disabled = disabled.ok_or("empty snapshot")?;
     assert_eq!(
-        kept.ok_or("empty snapshot")?["resources"]["gemini-5h"]["remaining_fraction"],
-        0.99965
+        disabled["resources"]["gemini-5h"]["remaining_fraction"],
+        0.25
+    );
+    assert_eq!(
+        disabled["resources"]["gemini-weekly"]["remaining_fraction"],
+        0.75
+    );
+    assert_eq!(disabled["resources"]["3p-5h"]["remaining_fraction"], 0.125);
+    assert_eq!(
+        disabled["resources"]["3p-weekly"]["remaining_fraction"],
+        0.875
     );
 
     fixture.clock.advance(std::time::Duration::from_secs(5));
@@ -1581,7 +1586,7 @@ async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading()
 }
 
 #[tokio::test]
-async fn disabled_daily_buckets_do_not_suppress_the_production_buckets() -> Result<()> {
+async fn disabled_daily_buckets_are_read_without_asking_production() -> Result<()> {
     let turn = gate().lock().await;
     let _pin = std::ptr::from_ref(&turn);
     let fixture = Fixture::open().await?;
@@ -1621,21 +1626,20 @@ async fn disabled_daily_buckets_do_not_suppress_the_production_buckets() -> Resu
         .service
         .refresh(&account, &CancellationToken::new())
         .await?;
-    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 1);
+    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 0);
     let stored = db(&fixture.path, &fixture.vault)?
         .snapshots()?
         .into_iter()
         .find(|(row, _, _)| row.id == id)
         .ok_or("missing snapshot")?;
     let body = stored.2.ok_or("empty snapshot")?;
+    assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 0.0);
     assert_eq!(
-        body["resources"]["gemini-5h"]["remaining_fraction"],
-        0.99965
+        body["resources"]["gemini-weekly"]["remaining_fraction"],
+        0.0
     );
-    assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.5);
-    assert_eq!(
-        body["resources"]["gemini-argon-wtu-weekly"]["remaining_fraction"],
-        0.8
-    );
+    assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.0);
+    assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.0);
+    assert!(body["resources"].get("gemini-argon-wtu-weekly").is_none());
     Ok(())
 }

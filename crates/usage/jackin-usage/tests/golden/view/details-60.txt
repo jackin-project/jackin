@@ -176,17 +176,17 @@ MiMo                                               1 account
 
 Antigravity (Google AI)                           2 accounts
   personal@example.com #a0000013 · Google AI U…  stale 1d 7h
-    Claude weekly    ███████░ >99% used  resets in 1d 7h
+    Claude Weekly    ███████░ >99% used  resets in 1d 7h
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
-      Claude 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 12:15
-      Gemini 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
+      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 12:15
-      Gemini weekly  █░░░░░░░  <1% used  resets in 3d 20h
+      Weekly         █░░░░░░░  <1% used  resets in 3d 20h
                      >99% left
                      7d window from Sat 21 Nov 19:05
                      exact 0.28%
@@ -195,17 +195,17 @@ Antigravity (Google AI)                           2 accounts
     fetched Mon 23 Nov 14:53 · fresh until Mon 15:03
 
   personal@example.com #a0000014 · Google AI …  failed 1d 5h
-    Claude weekly    ███████░ >99% used  resets in 1d 7h
+    Claude Weekly    ███████░ >99% used  resets in 1d 7h
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
-      Claude 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
+      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 17:06
-      Gemini 5h      ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
+      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 17:06
-      Gemini weekly  █░░░░░░░  <1% used  resets in 3d 20h
+      Weekly         █░░░░░░░  <1% used  resets in 3d 20h
                      >99% left
                      7d window from Sat 21 Nov 19:05
                      exact 0.28%

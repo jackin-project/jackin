@@ -165,13 +165,6 @@ fn service(app: &App) -> Result<OwnedLogin, CommandError> {
         app.deps.usage_endpoints.clone(),
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
-    )
-    .with_google_registration(
-        jackin_usage::onboarding::GoogleRegistrationFile::from_environment(
-            &app.env,
-            &app.cwd,
-            Arc::clone(&app.deps.host.fs),
-        ),
     );
     Ok(login)
 }

@@ -17,7 +17,7 @@ jackin account usage connect kimi --region global
 
 The provider determines the sign-in method. Some providers open a browser, some display a device code, and API-key providers ask for a key in a masked prompt. Jackin stores credentials in the host operating system's credential store. Unlock the Secret Service collection on Linux or the login Keychain on macOS before connecting.
 
-For regional providers, select the region that matches your account. MiMo Token Plan accounts also require the subscription region. Gemini usage requires an eligible Cloud Code Assist project and a registered Google Desktop OAuth client. Set `JACKIN_GOOGLE_OAUTH_CLIENT_FILE` to the downloaded Desktop app JSON for browser consent and managed project discovery. If it is unset, provide the client and project details when prompted. This connects Cloud Code Assist project usage, not consumer Gemini usage.
+For regional providers, select the region that matches your account. MiMo Token Plan accounts also require the subscription region. Gemini usage requires an eligible Cloud Code Assist project. Antigravity direct sign-in uses the same Google installed-app OAuth client as OpenUsage and discovers the project from Cloud Code Assist. This connects Cloud Code Assist project usage, not consumer Gemini usage.
 
 List and manage saved connections with the CLI:
 

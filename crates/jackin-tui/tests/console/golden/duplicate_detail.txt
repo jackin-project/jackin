@@ -7,7 +7,7 @@
  │ │   Antigravity #a0000014 · personal@example.com · Antigravity (Google   │ │ 
  │ │   AI)                                                                  │ │ 
  │ │   Google AI Ultra · failed · fetched 1d 5h ago                         │ │ 
- │ │   Claude weekly >99% used · resets in 1d 7h · Thu 06:19                │ │ 
+ │ │   Claude Weekly >99% used · resets in 1d 7h · Thu 06:19                │ │ 
  │ │   ! refresh failed: HTTP 403 SERVICE_DISABLED                          │ │ 
  │ │   ! also connected as #a0000013                                        │ │ 
  │ │                                                                        │ │ 

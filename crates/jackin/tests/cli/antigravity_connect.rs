@@ -126,7 +126,7 @@ async fn details_shows_the_remaining_count_until_the_metric_is_hidden() -> TestR
         let line = shown
             .stdout
             .lines()
-            .find(|line| line.contains("Gemini 5h"))
+            .find(|line| line.contains("Session"))
             .ok_or("missing quota")?;
         assert!(line.contains("42.25 left"), "{line}");
         assert!(line.contains("resets in 5m"), "{line}");
@@ -157,7 +157,7 @@ async fn details_shows_the_remaining_count_until_the_metric_is_hidden() -> TestR
         let hidden = cli.run(&details).await?;
         hidden.ok()?;
         assert!(hidden.stdout.contains(&selected), "{}", hidden.stdout);
-        assert!(!hidden.stdout.contains("Gemini 5h"), "{}", hidden.stdout);
+        assert!(!hidden.stdout.contains("Session"), "{}", hidden.stdout);
         assert!(!hidden.stdout.contains("42.25"), "{}", hidden.stdout);
         Ok(())
     })
@@ -269,29 +269,6 @@ async fn a_direct_row_without_a_credential_becomes_the_status_line_row() -> Test
             .filter(|line| line.starts_with("Antigravity"))
             .count();
         assert_eq!(rows, 1, "{}", listed.stdout);
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn direct_sign_in_without_an_authorized_registration_points_at_the_status_line() -> TestResult
-{
-    guard(async {
-        let world = World::builder().build()?;
-        let (cli, _, _) = lab(&world)?;
-        let (terminal, _) = ScriptedTerminal::new(Vec::new())?;
-        let ran = cli
-            .command(&["account", "usage", "connect", "antigravity"])
-            .terminal(terminal)
-            .run()
-            .await?;
-        assert_ne!(ran.exit, ExitClass::Ok);
-        assert!(
-            ran.stderr.contains("connect antigravity --status-line"),
-            "{}",
-            ran.stderr
-        );
         Ok(())
     })
     .await

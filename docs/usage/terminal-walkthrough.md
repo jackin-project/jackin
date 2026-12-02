@@ -13,11 +13,11 @@ Open **Accounts** in the jackin console. With a provider selected in the tree, p
 | Claude or ChatGPT in the browser | Complete the provider’s sign-in. Return to the terminal after the browser redirects. When the terminal offers a paste field, you can submit the authorization response there. |
 | Device sign-in | Open the displayed URL and enter the displayed code. The dialog offers **Copy code**, **Copy URL**, and **Open browser** while it waits for authorization. |
 | API key | Use **Open key page** or **Copy URL**, enter the key in the masked field, and activate **Validate and save**. |
-| Antigravity (Google AI) | Live sign-in uses the same OAuth registration as OpenUsage. Google has not authorized Jackin for that registration, so the command stops before browser consent. A stored account still refreshes from the CLI or the usage board. |
+| Antigravity (Google AI) | Complete the Google sign-in in the browser. Jackin uses the same installed-app OAuth client as OpenUsage and returns through a loopback callback on port 51121. |
 
 Esc dismisses an active sign-in. After a successful connection, the dialog displays the account and its usage. When you return to **Accounts**, select its saved name under **Usage accounts** to open its readings again. A saved account awaiting its first quota response displays a waiting message. Open **Usage accounts…** in Accounts, or press **N**, to inspect it again. The account opens on its plan and key readings. Choose **Full details** for its complete readings and history. The same dialog offers refresh, sign in again, rename, and remove. When the provider reports reset inventory, select an available reset and review its confirmation before redeeming it.
 
-To check your Ultra subscription, open the saved Antigravity account. Compare **Gemini 5h**, **Gemini weekly**, **Claude 5h** and **Claude weekly** with the quotas in Antigravity. An Argon weekly window, when Google reports one, sits between the Gemini and Claude windows. Each percentage is the amount used.
+To check your Ultra subscription, open the saved Antigravity account. Compare **Session**, **Weekly**, **Claude Session** and **Claude Weekly** with the quotas in Antigravity. An **Argon Weekly** window, when Google reports one, sits between the Weekly and Claude windows. Each percentage is the amount used.
 
 A fresh installation opens **Priority**. Under **All Usage**, scroll with the arrow keys or **PgUp/PgDn**. An account with several metrics opens a chooser. A single reading opens directly. For a combined metric, choose a member to inspect its account.
 

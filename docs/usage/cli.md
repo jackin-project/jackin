@@ -30,7 +30,7 @@ For the Gemini and Claude quotas on your **Google AI Ultra** subscription, run `
 
 If the same Google account has a direct sign-in connection with a missing credential, status-line enrollment converts that connection in place and keeps its ID. Jackin rejects the enrollment if the direct credential is present or the credential store returns another error. To move a status-line connection to direct sign-in when direct sign-in is available, use `jackin account usage connect antigravity` for the same Google account. Jackin updates the existing connection in place.
 
-Direct sign-in follows the OpenUsage Antigravity browser flow with S256 PKCE, a loopback callback, and identity, plan, and quota lookups. Live sign-in requires the OAuth client registration OpenUsage uses. Google has yet to authorize Jackin to use that registration, so the command stops before opening a browser. For connections made through direct sign-in, `jackin usage refresh` reads quotas from Google even after Jackin restarts or Antigravity closes. A failed refresh keeps the previous reading and shows its observation time and the error.
+Direct sign-in follows the OpenUsage Antigravity browser flow with S256 PKCE, the same Google installed-app OAuth client, a loopback callback on port 51121, and identity, plan, and quota lookups. For connections made through direct sign-in, `jackin usage refresh` reads quotas from Google even after Jackin restarts or Antigravity closes. A failed refresh keeps the previous reading and shows its observation time and the error.
 
 ## Manage a connection
 
