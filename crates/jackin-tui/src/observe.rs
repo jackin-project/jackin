@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::console::ConsoleLimits;
 use crate::doctor::{self, DoctorCell};
-use crate::fleet::{Fleet, ObservedSandbox, read_fleet};
+use crate::fleet::{Fleet, ObservedSandbox, keep_confirmed, read_fleet};
 use crate::ids::IdTable;
 use crate::onepassword::OpSnapshot;
 use crate::origin::OriginCache;
@@ -203,10 +203,11 @@ impl Inputs {
     pub(crate) async fn observe(&self) -> Result<Observation, ConfigError> {
         let _turn = self.refresh_gate.lock().await;
         let config = self.reloaded().await?;
-        let Some(fleet) = read_fleet(&self.sessions, &config, self.limits, &self.cancel).await
+        let Some(mut fleet) = read_fleet(&self.sessions, &config, self.limits, &self.cancel).await
         else {
             return Ok(self.current(&config).await);
         };
+        keep_confirmed(&mut fleet, &locked(&self.fleet));
         Ok(self.observation(&config, fleet).await)
     }
 

@@ -86,6 +86,32 @@ impl Fleet {
     }
 }
 
+pub(crate) fn keep_confirmed(next: &mut Fleet, previous: &Fleet) {
+    for observed in &mut next.sandboxes {
+        if observed.summary.phase != Phase::Ready || observed.supervisor.is_some() {
+            continue;
+        }
+        let Some(prior) = previous.sandboxes.iter().find(|seen| {
+            seen.gateway == observed.gateway
+                && seen.summary.name == observed.summary.name
+                && seen.summary.created_at == observed.summary.created_at
+                && seen.supervisor.is_some()
+        }) else {
+            continue;
+        };
+        observed.supervisor = prior.supervisor.clone();
+        if !matches!(
+            observed.work,
+            Some(WorkState::Exported | WorkState::Unexported(_))
+        ) {
+            observed.work = prior.work.clone();
+        }
+        if observed.task.is_none() {
+            observed.task = prior.task.clone();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Waited(pub(crate) Duration);
 
