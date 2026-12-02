@@ -854,7 +854,7 @@ url = "https://nodejs.org/dist/v26.13.0/node-v26.13.0-win-x64.zip"
 version = "6.3.0"
 backend = "pipx:reuse"
 specifiers = ["6.3.0"]
-uv = { path = ".mise/locks/pipx-reuse/6.3.0~068c1fb0", digest = "sha256:1122a5c14c8895853c1e539d2c79102b2ce331b2703e45878671d8df0ddde271" }
+uv = { path = ".mise/locks/pipx-reuse/6.3.0~068c1fb0", digest = "sha256:5a10ec22a8804e7a19ef19cbf366f644545b379d3ade2ba52de209e7456a134e" }
 
 [tools."pipx:reuse".options]
 extras = "charset-normalizer"
