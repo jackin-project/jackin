@@ -26,7 +26,7 @@ Jackin has no packaged release yet. Build it from source:
 
 ```sh
 mise install
-mise exec -- mbx +1.99.1 build -p jackin --release
+mise exec -- mbx +1.100.1 build -p jackin --release
 ```
 
 The binary is `target/release/jackin`. You also need the `openshell` CLI, `ssh`, `git`, and `docker` with `buildx` on your host, and an OpenShell gateway that you run. See [Install jackin](https://jackin.tailrocks.com/getting-started/installation/) and [Run a local OpenShell gateway](https://jackin.tailrocks.com/guides/gateway/).
