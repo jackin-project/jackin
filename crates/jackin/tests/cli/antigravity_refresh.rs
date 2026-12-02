@@ -504,10 +504,8 @@ async fn cli_refresh_of_a_statusline_snapshot_is_not_a_network_success() -> Test
             account["usage"]["resources"]["3p-weekly"]["remaining_fraction"],
             0.05
         );
-        let message = account["failure"]["message"]
-            .as_str()
-            .ok_or("missing refresh error")?;
-        assert!(message.contains("status-line hook"), "{message}");
+        assert_eq!(account["skipped"], true, "{account}");
+        assert!(account.get("failure").is_none(), "{account}");
         assert!(ran.stderr.contains("status-line hook"));
         Ok(())
     })
@@ -616,6 +614,38 @@ async fn a_real_failure_beside_a_skipped_status_line_account_still_fails_the_ref
             human.stdout.contains("failed  Antigravity"),
             "{}",
             human.stdout
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_refresh_json_separates_a_skipped_account_from_a_failed_one() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let (cli, id) = mixed_refresh_lab(&world).await?;
+        let ran = cli.run(&["usage", "refresh", "--json"]).await?;
+        assert_eq!(ran.exit, ExitClass::Failure, "{}", ran.stderr);
+        let body: Value = serde_json::from_str(&ran.stdout)?;
+        let accounts = body["accounts"].as_array().ok_or("accounts")?;
+        let skipped = accounts
+            .iter()
+            .find(|row| row["account"]["id"] != id.to_string())
+            .ok_or("the status-line account")?;
+        assert_eq!(skipped["skipped"], true, "{skipped}");
+        assert!(skipped.get("failure").is_none(), "{skipped}");
+        let failed = accounts
+            .iter()
+            .find(|row| row["account"]["id"] == id.to_string())
+            .ok_or("the failed account")?;
+        assert_eq!(failed["failure"]["kind"], "authentication", "{failed}");
+        assert!(failed["failure"]["retry_at"].is_i64(), "{failed}");
+        assert!(
+            failed["failure"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("sign in again")),
+            "{failed}"
         );
         Ok(())
     })

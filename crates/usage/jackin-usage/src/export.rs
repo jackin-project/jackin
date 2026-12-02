@@ -4,7 +4,7 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::ConnectedAccount;
+use crate::accounts::{ConnectedAccount, RefreshFailure};
 use jackin_usage_provider_core::Decimal;
 use serde_json::{Map, Value, json};
 
@@ -43,6 +43,14 @@ pub fn snapshot_account(
         row["stale"] = (now >= expires).into();
     }
     row
+}
+
+pub fn failure_json(failure: &RefreshFailure) -> Value {
+    json!({
+        "kind": failure.kind,
+        "message": failure.message,
+        "retry_at": failure.retry_at
+    })
 }
 
 fn public_usage(snapshot: &Value) -> Value {
