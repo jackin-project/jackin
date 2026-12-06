@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jackin_core::{Clock, CriticalWrite, Provider, Secret, SecretBytes, Timestamp};
+use jackin_core::{Clock, CriticalWrite, Provider, Secret, SecretBytes, Timestamp, plain};
 use jackin_usage_provider_core::{Http, ProviderError};
 use serde_json::Value;
 use thiserror::Error;
