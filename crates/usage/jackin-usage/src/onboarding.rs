@@ -255,8 +255,8 @@ fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Opti
 struct CaptureWrite {
     id: Uuid,
     version: CredentialVersion,
-    now: i64,
     captured_at: i64,
+    existing_fetched: Option<i64>,
     provider: UsageProvider,
     primary: Option<Uuid>,
 }
@@ -278,7 +278,8 @@ fn store_capture(
         return Err(ConnectionError::Invalid);
     }
     let merged = merged_claude_capture(existing, snapshot, write.primary);
-    db.put_snapshot(write.id, write.version, write.now, &merged)
+    let at = write.existing_fetched.unwrap_or(write.captured_at);
+    db.put_snapshot(write.id, write.version, at, &merged)
 }
 
 fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
@@ -804,13 +805,13 @@ impl OwnedLogin {
                 }
                 let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
                 let version = db.version(id)?;
-                let existing = if account.provider == UsageProvider::Claude {
+                let (existing_fetched, existing) = if account.provider == UsageProvider::Claude {
                     db.snapshots()?
                         .into_iter()
                         .find(|(row, _, _)| row.id == id)
-                        .and_then(|(_, _, value)| value)
+                        .map_or((None, None), |(_, fetched, value)| (fetched, value))
                 } else {
-                    None
+                    (None, None)
                 };
                 let identity_org = expected
                     .split('/')
@@ -834,8 +835,8 @@ impl OwnedLogin {
                         CaptureWrite {
                             id,
                             version,
-                            now,
                             captured_at,
+                            existing_fetched,
                             provider: account.provider,
                             primary,
                         },

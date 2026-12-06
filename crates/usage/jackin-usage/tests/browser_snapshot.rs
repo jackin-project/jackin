@@ -546,7 +546,7 @@ async fn claude_capture_merges_prepaid_org_into_existing_snapshot() -> Result<()
         .import_browser_snapshot(id, &claude_payload(org, NOW))
         .await?;
     let (fetched, payload) = stored(&path, id)?;
-    assert_eq!(fetched, Some(NOW));
+    assert_eq!(fetched, Some(100));
     let payload = payload.expect("merged snapshot kept");
     assert_eq!(
         payload["resources"][&key],
@@ -658,7 +658,7 @@ async fn claude_capture_for_primary_org_updates_bare_balance() -> Result<()> {
         .import_browser_snapshot(id, &claude_payload(org, NOW))
         .await?;
     let (fetched, payload) = stored(&path, id)?;
-    assert_eq!(fetched, Some(NOW));
+    assert_eq!(fetched, Some(100));
     let payload = payload.expect("merged snapshot kept");
     assert_eq!(
         payload["resources"]["prepaidCredits"],
@@ -702,7 +702,7 @@ async fn claude_capture_out_of_order_is_rejected_without_writing() -> Result<()>
         "{rejected:?}"
     );
     let (fetched, after) = stored(&path, id)?;
-    assert_eq!(fetched, Some(NOW));
+    assert_eq!(fetched, Some(100));
     assert_eq!(
         after.as_ref().expect("snapshot kept")["resources"][&key]["available"],
         12345.0

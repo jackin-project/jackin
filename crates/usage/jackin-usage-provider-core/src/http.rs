@@ -220,10 +220,10 @@ impl Http {
         headers: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Value, ProviderError> {
-        let budget = self
-            .claude_budget
-            .as_ref()
-            .filter(|_| url.starts_with("https://api.anthropic.com/"));
+        let budget = self.claude_budget.as_ref().filter(|_| {
+            url.starts_with("https://api.anthropic.com/")
+                || url.starts_with("https://platform.claude.com/api/organizations")
+        });
         let ticket = budget.map(|b| b.before()).transpose()?;
         let result = self.authorized_json(method, url, auth, headers, body).await;
         if let (Some(budget), Some(ticket)) = (budget, ticket) {
