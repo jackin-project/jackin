@@ -88,13 +88,24 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
     }
+    let ctx_org = ctx
+        .org
+        .filter(|value| !value.is_empty())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    let mut resolved_org = ctx_org;
+    let mut profile_attempted = false;
     if !held && ctx.due("planReadAt", 3600, 0) {
+        profile_attempted = true;
         if let Ok(profile) = ctx
             .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
             .await
-            && let Some(name) = plan(&profile["organization"])
         {
-            out["plan"] = json!(name);
+            if resolved_org.is_none() {
+                resolved_org = profile_org(&profile);
+            }
+            if let Some(name) = plan(&profile["organization"]) {
+                out["plan"] = json!(name);
+            }
         }
         out["planReadAt"] = json!(ctx.now);
     } else {
@@ -104,26 +115,40 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     if ctx.prior["resources"]["prepaidCredits"].is_object() {
         out["resources"]["prepaidCredits"] = ctx.prior["resources"]["prepaidCredits"].clone();
     }
-    if let Some(org) = ctx
-        .org
-        .filter(|value| !value.is_empty())
-        .and_then(|value| uuid::Uuid::parse_str(value).ok())
-        && ctx.due("prepaidReadAt", 3600, 900)
-    {
-        let url =
-            format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
-        match ctx.get(&url, &HEADERS).await {
-            Ok(body) => {
-                if let Some(resource) = prepaid(&body) {
-                    out["resources"]["prepaidCredits"] = resource;
-                } else if let Some(resources) = out["resources"].as_object_mut() {
-                    resources.remove("prepaidCredits");
+    if ctx.due("prepaidReadAt", 3600, 900) {
+        if resolved_org.is_none() && !profile_attempted {
+            match ctx
+                .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
+                .await
+            {
+                Ok(profile) => {
+                    resolved_org = profile_org(&profile);
+                    if resolved_org.is_none() {
+                        out["prepaidReadAt"] = json!(ctx.now);
+                    }
                 }
-                out["prepaidReadAt"] = json!(ctx.now);
+                Err(ProviderError::Network(_)) => {}
+                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
             }
-            Err(ProviderError::Network(_)) => {}
-            Err(ProviderError::RateLimited { .. }) => out["prepaidReadAt"] = json!(ctx.now),
-            Err(_) => out["prepaidReadAt"] = json!(ctx.now),
+        } else if resolved_org.is_none() {
+            out["prepaidReadAt"] = json!(ctx.now);
+        }
+        if let Some(org) = resolved_org {
+            let url =
+                format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
+            match ctx.get(&url, &HEADERS).await {
+                Ok(body) => {
+                    if let Some(resource) = prepaid(&body) {
+                        out["resources"]["prepaidCredits"] = resource;
+                    } else if let Some(resources) = out["resources"].as_object_mut() {
+                        resources.remove("prepaidCredits");
+                    }
+                    out["prepaidReadAt"] = json!(ctx.now);
+                }
+                Err(ProviderError::Network(_)) => {}
+                Err(ProviderError::RateLimited { .. }) => out["prepaidReadAt"] = json!(ctx.now),
+                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
+            }
         }
     }
     if out["plan"]
@@ -134,6 +159,13 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["extraUsage"]["label"] = json!("Spend");
     }
     Ok(out)
+}
+
+fn profile_org(profile: &Value) -> Option<uuid::Uuid> {
+    profile["organization"]["uuid"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
 }
 
 fn currency_exponent(currency: &str) -> Option<u32> {
@@ -220,6 +252,9 @@ fn prepaid(body: &Value) -> Option<Value> {
     }
     let tranche_expiries: Vec<i64> = tranches
         .iter()
+        .filter(|entry| {
+            json_number(&entry["remaining_amount_minor_units"]).is_some_and(|n| n > 0.0)
+        })
         .filter_map(|entry| json_epoch(&entry["expires_at"]))
         .collect();
     let earliest = if let Some(at) = tranche_expiries.iter().min() {
