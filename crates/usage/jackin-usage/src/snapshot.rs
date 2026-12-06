@@ -80,6 +80,7 @@ pub fn build_snapshot(
     expected_identity: &str,
     payload: &[u8],
     now: i64,
+    last_fetched_at: Option<i64>,
 ) -> Result<(i64, Value), SnapshotImportError> {
     let parsed: CapturePayload = serde_json::from_slice(payload)
         .map_err(|_| SnapshotImportError::parse("capture payload is not valid JSON"))?;
@@ -96,6 +97,11 @@ pub fn build_snapshot(
     if parsed.captured_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
         return Err(SnapshotImportError::parse(
             "capture payload captured_at is in the future; check the capture clock and re-run jackin usage capture",
+        ));
+    }
+    if last_fetched_at.is_some_and(|fetched_at| parsed.captured_at <= fetched_at) {
+        return Err(SnapshotImportError::parse(
+            "capture payload captured_at is not newer than the existing snapshot; re-run jackin usage capture with a fresh capture",
         ));
     }
     let identity = parsed
@@ -120,26 +126,29 @@ pub fn build_snapshot(
                 "capture payload balance is invalid",
             ));
         }
-        if let Some(exponent) = currency_exponent(&balance.currency) {
-            let currency = balance.currency.trim().to_ascii_uppercase();
-            let (key, default_label) = match provider {
-                UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
-                _ => ("cloudCredits", "Cloud credit balance"),
-            };
-            let mut resource = json!({
-                "kind": "balance",
-                "unit": currency.to_ascii_lowercase(),
-                "currency": currency,
-                "available": balance.available_minor,
-                "exponent": exponent,
-                "label": balance.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(default_label),
-            });
-            resource["expires_at"] = match balance.expires_at {
-                Some(at) => json!(at),
-                None => Value::Null,
-            };
-            resources.insert(key.to_owned(), resource);
-        }
+        let Some(exponent) = currency_exponent(&balance.currency) else {
+            return Err(SnapshotImportError::parse(
+                "capture payload balance currency is invalid",
+            ));
+        };
+        let currency = balance.currency.trim().to_ascii_uppercase();
+        let (key, default_label) = match provider {
+            UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
+            _ => ("cloudCredits", "Cloud credit balance"),
+        };
+        let mut resource = json!({
+            "kind": "balance",
+            "unit": currency.to_ascii_lowercase(),
+            "currency": currency,
+            "available": balance.available_minor,
+            "exponent": exponent,
+            "label": balance.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(default_label),
+        });
+        resource["expires_at"] = match balance.expires_at {
+            Some(at) => json!(at),
+            None => Value::Null,
+        };
+        resources.insert(key.to_owned(), resource);
     }
     if let Some(offer) = &parsed.offer {
         if !matches!(offer.state.as_str(), "eligible" | "claimed" | "enrolled") {

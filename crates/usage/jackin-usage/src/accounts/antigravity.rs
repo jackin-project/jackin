@@ -123,7 +123,7 @@ impl AccountRegistry {
             &format!(
                 "UPDATE accounts SET snapshot={reading},fetched_at=?2
                       WHERE provider='antigravity' AND kind='statusline' AND identity=?3
-                        AND fetched_at<=?2"
+                        AND (fetched_at IS NULL OR fetched_at<=?2)"
             ),
             params![snapshot, now, email],
         )?;

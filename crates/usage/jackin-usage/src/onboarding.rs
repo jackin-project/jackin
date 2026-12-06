@@ -703,7 +703,18 @@ impl OwnedLogin {
                     .cloned()
                     .ok_or(ConnectionError::Changed)?;
                 let version = db.version(id)?;
-                match crate::snapshot::build_snapshot(account.provider, &expected, &payload, now) {
+                let last_fetched_at = db
+                    .snapshots()?
+                    .into_iter()
+                    .find(|(row, _, _)| row.id == id)
+                    .and_then(|(_, fetched_at, _)| fetched_at);
+                match crate::snapshot::build_snapshot(
+                    account.provider,
+                    &expected,
+                    &payload,
+                    now,
+                    last_fetched_at,
+                ) {
                     Ok((captured_at, snapshot)) => {
                         db.put_snapshot(id, version, captured_at, &snapshot)
                     }
