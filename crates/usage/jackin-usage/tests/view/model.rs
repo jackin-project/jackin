@@ -13,8 +13,8 @@ use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::presentation;
 use jackin_usage::view::card;
 use jackin_usage::view::{
-    AccountQuota, Attention, Currency, Fact, Note, Reading, ResetStatus, Role, TodayTokens, Unit,
-    UsageView, Used, ViewFilter, build,
+    AccountQuota, Attention, Currency, Fact, Note, OfferState, Reading, ResetStatus, Role,
+    TodayTokens, Unit, UsageView, Used, ViewFilter, build,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -308,6 +308,238 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
         }]
     );
     assert!(find(&only_first, first)?.duplicates.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_positive_balance_expiring_within_fourteen_days_needs_attention() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let soon = NOW.0 + 7 * 24 * 3600;
+    let far = NOW.0 + 30 * 24 * 3600;
+    let rows: Vec<SeedRow<'_>> = [
+        ("soon", 500, soon),
+        ("far", 500, far),
+        ("empty", 0, soon),
+    ]
+    .into_iter()
+    .map(|(label, available, expires)| SeedRow {
+        provider: UsageProvider::Claude,
+        label,
+        identity: None,
+        fetched_at: NOW.0 - 60,
+        snapshot: json!({"resources":{"prepaidCredits":{"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":available,"expires_at":expires}}}),
+        failure: None,
+    })
+    .collect();
+    let seeded = seed_usage_rows(&dir.path().join(DATABASE_PATH), rows)?;
+    let registry = AccountRegistry::open_read_only_with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("the usage registry is missing")?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let soon_account = find(&view, seeded[0].id)?;
+    assert!(matches!(
+        &soon_account.notes[0],
+        Note::Balance { amount, expires_at: Some(at), .. } if (amount - 5.0).abs() < 1e-9 && at.0 == soon
+    ));
+    assert_eq!(
+        view.attention,
+        [Attention::ExpiringBalance {
+            account: seeded[0].id,
+            key: "prepaidCredits".to_owned()
+        }]
+    );
+    assert!(
+        presentation::attention_notices(&view)
+            .iter()
+            .any(|notice| notice.contains("EXPIRING") && notice.contains("expires"))
+    );
+    Ok(())
+}
+
+fn offer_snapshot(state: &str, expires_at: Option<i64>) -> serde_json::Value {
+    let mut offer = json!({
+        "kind": "offer",
+        "label": "Welcome credit",
+        "state": state,
+        "value": 20000,
+        "unit": "usd",
+        "exponent": 2,
+        "detail": "New account credit",
+    });
+    offer["expires_at"] = expires_at.map_or(serde_json::Value::Null, |at| json!(at));
+    json!({"plan": "Pro", "resources": {"creditOffer": offer}})
+}
+
+type OfferParts = (OfferState, Option<f64>, Option<Unit>, Option<Timestamp>);
+
+fn offer_of(account: &AccountQuota) -> Option<OfferParts> {
+    account.notes.iter().find_map(|note| match note {
+        Note::Offer {
+            state,
+            amount,
+            unit,
+            expires_at,
+            ..
+        } => Some((*state, *amount, *unit, *expires_at)),
+        _ => None,
+    })
+}
+
+#[test]
+fn eligible_offer_yields_note_and_claimable_attention() -> Result<()> {
+    let expires = NOW.0 + 30 * 24 * 3600;
+    let (view, id) = crafted_view(
+        UsageProvider::Claude,
+        offer_snapshot("eligible", Some(expires)),
+        &[],
+    )?;
+    let account = find(&view, id)?;
+    assert_eq!(
+        offer_of(account),
+        Some((
+            OfferState::Eligible,
+            Some(200.0),
+            Some(Unit::Money(Currency::USD)),
+            Some(Timestamp(expires))
+        ))
+    );
+    assert_eq!(
+        view.attention,
+        [Attention::Claimable {
+            accounts: vec![id],
+            meter: "creditOffer".to_owned()
+        }]
+    );
+    assert!(
+        presentation::attention_notices(&view)
+            .iter()
+            .any(|notice| notice.contains("CLAIMABLE") && notice.contains("expires"))
+    );
+    let (name, parts) = card::note_parts(&account.notes[0], &view);
+    assert_eq!(name, "Welcome credit");
+    assert!(parts.iter().any(|part| part.contains("expires")));
+    Ok(())
+}
+
+#[test]
+fn claimable_attention_is_per_account_not_per_shared_label() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let expires = NOW.0 + 30 * 24 * 3600;
+    let snapshot = offer_snapshot("eligible", Some(expires));
+    let rows = vec![
+        SeedRow {
+            provider: UsageProvider::Claude,
+            label: "shared",
+            identity: None,
+            fetched_at: NOW.0 - 60,
+            snapshot: snapshot.clone(),
+            failure: None,
+        },
+        SeedRow {
+            provider: UsageProvider::Claude,
+            label: "shared",
+            identity: None,
+            fetched_at: NOW.0 - 60,
+            snapshot,
+            failure: None,
+        },
+    ];
+    let seeded = seed_usage_rows(&dir.path().join(DATABASE_PATH), rows)?;
+    assert_ne!(seeded[0].id, seeded[1].id);
+    let registry = AccountRegistry::open_read_only_with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("the usage registry is missing")?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    assert_eq!(
+        view.attention,
+        [
+            Attention::Claimable {
+                accounts: vec![seeded[0].id],
+                meter: "creditOffer".to_owned()
+            },
+            Attention::Claimable {
+                accounts: vec![seeded[1].id],
+                meter: "creditOffer".to_owned()
+            }
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn claimed_and_enrolled_offers_show_note_without_attention() -> Result<()> {
+    for (state, expected) in [
+        ("claimed", OfferState::Claimed),
+        ("enrolled", OfferState::Enrolled),
+    ] {
+        let (view, id) = crafted_view(
+            UsageProvider::Claude,
+            offer_snapshot(state, Some(NOW.0 + 3600)),
+            &[],
+        )?;
+        let account = find(&view, id)?;
+        assert_eq!(offer_of(account).map(|offer| offer.0), Some(expected));
+        assert!(
+            !view
+                .attention
+                .iter()
+                .any(|item| matches!(item, Attention::Claimable { .. })),
+            "{state}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn expired_eligible_offer_and_hidden_offer_yield_no_attention() -> Result<()> {
+    let (view, id) = crafted_view(
+        UsageProvider::Claude,
+        offer_snapshot("eligible", Some(NOW.0 - 1)),
+        &[],
+    )?;
+    assert!(offer_of(find(&view, id)?).is_some());
+    assert!(
+        !view
+            .attention
+            .iter()
+            .any(|item| matches!(item, Attention::Claimable { .. }))
+    );
+
+    let (view, id) = crafted_view(
+        UsageProvider::Claude,
+        offer_snapshot("eligible", Some(NOW.0 + 3600)),
+        &["creditOffer"],
+    )?;
+    assert!(offer_of(find(&view, id)?).is_none());
+    assert!(view.attention.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ordinary_balance_is_unaffected_by_an_offer() -> Result<()> {
+    let mut snapshot = offer_snapshot("eligible", None);
+    snapshot["resources"]["prepaidCredits"] = json!({
+        "kind": "balance", "label": "Prepaid credits", "unit": "usd", "exponent": 2,
+        "available": 500, "expires_at": NOW.0 + 30 * 24 * 3600
+    });
+    let (view, id) = crafted_view(UsageProvider::Claude, snapshot, &[])?;
+    let account = find(&view, id)?;
+    assert!(account.notes.iter().any(|note| matches!(
+        note,
+        Note::Balance { amount, .. } if (*amount - 5.0).abs() < 1e-9
+    )));
+    assert!(offer_of(account).is_some());
+    assert_eq!(
+        view.attention,
+        [Attention::Claimable {
+            accounts: vec![id],
+            meter: "creditOffer".to_owned()
+        }]
+    );
     Ok(())
 }
 
@@ -674,7 +906,10 @@ fn the_duplicate_to_remove_is_the_failing_one_else_the_last_connected() -> Resul
     let removal = |view: &UsageView| {
         view.attention.iter().find_map(|item| match item {
             Attention::Duplicate { remove, .. } => Some(*remove),
-            Attention::Failing { .. } | Attention::NearLimit { .. } => None,
+            Attention::Failing { .. }
+            | Attention::NearLimit { .. }
+            | Attention::ExpiringBalance { .. }
+            | Attention::Claimable { .. } => None,
         })
     };
     let healthy = seeded.view(&ViewFilter::default(), NOW)?;
@@ -728,7 +963,10 @@ fn the_duplicate_to_remove_follows_the_registry_order_whatever_the_ids() -> Resu
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let duplicate = view.attention.iter().find_map(|item| match item {
         Attention::Duplicate { accounts, remove } => Some((accounts.clone(), *remove)),
-        Attention::Failing { .. } | Attention::NearLimit { .. } => None,
+        Attention::Failing { .. }
+        | Attention::NearLimit { .. }
+        | Attention::ExpiringBalance { .. }
+        | Attention::Claimable { .. } => None,
     });
     assert_eq!(duplicate, Some((vec![second, first], first)));
     Ok(())

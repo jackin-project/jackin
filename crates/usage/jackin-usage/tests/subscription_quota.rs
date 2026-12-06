@@ -165,6 +165,433 @@ async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()>
 }
 
 #[tokio::test]
+async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":20000,"currency":"USD","amount_without_scoped_credits":0,"tranches":[{"remaining_amount_minor_units":14582,"granted_amount_minor_units":32500,"granted_at":"2026-10-09T03:21:25Z","expires_at":null,"program_id":"prepaid_additional_usage_individual","currency":"SGD"}],"promo_tranches":[{"remaining_amount_minor_units":20000,"granted_amount_minor_units":20000,"granted_at":"2026-12-02T01:50:42Z","expires_at":"2027-01-05T00:00:00Z","program_id":"subscription_api_credit"}],"next_expires_at":"2027-01-05T00:00:00Z"}))
+        .requires_header("anthropic-beta", "oauth-2025-04-20"),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        first["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":20000.0,"expires_at":1799107200})
+    );
+    assert!(first.get("prepaid").is_none());
+    assert!(first.get("prepaidOrg").is_none());
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"EUR","credits":[{"amount_minor":900,"expires_at":"2028-01-01T00:00:00Z"}]})),
+    );
+    let cached = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(100),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(
+        cached["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    server.replace(p, Method::Get, &prepaid_path, Route::status(503));
+    let failed = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&cached),
+    )
+    .await?;
+    assert_eq!(
+        failed["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    assert_eq!(failed["prepaidReadAt"], 3700);
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"EUR","credits":[{"amount_minor":900,"expires_at":"2028-01-01T00:00:00Z"}]})),
+    );
+    let throttled = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3800),
+        Some(&failed),
+    )
+    .await?;
+    assert_eq!(
+        throttled["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    server.replace(p, Method::Get, &prepaid_path, Route::status(403));
+    let forbidden = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(7400),
+        Some(&throttled),
+    )
+    .await?;
+    assert_eq!(
+        forbidden["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    assert_eq!(forbidden["prepaidReadAt"], 7400);
+    server.replace(p, Method::Get, &prepaid_path, Route::status(429));
+    let limited = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(11100),
+        Some(&forbidden),
+    )
+    .await?;
+    assert_eq!(
+        limited["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    assert_eq!(limited["prepaidReadAt"], 11100);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_403_without_prior_leaves_resource_absent() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        Route::status(403),
+    );
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert!(out["resources"].get("prepaidCredits").is_none());
+    assert_eq!(out["prepaidReadAt"], 0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_max"}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    let no_org = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert!(no_org["resources"].get("prepaidCredits").is_none());
+    let empty_org = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(""),
+        Timestamp(0),
+        Some(&no_org),
+    )
+    .await?;
+    assert!(empty_org["resources"].get("prepaidCredits").is_none());
+    server.serve(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"JPY","tranches":[{"remaining_amount_minor_units":300,"expires_at":null,"currency":"JPY"}],"promo_tranches":[{"remaining_amount_minor_units":200,"expires_at":"2027-01-01T00:00:00Z","currency":"JPY"}],"next_expires_at":"2027-01-01T00:00:00Z"})),
+    );
+    let jpy = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        jpy["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"jpy","exponent":0,"available":500.0,"expires_at":1798761600})
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":100,"currency":"US"})),
+    );
+    let invalid = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&jpy),
+    )
+    .await?;
+    assert!(invalid["resources"].get("prepaidCredits").is_none());
+    assert_eq!(invalid["prepaidReadAt"], 3700);
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":100,"currency":"KWD","tranches":[],"promo_tranches":[]})),
+    );
+    let three = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(7400),
+        Some(&invalid),
+    )
+    .await?;
+    assert_eq!(three["resources"]["prepaidCredits"]["exponent"], 3);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":0,"expires_at":"2027-01-01T00:00:00Z","currency":"USD"},{"remaining_amount_minor_units":500,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}],"next_expires_at":"2028-01-01T00:00:00Z"})),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        first["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":0,"expires_at":"2027-01-01T00:00:00Z","currency":"USD"},{"remaining_amount_minor_units":500,"expires_at":null,"currency":"USD"}],"next_expires_at":"2028-01-01T00:00:00Z"})),
+    );
+    let second = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(
+        second["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_max","uuid":org}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":500,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]})),
+    );
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+    );
+    assert_eq!(out["prepaidReadAt"], 0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_via_hub_resolves_organization_from_profile() -> Result<()> {
+    use jackin_usage_provider_core::{HubAddress, HubProvider};
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let http = Http::new(Duration::from_secs(3)).routed_via_hub(
+        HubAddress::parse(&server.provider_base(p))?,
+        "hub-key".into(),
+        "slot".into(),
+        HubProvider::Claude,
+    );
+    let endpoint = "/v0/management/api-call";
+    let upstream = |body: Value, check: fn(&Value) -> bool| {
+        Route::json(
+            200,
+            &json!({"status_code":200,"header":{},"body":body.to_string()}).to_string(),
+        )
+        .requires_header("authorization", "Bearer hub-key")
+        .matching_json(check)
+    };
+    server.serve(
+        p,
+        Method::Post,
+        endpoint,
+        upstream(json!({}), |v| {
+            v["url"] == "https://api.anthropic.com/api/oauth/usage" && v["method"] == "GET"
+        }),
+    );
+    server.serve(
+        p,
+        Method::Post,
+        endpoint,
+        upstream(json!({"cedar_ember":{"eligible":false,"grants":[]}}), |v| {
+            v["url"] == "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+                && v["method"] == "GET"
+        }),
+    );
+    server.serve(
+        p,
+        Method::Post,
+        endpoint,
+        upstream(
+            json!({"organization":{"organization_type":"claude_max","uuid":org}}),
+            |v| {
+                v["url"] == "https://api.anthropic.com/api/oauth/profile"
+                    && v["method"] == "GET"
+                    && v["auth_index"] == "slot"
+                    && v["header"]["Authorization"] == "Bearer $TOKEN$"
+            },
+        ),
+    );
+    server.serve(p,Method::Post,endpoint,upstream(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":500,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]}),|v|v["url"]=="https://api.anthropic.com/api/oauth/organizations/00000000-0000-4000-8000-0000000000a1/prepaid/credits" && v["method"]=="GET"));
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+    );
+    assert_eq!(out["prepaidReadAt"], 0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
 async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;

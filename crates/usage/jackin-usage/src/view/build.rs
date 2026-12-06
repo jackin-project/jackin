@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    AccountQuota, Activity, Attention, Currency, FRESH_SECS, Fact, Feed, Meter, Note,
+    AccountQuota, Activity, Attention, Currency, FRESH_SECS, Fact, Feed, Meter, Note, OfferState,
     PositiveAmount, ProviderGroup, Reading, ResetCredit, ResetStatus, Role, TodayTokens, Unit,
     UsageView, Used, UsedFraction,
 };
@@ -447,6 +447,7 @@ fn notes(
     hidden: &BTreeSet<String>,
 ) -> Vec<Note> {
     let mut notes = balances(body, hidden);
+    notes.extend(offers(body, hidden));
     notes.extend(
         visible_resources(body, hidden).filter_map(|(key, resource)| {
             remaining_quota(key, resource, provider, fetched_at, now)
@@ -501,6 +502,7 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         amount: limit,
         unit: Unit::Money(Currency::USD),
         approx: None,
+        expires_at: None,
     })
 }
 
@@ -528,6 +530,52 @@ fn daily(body: &Value, hidden: &BTreeSet<String>) -> Vec<Note> {
                 .collect(),
         })
         .collect()
+}
+
+fn offers(body: &Value, hidden: &BTreeSet<String>) -> Vec<Note> {
+    visible_resources(body, hidden)
+        .filter_map(|(key, resource)| offer(key, resource))
+        .collect()
+}
+
+fn offer(key: &str, resource: &Value) -> Option<Note> {
+    if resource["kind"].as_str() != Some("offer") {
+        return None;
+    }
+    let state = match resource["state"].as_str() {
+        Some("eligible") => OfferState::Eligible,
+        Some("claimed") => OfferState::Claimed,
+        Some("enrolled") => OfferState::Enrolled,
+        _ => return None,
+    };
+    let amount = match float(&resource["value"]) {
+        Some(value) => {
+            let scaled = value / scale_of(resource);
+            if !scaled.is_finite() {
+                return None;
+            }
+            Some(scaled)
+        }
+        None => None,
+    };
+    Some(Note::Offer {
+        key: plain(key),
+        label: resource["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+            .map_or_else(|| plain(key), plain),
+        state,
+        amount,
+        unit: unit_of(resource),
+        expires_at: resource["expires_at"]
+            .as_i64()
+            .or_else(|| resource["expiresAt"].as_i64())
+            .map(Timestamp),
+        detail: resource["detail"]
+            .as_str()
+            .filter(|detail| !detail.trim().is_empty())
+            .map(plain),
+    })
 }
 
 fn balances(body: &Value, hidden: &BTreeSet<String>) -> Vec<Note> {
@@ -603,6 +651,10 @@ fn balance(key: &str, resource: &Value) -> Option<Note> {
         amount,
         unit,
         approx,
+        expires_at: resource["expires_at"]
+            .as_i64()
+            .or_else(|| resource["expiresAt"].as_i64())
+            .map(Timestamp),
     })
 }
 
@@ -788,6 +840,73 @@ fn attention(
         .collect();
     entries.extend(near_limit(groups, critical_at, now));
     entries.extend(duplicates(groups));
+    entries.extend(expiring_balances(groups, now));
+    entries.extend(claimable(groups, now));
+    entries
+}
+
+type ClaimableKey = (UsageProvider, Uuid, String);
+
+fn claimable(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
+    let mut findings: Vec<(ClaimableKey, Vec<Uuid>)> = Vec::new();
+    for group in groups {
+        for account in &group.accounts {
+            for note in &account.notes {
+                let Note::Offer {
+                    key,
+                    state: OfferState::Eligible,
+                    expires_at,
+                    ..
+                } = note
+                else {
+                    continue;
+                };
+                if expires_at.is_some_and(|at| at <= now) {
+                    continue;
+                }
+                let group_key = (group.provider, account.id, key.clone());
+                add_claimable(&mut findings, group_key, account.id);
+            }
+        }
+    }
+    findings
+        .into_iter()
+        .map(|((_, _, meter), accounts)| Attention::Claimable { accounts, meter })
+        .collect()
+}
+
+fn add_claimable(findings: &mut Vec<(ClaimableKey, Vec<Uuid>)>, key: ClaimableKey, account: Uuid) {
+    match findings.iter_mut().find(|(known, _)| *known == key) {
+        Some((_, accounts)) if !accounts.contains(&account) => accounts.push(account),
+        Some(_) => {}
+        None => findings.push((key, vec![account])),
+    }
+}
+
+const EXPIRY_ATTENTION_SECS: i64 = 14 * 24 * 3600;
+
+fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
+    let mut entries = Vec::new();
+    for group in groups {
+        for account in &group.accounts {
+            for note in &account.notes {
+                if let Note::Balance {
+                    key,
+                    amount,
+                    expires_at: Some(at),
+                    ..
+                } = note
+                    && *amount > 0.0
+                    && at.0.saturating_sub(now.0) <= EXPIRY_ATTENTION_SECS
+                {
+                    entries.push(Attention::ExpiringBalance {
+                        account: account.id,
+                        key: key.clone(),
+                    });
+                }
+            }
+        }
+    }
     entries
 }
 

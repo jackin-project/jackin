@@ -415,9 +415,10 @@ pub fn meter_reading(view: &UsageView, account: &AccountQuota, meter: &Meter) ->
 
 pub fn note_key(note: &Note) -> &str {
     match note {
-        Note::RemainingQuota { key, .. } | Note::Balance { key, .. } | Note::Daily { key, .. } => {
-            key
-        }
+        Note::RemainingQuota { key, .. }
+        | Note::Balance { key, .. }
+        | Note::Daily { key, .. }
+        | Note::Offer { key, .. } => key,
         Note::Resets(_) => "rateLimitResets",
         Note::Tokens { .. } => "history",
         Note::Spend { .. } => "spend",
@@ -429,7 +430,7 @@ pub fn covered_keys(account: &AccountQuota) -> Vec<&str> {
     for note in &account.notes {
         match note {
             Note::RemainingQuota { .. } => {}
-            Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } => {
+            Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
                 keys.push(note_key(note));
             }
             Note::Tokens { .. } => keys.extend(["today", "yesterday", "last30", "prior30"]),
@@ -473,6 +474,8 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
         Attention::Failing { account } => ("failing", vec![*account], Level::Critical),
         Attention::NearLimit { accounts, .. } => ("near-limit", accounts.clone(), Level::Critical),
         Attention::Duplicate { accounts, .. } => ("duplicate", accounts.clone(), Level::Warning),
+        Attention::ExpiringBalance { account, .. } => ("expiring", vec![*account], Level::Warning),
+        Attention::Claimable { accounts, .. } => ("claimable", accounts.clone(), Level::Warning),
     };
     let first = *accounts.first()?;
     let (group, quota) = view.account(first)?;
@@ -483,7 +486,10 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
     };
     let near = match item {
         Attention::NearLimit { meter, .. } => quota.meters().find(|found| &found.name == meter),
-        Attention::Failing { .. } | Attention::Duplicate { .. } => None,
+        Attention::Failing { .. }
+        | Attention::Duplicate { .. }
+        | Attention::ExpiringBalance { .. }
+        | Attention::Claimable { .. } => None,
     };
     let mut reading = match near {
         Some(meter) => meter_reading(view, quota, meter),
@@ -501,7 +507,11 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
     reading.exact = text.detail.clone();
     reading.details = match item {
         Attention::Failing { .. } => summary(view, quota),
-        Attention::NearLimit { .. } => vec![text.detail.clone()],
+        Attention::NearLimit { .. }
+        | Attention::ExpiringBalance { .. }
+        | Attention::Claimable { .. } => {
+            vec![text.detail.clone()]
+        }
         Attention::Duplicate { accounts, .. } => {
             let mut lines = vec![format!(
                 "Connected {} times: {}",
@@ -522,11 +532,18 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
             Attention::Duplicate { accounts, .. } => {
                 format!("duplicate · {} connections", accounts.len())
             }
-            Attention::Failing { .. } | Attention::NearLimit { .. } => freshness_text(quota, view),
+            Attention::Failing { .. }
+            | Attention::NearLimit { .. }
+            | Attention::ExpiringBalance { .. }
+            | Attention::Claimable { .. } => freshness_text(quota, view),
         };
     }
     let key = match item {
         Attention::NearLimit { meter, .. } => format!("{kind}:{}:{meter}", first.hyphenated()),
+        Attention::Claimable { meter, .. } => format!("{kind}:{}:{meter}", first.hyphenated()),
+        Attention::ExpiringBalance { key, .. } => {
+            format!("{kind}:{}:{key}", first.hyphenated())
+        }
         Attention::Failing { .. } | Attention::Duplicate { .. } => {
             format!("{kind}:{}", first.hyphenated())
         }
@@ -539,6 +556,8 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
         label: match (item, near) {
             (_, Some(meter)) => meter.name.clone(),
             (Attention::Duplicate { .. }, None) => "Connections".to_owned(),
+            (Attention::ExpiringBalance { .. }, None) => "Balance".to_owned(),
+            (Attention::Claimable { .. }, None) => "Offer".to_owned(),
             (_, None) => "Refresh".to_owned(),
         },
         reading,

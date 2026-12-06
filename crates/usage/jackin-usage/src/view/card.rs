@@ -5,7 +5,8 @@ use jackin_core::Timestamp;
 
 use super::detail;
 use super::model::{
-    AccountQuota, Feed, Meter, Note, Reading, ResetStatus, TodayTokens, UsageView, Used,
+    AccountQuota, Feed, Meter, Note, OfferState, Reading, ResetStatus, TodayTokens, Unit,
+    UsageView, Used,
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
@@ -259,6 +260,7 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             amount,
             unit,
             approx,
+            expires_at,
             ..
         } => {
             let mut parts = vec![text::amount(*amount, *unit)];
@@ -266,6 +268,11 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
                 approx
                     .iter()
                     .map(|(value, currency)| format!("≈ {}", text::money(*value, *currency))),
+            );
+            parts.extend(
+                expires_at.map(|at| {
+                    format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
+                }),
             );
             (label.clone(), parts)
         }
@@ -340,6 +347,23 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
                 .collect(),
             )
         }
+        Note::Offer {
+            label,
+            state,
+            amount,
+            unit,
+            expires_at,
+            detail,
+            ..
+        } => offer_parts(
+            label,
+            *state,
+            *amount,
+            *unit,
+            *expires_at,
+            detail.as_ref(),
+            view,
+        ),
         Note::Daily {
             label,
             records,
@@ -360,6 +384,34 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             (label.clone(), parts)
         }
     }
+}
+
+fn offer_parts(
+    label: &str,
+    state: OfferState,
+    amount: Option<f64>,
+    unit: Option<Unit>,
+    expires_at: Option<Timestamp>,
+    detail: Option<&String>,
+    view: &UsageView,
+) -> (String, Vec<String>) {
+    let state_text = match state {
+        OfferState::Eligible => "claimable",
+        OfferState::Claimed => "claimed",
+        OfferState::Enrolled => "enrolled",
+    };
+    let mut parts = vec![state_text.to_owned()];
+    if let Some(amount) = amount {
+        parts.push(match unit {
+            Some(unit) => text::amount(amount, unit),
+            None => text::number(amount),
+        });
+    }
+    parts.extend(
+        expires_at.map(|at| format!("expires {}", text::date(at, view.now, view.utc_offset_secs))),
+    );
+    parts.extend(detail.cloned());
+    (label.to_owned(), parts)
 }
 
 fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::card::{self, reset_phrase};
-use super::model::{AccountQuota, Attention, Reading, UsageView, short_id};
+use super::model::{AccountQuota, Attention, Note, OfferState, Reading, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
 
@@ -226,6 +226,38 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 command: None,
             })
         }
+        Attention::ExpiringBalance { account, key } => {
+            let (group, account) = view.account(*account)?;
+            let note = account.notes.iter().find_map(|note| match note {
+                Note::Balance {
+                    key: known,
+                    label,
+                    amount,
+                    unit,
+                    expires_at: Some(at),
+                    ..
+                } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                _ => None,
+            })?;
+            let (label, amount, unit, at) = note;
+            let shorts: Vec<String> = account
+                .is_duplicate()
+                .then(|| account.short())
+                .into_iter()
+                .collect();
+            Some(AttentionText {
+                tag: "EXPIRING",
+                tone: Tone::Warn,
+                subject: subject(group.name, account, &shorts),
+                detail: format!(
+                    "{label} {} · expires {}",
+                    text::amount(amount, unit),
+                    text::date(at, view.now, view.utc_offset_secs)
+                ),
+                command: None,
+            })
+        }
+        Attention::Claimable { accounts, meter } => claimable_text(view, accounts, meter),
         Attention::Duplicate { accounts, remove } => {
             let (group, first) = view.account(*accounts.first()?)?;
             let shorts: Vec<String> = accounts.iter().copied().map(short_id).collect();
@@ -239,4 +271,52 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             })
         }
     }
+}
+
+fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Option<AttentionText> {
+    let (group, account) = view.account(*accounts.first()?)?;
+    let note = account.notes.iter().find_map(|note| match note {
+        Note::Offer {
+            key,
+            label,
+            state: OfferState::Eligible,
+            amount,
+            unit,
+            expires_at,
+            detail,
+        } if key == meter => Some((label.clone(), *amount, *unit, *expires_at, detail.clone())),
+        _ => None,
+    })?;
+    let (label, amount, unit, expires_at, detail) = note;
+    let shorts: Vec<String> = if account.is_duplicate() {
+        accounts.iter().copied().map(short_id).collect()
+    } else {
+        Vec::new()
+    };
+    let mut detail_text = label.clone();
+    if let Some(amount) = amount {
+        detail_text.push_str(" · ");
+        detail_text.push_str(&match unit {
+            Some(unit) => text::amount(amount, unit),
+            None => text::number(amount),
+        });
+    }
+    if let Some(at) = expires_at {
+        detail_text.push_str(&format!(
+            " · expires {}",
+            text::date(at, view.now, view.utc_offset_secs)
+        ));
+    }
+    if let Some(detail) = detail {
+        detail_text.push_str(" · ");
+        detail_text.push_str(&detail);
+    }
+    detail_text.push_str(" · claimable");
+    Some(AttentionText {
+        tag: "CLAIMABLE",
+        tone: Tone::Warn,
+        subject: subject(group.name, account, &shorts),
+        detail: detail_text,
+        command: None,
+    })
 }

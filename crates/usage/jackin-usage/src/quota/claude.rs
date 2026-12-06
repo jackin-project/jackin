@@ -88,17 +88,68 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
     }
+    let ctx_org = ctx
+        .org
+        .filter(|value| !value.is_empty())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    let mut resolved_org = ctx_org;
+    let mut profile_attempted = false;
     if !held && ctx.due("planReadAt", 3600, 0) {
+        profile_attempted = true;
         if let Ok(profile) = ctx
             .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
             .await
-            && let Some(name) = plan(&profile["organization"])
         {
-            out["plan"] = json!(name);
+            if resolved_org.is_none() {
+                resolved_org = profile_org(&profile);
+            }
+            if let Some(name) = plan(&profile["organization"]) {
+                out["plan"] = json!(name);
+            }
         }
         out["planReadAt"] = json!(ctx.now);
     } else {
         ctx.restore(&mut out, &["plan", "planReadAt"]);
+    }
+    ctx.restore(&mut out, &["prepaidReadAt"]);
+    if ctx.prior["resources"]["prepaidCredits"].is_object() {
+        out["resources"]["prepaidCredits"] = ctx.prior["resources"]["prepaidCredits"].clone();
+    }
+    if ctx.due("prepaidReadAt", 3600, 900) {
+        if resolved_org.is_none() && !profile_attempted {
+            match ctx
+                .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
+                .await
+            {
+                Ok(profile) => {
+                    resolved_org = profile_org(&profile);
+                    if resolved_org.is_none() {
+                        out["prepaidReadAt"] = json!(ctx.now);
+                    }
+                }
+                Err(ProviderError::Network(_)) => {}
+                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
+            }
+        } else if resolved_org.is_none() {
+            out["prepaidReadAt"] = json!(ctx.now);
+        }
+        if let Some(org) = resolved_org {
+            let url =
+                format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
+            match ctx.get(&url, &HEADERS).await {
+                Ok(body) => {
+                    if let Some(resource) = prepaid(&body) {
+                        out["resources"]["prepaidCredits"] = resource;
+                    } else if let Some(resources) = out["resources"].as_object_mut() {
+                        resources.remove("prepaidCredits");
+                    }
+                    out["prepaidReadAt"] = json!(ctx.now);
+                }
+                Err(ProviderError::Network(_)) => {}
+                Err(ProviderError::RateLimited { .. }) => out["prepaidReadAt"] = json!(ctx.now),
+                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
+            }
+        }
     }
     if out["plan"]
         .as_str()
@@ -108,6 +159,130 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["extraUsage"]["label"] = json!("Spend");
     }
     Ok(out)
+}
+
+fn profile_org(profile: &Value) -> Option<uuid::Uuid> {
+    profile["organization"]["uuid"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+}
+
+fn currency_exponent(currency: &str) -> Option<u32> {
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(match currency.to_ascii_lowercase().as_str() {
+        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "pyg" | "rwf" | "ugx"
+        | "vnd" | "vuv" | "xaf" | "xof" | "xpf" => 0,
+        "bhd" | "iqd" | "jod" | "kwd" | "lyd" | "omr" | "tnd" => 3,
+        _ => 2,
+    })
+}
+
+fn prepaid(body: &Value) -> Option<Value> {
+    let container = if body["prepaid"].is_object() {
+        &body["prepaid"]
+    } else {
+        body
+    };
+    let tranches: Vec<&Value> = ["tranches", "promo_tranches"]
+        .iter()
+        .flat_map(|key| container[*key].as_array().into_iter().flatten())
+        .collect();
+    let entries: Vec<&Value> = ["credits", "grants", "items", "balances"]
+        .iter()
+        .find_map(|key| container[*key].as_array())
+        .map(|rows| rows.iter().collect())
+        .unwrap_or_default();
+    let amount_of = |value: &Value| {
+        let inner = if value["amount"].is_object() {
+            &value["amount"]
+        } else {
+            value
+        };
+        [
+            "amount_minor",
+            "balance_minor",
+            "total_minor",
+            "remaining_minor",
+            "remaining_amount_minor_units",
+        ]
+        .iter()
+        .find_map(|key| json_number(&inner[*key]))
+        .or_else(|| {
+            if value["amount"].is_number() {
+                json_number(&value["amount"])
+            } else {
+                None
+            }
+        })
+    };
+    let currency = container["currency"]
+        .as_str()
+        .or_else(|| container["balance"]["currency"].as_str())
+        .or_else(|| {
+            tranches.iter().chain(entries.iter()).find_map(|entry| {
+                entry["currency"]
+                    .as_str()
+                    .or_else(|| entry["amount"]["currency"].as_str())
+            })
+        })?
+        .to_ascii_lowercase();
+    let exponent = currency_exponent(&currency)?;
+    let total = if container["amount"].is_number() || container["amount"].is_string() {
+        json_number(&container["amount"])
+    } else if !tranches.is_empty() {
+        tranches.iter().try_fold(0.0_f64, |sum, entry| {
+            Some(sum + json_number(&entry["remaining_amount_minor_units"])?)
+        })
+    } else {
+        None
+    }
+    .or_else(|| amount_of(container))
+    .or_else(|| amount_of(&container["balance"]))
+    .or_else(|| {
+        entries
+            .iter()
+            .try_fold(0.0_f64, |sum, entry| Some(sum + amount_of(entry)?))
+            .filter(|_| !entries.is_empty())
+    })?;
+    if !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    let tranche_expiries: Vec<i64> = tranches
+        .iter()
+        .filter(|entry| {
+            json_number(&entry["remaining_amount_minor_units"]).is_some_and(|n| n > 0.0)
+        })
+        .filter_map(|entry| json_epoch(&entry["expires_at"]))
+        .collect();
+    let earliest = if let Some(at) = tranche_expiries.iter().min() {
+        Some(*at)
+    } else if !tranches.is_empty() {
+        json_epoch(&container["next_expires_at"]).or_else(|| json_epoch(&container["expires_at"]))
+    } else {
+        let mut expiries: Vec<i64> = entries
+            .iter()
+            .filter_map(|entry| {
+                ["expires_at", "expiry_at", "expiresAt", "ends_at"]
+                    .iter()
+                    .find_map(|key| json_epoch(&entry[*key]))
+            })
+            .collect();
+        if let Some(at) = ["expires_at", "expiry_at", "expiresAt", "next_expires_at"]
+            .iter()
+            .find_map(|key| json_epoch(&container[*key]))
+        {
+            expiries.push(at);
+        }
+        expiries.iter().min().copied()
+    };
+    let mut resource = json!({"kind":"balance","label":"Prepaid credits","unit":currency,"exponent":exponent,"available":total});
+    if let Some(earliest) = earliest {
+        resource["expires_at"] = json!(earliest);
+    }
+    Some(resource)
 }
 
 fn plan(org: &Value) -> Option<String> {
