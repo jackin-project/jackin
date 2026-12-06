@@ -424,6 +424,53 @@ fn eligible_offer_yields_note_and_claimable_attention() -> Result<()> {
 }
 
 #[test]
+fn claimable_attention_is_per_account_not_per_shared_label() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let expires = NOW.0 + 30 * 24 * 3600;
+    let snapshot = offer_snapshot("eligible", Some(expires));
+    let rows = vec![
+        SeedRow {
+            provider: UsageProvider::Claude,
+            label: "shared",
+            identity: None,
+            fetched_at: NOW.0 - 60,
+            snapshot: snapshot.clone(),
+            failure: None,
+        },
+        SeedRow {
+            provider: UsageProvider::Claude,
+            label: "shared",
+            identity: None,
+            fetched_at: NOW.0 - 60,
+            snapshot,
+            failure: None,
+        },
+    ];
+    let seeded = seed_usage_rows(&dir.path().join(DATABASE_PATH), rows)?;
+    assert_ne!(seeded[0].id, seeded[1].id);
+    let registry = AccountRegistry::open_read_only_with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("the usage registry is missing")?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    assert_eq!(
+        view.attention,
+        [
+            Attention::Claimable {
+                accounts: vec![seeded[0].id],
+                meter: "creditOffer".to_owned()
+            },
+            Attention::Claimable {
+                accounts: vec![seeded[1].id],
+                meter: "creditOffer".to_owned()
+            }
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn claimed_and_enrolled_offers_show_note_without_attention() -> Result<()> {
     for (state, expected) in [
         ("claimed", OfferState::Claimed),
