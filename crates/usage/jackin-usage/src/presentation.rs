@@ -15,8 +15,6 @@ use serde_json::Value;
 pub const RESETS: &str = "resets";
 
 const CARD_WIDTH: u16 = 80;
-const VALUE_COLUMNS: usize = 32;
-const NO_PLAN: &str = "plan not reported";
 
 #[derive(Debug)]
 pub struct AccountDetails {
@@ -194,6 +192,27 @@ pub fn entry_label(account: &AccountQuota) -> String {
     }
 }
 
+pub fn board_value(value: String) -> String {
+    let parts: Vec<&str> = value.split(" · ").collect();
+    let mut start = 0;
+    while start < parts.len() {
+        match parts[start] {
+            "stale" | "dup" => start += 1,
+            "failed" if parts.get(start + 1) == Some(&"dup") => start += 1,
+            _ => break,
+        }
+    }
+    parts[start..].join(" · ")
+}
+
+pub fn board_account_label(provider_name: &str, label: String) -> String {
+    let prefix = format!("{} ", short_provider(provider_name));
+    match label.strip_prefix(&prefix) {
+        Some(rest) if rest.starts_with('#') => rest.to_owned(),
+        _ => label,
+    }
+}
+
 pub fn short_provider(name: &str) -> &str {
     name.split_once(" (").map_or(name, |(short, _)| short)
 }
@@ -260,8 +279,11 @@ fn main_line(view: &UsageView, meter: &Meter) -> String {
 }
 
 pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
-    let plan = account.plan.as_deref().unwrap_or(NO_PLAN);
-    let mut lines = vec![format!("{plan} · {}", freshness_text(account, view))];
+    let freshness = freshness_text(account, view);
+    let mut lines = vec![match &account.plan {
+        Some(plan) => format!("{plan} · {freshness}"),
+        None => freshness,
+    }];
     lines.extend(account.main.iter().map(|meter| main_line(view, meter)));
     if let LastOutcome::Failed {
         message, retry_at, ..
@@ -390,16 +412,10 @@ fn marks(account: &AccountQuota) -> Option<String> {
 }
 
 fn marked(account: &AccountQuota, value: &str) -> String {
-    let Some(marks) = marks(account) else {
-        return text::truncate(value, VALUE_COLUMNS);
-    };
-    let spaced = format!("{marks} · {value}");
-    let joined = if text::width(&spaced) <= VALUE_COLUMNS {
-        spaced
-    } else {
-        format!("{marks} {value}")
-    };
-    text::truncate(&joined, VALUE_COLUMNS)
+    match marks(account) {
+        Some(marks) => format!("{marks} · {value}"),
+        None => value.to_owned(),
+    }
 }
 
 pub fn meter_reading(view: &UsageView, account: &AccountQuota, meter: &Meter) -> ReadingText {
@@ -606,7 +622,7 @@ pub fn note_reading(
     let (name, parts) = card::note_parts(note, view);
     let full = parts.join(" · ");
     let reading = ReadingText {
-        value: text::truncate(&full, VALUE_COLUMNS),
+        value: full.clone(),
         exact: full,
         reset: None,
         inspector: inspector(view, account, None),

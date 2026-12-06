@@ -347,12 +347,9 @@ pub fn freshness(
             ))]
         }
         FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
-            marked(
-                "stale",
-                Tone::Warn,
-                Some(age(Timestamp(fetched_at))),
-                narrow,
-            )
+            let secs = now.0.saturating_sub(fetched_at);
+            let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
+            vec![Span::new(age(Timestamp(fetched_at)), tone)]
         }
     }
 }

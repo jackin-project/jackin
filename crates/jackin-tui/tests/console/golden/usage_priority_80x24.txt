@@ -4,8 +4,8 @@
  │   All Usage    Providers    Refresh    Attention…    Details               │ 
  │  Reading                                                          Value    │ 
  │  ▎› FAILING · personal@example.com #a0000014 … failed · fetched 1d 5h ago  │ 
- │     NEAR LIMIT · work@example.com · Muse         stale · 99% used · 5d 8h  │ 
- │     NEAR LIMIT · personal@example.com · … stale · dup · >99% used · 1d 7h  │ 
+ │     NEAR LIMIT · work@example.com · Muse                 99% used · 5d 8h  │ 
+ │     NEAR LIMIT · personal@example.com · Antigravity     >99% used · 1d 7h  │ 
  │     DUPLICATE · personal@example.com · Antigra… duplicate · 2 connections  │ 
  │                                                                            │ 
  │                                                                            │ 

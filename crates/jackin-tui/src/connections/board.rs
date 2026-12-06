@@ -290,7 +290,7 @@ fn metric(
         provider: row.provider.to_string(),
         title: display::caption(title_label, &row.metric_label),
         label: plain(row.metric_label),
-        value: reading.value,
+        value: display::board_value(reading.value),
         exact_value: reading.exact,
         metric: row.metric,
         group,
@@ -323,7 +323,7 @@ fn account_row(
         title: display::caption(display::entry_label(account), name),
         label: plain(name),
         bounded: bar.is_some(),
-        value: reading.value,
+        value: display::board_value(reading.value),
         exact_value: reading.exact,
         group: group.name.to_owned(),
         bar,
@@ -478,7 +478,7 @@ fn attention_metric(row: display::AttentionRow, accounts: &[UsageEntry]) -> Boar
         metric: row.key,
         title: row.title,
         label: plain(row.label),
-        value: reading.value,
+        value: display::board_value(reading.value),
         exact_value: reading.exact,
         group: Section::NeedsAttention.to_string(),
         bounded: bar.is_some(),
@@ -635,7 +635,11 @@ pub(super) fn load(
             accounts: accounts
                 .iter()
                 .filter(|entry| entry.provider == product.id)
-                .cloned()
+                .map(|entry| {
+                    let mut entry = entry.clone();
+                    entry.label = display::board_account_label(product.name, entry.label);
+                    entry
+                })
                 .collect(),
             unavailable_reason: None,
         })

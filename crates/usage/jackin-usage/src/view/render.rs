@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub const WIDE: u16 = 80;
-pub const MINIMUM: u16 = 60;
+pub const MINIMUM: u16 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {

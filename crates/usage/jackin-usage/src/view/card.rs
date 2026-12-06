@@ -18,11 +18,10 @@ const SIDE_NAME: usize = 14;
 const SUB_INDENT: usize = 21;
 const MIN_GAP: usize = 2;
 const FAILURE_INDENT: usize = 6;
-const NO_PLAN: &str = "plan not reported";
 
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
-    let mut lines = vec![header(account, view, ctx)];
+    let mut lines = header(account, view, ctx);
     if let Some(main) = &account.main {
         lines.extend(meter_block(
             main,
@@ -51,7 +50,7 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
     }
     lines.extend(failure_lines(account, view, ctx));
     lines.extend(feed_lines(account, view, ctx));
-    lines.extend(duplicate_lines(account));
+    lines.extend(duplicate_lines(account, ctx));
     if depth == Depth::Full {
         lines.extend(detail::footer(account, view, &ctx));
     }
@@ -75,7 +74,7 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
     ])
 }
 
-fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Line {
+fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let right = text::freshness(
         account.acquisition,
         account.freshness,
@@ -87,40 +86,66 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Line {
     let short = account.is_duplicate().then(|| account.short());
     let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
     let room = ctx.columns().saturating_sub(right_width + MIN_GAP);
-    let mut label = account.label.clone();
-    let mut plan = account.plan.clone().unwrap_or_else(|| NO_PLAN.to_owned());
-    let measure =
-        |label: &str, plan: &str| 2 + text::width(label) + short_width + 3 + text::width(plan);
-    let excess = measure(&label, &plan).saturating_sub(room);
-    if excess > 0 {
-        plan = text::truncate(&plan, text::width(&plan).saturating_sub(excess).max(1));
-    }
-    let excess = measure(&label, &plan).saturating_sub(room);
-    if excess > 0 {
-        label = text::truncate(&label, text::width(&label).saturating_sub(excess).max(1));
-    }
-    let plan_span = if account.plan.is_some() {
-        Span::plain(plan)
-    } else {
-        Span::dim(plan)
+    let build = |label: String, plan: Option<&str>| -> Line {
+        let mut spans = vec![Span::plain("  "), Span::strong(label)];
+        if let Some(short) = &short {
+            spans.push(Span::plain(" "));
+            spans.push(Span::dim(format!("#{short}")));
+        }
+        if let Some(plan) = plan {
+            spans.push(Span::plain(" · "));
+            spans.push(Span::plain(plan));
+        }
+        let left_width: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::plain(
+            " ".repeat(
+                ctx.columns()
+                    .saturating_sub(left_width + right_width)
+                    .max(MIN_GAP),
+            ),
+        ));
+        spans.extend(right.clone());
+        Line::of(spans)
     };
-    let mut spans = vec![Span::plain("  "), Span::strong(label)];
-    if let Some(short) = short {
-        spans.push(Span::plain(" "));
-        spans.push(Span::dim(format!("#{short}")));
+    let wrapped_label = |label: &str| -> Vec<Line> {
+        let display = match &short {
+            Some(short) => format!("{label} #{short}"),
+            None => label.to_owned(),
+        };
+        let mut lines = text::wrap(
+            vec![Span::plain("  ")],
+            MAIN_INDENT,
+            &[Part::new(display, Tone::Strong)],
+            room,
+        );
+        if let Some(first) = lines.first_mut() {
+            let pad = ctx
+                .columns()
+                .saturating_sub(first.width() + right_width)
+                .max(MIN_GAP);
+            first.0.push(Span::plain(" ".repeat(pad)));
+            first.0.extend(right.clone());
+        }
+        lines
+    };
+    if let Some(plan) = &account.plan {
+        let fits = 2 + text::width(&account.label) + short_width + 3 + text::width(plan) <= room;
+        if fits {
+            return vec![build(account.label.clone(), Some(plan))];
+        }
+        let mut lines = wrapped_label(&account.label);
+        lines.extend(text::wrap(
+            vec![Span::plain(" ".repeat(MAIN_INDENT))],
+            MAIN_INDENT,
+            &[Part::new(plan.clone(), Tone::Plain)],
+            ctx.columns(),
+        ));
+        return lines;
     }
-    spans.push(Span::plain(" · "));
-    spans.push(plan_span);
-    let left_width: usize = spans.iter().map(Span::width).sum();
-    spans.push(Span::plain(
-        " ".repeat(
-            ctx.columns()
-                .saturating_sub(left_width + right_width)
-                .max(MIN_GAP),
-        ),
-    ));
-    spans.extend(right);
-    Line::of(spans)
+    if 2 + text::width(&account.label) + short_width <= room {
+        return vec![build(account.label.clone(), None)];
+    }
+    wrapped_label(&account.label)
 }
 
 fn meter_block(
@@ -131,7 +156,7 @@ fn meter_block(
     ctx: Ctx,
     depth: Depth,
 ) -> Vec<Line> {
-    let mut lines = vec![gauge(meter, indent, name_width, view, ctx)];
+    let mut lines = gauge(meter, indent, name_width, view, ctx);
     if let Used::Amount { used, limit, unit } = &meter.used {
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(SUB_INDENT))],
@@ -146,7 +171,8 @@ fn meter_block(
     lines
 }
 
-fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx: Ctx) -> Line {
+fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let name_width = name_width.min(ctx.columns().saturating_sub(indent + 21).max(1));
     let lead = Span::plain(format!(
         "{:indent$}{} ",
         "",
@@ -177,16 +203,31 @@ fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx:
         (false, true) => &[(false, true)],
         (false, false) => &[(true, true), (false, true)],
     };
-    let mut line = Line::default();
     for (clock, was) in variants {
         let mut spans = head.clone();
         spans.extend(reset_spans(meter, view, *clock, *was));
-        line = Line::of(spans);
+        let line = Line::of(spans);
         if line.width() <= ctx.columns() {
-            break;
+            return vec![line];
         }
     }
-    line
+    let mut lines = vec![Line::of(head)];
+    let mut phrase = reset_phrase(meter.resets_at, view, true);
+    if meter.rolled_over {
+        phrase.push_str(&format!(" · was {}", text::percent(meter.fraction())));
+    }
+    let tone = if meter.rolled_over || meter.resets_at.is_none() {
+        Tone::Dim
+    } else {
+        Tone::Plain
+    };
+    lines.extend(text::wrap(
+        vec![Span::plain(" ".repeat(SUB_INDENT))],
+        SUB_INDENT,
+        &text::split_parts(&phrase, tone),
+        ctx.columns(),
+    ));
+    lines
 }
 
 pub fn reset_phrase(resets_at: Option<Timestamp>, view: &UsageView, with_clock: bool) -> String {
@@ -230,15 +271,29 @@ fn reset_spans(meter: &Meter, view: &UsageView, with_clock: bool, with_was: bool
 
 fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let (name, parts) = note_parts(note, view);
-    let name = text::truncate(&name, SIDE_NAME);
-    let prefix = vec![Span::plain(format!(
-        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
-        ""
-    ))];
     let parts: Vec<Part> = parts
         .into_iter()
         .map(|part| Part::new(part, Tone::Plain))
         .collect();
+    if text::width(&name) > SIDE_NAME {
+        let mut lines = text::wrap(
+            vec![Span::plain(" ".repeat(SIDE_INDENT))],
+            SIDE_INDENT,
+            &[Part::new(name, Tone::Plain)],
+            ctx.columns(),
+        );
+        lines.extend(text::wrap(
+            vec![Span::plain(" ".repeat(SUB_INDENT))],
+            SUB_INDENT,
+            &parts,
+            ctx.columns(),
+        ));
+        return lines;
+    }
+    let prefix = vec![Span::plain(format!(
+        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
+        ""
+    ))];
     text::wrap(prefix, SUB_INDENT, &parts, ctx.columns())
 }
 
@@ -503,21 +558,29 @@ fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     }
 }
 
-fn duplicate_lines(account: &AccountQuota) -> Vec<Line> {
+fn duplicate_lines(account: &AccountQuota, ctx: Ctx) -> Vec<Line> {
     account
         .duplicates
         .iter()
-        .map(|other| {
-            Line::of(vec![
-                Span::new(
-                    format!(
-                        "    ! also connected as #{}",
-                        super::model::short_id(*other)
-                    ),
-                    Tone::Warn,
-                ),
+        .flat_map(|other| {
+            let short = super::model::short_id(*other);
+            let line = Line::of(vec![
+                Span::new(format!("    ! also connected as #{short}"), Tone::Warn),
                 Span::dim(" (same provider and label)"),
-            ])
+            ]);
+            if line.width() <= ctx.columns() {
+                vec![line]
+            } else {
+                text::wrap(
+                    vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                    MAIN_INDENT,
+                    &[Part::new(
+                        format!("! also connected as #{short} (same provider and label)"),
+                        Tone::Warn,
+                    )],
+                    ctx.columns(),
+                )
+            }
         })
         .collect()
 }

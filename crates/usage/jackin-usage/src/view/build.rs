@@ -849,7 +849,7 @@ fn add_claimable(findings: &mut Vec<(ClaimableKey, Vec<Uuid>)>, key: ClaimableKe
 const EXPIRY_ATTENTION_SECS: i64 = 14 * 24 * 3600;
 
 fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<(Timestamp, Attention)> = Vec::new();
     for group in groups {
         for account in &group.accounts {
             for note in &account.notes {
@@ -863,15 +863,19 @@ fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention>
                     && at.0 > now.0
                     && at.0.saturating_sub(now.0) <= EXPIRY_ATTENTION_SECS
                 {
-                    entries.push(Attention::ExpiringBalance {
-                        account: account.id,
-                        key: key.clone(),
-                    });
+                    entries.push((
+                        *at,
+                        Attention::ExpiringBalance {
+                            account: account.id,
+                            key: key.clone(),
+                        },
+                    ));
                 }
             }
         }
     }
-    entries
+    entries.sort_by_key(|(at, _)| *at);
+    entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn near_limit(

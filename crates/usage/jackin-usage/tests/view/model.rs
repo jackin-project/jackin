@@ -418,10 +418,15 @@ fn eligible_offer_yields_note_and_claimable_attention() -> Result<()> {
             meter: "creditOffer".to_owned()
         }]
     );
+    assert!(presentation::attention_notices(&view).iter().any(
+        |notice| notice.contains("CLAIMABLE")
+            && notice.contains("Claim ")
+            && notice.contains("before it expires")
+    ));
     assert!(
-        presentation::attention_notices(&view)
+        !presentation::attention_notices(&view)
             .iter()
-            .any(|notice| notice.contains("CLAIMABLE") && notice.contains("expires"))
+            .any(|notice| notice.contains("Welcome credit") || notice.contains("claimable"))
     );
     let (name, parts) = card::note_parts(&account.notes[0], &view);
     assert_eq!(name, "Welcome credit");

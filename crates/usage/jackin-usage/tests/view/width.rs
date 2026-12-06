@@ -5,7 +5,9 @@ use jackin_testkit::{assert_golden, is_unsplittable_command};
 use jackin_usage::accounts::FailureKind;
 use jackin_usage::view::render::{self, Ctx, Span, Tone};
 use jackin_usage::view::text::Part;
-use jackin_usage::view::{Note, Report, UsageView, ViewFilter, report, text as view_text};
+use jackin_usage::view::{
+    Currency, Note, OfferState, Report, Unit, UsageView, ViewFilter, report, text as view_text,
+};
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
 
@@ -181,6 +183,153 @@ fn cjk_and_emoji_labels_keep_every_line_inside_the_width() -> Result<()> {
         for kind in REPORTS {
             assert_fits(&text(&view, width, kind), width);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_width_drives_layout_with_a_40_column_floor() {
+    assert_eq!(Ctx::new(20).columns(), 40);
+    assert_eq!(Ctx::new(40).columns(), 40);
+    assert_eq!(Ctx::new(80).columns(), 80);
+    assert_eq!(Ctx::new(120).columns(), 120);
+}
+
+#[test]
+fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let account = &mut view.groups[0].accounts[0];
+    account.notes.push(Note::Balance {
+        key: "prepaid".to_owned(),
+        label: "Prepaid · Acme Labs International".to_owned(),
+        amount: 12.0,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: None,
+    });
+    account.notes.push(Note::Offer {
+        key: "dataSharing".to_owned(),
+        label: "Data-sharing free tokens".to_owned(),
+        state: OfferState::Eligible,
+        amount: None,
+        unit: None,
+        expires_at: None,
+        detail: None,
+    });
+    account.notes.push(Note::Daily {
+        key: "daily".to_owned(),
+        label: "API credit balance".to_owned(),
+        records: Some(1),
+        lines: Vec::new(),
+    });
+    for width in [80u16, 120] {
+        let shown = text(&view, width, Report::Usage);
+        for label in [
+            "Prepaid · Acme Labs International",
+            "Data-sharing free tokens",
+            "API credit balance",
+        ] {
+            assert!(shown.contains(label), "{width}: {shown}");
+        }
+        assert!(!shown.contains("Prepaid · Acme…"), "{shown}");
+        assert_fits(&shown, width);
+    }
+    Ok(())
+}
+
+#[test]
+fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    for width in [40u16, 50, 60, 80, 120] {
+        let shown = text(&view, width, Report::Usage);
+        assert_fits(&shown, width);
+        for plan in ["Google AI Ultra", "Muse Code Max Usage", "SuperGrok Heavy"] {
+            assert!(
+                shown.contains(plan),
+                "{width}: missing plan {plan}\n{shown}"
+            );
+        }
+        assert!(!shown.contains("Google AI …"), "{width}: {shown}");
+        assert!(!shown.contains("Muse Code Max…"), "{width}: {shown}");
+        assert!(shown.contains("resets in 2d 15h"), "{width}: {shown}");
+        assert!(shown.contains("reset 11h 26m ago"), "{width}: {shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn snapshot_banner_and_failed_footer_survive_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    for width in [40u16, 50, 60, 80, 120] {
+        let snapshot = text(&view, width, Report::Snapshot);
+        assert_fits(&snapshot, width);
+        let joined = snapshot.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined.contains("Saved readings only; no provider or credential access."),
+            "{width}: {snapshot}"
+        );
+        let stale = snapshot
+            .lines()
+            .any(|line| line.starts_with("Stale") || line.contains("jackin usage refresh"));
+        assert!(stale, "{width}: {snapshot}");
+        let details = text(&view, width, Report::Details);
+        assert_fits(&details, width);
+        assert!(!details.contains("fresh until"), "{width}: {details}");
+        assert!(
+            details.contains("fetched Mon 23 Nov 17:06 · stale"),
+            "{width}: {details}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn long_account_labels_wrap_instead_of_truncating_at_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups[0].accounts[0].label = "Work Account With A Very Long Display Name".to_owned();
+    for width in [40u16, 50, 60] {
+        let shown = text(&view, width, Report::Usage);
+        assert_fits(&shown, width);
+        assert!(
+            shown.contains("Work Account With A Very Long"),
+            "{width}: {shown}"
+        );
+        assert!(shown.contains("Display"), "{width}: {shown}");
+        assert!(shown.contains("Name"), "{width}: {shown}");
+        assert!(
+            !shown.contains("Work Account With A Very…"),
+            "{width}: {shown}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn daily_detail_lines_wrap_instead_of_truncating_at_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups[0].accounts[0].notes.push(Note::Daily {
+        key: "daily".to_owned(),
+        label: "Daily usage".to_owned(),
+        records: Some(2),
+        lines: vec![
+            "per-day counts:".to_owned(),
+            "Monday counted a great many tokens across every model in the whole day".to_owned(),
+        ],
+    });
+    for width in [40u16, 60] {
+        let shown = text(&view, width, Report::Details);
+        assert_fits(&shown, width);
+        let joined = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined
+                .contains("Monday counted a great many tokens across every model in the whole day"),
+            "{width}: {shown}"
+        );
     }
     Ok(())
 }

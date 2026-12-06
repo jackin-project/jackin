@@ -82,20 +82,14 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         overview.ok()?;
         assert!(!overview.stdout.contains('\u{1b}'));
         assert!(overview.stdout.contains("Claude  "));
-        assert!(overview.stdout.contains(
-            "Work · plan not reported                               stale · fetched 10m ago"
-        ));
+        assert!(overview.stdout.contains("Work"));
         assert!(
             overview
                 .stdout
                 .contains("Session          ░░░░░░░░   0% used  reset not reported")
         );
-        assert!(overview.stdout.contains(
-            "Personal · plan not reported                         waiting for first refresh"
-        ));
-        assert!(overview.stdout.contains(
-            "Hidden workspace · plan not reported                  failed · fetched <1m ago"
-        ));
+        assert!(overview.stdout.contains("Personal"));
+        assert!(overview.stdout.contains("Hidden workspace"));
         assert!(overview.stdout.contains("    ! Reconnect this workspace\n"));
         assert!(
             overview
@@ -116,12 +110,11 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         let concealed = cli.run(&["usage"]).await?;
         concealed.ok()?;
         assert!(!concealed.stdout.contains('\u{1b}'));
-        assert!(concealed.stdout.contains("  Account 1 · plan not reported"));
+        assert!(concealed.stdout.contains("  Account 1"));
         assert!(concealed.stdout.lines().any(|line| {
-            line.starts_with("  Account 2 · plan not reported")
-                && line.ends_with("waiting for first refresh")
+            line.starts_with("  Account 2") && line.ends_with("waiting for first refresh")
         }));
-        assert!(concealed.stdout.contains("  Account 3 · plan not reported"));
+        assert!(concealed.stdout.contains("  Account 3"));
         for output in [&concealed.stdout, &concealed.stderr] {
             assert!(
                 !output.contains("Personal")

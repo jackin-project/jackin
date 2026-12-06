@@ -264,6 +264,32 @@ async fn providers_notes_fit_the_width_at_60_and_80_columns() -> TestResult {
 }
 
 #[tokio::test]
+async fn the_reports_fit_the_terminal_width_at_40_and_120_columns() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let harness = plain(&world);
+        seeded(&world, &harness)?;
+        for width in [40u16, 120] {
+            let text = run(&harness, &["usage"], width).await?;
+            let over: Vec<&str> = text
+                .lines()
+                .filter(|line| !is_unsplittable_command(line, usize::from(width)))
+                .filter(|line| text::width(line) > usize::from(width))
+                .collect();
+            assert!(over.is_empty(), "usage at {width}:\n{}", over.join("\n"));
+            if width == 120 {
+                assert!(
+                    text.lines().any(|line| text::width(line) > 80),
+                    "terminal width 120 was capped:\n{text}"
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn the_reports_fit_the_width_at_60_and_80_columns() -> TestResult {
     guard(async {
         let world = World::builder().build()?;
