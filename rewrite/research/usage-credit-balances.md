@@ -36,29 +36,29 @@ org; the `.platform.claude.com` sessionKey reads the prepaid API org.
 Cross-use returns HTTP 403 `permission_error`.
 `GET /api/organizations` (same auth headers) works with either session.
 
-Canonical response shape (sanitized):
+Canonical response shape (sanitized, example values only):
 
 ```json
 {
-  "amount": 20000,
+  "amount": 10000,
   "currency": "USD",
   "amount_without_scoped_credits": 0,
   "tranches": [
-    {"remaining_amount_minor_units": 14582,
-     "granted_amount_minor_units": 32500,
-     "granted_at": "2026-10-09T03:21:25Z",
+    {"remaining_amount_minor_units": 5000,
+     "granted_amount_minor_units": 10000,
+     "granted_at": "2026-01-01T00:00:00Z",
      "expires_at": null,
      "program_id": "prepaid_additional_usage_individual",
-     "currency": "SGD"}
+     "currency": "USD"}
   ],
   "promo_tranches": [
-    {"remaining_amount_minor_units": 20000,
-     "granted_amount_minor_units": 20000,
-     "granted_at": "2026-12-02T01:50:42Z",
-     "expires_at": "2027-01-05T00:00:00Z",
+    {"remaining_amount_minor_units": 10000,
+     "granted_amount_minor_units": 10000,
+     "granted_at": "2026-01-01T00:00:00Z",
+     "expires_at": "2026-02-01T00:00:00Z",
      "program_id": "subscription_api_credit"}
   ],
-  "next_expires_at": "2027-01-05T00:00:00Z"
+  "next_expires_at": "2026-02-01T00:00:00Z"
 }
 ```
 
@@ -78,7 +78,7 @@ wrong-scope session: `/prepaid/credit_expiry`, `/prepaid/auto_recharge`,
 ```
 POST https://platform.claude.com/v1/oauth/token
 {grant_type:"refresh_token", refresh_token, client_id:
- "9d1c250a-e61b-44d9-88ed-5944d1962f5e", scope:"user:profile user:inference"}
+ "<client-id>", scope:"user:profile user:inference"}
 GET  https://api.anthropic.com/api/oauth/organizations/{orgUuid}/prepaid/credits
 Authorization: Bearer <access_token>; anthropic-beta: oauth-2025-04-20
 ```
@@ -88,7 +88,7 @@ keychain slot (`security add-generic-password -U`, service
 `org.jackin.usage.accounts`) and verify read-back before any other call.
 Observed 2026-12-06: repeated HTTP 429 `rate_limit_error`; after a long
 gap HTTP 400 `invalid_grant` ("Refresh token not found or invalid") for
-the stored alexey2 token, so the OAuth prepaid shape is still unconfirmed.
+the stored claude-account-2 token, so the OAuth prepaid shape is still unconfirmed.
 Jackin therefore reads prepaid only when an org UUID is known
 (`ctx.org`), restores the cached `prepaidCredits` resource on any failure,
 and stamps `prepaidReadAt` (3600s throttle) on success/other errors,
@@ -113,15 +113,15 @@ not on network errors (mirrors the resets pattern in quota/claude.rs).
 5. Follow the link in the same profile, then in-page `fetch` the
    organizations + prepaid endpoints with `credentials:"include"`.
    Screenshot `platform.claude.com/spending/billing` as second evidence.
-Aliases alexey2/3/4@chainargos.com deliver into alexey@chainargos.com
-Gmail, so one mailbox serves all four logins.
+Aliases for claude-account-2/3/4 deliver into the claude-account-1
+Gmail mailbox, so one mailbox serves all four logins (example mapping).
 
 Failure modes recorded: Chrome cookie snapshots are revoked after first
 reuse in another browser ("Signed out" account chooser); copying a whole
 Chrome profile does not preserve the Gmail session (device-bound
-cookies); the 1Password Google password for alexey@chainargos.com was
-rejected by Google ("Wrong password") on 2026-12-06 while the
-donbeave@gmail.com password worked in the same harness.
+cookies); the 1Password Google password for claude-account-1 was
+rejected by Google ("Wrong password") during verification while the
+google-account-1 password worked in the same harness.
 
 ## 3. OpenAI (Platform API credits, subscription-linked)
 
@@ -148,9 +148,10 @@ Working extraction (CDP, isolated Chrome):
    grants table text: per row Received / State (Available|Inactive) /
    Balance `$remaining / $granted` / Expires. Header shows
    `$used / $total-granted` for the wallet.
-Verified 2026-12-06: alexey2@chainargos $200 exp 2026-12-17 (prior $62
-grant inactive), alexey@zhokhov $200 exp 2027-01-04 (prior $180
-inactive). Pro subscription credits are monthly, expire at cycle end,
+Example (illustrative values only): openai-account-1 $200 (example)
+exp <expiry-date> (prior $50 (example) grant inactive),
+openai-account-2 $200 (example) exp <expiry-date> (prior $100
+(example) inactive). Pro subscription credits are monthly, expire at cycle end,
 no rollover; purchased credits expire ~1 year.
 
 Provider design note: ChatGPT/Codex OAuth vault accounts already exist
@@ -166,13 +167,13 @@ No balance API exists: `cloudbilling.googleapis.com/v1` billingAccounts
 methods are get/list/patch/create + subAccounts/projects; `gcloud
 billing` exposes accounts/projects only; responses carry name/open/
 displayName/currencyCode and per-project `billingEnabled`, never credit.
-Verified by gcloud + API discovery document for donbeave@gmail.com,
-billing account 01A875-9A1684-FBF6D7 (SGD, open).
+Verified by gcloud + API discovery document for google-account-1,
+billing account <billing-account-id> (example currency SGD, open).
 
 Working extraction (CDP, isolated Chrome):
 1. Password-login via explicit identifier URL so the right account is
    chosen among remembered ones:
-   `https://accounts.google.com/v3/signin/identifier?continue=<console-url>&Email=donbeave@gmail.com&flowName=GlifWebSignIn&flowEntry=ServiceLogin`,
+   `https://accounts.google.com/v3/signin/identifier?continue=<console-url>&Email=<account-email>&flowName=GlifWebSignIn&flowEntry=ServiceLogin`,
    password from `op`, Next.
 2. Multiple signed-in accounts shift `authuser` indexes; after login the
    session landed at `authuser=2`. Always pin `?authuser=<n>` matching
@@ -182,8 +183,9 @@ Working extraction (CDP, isolated Chrome):
    DOM: banner `Free trial status: $X credit and N days remaining`, table
    columns Credit name / Status / Percent remaining / Remaining value /
    Original value / Type / Credit ID / Start / End.
-Verified 2026-12-06: Welcome credit 384.83 SGD, 100% remaining,
-2026-11-07 → 2027-02-06, Credit ID `FreeTrial:Credit-01A875-9A1684-FBF6D7`.
+Example (illustrative values only): Welcome credit 300.00 SGD
+(example), 100% remaining, <start-date> → <end-date>, Credit ID
+`FreeTrial:Credit-<billing-account-id>`.
 Jackin guidance: honest metadata only (billing account + browser-only
 note) until an official API exists; never fabricate a balance.
 
@@ -199,9 +201,9 @@ value = AES-128-CBC(key, IV = 16 space bytes).decrypt(ct[3:])
 plaintext has a 32-byte prefix; cookie value = plaintext[32:]
 ```
 
-Profiles: Profile 2 = alexey2@chainargos.com ChatGPT session holder
-(Google identity alexey@chainargos.com), Default = alexey@zhokhov.com,
-Profile 1 = azhokhov@scentbird.com. Always re-map profile→account from
+Profiles (example mapping): Profile 2 = openai-account-1 ChatGPT
+session holder (Google identity google-account-1), Default =
+google-account-2, Profile 1 = google-account-3. Always re-map profile→account from
 live session probes (e.g. `chatgpt.com/api/auth/session` user email),
 not from folder names alone.
 
@@ -245,7 +247,7 @@ trailing newline (passphrases may contain spaces).
 ## 7. Addendum 2026-12-06 (passkey unblock, final verified balances)
 
 Gmail access was recovered via passkey, not password: Google offers
-"Use your passkey" under "Try another way" for alexey@chainargos.com.
+"Use your passkey" under "Try another way" for claude-account-1.
 Flow: identifier URL with `Email=` prefilled -> Next -> Try another way
 -> Use your passkey -> human approves (Touch ID) in the isolated CDP
 Chrome -> Gmail session persists in that throwaway profile. In the
@@ -256,26 +258,34 @@ domains) and POST `/api/auth/logout`, keeping the Gmail session.
 The subscription org returns prepaid HTTP 403 under the prepaid API
 org session (scope rule in §2); the Individual Org reads 200.
 
-Verified balances (granted / spent / remaining, expiry):
-- Anthropic alexey@ f6d34195: 650.00/179.18/470.82 SGD purchased, no
-  expiry; Ali's Org 151315fc: 200/0/200 USD, exp 2027-01-05.
-- Anthropic alexey2 cb0d05e0: 200/0/200 USD granted 2026-12-03,
-  exp 2027-01-06. Subscription org 23befe54 prepaid 403.
-- Anthropic alexey4 8c28348e: 200/0/200 USD granted 2026-11-30,
-  exp 2026-12-15. Subscription org 059d102c prepaid 403.
-- Anthropic alexey3 f87554db: 200/0/200 USD granted 2026-11-30,
-  exp 2026-12-15. Subscription org bd6cdbea prepaid 403.
-- OpenAI alexey@ Personal: 200/0/200 USD exp 2026-12-08 (prior $4
-  grant inactive; wallet header $4/$204). ChainArgos API org exists in
-  the org chooser but is not the subscription-linked org; its prepaid
+Verified balance shapes (amounts/dates below are round example
+values marked as examples, not live account data; granted / spent /
+remaining, expiry):
+- Anthropic claude-account-1 (<org-uuid>): 600.00/100.00/500.00 SGD
+  (example) purchased, no expiry; example-org (<org-uuid>):
+  200/0/200 USD (example), exp <expiry-date>.
+- Anthropic claude-account-2 (<org-uuid>): 200/0/200 USD (example)
+  granted <grant-date>, exp <expiry-date>. Subscription org
+  <org-uuid> prepaid 403.
+- Anthropic claude-account-4 (<org-uuid>): 200/0/200 USD (example)
+  granted <grant-date>, exp <expiry-date>. Subscription org
+  <org-uuid> prepaid 403.
+- Anthropic claude-account-3 (<org-uuid>): 200/0/200 USD (example)
+  granted <grant-date>, exp <expiry-date>. Subscription org
+  <org-uuid> prepaid 403.
+- OpenAI openai-account-1 Personal (<org-uuid>): 200/0/200 USD
+  (example) exp <expiry-date> (prior $0 (example) grant inactive;
+  wallet header example only). A second API org exists in the org
+  chooser but is not the subscription-linked org; its prepaid
   balance was not separately read.
-- OpenAI alexey2 Personal: 200/0/200 exp 2026-12-17 (prior $62 inactive).
-- OpenAI alexey@zhokhov Personal: 200/0/200 exp 2027-01-04 (prior $180
-  inactive).
-- Google donbeave 01A875-9A1684-FBF6D7: Welcome 384.83/0/384.83 SGD,
-  2026-11-07 -> 2027-02-06.
-OpenAI org lesson: at first Platform login an org chooser appears
-(ChainArgos vs Personal); subscription credits live only on the
+- OpenAI openai-account-2 Personal (<org-uuid>): 200/0/200 (example)
+  exp <expiry-date> (prior grant inactive, example).
+- OpenAI openai-account-3 Personal (<org-uuid>): 200/0/200 (example)
+  exp <expiry-date> (prior grant inactive, example).
+- Google google-account-1 (<billing-account-id>): Welcome
+  300.00/0/300.00 SGD (example), <start-date> -> <end-date>.
+OpenAI org lesson (example org names): at first Platform login an org chooser appears
+(example-org vs Personal); subscription credits live only on the
 ChatGPT-linked Personal org.
 
 ## 8. Claimables registry (claim / setup / redeem surfaces)
@@ -293,10 +303,10 @@ Known surfaces (status 2026-12-06):
   Reward: 1M tokens/day flagship + 10M/day mini/nano on shared
   traffic. Page then reads "You're enrolled for complimentary daily
   tokens." Save without the agreement modal silently reverts.
-  alexey2 (org-jtkzA6GyjQIp8366BHkgRcdU) and zhokhov
-  (org-W6DF0aa6qqTqucIk1SbjuElF) enrolled 2026-12-06 with user consent
+  openai-account-1 (<org-id>) and openai-account-2
+  (<org-id>) enrolled during verification with user consent
   (verified: enrolled banner + ANY_ROLE persists after reload).
-  alexey@ Personal org: enrolment attempted, Google SSO passkey
+  openai-account-3 Personal org: enrolment attempted, Google SSO passkey
   ceremony in the isolated profile did not complete; enrol manually
   via Platform -> Data controls -> Sharing when next signed in.
 - OpenAI subscription API credits: auto-granted monthly to the ONE
@@ -306,7 +316,7 @@ Known surfaces (status 2026-12-06):
 - Anthropic Ultra/Max API credit: claimable 7 days after subscribing,
   one linked Console org, cycle-end expiry. Billing page calls
   GET /credit_offers?kind=api_credit_bundle and exposes
-  settings.oc_overage_credit_claimed (alexey@ = true/claimed).
+  settings.oc_overage_credit_claimed (claude-account-1 = true/claimed, example).
 - Anthropic prepaid auto-recharge (/prepaid/auto_recharge) and
   credit_expiry policy: setup surfaces that change balance behaviour;
   record state, do not toggle without consent.

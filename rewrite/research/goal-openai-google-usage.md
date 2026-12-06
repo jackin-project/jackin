@@ -42,16 +42,16 @@ ESTABLISHED FACTS (verify cheaply, do not re-derive):
 - OpenAI Platform credit balance has NO token API: credit_grants returns 403
   for API keys and 401 for ChatGPT access tokens. It is readable only from an
   authenticated browser session (Platform billing + credit-grants pages).
-  Verified balances exist for alexey@chainargos, alexey@zhokhov.com,
-  alexey2@chainargos Personal orgs ($200 monthly Pro credits, cycle expiry).
+  Verified balance shapes exist for openai-account-1, openai-account-2,
+  openai-account-3 Personal orgs ($200 (example) monthly Pro credits, cycle expiry).
   ChatGPT/Codex OAuth vault accounts already exist in jackin (provider codex).
   An org admin key (sk-admin-...) exposes spend (/v1/organization/costs) only.
   Data-sharing free tokens (1M+10M/day) are enrolment state on the same
-  Platform org; alexey2/zhokhov enrolled, alexey@ pending.
+  Platform org; openai-account-1/2 enrolled (example), openai-account-3 pending.
 - Google Cloud Billing has NO credit/balance endpoint (gcloud + API
   discovery verified). The only read is console.cloud.google.com Billing ->
-  Credits (donbeave@gmail.com, account 01A875-9A1684-FBF6D7, Welcome credit
-  384.83 SGD to 2027-02-06, console-only, authuser-pinned CDP read).
+  Credits (google-account-1, account <billing-account-id>, Welcome credit
+  300.00 SGD (example) to <end-date>, console-only, authuser-pinned CDP read).
 - Jackin already has: Note::Balance{expires_at} + EXPIRING attention
   (bc20d797/8bf9be2d), Note::Offer + CLAIMABLE attention (7d5dfba2),
   browser onboarding flows, hub relay allowlist in provider-core
