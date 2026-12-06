@@ -259,6 +259,7 @@ fn readings_distinguish_fresh_stale_failed_and_report_the_retry() -> Result<()> 
             message: "HTTP 403 SERVICE_DISABLED".to_owned(),
             retry_at: Some(Timestamp(1_795_447_730)),
             reconnect: false,
+            capture: false,
         }
     );
     assert_eq!(view.stale_ages().len(), 14);

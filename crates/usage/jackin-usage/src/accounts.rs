@@ -446,6 +446,50 @@ impl AccountRegistry {
         Ok(id)
     }
 
+    pub fn add_browser_snapshot_account(
+        &mut self,
+        provider: UsageProvider,
+        label: &str,
+        identity: &str,
+    ) -> Result<Uuid, ConnectionError> {
+        let label = nonempty(label)?;
+        let candidate = CandidateIdentity::BrowserSnapshot(identity.to_owned());
+        let (kind, identity) = candidate.parts(provider)?;
+        let identity = identity.ok_or(ConnectionError::CredentialKind)?.to_owned();
+        let id = Uuid::new_v4();
+        let slot = Uuid::new_v4();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        reject_duplicate(&tx, provider, kind, Some(&identity), id)?;
+        tx.execute(
+            "INSERT INTO accounts(id, provider, label, kind, identity, slot, position)
+            SELECT ?1,?2,?3,?4,?5,?6,COALESCE(MAX(position),-1)+1 FROM accounts",
+            params![
+                id.to_string(),
+                provider.as_str(),
+                label,
+                kind,
+                identity,
+                slot.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn is_browser_snapshot(&self, id: Uuid) -> Result<bool, ConnectionError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT kind='browser-snapshot' FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn replace(
         &mut self,
         write: &CriticalWrite,
@@ -669,7 +713,7 @@ impl AccountRegistry {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = id.to_string();
         let retire = tx.execute(
-            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind != 'statusline'",
+            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind NOT IN ('statusline', 'browser-snapshot')",
             [&id],
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;

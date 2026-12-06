@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jackin_core::{Clock, CriticalWrite, Provider, Secret, SecretBytes, Timestamp};
+use jackin_core::{Clock, CriticalWrite, Provider, Secret, SecretBytes, Timestamp, plain};
 use jackin_usage_provider_core::{Http, ProviderError};
 use serde_json::Value;
 use thiserror::Error;
@@ -75,6 +75,12 @@ pub enum LoginError {
     NotDirect,
     #[error("usage account operation was interrupted")]
     Worker,
+    #[error("{}", plain(.0))]
+    Capture(String),
+    #[error(
+        "this account is updated from a browser snapshot; import a new capture with jackin usage capture"
+    )]
+    CaptureRequired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,9 +185,9 @@ pub(super) async fn text_field(
         .to_owned())
 }
 
-fn core_provider(provider: UsageProvider) -> Provider {
+fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
     use UsageProvider as U;
-    match provider {
+    Ok(match provider {
         U::Claude => Provider::Claude,
         U::ChatGpt => Provider::Codex,
         U::Grok => Provider::Grok,
@@ -193,7 +199,12 @@ fn core_provider(provider: UsageProvider) -> Provider {
         U::Zai => Provider::Zai,
         U::OpenCode => Provider::Opencode,
         U::OpenRouter => Provider::Openrouter,
-    }
+        U::OpenAiPlatform | U::GoogleCloudBilling => {
+            return Err(ProviderError::Unsupported(
+                "this account is updated from a browser snapshot, not a provider sign-in",
+            ));
+        }
+    })
 }
 
 impl OwnedLogin {
@@ -336,7 +347,7 @@ impl OwnedLogin {
 
     async fn http(&self, provider: UsageProvider) -> Result<Http, LoginError> {
         let http = self.base_http().await?;
-        Ok(match self.endpoints.base(core_provider(provider)) {
+        Ok(match self.endpoints.base(core_provider(provider)?) {
             Some(base) => http.with_base(base)?,
             None => http,
         })
@@ -392,6 +403,28 @@ impl OwnedLogin {
         {
             return Err(ConnectionError::HubManaged.into());
         }
+        if matches!(
+            provider,
+            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+        ) {
+            if replace.is_some() {
+                return Err(ProviderError::Unsupported(
+                    "browser-snapshot accounts are updated with a new capture, not reconnect",
+                )
+                .into());
+            }
+            let identity_label = match provider {
+                UsageProvider::OpenAiPlatform => "OpenAI organization ID",
+                _ => "Google billing account ID",
+            };
+            let identity = text_field(&prompts, identity_label, false).await?;
+            let label = text_field(&prompts, "Account label", false).await?;
+            return self
+                .with_registry(move |mut db| {
+                    db.add_browser_snapshot_account(provider, &label, &identity)
+                })
+                .await;
+        }
         let candidate = tokio::select! {
             biased;
             ()=cancel.cancelled()=>return Err(LoginError::Cancelled),
@@ -427,7 +460,7 @@ impl OwnedLogin {
         region: Option<&str>,
         prompts: mpsc::Sender<LoginPrompt>,
     ) -> Result<Candidate, LoginError> {
-        let method = KeyConnection::for_provider(core_provider(provider), region)?;
+        let method = KeyConnection::for_provider(core_provider(provider)?, region)?;
         let (reply, read) = oneshot::channel();
         prompts
             .send(LoginPrompt::Key {
@@ -628,6 +661,77 @@ impl OwnedLogin {
         })
     }
 
+    pub async fn register_browser_snapshot(
+        &self,
+        provider: UsageProvider,
+        label: &str,
+        identity: &str,
+    ) -> Result<Uuid, LoginError> {
+        let label = label.to_owned();
+        let identity = identity.to_owned();
+        self.with_registry(move |mut db| {
+            db.add_browser_snapshot_account(provider, &label, &identity)
+        })
+        .await
+    }
+
+    pub async fn import_browser_snapshot(
+        &self,
+        id: Uuid,
+        payload: &[u8],
+    ) -> Result<(), LoginError> {
+        let payload = payload.to_vec();
+        let now = self.clock.now().0;
+        let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+        let slot = Arc::clone(&captured);
+        let result = self
+            .with_registry(move |mut db| {
+                let account = db
+                    .list()?
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .ok_or(ConnectionError::Changed)?;
+                if !matches!(
+                    account.provider,
+                    UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+                ) {
+                    return Err(ConnectionError::CredentialKind);
+                }
+                let expected = db
+                    .identities()?
+                    .get(&id)
+                    .cloned()
+                    .ok_or(ConnectionError::Changed)?;
+                let version = db.version(id)?;
+                match crate::snapshot::build_snapshot(account.provider, &expected, &payload, now) {
+                    Ok((captured_at, snapshot)) => {
+                        db.put_snapshot(id, version, captured_at, &snapshot)
+                    }
+                    Err(error) => {
+                        let message = error.message.clone();
+                        let kind = error.kind;
+                        if let Ok(mut slot) = slot.lock() {
+                            *slot = Some(message.clone());
+                        }
+                        let _recorded = db.record_failure(id, version, now, kind, None, &message);
+                        Err(ConnectionError::Invalid)
+                    }
+                }
+            })
+            .await;
+        match result {
+            Ok(()) => Ok(()),
+            Err(LoginError::Store(ConnectionError::Invalid)) => Err(LoginError::Capture(
+                captured
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .unwrap_or_else(|| "capture import failed".into()),
+            )),
+            Err(other) => Err(other),
+        }
+    }
+
     pub async fn refresh(
         &self,
         account: &ConnectedAccount,
@@ -660,6 +764,16 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
+        if matches!(
+            account.provider,
+            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+        ) {
+            return if trigger == RefreshTrigger::Manual {
+                Err(LoginError::CaptureRequired)
+            } else {
+                Ok(())
+            };
+        }
         if account.provider == UsageProvider::Antigravity
             && matches!(
                 self.read_credential(account.id).await,
@@ -797,7 +911,7 @@ impl OwnedLogin {
             account.provider,
             U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi
         ) {
-            let (method, key) = KeyConnection::decode(core_provider(account.provider), &bytes)?;
+            let (method, key) = KeyConnection::decode(core_provider(account.provider)?, &bytes)?;
             let previous = trigger.previous(db, id)?;
             method
                 .read_using_http(

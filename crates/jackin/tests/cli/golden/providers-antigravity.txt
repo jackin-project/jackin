@@ -1,4 +1,4 @@
-Providers · 11 tracked · 11 connected · 14 accounts
+Providers · 13 tracked · 11 connected · 14 accounts
 
 PROVIDER                 ID           ACCOUNTS  NOTE
 Antigravity (Google AI)  antigravity         2  same account connected twice

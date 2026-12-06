@@ -266,6 +266,7 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
         message,
         retry_at,
         reconnect,
+        capture,
         ..
     } = &account.reading
     {
@@ -274,7 +275,9 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
         } else {
             format!("! {message}")
         });
-        if *reconnect {
+        if *capture {
+            lines.push(text::capture_command(account.id, text::IdForm::Simple));
+        } else if *reconnect {
             lines.push(text::reconnect_command(account.id, text::IdForm::Simple));
         }
     }

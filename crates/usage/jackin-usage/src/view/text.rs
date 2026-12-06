@@ -354,6 +354,10 @@ pub fn reconnect_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin account usage reconnect {}", id_text(id, form))
 }
 
+pub fn capture_command(id: uuid::Uuid, form: IdForm) -> String {
+    format!("jackin usage capture {}", id_text(id, form))
+}
+
 pub fn remove_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin account usage rm {}", id_text(id, form))
 }

@@ -419,37 +419,44 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
         message,
         retry_at,
         reconnect,
+        capture,
         ..
     } = &account.reading
     else {
         return Vec::new();
     };
     let mut parts = Vec::new();
-    match retry_at {
-        Some(at) => {
-            parts.push(Part::new(
-                format!("{}! refresh failed: {message}", " ".repeat(MAIN_INDENT)),
-                Tone::Crit,
-            ));
-            if *reconnect {
-                let command = text::reconnect_command(account.id, text::IdForm::Hyphenated);
-                parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+    if let Some(at) = retry_at {
+        parts.push(Part::new(
+            format!("{}! refresh failed: {message}", " ".repeat(MAIN_INDENT)),
+            Tone::Crit,
+        ));
+        if *capture {
+            let command = text::capture_command(account.id, text::IdForm::Hyphenated);
+            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+        } else if *reconnect {
+            let command = text::reconnect_command(account.id, text::IdForm::Hyphenated);
+            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+        } else {
+            let retry = if *at <= view.now {
+                format!(
+                    "retry due since {}",
+                    text::clock(*at, view.now, view.utc_offset_secs)
+                )
             } else {
-                let retry = if *at <= view.now {
-                    format!(
-                        "retry due since {}",
-                        text::clock(*at, view.now, view.utc_offset_secs)
-                    )
-                } else {
-                    format!("next retry in {}", text::rel(at.0 - view.now.0))
-                };
-                parts.push(Part::new(retry, Tone::Dim));
-            }
+                format!("next retry in {}", text::rel(at.0 - view.now.0))
+            };
+            parts.push(Part::new(retry, Tone::Dim));
         }
-        None => parts.push(Part::new(
+    } else {
+        parts.push(Part::new(
             format!("{}! {message}", " ".repeat(MAIN_INDENT)),
             Tone::Crit,
-        )),
+        ));
+        if *capture {
+            let command = text::capture_command(account.id, text::IdForm::Hyphenated);
+            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+        }
     }
     text::wrap(Vec::new(), FAILURE_INDENT, &parts, ctx.columns())
 }

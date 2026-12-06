@@ -15,6 +15,7 @@ pub enum FailureKind {
     RateLimited,
     Timeout,
     Limitation,
+    Parse,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

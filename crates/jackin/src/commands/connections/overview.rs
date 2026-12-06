@@ -256,10 +256,16 @@ pub(super) fn refreshed(
     for (group, quota) in view.accounts() {
         let name = format!("{} · {}", group.name, quota.label);
         if outcome.skipped(quota.id) {
+            let reason = match group.provider {
+                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling => outcome
+                    .message(quota.id)
+                    .unwrap_or(view::text::STATUS_LINE_FEED),
+                _ => view::text::STATUS_LINE_FEED,
+            };
             lines.extend(entry(
                 "  skipped ",
                 Tone::Warn,
-                &format!("{name}: {}", view::text::STATUS_LINE_FEED),
+                &format!("{name}: {reason}"),
                 columns,
             ));
             continue;

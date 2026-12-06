@@ -25,6 +25,8 @@ impl UsageProvider {
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::OpenRouter => "OpenRouter",
+            Self::OpenAiPlatform => "OpenAI Platform billing",
+            Self::GoogleCloudBilling => "Google Cloud Billing",
         }
     }
 }
@@ -34,6 +36,8 @@ pub fn providers() -> impl Iterator<Item = UsageProduct> {
         id: provider.as_str(),
         name: match provider {
             UsageProvider::ChatGpt => "ChatGPT / Codex",
+            UsageProvider::OpenAiPlatform => "OpenAI Platform billing",
+            UsageProvider::GoogleCloudBilling => "Google Cloud Billing",
             UsageProvider::Antigravity => "Antigravity (Google AI)",
             UsageProvider::Zai => "Z.AI",
             _ => provider.metric_group(),
