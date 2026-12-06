@@ -71,7 +71,17 @@ pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &
             currency,
         } => spend_lines([*today, *week, *month], *byok, *currency, ctx),
         Note::Daily { lines, .. } => daily_lines(lines, ctx),
-        Note::Offer { .. } => Vec::new(),
+        Note::Offer { expires_at, .. } => match expires_at {
+            Some(at) => sub(
+                &[format!(
+                    "expires {}",
+                    text::full_date(*at, view.now, view.utc_offset_secs, true)
+                )],
+                SUB_INDENT,
+                ctx,
+            ),
+            None => Vec::new(),
+        },
     }
 }
 
