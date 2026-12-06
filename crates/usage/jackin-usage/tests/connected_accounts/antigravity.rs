@@ -717,3 +717,53 @@ async fn an_amount_only_status_line_bucket_shows_the_amount_without_a_percent() 
     assert!(!row.value.contains('%'));
     Ok(())
 }
+
+#[tokio::test]
+async fn receive_statusline_updates_account_when_fetched_at_is_null_and_skips_older_reports()
+-> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("usage/accounts.sqlite3");
+    let clock = Arc::new(FakeClock::new());
+    let now = clock.now().0;
+    let (service, vault) = offline(&path, clock);
+    let email = "null-fetched@example.com";
+    let id = statusline_account(&service, email, now).await?;
+    let conn = rusqlite::Connection::open(&path)?;
+    conn.execute(
+        "UPDATE accounts SET fetched_at = NULL, snapshot = NULL WHERE id = ?1",
+        [id.to_string()],
+    )?;
+    drop(conn);
+
+    let fresh = json!({"product":"antigravity","email":email,"quota":{"gemini-5h":{"remaining_fraction":0.75}}});
+    assert!(receive_antigravity_statusline(
+        &path,
+        &serde_json::to_vec(&fresh)?,
+        now + 10,
+        Arc::clone(&vault),
+    )?);
+    let registry = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
+    let (_, fetched, snapshot) = registry
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .ok_or("missing account")?;
+    assert_eq!(fetched, Some(now + 10));
+    assert!(snapshot.is_some());
+
+    let stale = json!({"product":"antigravity","email":email,"quota":{"gemini-5h":{"remaining_fraction":0.25}}});
+    assert!(!receive_antigravity_statusline(
+        &path,
+        &serde_json::to_vec(&stale)?,
+        now + 5,
+        Arc::clone(&vault),
+    )?);
+    let registry = AccountRegistry::with_vault(&path, vault)?;
+    let (_, fetched_after, _) = registry
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .ok_or("missing account")?;
+    assert_eq!(fetched_after, Some(now + 10));
+    Ok(())
+}

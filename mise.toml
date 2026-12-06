@@ -96,6 +96,10 @@ kingfisher scan . --git-history full --branch HEAD --confidence low --no-validat
 exit "$status"
 """
 
+[tasks."install:local"]
+description = "Install the workspace release binary to ~/.local/bin/jackin"
+run = "cargo install --path crates/jackin --root ~/.local --locked --force"
+
 [tasks."check:sonar"]
 description = "Verify the Sonar scanner configuration applies the repository properties from the repository root"
 run = """

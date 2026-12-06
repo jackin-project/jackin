@@ -135,6 +135,17 @@ async fn help_and_version_print_to_stdout_and_a_bare_invocation_prints_help_with
         let version = harness.run(&["--version"]).await?;
         assert_eq!(version.exit, ExitClass::Ok);
         assert!(version.stdout.contains(env!("CARGO_PKG_VERSION")));
+        let sha = version
+            .stdout
+            .split('(')
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .unwrap_or_default();
+        assert!(
+            sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+            "expected git short sha in version output, got: {}",
+            version.stdout
+        );
         assert!(version.stderr.is_empty());
 
         let bare = harness.run(&[]).await?;

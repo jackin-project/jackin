@@ -805,14 +805,14 @@ impl OwnedLogin {
                 }
                 let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
                 let version = db.version(id)?;
-                let (existing_fetched, existing) = if account.provider == UsageProvider::Claude {
-                    db.snapshots()?
-                        .into_iter()
-                        .find(|(row, _, _)| row.id == id)
-                        .map_or((None, None), |(_, fetched, value)| (fetched, value))
-                } else {
-                    (None, None)
-                };
+                let (existing_fetched, existing) = db
+                    .snapshots()?
+                    .into_iter()
+                    .find(|(row, _, _)| row.id == id)
+                    .map_or((None, None), |(_, fetched, value)| (fetched, value));
+                let last_fetched_at = (account.provider != UsageProvider::Claude)
+                    .then_some(existing_fetched)
+                    .flatten();
                 let identity_org = expected
                     .split('/')
                     .nth(1)
@@ -828,6 +828,7 @@ impl OwnedLogin {
                     &expected,
                     &payload,
                     now,
+                    last_fetched_at,
                     primary,
                 ) {
                     Ok((captured_at, snapshot)) => store_capture(
