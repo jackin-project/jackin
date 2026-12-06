@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "ls",
     "usage",
     "usage antigravity-statusline",
+    "usage capture",
     "usage details",
     "usage host",
     "usage share",

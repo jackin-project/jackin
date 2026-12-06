@@ -153,6 +153,14 @@ pub enum UsageCommand {
         #[arg(long, help = "Print a structured JSON report")]
         json: bool,
     },
+    #[command(
+        about = "Import a browser-capture snapshot for an OpenAI Platform billing or Google Cloud Billing account from stdin",
+        long_about = "Import a browser-capture snapshot for an OpenAI Platform billing or Google Cloud Billing account from stdin. Payload JSON: {source: browser-snapshot, identity: organization or billing account ID, captured_at: epoch seconds, balance: {available_minor, currency, expires_at, label}, offer: {kind: data-sharing or free-trial-upgrade, state: eligible, claimed or enrolled, value, unit, expires_at, detail}, trial_active: bool}. The captured identity must match the account. Balance amounts are in minor currency units. Capture happens outside jackin in a user-present browser; jackin only imports the parsed payload."
+    )]
+    Capture {
+        #[arg(help = "Stable usage account ID")]
+        account: uuid::Uuid,
+    },
     #[command(about = "Refresh connected accounts from their providers")]
     Refresh {
         #[command(flatten)]

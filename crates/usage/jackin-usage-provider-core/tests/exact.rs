@@ -229,3 +229,29 @@ async fn a_hub_login_cannot_ask_for_exact_amounts() -> Result<(), ProviderError>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn hub_logins_reject_browser_billing_pages() -> Result<(), ProviderError> {
+    for provider in [HubProvider::Claude, HubProvider::ChatGpt, HubProvider::Grok] {
+        let hub = HubAddress::parse("http://127.0.0.1:9")?;
+        let http = Http::new(Duration::from_secs(2)).routed_via_hub(
+            hub,
+            "management-key".into(),
+            "auth".into(),
+            provider,
+        );
+        for url in [
+            "https://platform.openai.com/settings/organization/billing/overview",
+            "https://console.cloud.google.com/billing/000000-000000-000000/credits",
+        ] {
+            assert_eq!(
+                http.get(url, Auth::Bearer("key"), &[]).await,
+                Err(ProviderError::Unsupported(
+                    "the hub login cannot make this usage request"
+                )),
+                "{url}"
+            );
+        }
+    }
+    Ok(())
+}

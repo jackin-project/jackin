@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use crate::accounts::{FailureKind, UsageProvider};
+
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct SnapshotImportError {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+impl SnapshotImportError {
+    fn parse(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Parse,
+            message: message.into(),
+        }
+    }
+
+    fn auth(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Authentication,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CapturePayload {
+    source: String,
+    identity: Option<String>,
+    captured_at: i64,
+    balance: Option<CaptureBalance>,
+    offer: Option<CaptureOffer>,
+    #[serde(default)]
+    trial_active: bool,
+}
+
+#[derive(Deserialize)]
+struct CaptureBalance {
+    available_minor: f64,
+    currency: String,
+    expires_at: Option<i64>,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CaptureOffer {
+    kind: String,
+    state: String,
+    value: Option<f64>,
+    unit: Option<String>,
+    expires_at: Option<i64>,
+    detail: Option<String>,
+}
+
+fn currency_exponent(currency: &str) -> Option<u32> {
+    let code = currency.trim().to_ascii_uppercase();
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(match code.as_str() {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
+        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    })
+}
+
+pub fn build_snapshot(
+    provider: UsageProvider,
+    expected_identity: &str,
+    payload: &[u8],
+) -> Result<(i64, Value), SnapshotImportError> {
+    let parsed: CapturePayload = serde_json::from_slice(payload)
+        .map_err(|_| SnapshotImportError::parse("capture payload is not valid JSON"))?;
+    if parsed.source != "browser-snapshot" {
+        return Err(SnapshotImportError::parse(
+            "capture payload source is not browser-snapshot",
+        ));
+    }
+    if parsed.captured_at <= 0 {
+        return Err(SnapshotImportError::parse(
+            "capture payload has no valid captured_at",
+        ));
+    }
+    let identity = parsed
+        .identity
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            SnapshotImportError::auth("capture payload has no account identity; sign in again")
+        })?;
+    if identity != expected_identity {
+        return Err(SnapshotImportError::auth(
+            "captured account does not match this account; sign in to the right account",
+        ));
+    }
+    let mut resources = serde_json::Map::new();
+    if let Some(balance) = &parsed.balance {
+        if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
+            return Err(SnapshotImportError::parse(
+                "capture payload balance is invalid",
+            ));
+        }
+        if let Some(exponent) = currency_exponent(&balance.currency) {
+            let currency = balance.currency.trim().to_ascii_uppercase();
+            let (key, default_label) = match provider {
+                UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
+                _ => ("cloudCredits", "Cloud credit balance"),
+            };
+            let mut resource = json!({
+                "kind": "balance",
+                "unit": currency.to_ascii_lowercase(),
+                "currency": currency,
+                "available": balance.available_minor,
+                "exponent": exponent,
+                "label": balance.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(default_label),
+            });
+            resource["expires_at"] = match balance.expires_at {
+                Some(at) => json!(at),
+                None => Value::Null,
+            };
+            resources.insert(key.to_owned(), resource);
+        }
+    }
+    if let Some(offer) = &parsed.offer {
+        if !matches!(offer.state.as_str(), "eligible" | "claimed" | "enrolled") {
+            return Err(SnapshotImportError::parse(
+                "capture payload offer state is invalid",
+            ));
+        }
+        let entry = match (provider, offer.kind.as_str()) {
+            (UsageProvider::OpenAiPlatform, "data-sharing") => {
+                Some(("dataSharing", "Data-sharing free tokens"))
+            }
+            (UsageProvider::GoogleCloudBilling, "free-trial-upgrade") if parsed.trial_active => {
+                Some(("freeTrial", "Free trial upgrade"))
+            }
+            (UsageProvider::GoogleCloudBilling, "free-trial-upgrade") => None,
+            _ => {
+                return Err(SnapshotImportError::parse(
+                    "capture payload offer kind is not supported for this provider",
+                ));
+            }
+        };
+        if let Some((key, label)) = entry {
+            let mut resource = json!({
+                "kind": "offer",
+                "state": offer.state,
+                "label": label,
+            });
+            if let Some(value) = offer.value {
+                resource["value"] = json!(value);
+            }
+            if let Some(unit) = &offer.unit {
+                resource["unit"] = json!(unit);
+            }
+            if let Some(at) = offer.expires_at {
+                resource["expires_at"] = json!(at);
+            }
+            if let Some(detail) = &offer.detail {
+                resource["detail"] = json!(detail);
+            }
+            resources.insert(key.to_owned(), resource);
+        }
+    }
+    Ok((
+        parsed.captured_at,
+        json!({
+            "captured_at": parsed.captured_at,
+            "source": "browser-snapshot",
+            "resources": Value::Object(resources),
+        }),
+    ))
+}

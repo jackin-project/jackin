@@ -368,6 +368,31 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
                 "Jackin · waiting for a connected Google account"
             })
         }
+        UsageCommand::Capture { account } => {
+            use std::io::{IsTerminal, Read};
+            if std::io::stdin().is_terminal() {
+                return Err(CommandError::Argument(
+                    "Pipe a browser-capture payload JSON on stdin; capture itself happens in your browser outside jackin.".into(),
+                ));
+            }
+            const LIMIT: u64 = 1024 * 1024;
+            let mut input = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(LIMIT + 1)
+                .read_to_end(&mut input)
+                .map_err(failure)?;
+            if input.len() as u64 > LIMIT {
+                return Err(CommandError::Argument(
+                    "browser-capture payload exceeds 1 MiB".into(),
+                ));
+            }
+            service(app)?
+                .import_browser_snapshot(account, &input)
+                .await
+                .map_err(failure)?;
+            app.io.line("snapshot imported")
+        }
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json),
         UsageCommand::Details { filter, json } => details::show(app, &filter, json),

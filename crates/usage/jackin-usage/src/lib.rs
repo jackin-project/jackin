@@ -21,6 +21,7 @@ pub mod presentation;
 pub mod quota;
 mod request;
 pub mod resets;
+pub mod snapshot;
 mod text;
 pub mod view;
 mod window;

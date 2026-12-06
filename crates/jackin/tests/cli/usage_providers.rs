@@ -109,7 +109,9 @@ async fn json_adds_the_info_array_and_keeps_the_provider_keys() -> TestResult {
                 "mimo",
                 "antigravity",
                 "opencode",
-                "openrouter"
+                "openrouter",
+                "openai-platform",
+                "google-cloud-billing"
             ]
         );
         assert!(!data.to_string().to_lowercase().contains("code assist"));
