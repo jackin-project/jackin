@@ -71,7 +71,49 @@ pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &
             currency,
         } => spend_lines([*today, *week, *month], *byok, *currency, ctx),
         Note::Daily { lines, .. } => daily_lines(lines, ctx),
+        Note::Offer {
+            state,
+            amount,
+            unit,
+            expires_at,
+            detail,
+            ..
+        } => offer_lines(
+            *state,
+            *amount,
+            *unit,
+            *expires_at,
+            detail.as_deref(),
+            view,
+            ctx,
+        ),
     }
+}
+
+fn offer_lines(
+    state: super::model::OfferState,
+    amount: Option<f64>,
+    unit: Option<Unit>,
+    expires_at: Option<Timestamp>,
+    detail: Option<&str>,
+    view: &UsageView,
+    ctx: Ctx,
+) -> Vec<Line> {
+    let mut parts = vec![state.as_str().to_owned()];
+    if let Some(amount) = amount {
+        parts.push(match unit {
+            Some(unit) => exact_amount(amount, unit),
+            None => exact_number(amount),
+        });
+    }
+    parts.extend(expires_at.map(|at| {
+        format!(
+            "expires {}",
+            text::full_date(at, view.now, view.utc_offset_secs, true)
+        )
+    }));
+    parts.extend(detail.map(str::to_owned));
+    sub(&parts, SUB_INDENT, ctx)
 }
 
 pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> {

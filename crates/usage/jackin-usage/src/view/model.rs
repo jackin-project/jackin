@@ -156,6 +156,32 @@ pub enum Note {
         records: Option<u64>,
         lines: Vec<String>,
     },
+    Offer {
+        key: String,
+        label: String,
+        state: OfferState,
+        amount: Option<f64>,
+        unit: Option<Unit>,
+        expires_at: Option<Timestamp>,
+        detail: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferState {
+    Eligible,
+    Claimed,
+    Enrolled,
+}
+
+impl OfferState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OfferState::Eligible => "eligible",
+            OfferState::Claimed => "claimed",
+            OfferState::Enrolled => "enrolled",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +235,7 @@ pub enum Attention {
     NearLimit { accounts: Vec<Uuid>, meter: String },
     Duplicate { accounts: Vec<Uuid>, remove: Uuid },
     ExpiringBalance { account: Uuid, key: String },
+    Claimable { accounts: Vec<Uuid>, meter: String },
 }
 
 impl UsedFraction {

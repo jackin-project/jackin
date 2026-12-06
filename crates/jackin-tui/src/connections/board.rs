@@ -521,9 +521,9 @@ fn attention(view: &UsageView, accounts: &[UsageEntry]) -> Vec<UsageEntry> {
             Attention::Failing { account } | Attention::ExpiringBalance { account, .. } => {
                 std::slice::from_ref(account)
             }
-            Attention::NearLimit { accounts, .. } | Attention::Duplicate { accounts, .. } => {
-                accounts
-            }
+            Attention::NearLimit { accounts, .. }
+            | Attention::Duplicate { accounts, .. }
+            | Attention::Claimable { accounts, .. } => accounts,
         };
         for id in listed {
             if !ids.contains(id) {

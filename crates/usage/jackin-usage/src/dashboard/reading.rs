@@ -348,7 +348,8 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
     let mut limit = amount("limit");
     let mut available = amount("available")
         .or_else(|| amount("amount"))
-        .or_else(|| amount("remaining"));
+        .or_else(|| amount("remaining"))
+        .or_else(|| amount("value"));
     let raw_percent = v["remaining_percent"]
         .as_f64()
         .or_else(|| v["remaining_fraction"].as_f64().map(|p| p * 100.0));
@@ -419,13 +420,21 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
             })
             .flatten()
     };
-    if kind == "balance"
+    if matches!(kind, "balance" | "offer")
         && let Some(expiry) = v["expires_at"]
             .as_i64()
             .or_else(|| v["expiresAt"].as_i64())
             .and_then(utc_minute)
     {
         detail.push(format!("Expires {expiry}"));
+    }
+    if kind == "offer" {
+        if let Some(state) = v["state"].as_str() {
+            detail.push(format!("State · {state}"));
+        }
+        if let Some(text) = v["detail"].as_str().filter(|text| !text.trim().is_empty()) {
+            detail.push(text.to_owned());
+        }
     }
     let empty_balance = kind == "balance"
         && id != "rateLimitResets"
@@ -449,7 +458,8 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
             used: exact("used"),
             left: exact("available")
                 .or_else(|| exact("amount"))
-                .or_else(|| exact("remaining")),
+                .or_else(|| exact("remaining"))
+                .or_else(|| exact("value")),
             exhausted: exhausted(v).filter(|_| fraction.is_none()),
         },
     })
