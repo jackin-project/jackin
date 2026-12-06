@@ -135,6 +135,7 @@ pub enum Note {
         amount: f64,
         unit: Unit,
         approx: Option<(f64, Currency)>,
+        expires_at: Option<Timestamp>,
     },
     Resets(Vec<ResetCredit>),
     Tokens {
@@ -207,6 +208,7 @@ pub enum Attention {
     Failing { account: Uuid },
     NearLimit { accounts: Vec<Uuid>, meter: String },
     Duplicate { accounts: Vec<Uuid>, remove: Uuid },
+    ExpiringBalance { account: Uuid, key: String },
 }
 
 impl UsedFraction {

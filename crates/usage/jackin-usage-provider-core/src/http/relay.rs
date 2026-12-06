@@ -100,7 +100,8 @@ impl HubProvider {
         match self {
             Self::Claude => {
                 url.host_str() == Some("api.anthropic.com")
-                    && matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
+                    && (matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
+                        || prepaid_credits_path(url.path()))
             }
             Self::Grok => {
                 url.host_str() == Some("cli-chat-proxy.grok.com")
@@ -228,6 +229,16 @@ impl Http {
             headers,
         })
     }
+}
+
+fn prepaid_credits_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/oauth/organizations/") else {
+        return false;
+    };
+    let Some(org) = rest.strip_suffix("/prepaid/credits") else {
+        return false;
+    };
+    uuid::Uuid::parse_str(org).is_ok()
 }
 
 fn reset_request(provider: HubProvider, target: &str, body: &Value) -> bool {

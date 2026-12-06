@@ -56,8 +56,9 @@ pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &
             amount,
             unit,
             approx,
+            expires_at,
             ..
-        } => balance_lines(*amount, *unit, *approx, ctx),
+        } => balance_lines(*amount, *unit, *approx, *expires_at, view, ctx),
         Note::Resets(credits) => reset_lines(credits, view, ctx),
         Note::Tokens {
             yesterday, last30, ..
@@ -238,13 +239,26 @@ fn command_note((lead, command): (&str, &str), ctx: Ctx) -> Vec<Line> {
     )
 }
 
-fn balance_lines(amount: f64, unit: Unit, approx: Option<(f64, Currency)>, ctx: Ctx) -> Vec<Line> {
+fn balance_lines(
+    amount: f64,
+    unit: Unit,
+    approx: Option<(f64, Currency)>,
+    expires_at: Option<Timestamp>,
+    view: &UsageView,
+    ctx: Ctx,
+) -> Vec<Line> {
     let exact = exact_amount(amount, unit);
-    if approx.is_none() && exact == text::amount(amount, unit) {
+    if approx.is_none() && expires_at.is_none() && exact == text::amount(amount, unit) {
         return Vec::new();
     }
     let mut parts = vec![format!("exact {exact}")];
     parts.extend(approx.map(|(value, currency)| text::money(value, currency)));
+    parts.extend(expires_at.map(|at| {
+        format!(
+            "expires {}",
+            text::full_date(at, view.now, view.utc_offset_secs, true)
+        )
+    }));
     sub(&parts, SUB_INDENT, ctx)
 }
 

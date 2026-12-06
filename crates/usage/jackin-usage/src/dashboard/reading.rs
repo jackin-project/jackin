@@ -419,6 +419,14 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
             })
             .flatten()
     };
+    if kind == "balance"
+        && let Some(expiry) = v["expires_at"]
+            .as_i64()
+            .or_else(|| v["expiresAt"].as_i64())
+            .and_then(utc_minute)
+    {
+        detail.push(format!("Expires {expiry}"));
+    }
     let empty_balance = kind == "balance"
         && id != "rateLimitResets"
         && !id.to_lowercase().contains("reset")

@@ -259,6 +259,7 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             amount,
             unit,
             approx,
+            expires_at,
             ..
         } => {
             let mut parts = vec![text::amount(*amount, *unit)];
@@ -266,6 +267,11 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
                 approx
                     .iter()
                     .map(|(value, currency)| format!("≈ {}", text::money(*value, *currency))),
+            );
+            parts.extend(
+                expires_at.map(|at| {
+                    format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
+                }),
             );
             (label.clone(), parts)
         }

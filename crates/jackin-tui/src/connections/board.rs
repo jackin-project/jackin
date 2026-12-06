@@ -518,7 +518,9 @@ fn attention(view: &UsageView, accounts: &[UsageEntry]) -> Vec<UsageEntry> {
     let mut ids: Vec<Uuid> = Vec::new();
     for item in &view.attention {
         let listed: &[Uuid] = match item {
-            Attention::Failing { account } => std::slice::from_ref(account),
+            Attention::Failing { account } | Attention::ExpiringBalance { account, .. } => {
+                std::slice::from_ref(account)
+            }
             Attention::NearLimit { accounts, .. } | Attention::Duplicate { accounts, .. } => {
                 accounts
             }

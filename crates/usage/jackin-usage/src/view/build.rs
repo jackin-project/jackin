@@ -501,6 +501,7 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         amount: limit,
         unit: Unit::Money(Currency::USD),
         approx: None,
+        expires_at: None,
     })
 }
 
@@ -603,6 +604,10 @@ fn balance(key: &str, resource: &Value) -> Option<Note> {
         amount,
         unit,
         approx,
+        expires_at: resource["expires_at"]
+            .as_i64()
+            .or_else(|| resource["expiresAt"].as_i64())
+            .map(Timestamp),
     })
 }
 
@@ -788,6 +793,34 @@ fn attention(
         .collect();
     entries.extend(near_limit(groups, critical_at, now));
     entries.extend(duplicates(groups));
+    entries.extend(expiring_balances(groups, now));
+    entries
+}
+
+const EXPIRY_ATTENTION_SECS: i64 = 14 * 24 * 3600;
+
+fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
+    let mut entries = Vec::new();
+    for group in groups {
+        for account in &group.accounts {
+            for note in &account.notes {
+                if let Note::Balance {
+                    key,
+                    amount,
+                    expires_at: Some(at),
+                    ..
+                } = note
+                    && *amount > 0.0
+                    && at.0.saturating_sub(now.0) <= EXPIRY_ATTENTION_SECS
+                {
+                    entries.push(Attention::ExpiringBalance {
+                        account: account.id,
+                        key: key.clone(),
+                    });
+                }
+            }
+        }
+    }
     entries
 }
 

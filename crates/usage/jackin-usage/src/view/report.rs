@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::card::{self, reset_phrase};
-use super::model::{AccountQuota, Attention, Reading, UsageView, short_id};
+use super::model::{AccountQuota, Attention, Note, Reading, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
 
@@ -222,6 +222,37 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     found.name,
                     text::percent(found.fraction()),
                     reset_phrase(found.resets_at, view, true)
+                ),
+                command: None,
+            })
+        }
+        Attention::ExpiringBalance { account, key } => {
+            let (group, account) = view.account(*account)?;
+            let note = account.notes.iter().find_map(|note| match note {
+                Note::Balance {
+                    key: known,
+                    label,
+                    amount,
+                    unit,
+                    expires_at: Some(at),
+                    ..
+                } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                _ => None,
+            })?;
+            let (label, amount, unit, at) = note;
+            let shorts: Vec<String> = account
+                .is_duplicate()
+                .then(|| account.short())
+                .into_iter()
+                .collect();
+            Some(AttentionText {
+                tag: "EXPIRING",
+                tone: Tone::Warn,
+                subject: subject(group.name, account, &shorts),
+                detail: format!(
+                    "{label} {} · expires {}",
+                    text::amount(amount, unit),
+                    text::date(at, view.now, view.utc_offset_secs)
                 ),
                 command: None,
             })

@@ -312,6 +312,53 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
 }
 
 #[test]
+fn a_positive_balance_expiring_within_fourteen_days_needs_attention() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let soon = NOW.0 + 7 * 24 * 3600;
+    let far = NOW.0 + 30 * 24 * 3600;
+    let rows: Vec<SeedRow<'_>> = [
+        ("soon", 500, soon),
+        ("far", 500, far),
+        ("empty", 0, soon),
+    ]
+    .into_iter()
+    .map(|(label, available, expires)| SeedRow {
+        provider: UsageProvider::Claude,
+        label,
+        identity: None,
+        fetched_at: NOW.0 - 60,
+        snapshot: json!({"resources":{"prepaidCredits":{"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":available,"expires_at":expires}}}),
+        failure: None,
+    })
+    .collect();
+    let seeded = seed_usage_rows(&dir.path().join(DATABASE_PATH), rows)?;
+    let registry = AccountRegistry::open_read_only_with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("the usage registry is missing")?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let soon_account = find(&view, seeded[0].id)?;
+    assert!(matches!(
+        &soon_account.notes[0],
+        Note::Balance { amount, expires_at: Some(at), .. } if (amount - 5.0).abs() < 1e-9 && at.0 == soon
+    ));
+    assert_eq!(
+        view.attention,
+        [Attention::ExpiringBalance {
+            account: seeded[0].id,
+            key: "prepaidCredits".to_owned()
+        }]
+    );
+    assert!(
+        presentation::attention_notices(&view)
+            .iter()
+            .any(|notice| notice.contains("EXPIRING") && notice.contains("expires"))
+    );
+    Ok(())
+}
+
+#[test]
 fn accounts_sharing_a_label_with_different_identities_are_not_duplicates() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let snapshot = json!({"plan": "Google AI Ultra", "resources": {}});
@@ -674,7 +721,9 @@ fn the_duplicate_to_remove_is_the_failing_one_else_the_last_connected() -> Resul
     let removal = |view: &UsageView| {
         view.attention.iter().find_map(|item| match item {
             Attention::Duplicate { remove, .. } => Some(*remove),
-            Attention::Failing { .. } | Attention::NearLimit { .. } => None,
+            Attention::Failing { .. }
+            | Attention::NearLimit { .. }
+            | Attention::ExpiringBalance { .. } => None,
         })
     };
     let healthy = seeded.view(&ViewFilter::default(), NOW)?;
@@ -728,7 +777,9 @@ fn the_duplicate_to_remove_follows_the_registry_order_whatever_the_ids() -> Resu
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let duplicate = view.attention.iter().find_map(|item| match item {
         Attention::Duplicate { accounts, remove } => Some((accounts.clone(), *remove)),
-        Attention::Failing { .. } | Attention::NearLimit { .. } => None,
+        Attention::Failing { .. }
+        | Attention::NearLimit { .. }
+        | Attention::ExpiringBalance { .. } => None,
     });
     assert_eq!(duplicate, Some((vec![second, first], first)));
     Ok(())

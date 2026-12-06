@@ -163,6 +163,41 @@ fn a_body_of_a_mebibyte_at_the_deepest_level_is_parsed_promptly() {
 }
 
 #[tokio::test]
+async fn a_hub_claude_login_allows_prepaid_credits_only_for_a_uuid_organization()
+-> Result<(), ProviderError> {
+    let hub = HubAddress::parse("http://127.0.0.1:9")?;
+    let http = Http::new(Duration::from_secs(2)).routed_via_hub(
+        hub,
+        "management-key".into(),
+        "auth".into(),
+        HubProvider::Claude,
+    );
+    assert_eq!(
+        http.get(
+            "https://api.anthropic.com/api/oauth/organizations/not-a-uuid/prepaid/credits",
+            Auth::Bearer("key"),
+            &[]
+        )
+        .await,
+        Err(ProviderError::Unsupported(
+            "the hub login cannot make this usage request"
+        ))
+    );
+    assert_ne!(
+        http.get(
+            "https://api.anthropic.com/api/oauth/organizations/00000000-0000-4000-8000-0000000000a1/prepaid/credits",
+            Auth::Bearer("key"),
+            &[]
+        )
+        .await,
+        Err(ProviderError::Unsupported(
+            "the hub login cannot make this usage request"
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_hub_login_cannot_ask_for_exact_amounts() -> Result<(), ProviderError> {
     let hub = HubAddress::parse("http://127.0.0.1:9")?;
     let http = Http::new(Duration::from_secs(2)).routed_via_hub(

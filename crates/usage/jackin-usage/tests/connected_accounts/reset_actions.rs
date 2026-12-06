@@ -49,6 +49,12 @@ async fn claude_confirmation_checks_fresh_grant_and_remembers_spent_selection() 
         Route::json(200,&json!({"cedar_ember":{"eligible":true,"next_grant_id":"b","grants":[{"id":"a","resets_left":2,"ends_at":now.0+600,"usable_now":usable,"clears":["five_hour"]}]}}).to_string()).requires_header("authorization","Bearer access")
     };
     server.serve(p, Method::Get, grants, listing(false));
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        Route::json(200, "{}"),
+    );
     server.serve(p, Method::Get, "/api/oauth/usage", Route::json(200, "{}"));
     server.serve(
         p,
@@ -356,6 +362,7 @@ async fn mirrored_claude_claim_uses_hub_login_and_verified_organization() -> Res
         }),
     );
     server.serve(p,Method::Post,endpoint,upstream(json!({"cedar_ember":{"eligible":true,"grants":[{"id":"g","type":"weekly","resets_left":1,"ends_at":expiry,"usable_now":true}]}}),|v|v["url"]==GRANTS && v["method"]=="GET"));
+    server.serve(p,Method::Post,endpoint,upstream(json!({}),|v|v["url"]=="https://api.anthropic.com/api/oauth/organizations/00000000-0000-4000-8000-0000000000a1/prepaid/credits" && v["method"]=="GET"));
     server.serve(p,Method::Post,endpoint,upstream(json!({"result":"reset"}),|v|{
         let payload=v["data"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
         v["url"]=="https://api.anthropic.com/api/organizations/00000000-0000-4000-8000-0000000000a1/reset_rate_limits" && v["method"]=="POST" && v["auth_index"]=="slot" && v["header"]["Authorization"]=="Bearer $TOKEN$" && payload["program"]=="cedar_ember" && payload["grant_id"]=="g" && payload["request_id"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok())

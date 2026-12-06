@@ -165,6 +165,101 @@ async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()>
 }
 
 #[tokio::test]
+async fn claude_prepaid_credits_sum_earliest_expiry_and_cache_throttles() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"USD","credits":[
+            {"amount_minor":1500,"currency":"USD","expires_at":"2027-02-01T00:00:00Z"},
+            {"amount_minor":2500,"currency":"USD","expires_at":"2027-01-01T00:00:00Z"}
+        ]}))
+        .requires_header("anthropic-beta", "oauth-2025-04-20"),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        first["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":4000.0,"expires_at":1798761600})
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"EUR","credits":[{"amount_minor":900,"expires_at":"2028-01-01T00:00:00Z"}]})),
+    );
+    let cached = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(100),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(
+        cached["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    server.replace(p, Method::Get, &prepaid_path, Route::status(503));
+    let failed = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&cached),
+    )
+    .await?;
+    assert_eq!(
+        failed["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    assert_eq!(failed["prepaidReadAt"], 3700);
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"currency":"EUR","credits":[{"amount_minor":900,"expires_at":"2028-01-01T00:00:00Z"}]})),
+    );
+    let throttled = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3800),
+        Some(&failed),
+    )
+    .await?;
+    assert_eq!(
+        throttled["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
 async fn chatgpt_dual_windows_credits_keep_stored_history_when_a_fetch_fails() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Codex;
