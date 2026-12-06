@@ -38,6 +38,49 @@ fn login(path: &Path) -> OwnedLogin {
     )
 }
 
+fn seed_claude(path: &Path) -> Result<uuid::Uuid> {
+    let mut db = registry(path)?;
+    let write = jackin_core::CriticalWrite::begin();
+    let secret = SecretBytes::new(b"fixture".to_vec());
+    let existing = json!({
+        "plan": "Max",
+        "prepaidReadAt": 50,
+        "resources": {
+            "session": {"kind": "consumption", "unit": "percent", "used": 10.0, "limit": 100.0},
+            "prepaidCredits": {"kind": "balance", "label": "Prepaid credits", "unit": "usd", "exponent": 2, "available": 500.0},
+            "prepaidCredits/00000000-0000-4000-8000-0000000000c3": {"kind": "balance", "label": "Prepaid · Other", "unit": "eur", "exponent": 2, "available": 700.0}
+        }
+    });
+    Ok(db.add_with_snapshot(
+        &write,
+        UsageProvider::Claude,
+        "Claude",
+        &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
+        &secret,
+        (100, &existing),
+    )?)
+}
+
+fn stored(path: &Path, id: uuid::Uuid) -> Result<(Option<i64>, Option<serde_json::Value>)> {
+    let db = registry(path)?;
+    Ok(db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .map(|(_, fetched, payload)| (fetched, payload))
+        .unwrap_or((None, None)))
+}
+
+fn claude_payload(identity: &str, captured_at: i64) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "source": "browser-snapshot",
+        "identity": identity,
+        "captured_at": captured_at,
+        "balance": {"available_minor": 12345, "currency": "USD", "expires_at": NOW + 30 * DAY}
+    }))
+    .unwrap_or_default()
+}
+
 fn openai_payload(captured_at: i64, expires_at: i64) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "source": "browser-snapshot",
@@ -489,6 +532,98 @@ async fn future_captured_at_is_rejected_at_the_skew_boundary_and_prior_is_kept()
         .find(|(row, _, _)| row.id == id)
         .expect("snapshot kept");
     assert_eq!(fetched_ms, Some(NOW + 300));
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_capture_merges_prepaid_org_into_existing_snapshot() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let org = "abcdef00-1234-4abc-8def-0000000000aa";
+    let key = format!("prepaidCredits/{org}");
+    let id = seed_claude(&path)?;
+    let service = login(&path);
+    service
+        .import_browser_snapshot(id, &claude_payload(org, NOW))
+        .await?;
+    let (fetched, payload) = stored(&path, id)?;
+    assert_eq!(fetched, Some(NOW));
+    let payload = payload.expect("merged snapshot kept");
+    assert_eq!(
+        payload["resources"][&key],
+        json!({"kind": "balance", "label": "Prepaid · abcdef00", "unit": "usd", "exponent": 2, "available": 12345.0, "expires_at": NOW + 30 * DAY})
+    );
+    assert_eq!(payload["resources"]["session"]["used"], 10.0);
+    assert_eq!(payload["resources"]["prepaidCredits"]["available"], 500.0);
+    assert_eq!(
+        payload["resources"]["prepaidCredits/00000000-0000-4000-8000-0000000000c3"]["available"],
+        700.0
+    );
+    assert_eq!(payload["plan"], "Max");
+    let mut labelled: serde_json::Value =
+        serde_json::from_slice(&claude_payload("ABCDEF00-1234-4ABC-8DEF-0000000000AA", NOW))?;
+    labelled["balance"]["available_minor"] = json!(999);
+    labelled["balance"]["label"] = json!("Team prepaid");
+    service
+        .import_browser_snapshot(id, &serde_json::to_vec(&labelled)?)
+        .await?;
+    let (_, payload) = stored(&path, id)?;
+    let payload = payload.expect("merged snapshot kept");
+    assert_eq!(
+        payload["resources"][&key],
+        json!({"kind": "balance", "label": "Team prepaid", "unit": "usd", "exponent": 2, "available": 999.0, "expires_at": NOW + 30 * DAY})
+    );
+    assert_eq!(payload["resources"]["prepaidCredits"]["available"], 500.0);
+    let db = registry(&path)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let (_, account) = view.account(id).expect("account renders");
+    assert!(account.notes.iter().any(|note| matches!(
+        note,
+        Note::Balance { amount, unit: Unit::Money(c), label, .. }
+        if (*amount - 9.99).abs() < 1e-9 && c.as_str() == "USD" && label == "Team prepaid"
+    )));
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_capture_rejects_invalid_identity_and_future_without_writing() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let id = seed_claude(&path)?;
+    let service = login(&path);
+    let (_, before) = stored(&path, id)?;
+    assert!(
+        service
+            .import_browser_snapshot(id, &claude_payload("not-a-uuid", NOW))
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .import_browser_snapshot(
+                id,
+                &claude_payload("abcdef00-1234-4abc-8def-0000000000aa", NOW + 301)
+            )
+            .await
+            .is_err()
+    );
+    let (fetched, after) = stored(&path, id)?;
+    assert_eq!(fetched, Some(100));
+    assert_eq!(after, before);
+    let db = registry(&path)?;
+    assert!(db.failure(id)?.is_none());
+    service
+        .import_browser_snapshot(
+            id,
+            &claude_payload("abcdef00-1234-4abc-8def-0000000000aa", NOW),
+        )
+        .await?;
+    let (_, payload) = stored(&path, id)?;
+    assert!(
+        payload.expect("snapshot kept")["resources"]
+            .get("prepaidCredits/abcdef00-1234-4abc-8def-0000000000aa")
+            .is_some()
+    );
     Ok(())
 }
 

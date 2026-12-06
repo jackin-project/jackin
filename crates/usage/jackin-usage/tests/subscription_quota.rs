@@ -753,6 +753,111 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
 }
 
 #[tokio::test]
+async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let imported = "00000000-0000-4000-8000-0000000000b2";
+    let imported_key = format!("prepaidCredits/{imported}");
+    let imported_prior = json!({"kind":"balance","label":"Prepaid · abcdef00","unit":"usd","exponent":2,"available":12345.0,"expires_at":1830297600});
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org,"name":"Primary"}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":700,"currency":"USD"})),
+    );
+    let mut prior = json!({"resources":{"prepaidCredits":{"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0},"prepaidCredits/00000000-0000-4000-8000-0000000000b2":imported_prior.clone()},"prepaidReadAt":0});
+    let absent = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(absent["resources"]["prepaidCredits"]["available"], 700.0);
+    assert_eq!(absent["resources"][&imported_key], imported_prior);
+    prior = absent;
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
+    let unlisted = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(7400),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(unlisted["resources"][&imported_key], imported_prior);
+    prior = unlisted;
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org,"name":"Primary"},{"uuid":imported,"name":"Imported"}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{imported}/prepaid/credits"),
+        Route::status(403),
+    );
+    let forbidden = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(11100),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(forbidden["resources"][&imported_key], imported_prior);
+    prior = forbidden;
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{imported}/prepaid/credits"),
+        ok(json!({"amount":999,"currency":"EUR"})),
+    );
+    let replaced = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(14800),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(
+        replaced["resources"][&imported_key],
+        json!({"kind":"balance","label":"Prepaid · Imported","unit":"eur","exponent":2,"available":999.0})
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
 async fn claude_prepaid_falls_back_to_single_org_when_organizations_unusable() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Claude;

@@ -185,6 +185,22 @@ pub(super) async fn text_field(
         .to_owned())
 }
 
+fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
+    let mut merged = existing.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    if !merged["resources"].is_object() {
+        merged["resources"] = Value::Object(serde_json::Map::new());
+    }
+    if let (Some(target), Some(source)) = (
+        merged["resources"].as_object_mut(),
+        capture["resources"].as_object(),
+    ) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
+
 fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
     use UsageProvider as U;
     Ok(match provider {
@@ -693,19 +709,27 @@ impl OwnedLogin {
                     .ok_or(ConnectionError::Changed)?;
                 if !matches!(
                     account.provider,
-                    UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+                    UsageProvider::OpenAiPlatform
+                        | UsageProvider::GoogleCloudBilling
+                        | UsageProvider::Claude
                 ) {
                     return Err(ConnectionError::CredentialKind);
                 }
-                let expected = db
-                    .identities()?
-                    .get(&id)
-                    .cloned()
-                    .ok_or(ConnectionError::Changed)?;
+                let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
                 let version = db.version(id)?;
                 match crate::snapshot::build_snapshot(account.provider, &expected, &payload, now) {
                     Ok((captured_at, snapshot)) => {
-                        db.put_snapshot(id, version, captured_at, &snapshot)
+                        if account.provider == UsageProvider::Claude {
+                            let existing = db
+                                .snapshots()?
+                                .into_iter()
+                                .find(|(row, _, _)| row.id == id)
+                                .and_then(|(_, _, value)| value);
+                            let merged = merged_capture(existing, &snapshot);
+                            db.put_snapshot(id, version, captured_at, &merged)
+                        } else {
+                            db.put_snapshot(id, version, captured_at, &snapshot)
+                        }
                     }
                     Err(error) => {
                         let message = error.message.clone();
@@ -713,7 +737,10 @@ impl OwnedLogin {
                         if let Ok(mut slot) = slot.lock() {
                             *slot = Some(message.clone());
                         }
-                        let _recorded = db.record_failure(id, version, now, kind, None, &message);
+                        if account.provider != UsageProvider::Claude {
+                            let _recorded =
+                                db.record_failure(id, version, now, kind, None, &message);
+                        }
                         Err(ConnectionError::Invalid)
                     }
                 }

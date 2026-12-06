@@ -256,9 +256,6 @@ async fn read_listed(
             }
         })
         .collect();
-    if let Some(resources) = out["resources"].as_object_mut() {
-        resources.retain(|key, _| !key.starts_with("prepaidCredits/") || keys.contains(key));
-    }
     let mut network_failed = false;
     for (index, (org, name)) in orgs.iter().enumerate() {
         let label = if index == 0 {
