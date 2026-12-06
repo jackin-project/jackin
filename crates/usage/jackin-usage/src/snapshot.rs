@@ -80,6 +80,7 @@ pub fn build_snapshot(
     expected_identity: &str,
     payload: &[u8],
     now: i64,
+    primary_org: Option<uuid::Uuid>,
 ) -> Result<(i64, Value), SnapshotImportError> {
     let parsed: CapturePayload = serde_json::from_slice(payload)
         .map_err(|_| SnapshotImportError::parse("capture payload is not valid JSON"))?;
@@ -108,11 +109,20 @@ pub fn build_snapshot(
                 "capture payload has no account identity; re-run jackin usage capture for the right account",
             )
         })?;
-    if identity != expected_identity {
-        return Err(SnapshotImportError::auth(
-            "captured account does not match this account; re-run jackin usage capture for the right account",
-        ));
-    }
+    let claude_org = if provider == UsageProvider::Claude {
+        Some(uuid::Uuid::parse_str(identity).map_err(|_| {
+            SnapshotImportError::auth(
+                "capture payload identity is not a prepaid organization UUID; re-run jackin usage capture for the right organization",
+            )
+        })?)
+    } else {
+        if identity != expected_identity {
+            return Err(SnapshotImportError::auth(
+                "captured account does not match this account; re-run jackin usage capture for the right account",
+            ));
+        }
+        None
+    };
     let mut resources = serde_json::Map::new();
     if let Some(balance) = &parsed.balance {
         if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
@@ -122,23 +132,49 @@ pub fn build_snapshot(
         }
         if let Some(exponent) = currency_exponent(&balance.currency) {
             let currency = balance.currency.trim().to_ascii_uppercase();
-            let (key, default_label) = match provider {
-                UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
-                _ => ("cloudCredits", "Cloud credit balance"),
-            };
-            let mut resource = json!({
-                "kind": "balance",
-                "unit": currency.to_ascii_lowercase(),
-                "currency": currency,
-                "available": balance.available_minor,
-                "exponent": exponent,
-                "label": balance.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(default_label),
-            });
-            resource["expires_at"] = match balance.expires_at {
-                Some(at) => json!(at),
-                None => Value::Null,
-            };
-            resources.insert(key.to_owned(), resource);
+            let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
+            if let Some(org) = claude_org {
+                let is_primary = primary_org == Some(org);
+                let default_label = if is_primary {
+                    "Prepaid credits".to_owned()
+                } else {
+                    format!("Prepaid · {}", &org.to_string()[..8])
+                };
+                let mut resource = json!({
+                    "kind": "balance",
+                    "unit": currency.to_ascii_lowercase(),
+                    "available": balance.available_minor,
+                    "exponent": exponent,
+                    "label": label.unwrap_or(&default_label),
+                    "captured_at": parsed.captured_at,
+                });
+                if let Some(at) = balance.expires_at {
+                    resource["expires_at"] = json!(at);
+                }
+                if is_primary {
+                    resources.insert("prepaidCredits".to_owned(), resource);
+                } else {
+                    resources.insert(format!("prepaidCredits/{org}"), resource);
+                }
+            } else {
+                let (key, default_label) = match provider {
+                    UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
+                    _ => ("cloudCredits", "Cloud credit balance"),
+                };
+                let mut resource = json!({
+                    "kind": "balance",
+                    "unit": currency.to_ascii_lowercase(),
+                    "currency": currency,
+                    "available": balance.available_minor,
+                    "exponent": exponent,
+                    "label": label.unwrap_or(default_label),
+                });
+                resource["expires_at"] = match balance.expires_at {
+                    Some(at) => json!(at),
+                    None => Value::Null,
+                };
+                resources.insert(key.to_owned(), resource);
+            }
         }
     }
     if let Some(offer) = &parsed.offer {
