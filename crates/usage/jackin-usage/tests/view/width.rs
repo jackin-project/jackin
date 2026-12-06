@@ -281,6 +281,54 @@ fn snapshot_banner_and_failed_footer_survive_narrow_widths() -> Result<()> {
 }
 
 #[test]
+fn long_account_labels_wrap_instead_of_truncating_at_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups[0].accounts[0].label = "Work Account With A Very Long Display Name".to_owned();
+    for width in [40u16, 50, 60] {
+        let shown = text(&view, width, Report::Usage);
+        assert_fits(&shown, width);
+        assert!(
+            shown.contains("Work Account With A Very Long"),
+            "{width}: {shown}"
+        );
+        assert!(shown.contains("Display"), "{width}: {shown}");
+        assert!(shown.contains("Name"), "{width}: {shown}");
+        assert!(
+            !shown.contains("Work Account With A Very…"),
+            "{width}: {shown}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn daily_detail_lines_wrap_instead_of_truncating_at_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups[0].accounts[0].notes.push(Note::Daily {
+        key: "daily".to_owned(),
+        label: "Daily usage".to_owned(),
+        records: Some(2),
+        lines: vec![
+            "per-day counts:".to_owned(),
+            "Monday counted a great many tokens across every model in the whole day".to_owned(),
+        ],
+    });
+    for width in [40u16, 60] {
+        let shown = text(&view, width, Report::Details);
+        assert_fits(&shown, width);
+        let joined = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined
+                .contains("Monday counted a great many tokens across every model in the whole day"),
+            "{width}: {shown}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn truncate_cuts_by_display_width() {
     let cut = view_text::truncate("日本語日本語", 7);
     assert_eq!(cut, "日本語…");

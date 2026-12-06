@@ -101,17 +101,33 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         spans.extend(right.clone());
         Line::of(spans)
     };
+    let wrapped_label = |label: &str| -> Vec<Line> {
+        let display = match &short {
+            Some(short) => format!("{label} #{short}"),
+            None => label.to_owned(),
+        };
+        let mut lines = text::wrap(
+            vec![Span::plain("  ")],
+            MAIN_INDENT,
+            &[Part::new(display, Tone::Strong)],
+            room,
+        );
+        if let Some(first) = lines.first_mut() {
+            let pad = ctx
+                .columns()
+                .saturating_sub(first.width() + right_width)
+                .max(MIN_GAP);
+            first.0.push(Span::plain(" ".repeat(pad)));
+            first.0.extend(right.clone());
+        }
+        lines
+    };
     if let Some(plan) = &account.plan {
         let fits = 2 + text::width(&account.label) + short_width + 3 + text::width(plan) <= room;
         if fits {
             return vec![build(account.label.clone(), Some(plan))];
         }
-        let mut label = account.label.clone();
-        let excess = (2 + text::width(&label) + short_width).saturating_sub(room);
-        if excess > 0 {
-            label = text::truncate(&label, text::width(&label).saturating_sub(excess).max(1));
-        }
-        let mut lines = vec![build(label, None)];
+        let mut lines = wrapped_label(&account.label);
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
@@ -120,12 +136,10 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         ));
         return lines;
     }
-    let mut label = account.label.clone();
-    let excess = (2 + text::width(&label) + short_width).saturating_sub(room);
-    if excess > 0 {
-        label = text::truncate(&label, text::width(&label).saturating_sub(excess).max(1));
+    if 2 + text::width(&account.label) + short_width <= room {
+        return vec![build(account.label.clone(), None)];
     }
-    vec![build(label, None)]
+    wrapped_label(&account.label)
 }
 
 fn meter_block(

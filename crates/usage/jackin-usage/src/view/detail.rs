@@ -371,16 +371,7 @@ fn daily_lines(lines: &[String], ctx: Ctx) -> Vec<Line> {
     lines
         .iter()
         .skip(1)
-        .flat_map(|line| {
-            sub(
-                &[text::truncate(
-                    line,
-                    ctx.columns().saturating_sub(SUB_INDENT),
-                )],
-                SUB_INDENT,
-                ctx,
-            )
-        })
+        .flat_map(|line| sub(std::slice::from_ref(line), SUB_INDENT, ctx))
         .collect()
 }
 
