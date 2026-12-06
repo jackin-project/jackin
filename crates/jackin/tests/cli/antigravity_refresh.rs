@@ -545,9 +545,14 @@ async fn refresh_prints_a_summary_by_default_and_json_only_with_the_flag() -> Te
         );
         assert!(!human.stdout.contains("failed"), "{}", human.stdout);
         assert!(
-            human.stdout.contains(
-                "  skipped Antigravity (Google AI) · cached@example.com:\n          updated by the Antigravity status-line hook\n"
-            ),
+            human
+                .stdout
+                .contains("  skipped Antigravity (Google AI) · cached@example.com:"),
+            "{}",
+            human.stdout
+        );
+        assert!(
+            human.stdout.contains("jackin usage capture "),
             "{}",
             human.stdout
         );

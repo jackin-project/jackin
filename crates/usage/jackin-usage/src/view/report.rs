@@ -252,12 +252,18 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 .then(|| account.short())
                 .into_iter()
                 .collect();
+            let days = at.0.saturating_sub(view.now.0) / 86_400;
+            let relative = if days >= 1 {
+                format!("in {days}d")
+            } else {
+                "in <1d".to_owned()
+            };
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
                 subject: subject(group.name, account, &shorts),
                 detail: format!(
-                    "{label} {} · expires {}",
+                    "{label} {} · expires {} ({relative})",
                     text::amount(amount, unit),
                     text::date(at, view.now, view.utc_offset_secs)
                 ),
@@ -294,31 +300,28 @@ fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Opt
         } if key == meter => Some((label.clone(), *amount, *unit, *expires_at, detail.clone())),
         _ => None,
     })?;
-    let (label, amount, unit, expires_at, detail) = note;
+    let (_, amount, unit, expires_at, _) = note;
     let shorts: Vec<String> = if account.is_duplicate() {
         accounts.iter().copied().map(short_id).collect()
     } else {
         Vec::new()
     };
-    let mut detail_text = label.clone();
-    if let Some(amount) = amount {
-        detail_text.push_str(" · ");
-        detail_text.push_str(&match unit {
-            Some(unit) => text::amount(amount, unit),
-            None => text::number(amount),
-        });
-    }
-    if let Some(at) = expires_at {
-        detail_text.push_str(&format!(
-            " · expires {}",
+    let amount_text = amount.map(|value| match unit {
+        Some(unit) => text::amount(value, unit),
+        None => text::number(value),
+    });
+    let detail_text = match (amount_text, expires_at) {
+        (Some(amount), Some(at)) => format!(
+            "Claim {amount} before it expires {}.",
             text::date(at, view.now, view.utc_offset_secs)
-        ));
-    }
-    if let Some(detail) = detail {
-        detail_text.push_str(" · ");
-        detail_text.push_str(&detail);
-    }
-    detail_text.push_str(" · claimable");
+        ),
+        (Some(amount), None) => format!("Claim {amount}."),
+        (None, Some(at)) => format!(
+            "Claim this offer before it expires {}.",
+            text::date(at, view.now, view.utc_offset_secs)
+        ),
+        (None, None) => "Claim this offer.".to_owned(),
+    };
     Some(AttentionText {
         tag: "CLAIMABLE",
         tone: Tone::Warn,

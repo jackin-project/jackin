@@ -6,7 +6,8 @@ use jackin_testkit::{assert_golden, is_unsplittable_command};
 use jackin_usage::view::render::{self, Ctx, Span, Tone};
 use jackin_usage::view::text::Part;
 use jackin_usage::view::{
-    Feed, Note, Reading, Report, UsageView, ViewFilter, report, text as view_text,
+    Currency, Feed, Note, OfferState, Reading, Report, Unit, UsageView, ViewFilter, report,
+    text as view_text,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -176,6 +177,57 @@ fn cjk_and_emoji_labels_keep_every_line_inside_the_width() -> Result<()> {
         for kind in REPORTS {
             assert_fits(&text(&view, width, kind), width);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_width_drives_layout_with_a_40_column_floor() {
+    assert_eq!(Ctx::new(20).columns(), 40);
+    assert_eq!(Ctx::new(40).columns(), 40);
+    assert_eq!(Ctx::new(80).columns(), 80);
+    assert_eq!(Ctx::new(120).columns(), 120);
+}
+
+#[test]
+fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let account = &mut view.groups[0].accounts[0];
+    account.notes.push(Note::Balance {
+        key: "prepaid".to_owned(),
+        label: "Prepaid · Acme Labs International".to_owned(),
+        amount: 12.0,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: None,
+    });
+    account.notes.push(Note::Offer {
+        key: "dataSharing".to_owned(),
+        label: "Data-sharing free tokens".to_owned(),
+        state: OfferState::Eligible,
+        amount: None,
+        unit: None,
+        expires_at: None,
+        detail: None,
+    });
+    account.notes.push(Note::Daily {
+        key: "daily".to_owned(),
+        label: "API credit balance".to_owned(),
+        records: Some(1),
+        lines: Vec::new(),
+    });
+    for width in [80u16, 120] {
+        let shown = text(&view, width, Report::Usage);
+        for label in [
+            "Prepaid · Acme Labs International",
+            "Data-sharing free tokens",
+            "API credit balance",
+        ] {
+            assert!(shown.contains(label), "{width}: {shown}");
+        }
+        assert!(!shown.contains("Prepaid · Acme…"), "{shown}");
+        assert_fits(&shown, width);
     }
     Ok(())
 }

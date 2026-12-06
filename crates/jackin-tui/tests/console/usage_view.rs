@@ -161,7 +161,7 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
     let all = board(&lab, false).await?;
     for row in &all.rows {
         assert!(
-            text::width(&row.value) <= 32,
+            text::width(&row.value) <= 64,
             "{}: {}",
             row.title,
             row.value
@@ -458,7 +458,7 @@ async fn all_usage_rows_carry_the_freshness_failure_and_duplicate_flags() -> Tes
     assert!(value(&format!("#{} · Claude Weekly", short(13)?))?.starts_with("failed · dup · "));
     for row in &all.rows {
         assert!(
-            text::width(&row.value) <= 32,
+            text::width(&row.value) <= 64,
             "{}: {}",
             row.title,
             row.value

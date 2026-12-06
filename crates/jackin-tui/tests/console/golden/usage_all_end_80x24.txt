@@ -16,8 +16,8 @@
  │  ▎› OpenRouter Account · Free requests          stale · 0% used · 8h 23m ┃ │ 
  │    OpenRouter Account                                         OpenRouter   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
- │    Free requests          ────────────  stale · 0% used · 8h 23m           │ 
- │    Spend                                today 0 USD · week 0 USD · mont…   │ 
+ │    Free requests                  stale · 0% used · 8h 23m                 │ 
+ │    Spend                          today 0 USD · week 0 USD · month 0 USD   │ 
  │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 

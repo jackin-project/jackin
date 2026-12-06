@@ -7,7 +7,7 @@
  │  ▎› NEAR LIMIT · work@example.com ·… stale · 99% used · 5d 8h     Weekly                stale · 99% used · 5d 8h   │ 
  │     NEAR LIMIT · personal@ex… stale · dup · >99% used · 1d 7h     resets in 5d 8h · Mon 07:00                      │ 
  │     DUPLICATE · personal@example.c… duplicate · 2 connections     Plan · Muse Code Max Usage                       │ 
- │                                                                   stale · fetched 13h 57m ago                      │ 
+ │                                                                   13h 57m                                          │ 
  │                                                                   7d window                                        │ 
  │                                                                                                                    │ 
  │                                                                                                                    │ 

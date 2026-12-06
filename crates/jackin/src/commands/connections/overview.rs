@@ -55,9 +55,10 @@ pub(in crate::commands) fn overview(app: &mut App, json: bool) -> Result<(), Com
 }
 
 pub(super) fn context(app: &App) -> Ctx {
-    let width = app.terminal.as_ref().map_or(render::WIDE, |terminal| {
-        terminal.size().cols.get().min(render::WIDE)
-    });
+    let width = app
+        .terminal
+        .as_ref()
+        .map_or(render::WIDE, |terminal| terminal.size().cols.get());
     Ctx::new(width)
 }
 
@@ -256,16 +257,18 @@ pub(super) fn refreshed(
     for (group, quota) in view.accounts() {
         let name = format!("{} · {}", group.name, quota.label);
         if outcome.skipped(quota.id) {
-            let reason = match group.provider {
-                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling => outcome
-                    .message(quota.id)
-                    .unwrap_or(view::text::STATUS_LINE_FEED),
-                _ => view::text::STATUS_LINE_FEED,
-            };
+            let reason = outcome.message(quota.id).unwrap_or("not refreshed");
             lines.extend(entry(
                 "  skipped ",
                 Tone::Warn,
                 &format!("{name}: {reason}"),
+                columns,
+            ));
+            let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
+            lines.extend(view::text::wrap(
+                vec![Span::plain(" ".repeat(ENTRY_INDENT))],
+                ENTRY_INDENT,
+                &[view::text::Part::new(format!("run: {command}"), Tone::Dim).atom(command)],
                 columns,
             ));
             continue;

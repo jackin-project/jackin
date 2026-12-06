@@ -15,7 +15,6 @@ pub const RESETS: &str = "resets";
 
 const CARD_WIDTH: u16 = 80;
 const VALUE_COLUMNS: usize = 32;
-const NO_PLAN: &str = "plan not reported";
 
 #[derive(Debug)]
 pub struct AccountDetails {
@@ -259,8 +258,11 @@ fn main_line(view: &UsageView, meter: &Meter) -> String {
 }
 
 pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
-    let plan = account.plan.as_deref().unwrap_or(NO_PLAN);
-    let mut lines = vec![format!("{plan} · {}", freshness_text(account, view))];
+    let freshness = freshness_text(account, view);
+    let mut lines = vec![match &account.plan {
+        Some(plan) => format!("{plan} · {freshness}"),
+        None => freshness,
+    }];
     lines.extend(account.main.iter().map(|meter| main_line(view, meter)));
     if let Reading::Failed {
         message,
@@ -575,7 +577,7 @@ pub fn note_reading(
     let (name, parts) = card::note_parts(note, view);
     let full = parts.join(" · ");
     let reading = ReadingText {
-        value: text::truncate(&full, VALUE_COLUMNS),
+        value: full.clone(),
         exact: full,
         reset: None,
         inspector: inspector(view, account, None),
