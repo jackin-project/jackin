@@ -32,7 +32,12 @@ async fn check(
                 "/api/oauth/organizations",
                 Route::status(403),
             );
-            server.serve(public, Method::Get, "/api/organizations", Route::status(403));
+            server.serve(
+                public,
+                Method::Get,
+                "/api/organizations",
+                Route::status(403),
+            );
         }
         let key = Secret::new("synthetic-access".into());
         let now = Timestamp(1767225600);

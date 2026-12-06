@@ -185,6 +185,44 @@ pub(super) async fn text_field(
         .to_owned())
 }
 
+fn prepaid_capture_is_stale(
+    existing: Option<&Value>,
+    capture: &Value,
+    primary: Option<Uuid>,
+) -> bool {
+    let Some(existing) = existing else {
+        return false;
+    };
+    let Some(incoming) = capture["resources"].as_object() else {
+        return false;
+    };
+    for (key, value) in incoming {
+        if key != "prepaidCredits" && !key.starts_with("prepaidCredits/") {
+            continue;
+        }
+        let Some(captured_at) = value["captured_at"].as_i64() else {
+            continue;
+        };
+        let mut keys = vec![key.clone()];
+        if key == "prepaidCredits" {
+            if let Some(primary) = primary {
+                keys.push(format!("prepaidCredits/{primary}"));
+            }
+        } else if primary.is_some_and(|primary| key == &format!("prepaidCredits/{primary}")) {
+            keys.push("prepaidCredits".to_owned());
+        }
+        let stale = keys.iter().any(|candidate| {
+            existing["resources"][candidate]["captured_at"]
+                .as_i64()
+                .is_some_and(|stored| stored > captured_at)
+        });
+        if stale {
+            return true;
+        }
+    }
+    false
+}
+
 fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
     let mut merged = existing.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     if !merged["resources"].is_object() {
@@ -199,6 +237,48 @@ fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
         }
     }
     merged
+}
+
+fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
+    let mut merged = merged_capture(existing, capture);
+    if capture["resources"].get("prepaidCredits").is_some()
+        && let Some(primary) = primary
+    {
+        if let Some(resources) = merged["resources"].as_object_mut() {
+            resources.remove(&format!("prepaidCredits/{primary}"));
+        }
+        merged["prepaidPrimary"] = serde_json::json!(primary.to_string());
+    }
+    merged
+}
+
+struct CaptureWrite {
+    id: Uuid,
+    version: CredentialVersion,
+    now: i64,
+    captured_at: i64,
+    provider: UsageProvider,
+    primary: Option<Uuid>,
+}
+
+fn store_capture(
+    db: &mut AccountRegistry,
+    write: CaptureWrite,
+    existing: Option<Value>,
+    snapshot: &Value,
+    slot: &Arc<std::sync::Mutex<Option<String>>>,
+) -> Result<(), ConnectionError> {
+    if write.provider != UsageProvider::Claude {
+        return db.put_snapshot(write.id, write.version, write.captured_at, snapshot);
+    }
+    if prepaid_capture_is_stale(existing.as_ref(), snapshot, write.primary) {
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some("capture is older than the stored prepaid balance for this organization; re-run jackin usage capture".into());
+        }
+        return Err(ConnectionError::Invalid);
+    }
+    let merged = merged_claude_capture(existing, snapshot, write.primary);
+    db.put_snapshot(write.id, write.version, write.now, &merged)
 }
 
 fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
@@ -698,6 +778,13 @@ impl OwnedLogin {
     ) -> Result<(), LoginError> {
         let payload = payload.to_vec();
         let now = self.clock.now().0;
+        let cancel = CancellationToken::new();
+        let _lease = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            self.account_lease(id, &cancel),
+        )
+        .await
+        .map_err(|_| LoginError::Timeout)??;
         let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
         let slot = Arc::clone(&captured);
         let result = self
@@ -717,20 +804,45 @@ impl OwnedLogin {
                 }
                 let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
                 let version = db.version(id)?;
-                match crate::snapshot::build_snapshot(account.provider, &expected, &payload, now) {
-                    Ok((captured_at, snapshot)) => {
-                        if account.provider == UsageProvider::Claude {
-                            let existing = db
-                                .snapshots()?
-                                .into_iter()
-                                .find(|(row, _, _)| row.id == id)
-                                .and_then(|(_, _, value)| value);
-                            let merged = merged_capture(existing, &snapshot);
-                            db.put_snapshot(id, version, now, &merged)
-                        } else {
-                            db.put_snapshot(id, version, captured_at, &snapshot)
-                        }
-                    }
+                let existing = if account.provider == UsageProvider::Claude {
+                    db.snapshots()?
+                        .into_iter()
+                        .find(|(row, _, _)| row.id == id)
+                        .and_then(|(_, _, value)| value)
+                } else {
+                    None
+                };
+                let identity_org = expected
+                    .split('/')
+                    .nth(1)
+                    .and_then(|value| Uuid::parse_str(value).ok());
+                let stored_primary = existing.as_ref().and_then(|value| {
+                    value["prepaidPrimary"]
+                        .as_str()
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                });
+                let primary = identity_org.or(stored_primary);
+                match crate::snapshot::build_snapshot(
+                    account.provider,
+                    &expected,
+                    &payload,
+                    now,
+                    primary,
+                ) {
+                    Ok((captured_at, snapshot)) => store_capture(
+                        &mut db,
+                        CaptureWrite {
+                            id,
+                            version,
+                            now,
+                            captured_at,
+                            provider: account.provider,
+                            primary,
+                        },
+                        existing,
+                        &snapshot,
+                        &slot,
+                    ),
                     Err(error) => {
                         let message = error.message.clone();
                         let kind = error.kind;

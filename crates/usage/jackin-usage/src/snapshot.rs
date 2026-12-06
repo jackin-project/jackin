@@ -80,6 +80,7 @@ pub fn build_snapshot(
     expected_identity: &str,
     payload: &[u8],
     now: i64,
+    primary_org: Option<uuid::Uuid>,
 ) -> Result<(i64, Value), SnapshotImportError> {
     let parsed: CapturePayload = serde_json::from_slice(payload)
         .map_err(|_| SnapshotImportError::parse("capture payload is not valid JSON"))?;
@@ -133,18 +134,28 @@ pub fn build_snapshot(
             let currency = balance.currency.trim().to_ascii_uppercase();
             let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
             if let Some(org) = claude_org {
-                let default_label = format!("Prepaid · {}", &org.to_string()[..8]);
+                let is_primary = primary_org == Some(org);
+                let default_label = if is_primary {
+                    "Prepaid credits".to_owned()
+                } else {
+                    format!("Prepaid · {}", &org.to_string()[..8])
+                };
                 let mut resource = json!({
                     "kind": "balance",
                     "unit": currency.to_ascii_lowercase(),
                     "available": balance.available_minor,
                     "exponent": exponent,
                     "label": label.unwrap_or(&default_label),
+                    "captured_at": parsed.captured_at,
                 });
                 if let Some(at) = balance.expires_at {
                     resource["expires_at"] = json!(at);
                 }
-                resources.insert(format!("prepaidCredits/{org}"), resource);
+                if is_primary {
+                    resources.insert("prepaidCredits".to_owned(), resource);
+                } else {
+                    resources.insert(format!("prepaidCredits/{org}"), resource);
+                }
             } else {
                 let (key, default_label) = match provider {
                     UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),

@@ -93,9 +93,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         .filter(|value| !value.is_empty())
         .and_then(|value| uuid::Uuid::parse_str(value).ok());
     let mut resolved_org = ctx_org;
-    let mut profile_attempted = false;
     if !held && ctx.due("planReadAt", 3600, 0) {
-        profile_attempted = true;
         if let Ok(profile) = ctx
             .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
             .await
@@ -111,7 +109,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     } else {
         ctx.restore(&mut out, &["plan", "planReadAt"]);
     }
-    read_prepaid(ctx, &mut out, resolved_org, profile_attempted).await;
+    read_prepaid(ctx, &mut out, resolved_org).await;
     if out["plan"]
         .as_str()
         .is_some_and(|s| s.starts_with("Enterprise"))
@@ -122,13 +120,8 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     Ok(out)
 }
 
-async fn read_prepaid(
-    ctx: &Read<'_>,
-    out: &mut Value,
-    resolved_org: Option<uuid::Uuid>,
-    profile_attempted: bool,
-) {
-    ctx.restore(out, &["prepaidReadAt"]);
+async fn read_prepaid(ctx: &Read<'_>, out: &mut Value, resolved_org: Option<uuid::Uuid>) {
+    ctx.restore(out, &["prepaidReadAt", "prepaidPrimary"]);
     if let Some(prior) = ctx.prior["resources"].as_object() {
         for (key, value) in prior {
             if (key == "prepaidCredits" || key.starts_with("prepaidCredits/")) && value.is_object()
@@ -177,8 +170,10 @@ async fn read_prepaid(
         read_listed(ctx, out, resolved_org, &rows).await;
     } else if network_failed {
         keep_prior_stamp(ctx, out);
+    } else if let Some(org) = resolved_org {
+        read_listed(ctx, out, resolved_org, &[(org, String::new())]).await;
     } else {
-        read_single(ctx, out, resolved_org, profile_attempted).await;
+        out["prepaidReadAt"] = json!(ctx.now);
     }
 }
 
@@ -239,6 +234,22 @@ async fn read_listed(
     rows: &[(uuid::Uuid, String)],
 ) {
     let primary = resolved_org.unwrap_or(rows[0].0);
+    let old_primary = ctx.prior["prepaidPrimary"]
+        .as_str()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    if let Some(old) = old_primary.filter(|old| *old != primary)
+        && let Some(resources) = out["resources"].as_object_mut()
+    {
+        let bare = resources.remove("prepaidCredits");
+        let cached = resources.remove(&format!("prepaidCredits/{primary}"));
+        if let Some(bare) = bare {
+            resources.insert(format!("prepaidCredits/{old}"), bare);
+        }
+        if let Some(cached) = cached {
+            resources.insert("prepaidCredits".to_owned(), cached);
+        }
+    }
+    out["prepaidPrimary"] = json!(primary.to_string());
     let mut orgs: Vec<(uuid::Uuid, String)> = vec![(primary, String::new())];
     for (id, name) in rows {
         if *id != primary {
@@ -273,41 +284,6 @@ async fn read_listed(
         keep_prior_stamp(ctx, out);
     } else {
         out["prepaidReadAt"] = json!(ctx.now);
-    }
-}
-
-async fn read_single(
-    ctx: &Read<'_>,
-    out: &mut Value,
-    mut resolved_org: Option<uuid::Uuid>,
-    profile_attempted: bool,
-) {
-    let mut network_failed = false;
-    if resolved_org.is_none() && !profile_attempted {
-        match ctx
-            .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
-            .await
-        {
-            Ok(profile) => {
-                resolved_org = profile_org(&profile);
-                if resolved_org.is_none() {
-                    out["prepaidReadAt"] = json!(ctx.now);
-                }
-            }
-            Err(ProviderError::Network(_)) => network_failed = true,
-            Err(_) => out["prepaidReadAt"] = json!(ctx.now),
-        }
-    } else if resolved_org.is_none() {
-        out["prepaidReadAt"] = json!(ctx.now);
-    }
-    if let Some(org) = resolved_org {
-        if fetch_prepaid(ctx, out, "prepaidCredits", org, "Prepaid credits").await {
-            keep_prior_stamp(ctx, out);
-        } else {
-            out["prepaidReadAt"] = json!(ctx.now);
-        }
-    } else if network_failed {
-        keep_prior_stamp(ctx, out);
     }
 }
 
