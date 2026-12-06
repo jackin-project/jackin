@@ -726,7 +726,7 @@ impl OwnedLogin {
                                 .find(|(row, _, _)| row.id == id)
                                 .and_then(|(_, _, value)| value);
                             let merged = merged_capture(existing, &snapshot);
-                            db.put_snapshot(id, version, captured_at, &merged)
+                            db.put_snapshot(id, version, now, &merged)
                         } else {
                             db.put_snapshot(id, version, captured_at, &snapshot)
                         }
