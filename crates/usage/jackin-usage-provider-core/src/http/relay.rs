@@ -101,7 +101,9 @@ impl HubProvider {
             Self::Claude => {
                 url.host_str() == Some("api.anthropic.com")
                     && (matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
-                        || prepaid_credits_path(url.path()))
+                        || (url.query().is_none()
+                            && url.fragment().is_none()
+                            && prepaid_credits_path(url.path())))
             }
             Self::Grok => {
                 url.host_str() == Some("cli-chat-proxy.grok.com")
