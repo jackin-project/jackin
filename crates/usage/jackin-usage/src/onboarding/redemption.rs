@@ -171,7 +171,7 @@ impl OwnedLogin {
     ) -> Result<(Secret, Option<String>, CredentialVersion), LoginError> {
         let (mut version, bytes) = self.read_credential(account.id).await?;
         if account.provider == UsageProvider::Zai {
-            let (_, key) = KeyConnection::decode(core_provider(account.provider), &bytes)?;
+            let (_, key) = KeyConnection::decode(core_provider(account.provider)?, &bytes)?;
             return Ok((key, None, version));
         }
         let provider = match account.provider {

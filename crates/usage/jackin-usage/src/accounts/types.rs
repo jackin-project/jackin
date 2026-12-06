@@ -28,10 +28,14 @@ pub enum UsageProvider {
     Antigravity,
     OpenCode,
     OpenRouter,
+    #[serde(rename = "openai-platform")]
+    OpenAiPlatform,
+    #[serde(rename = "google-cloud-billing")]
+    GoogleCloudBilling,
 }
 
 impl UsageProvider {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Claude,
         Self::ChatGpt,
         Self::Muse,
@@ -43,6 +47,8 @@ impl UsageProvider {
         Self::Antigravity,
         Self::OpenCode,
         Self::OpenRouter,
+        Self::OpenAiPlatform,
+        Self::GoogleCloudBilling,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -58,6 +64,8 @@ impl UsageProvider {
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::OpenRouter => "openrouter",
+            Self::OpenAiPlatform => "openai-platform",
+            Self::GoogleCloudBilling => "google-cloud-billing",
         }
     }
 }
@@ -82,6 +90,7 @@ impl FromStr for UsageProvider {
 pub enum CandidateIdentity {
     OAuth(Option<String>),
     ApiKey(KeyFingerprint),
+    BrowserSnapshot(String),
 }
 
 #[derive(Clone)]
@@ -98,6 +107,7 @@ impl fmt::Debug for CandidateIdentity {
         f.write_str(match self {
             Self::OAuth(_) => "OAuth(<redacted>)",
             Self::ApiKey(_) => "ApiKey(<redacted>)",
+            Self::BrowserSnapshot(_) => "BrowserSnapshot(<non-secret>)",
         })
     }
 }
@@ -114,8 +124,8 @@ impl CandidateIdentity {
         provider: UsageProvider,
     ) -> Result<(&'static str, Option<&str>), ConnectionError> {
         use UsageProvider::{
-            Antigravity, ChatGpt, Claude, Grok, Kimi, Mimo, MiniMax, Muse, OpenCode, OpenRouter,
-            Zai,
+            Antigravity, ChatGpt, Claude, GoogleCloudBilling, Grok, Kimi, Mimo, MiniMax, Muse,
+            OpenAiPlatform, OpenCode, OpenRouter, Zai,
         };
         match (self, provider) {
             (
@@ -124,6 +134,11 @@ impl CandidateIdentity {
             ) => Ok(("oauth", id.as_deref().filter(|id| !id.is_empty()))),
             (Self::ApiKey(key), Zai | OpenRouter | Mimo | MiniMax | Kimi) => {
                 Ok(("key", Some(&key.0)))
+            }
+            (Self::BrowserSnapshot(id), OpenAiPlatform | GoogleCloudBilling)
+                if !id.trim().is_empty() =>
+            {
+                Ok(("browser-snapshot", Some(id.trim())))
             }
             _ => Err(ConnectionError::CredentialKind),
         }
