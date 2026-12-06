@@ -241,3 +241,39 @@ trailing newline (passphrases may contain spaces).
   (review amendments). Live-verification status per provider is in the
   session table of 2026-12-06; Anthropic OAuth prepaid and all
   session-cookie wallet reads remain unverified against live APIs.
+
+## 7. Addendum 2026-12-06 (passkey unblock, final verified balances)
+
+Gmail access was recovered via passkey, not password: Google offers
+"Use your passkey" under "Try another way" for alexey@chainargos.com.
+Flow: identifier URL with `Email=` prefilled -> Next -> Try another way
+-> Use your passkey -> human approves (Touch ID) in the isolated CDP
+Chrome -> Gmail session persists in that throwaway profile. In the
+SAME Chrome lifetime, all Claude magic-link flows then succeed; between
+Claude accounts, delete only claude-domain cookies
+(`Network.getAllCookies` + `Network.deleteCookies` for /claude/
+domains) and POST `/api/auth/logout`, keeping the Gmail session.
+The subscription org returns prepaid HTTP 403 under the prepaid API
+org session (scope rule in §2); the Individual Org reads 200.
+
+Verified balances (granted / spent / remaining, expiry):
+- Anthropic alexey@ f6d34195: 650.00/179.18/470.82 SGD purchased, no
+  expiry; Ali's Org 151315fc: 200/0/200 USD, exp 2027-01-05.
+- Anthropic alexey2 cb0d05e0: 200/0/200 USD granted 2026-12-03,
+  exp 2027-01-06. Subscription org 23befe54 prepaid 403.
+- Anthropic alexey4 8c28348e: 200/0/200 USD granted 2026-11-30,
+  exp 2026-12-15. Subscription org 059d102c prepaid 403.
+- Anthropic alexey3 f87554db: 200/0/200 USD granted 2026-11-30,
+  exp 2026-12-15. Subscription org bd6cdbea prepaid 403.
+- OpenAI alexey@ Personal: 200/0/200 USD exp 2026-12-08 (prior $4
+  grant inactive; wallet header $4/$204). ChainArgos API org exists in
+  the org chooser but is not the subscription-linked org; its prepaid
+  balance was not separately read.
+- OpenAI alexey2 Personal: 200/0/200 exp 2026-12-17 (prior $62 inactive).
+- OpenAI alexey@zhokhov Personal: 200/0/200 exp 2027-01-04 (prior $180
+  inactive).
+- Google donbeave 01A875-9A1684-FBF6D7: Welcome 384.83/0/384.83 SGD,
+  2026-11-07 -> 2027-02-06.
+OpenAI org lesson: at first Platform login an org chooser appears
+(ChainArgos vs Personal); subscription credits live only on the
+ChatGPT-linked Personal org.
