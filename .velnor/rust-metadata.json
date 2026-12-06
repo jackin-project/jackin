@@ -2332,6 +2332,16 @@
               "requires_features": false
             },
             {
+              "name": "browser_snapshot",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage/tests/browser_snapshot.rs",
+              "requires_features": false
+            },
+            {
               "name": "connected_accounts",
               "kinds": [
                 "test"
@@ -3253,5 +3263,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "d2f38eff19a1d8fdb59357d822759a9871c7b5b0932cf60a4746b13aebe750dd",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "7701cc9508da4f40a1f15e0a6b4ba57d0d90c328f0bc4498af1e71ee8f9802d1"
+  "layout": "74e0acb7314ee319e81cd307c4b5d9d39e808259da829ae7cff96c6f2da8519b"
 }
