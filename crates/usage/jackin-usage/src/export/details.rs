@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{amount, snapshot_account};
+use super::{AccountExport, amount, export_account};
 use crate::accounts::{RefreshFailure, StoredSnapshot};
 use crate::dashboard::DashboardSettings;
+use crate::state::LastOutcome;
 use jackin_core::{Timestamp, plain};
 use serde_json::{Map, Value, json};
 
@@ -302,13 +303,23 @@ pub fn details_account(
     settings: &DashboardSettings,
     failure: Option<&RefreshFailure>,
     now: Timestamp,
-) -> Value {
-    let mut out = snapshot_account(&row.0, row.1, row.2.as_ref(), now.0);
-    if let Some(data) = row.2.as_ref() {
-        enrich(&mut out["usage"], data);
+) -> AccountExport {
+    let outcome = LastOutcome::from_stored(
+        failure,
+        row.2.as_ref(),
+        settings
+            .conceal_names
+            .then_some("Current usage unavailable."),
+    );
+    let mut out = export_account(&row.0, row.1, row.2.as_ref(), outcome, now.0);
+    if let Some(data) = row.2.as_ref()
+        && let Some(usage) = out.usage.as_mut()
+    {
+        enrich(usage, data);
     }
     if let Some(resets) = out
-        .get_mut("usage")
+        .usage
+        .as_mut()
         .and_then(|usage| usage.get_mut("resets"))
         .and_then(Value::as_array_mut)
     {
@@ -318,7 +329,7 @@ pub fn details_account(
             }
         }
     }
-    let mut display_data = out["usage"].clone();
+    let mut display_data = out.usage.clone().unwrap_or(Value::Null);
     if let Some(branches) = display_data.get("daily").cloned() {
         for name in ["consumption", "bills"] {
             if branches[name].is_object()
@@ -329,17 +340,14 @@ pub fn details_account(
         }
     }
     let view = (!display_data.is_null()).then_some(display_data);
-    let detail = crate::presentation::detail((row.0, row.1, view), now, settings);
-    out["account"]["label"] = if settings.conceal_names {
+    let (label, mut lines) =
+        crate::presentation::export_detail_lines((row.0, row.1, view), now, settings);
+    out.account.label = if settings.conceal_names {
         crate::dashboard::concealed_label(index)
     } else {
-        detail.label
-    }
-    .into();
-    let mut lines = detail.details;
+        label
+    };
     if let Some(f) = failure {
-        out["stale"] = true.into();
-        out["failure"] = json!({"kind":f.kind,"retry_at":f.retry_at});
         lines.insert(
             0,
             format!(
@@ -349,38 +357,35 @@ pub fn details_account(
             ),
         );
     }
-    for (index, reset) in out["usage"]["resets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let status = if reset["usable"] == true {
-            "Ready"
-        } else {
-            "Unavailable"
-        };
-        let kind = reset["kind"].as_str().unwrap_or("reset");
-        let expiry = reset["expiresAt"]
-            .as_i64()
-            .map(Timestamp)
-            .map_or_else(|| "unknown".into(), Timestamp::rfc3339);
-        lines.push(format!(
-            "Reset {} · {} · {status} · expires {expiry}",
-            index + 1,
-            plain(kind)
-        ));
+    if let Some(usage) = out.usage.as_ref() {
+        for (index, reset) in usage["resets"].as_array().into_iter().flatten().enumerate() {
+            let status = if reset["usable"] == true {
+                "Ready"
+            } else {
+                "Unavailable"
+            };
+            let kind = reset["kind"].as_str().unwrap_or("reset");
+            let expiry = reset["expiresAt"]
+                .as_i64()
+                .map(Timestamp)
+                .map_or_else(|| "unknown".into(), Timestamp::rfc3339);
+            lines.push(format!(
+                "Reset {} · {} · {status} · expires {expiry}",
+                index + 1,
+                plain(kind)
+            ));
+        }
+        if let Some(method) = usage["authMethod"].as_str() {
+            lines.push(format!("Authentication · {}", plain(method)));
+        }
+        if let Some(at) = usage["period_start"].as_i64() {
+            lines.push(format!("Period started · {}", Timestamp(at).rfc3339()));
+        }
+        for report in ["counts", "credits"] {
+            day_lines(report, &usage["history"][report]["days"], &mut lines);
+        }
+        day_lines("Activity", &usage["activity"]["days"], &mut lines);
     }
-    if let Some(method) = out["usage"]["authMethod"].as_str() {
-        lines.push(format!("Authentication · {}", plain(method)));
-    }
-    if let Some(at) = out["usage"]["period_start"].as_i64() {
-        lines.push(format!("Period started · {}", Timestamp(at).rfc3339()));
-    }
-    for report in ["counts", "credits"] {
-        day_lines(report, &out["usage"]["history"][report]["days"], &mut lines);
-    }
-    day_lines("Activity", &out["usage"]["activity"]["days"], &mut lines);
-    out["details"] = json!(lines);
+    out.details = Some(lines);
     out
 }

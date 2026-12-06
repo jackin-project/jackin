@@ -699,13 +699,13 @@ fn openrouter_account_details_explain_key_scope_in_the_console_and_cli() -> Resu
             .pop()
             .ok_or("missing console account")?;
         let snapshot = registry.snapshots()?.pop().ok_or("missing snapshot")?;
-        let cli = export::details_account(
+        let cli = serde_json::to_value(export::details_account(
             snapshot,
             0,
             &registry.dashboard_settings()?,
             None,
             login.now(),
-        );
+        ))?;
         let cli_lines: Vec<String> = serde_json::from_value(cli["details"].clone())?;
         for (lines, expected) in [(&entry.details, &console), (&cli_lines, &expected)] {
             let scope: Vec<&str> = lines
@@ -867,7 +867,13 @@ fn usage_overview_compacts_large_known_quantities_and_details_keep_exact_values(
             .iter()
             .any(|line| line.starts_with("Token Plan <1% used"))
     );
-    let cli = export::details_account(snapshot, 0, &registry.dashboard_settings()?, None, now);
+    let cli = serde_json::to_value(export::details_account(
+        snapshot,
+        0,
+        &registry.dashboard_settings()?,
+        None,
+        now,
+    ))?;
     let cli_lines: Vec<String> = serde_json::from_value(cli["details"].clone())?;
     assert!(
         cli_lines
@@ -879,5 +885,73 @@ fn usage_overview_compacts_large_known_quantities_and_details_keep_exact_values(
             .iter()
             .any(|line| line == "Remaining · 50474251078 credits")
     );
+    Ok(())
+}
+
+#[test]
+fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let missing_path = temp.path().join("missing/accounts.sqlite3");
+    assert!(
+        AccountRegistry::open_read_only_with_vault(
+            &missing_path,
+            jackin_testkit::MemoryVault::shared(),
+        )?
+        .is_none()
+    );
+    assert!(!missing_path.exists());
+
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let mut rw = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+    let id =
+        rw.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-wal")?;
+
+    let writer = rusqlite::Connection::open(&path)?;
+    let mode: String = writer.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    writer.execute_batch("BEGIN IMMEDIATE; UPDATE accounts SET label='Pending';")?;
+
+    let ro =
+        AccountRegistry::open_read_only_with_vault(&path, jackin_testkit::MemoryVault::shared())?
+            .ok_or("missing registry")?;
+    let snapshots = ro.snapshots()?;
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].0.id, id);
+    assert_eq!(snapshots[0].0.label, "Platform");
+
+    writer.execute_batch("COMMIT;")?;
+    drop(ro);
+    drop(writer);
+    drop(rw);
+
+    let delete_path = temp.path().join("delete_mode/accounts.sqlite3");
+    let delete_dir = delete_path.parent().ok_or("parent")?;
+    std::fs::create_dir_all(delete_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(delete_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let raw = rusqlite::Connection::open(&delete_path)?;
+    raw.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
+    )?;
+    drop(raw);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&delete_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let ro_delete = AccountRegistry::open_read_only_with_vault(
+        &delete_path,
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("missing delete db")?;
+    assert!(ro_delete.snapshots()?.is_empty());
+    drop(ro_delete);
+    let check = rusqlite::Connection::open(&delete_path)?;
+    let mode_after: String = check.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    assert_eq!(mode_after.to_ascii_lowercase(), "delete");
     Ok(())
 }

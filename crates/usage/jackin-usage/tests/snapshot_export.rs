@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_usage::accounts::{AccountPreferences, ConnectedAccount, UsageProvider};
+use jackin_usage::accounts::{
+    AccountPreferences, AcquisitionMode, ConnectedAccount, UsageProvider,
+};
 use jackin_usage::export::snapshot_account;
 use serde_json::json;
 use uuid::Uuid;
@@ -14,6 +16,7 @@ fn public_snapshot_keeps_quantities_and_excludes_credentials_inventory_and_histo
         label: "Work".into(),
         position: 2,
         preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
     };
     let private = json!({
         "plan":"Enterprise","resources":{
@@ -25,7 +28,13 @@ fn public_snapshot_keeps_quantities_and_excludes_credentials_inventory_and_histo
     assert_eq!(
         snapshot_account(&account, Some(20), Some(&private), 620),
         json!({
-            "account":{"id":account.id,"label":"Work","provider":"claude"},"fetched_at":20,"expires_at":620,"stale":true,
+            "account":{"id":account.id,"label":"Work","provider":"claude"},
+            "acquisition":"polled_api",
+            "freshness":"stale",
+            "fetched_at":20,
+            "expires_at":620,
+            "stale":true,
+            "outcome":{"state":"ok"},
             "usage":{"plan":"Enterprise","resources":{
                 "extraUsage":{"kind":"consumption","unit":"jpy","used":0,"limit":4000,"utilization":0.0,"window_seconds":18000},
                 "rateLimitResets":{"kind":"balance","unit":"resets","available":2,"expires_at":[30,40]}}}
@@ -37,6 +46,9 @@ fn public_snapshot_keeps_quantities_and_excludes_credentials_inventory_and_histo
     };
     let missing = snapshot_account(&second, None, None, 620);
     assert_eq!(missing["account"]["id"], second.id.to_string());
+    assert_eq!(missing["acquisition"], "polled_api");
+    assert_eq!(missing["freshness"], "never_read");
+    assert_eq!(missing["outcome"], json!({"state": "ok"}));
     assert!(missing["usage"].is_null());
     assert!(missing.get("fetched_at").is_none());
 }
@@ -52,6 +64,7 @@ fn exact_string_amounts_pass_through_the_snapshot_and_the_details_without_quotes
         label: "Router".into(),
         position: 0,
         preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
     };
     let snapshot = json!({
         "resources":{
@@ -71,13 +84,14 @@ fn exact_string_amounts_pass_through_the_snapshot_and_the_details_without_quotes
             "balance":{"kind":"balance","unit":"usd","available":"0.0000000000000000001"}})
     );
     let row = (account, Some(20), Some(snapshot));
-    let report = details_account(
+    let report = serde_json::to_value(details_account(
         row,
         0,
         &DashboardSettings::default(),
         None,
         jackin_core::Timestamp(620),
-    );
+    ))
+    .unwrap_or_default();
     assert_eq!(
         report["usage"]["period_spend"]["today"],
         json!({"spend":"0.1000000000000000001","byokSpend":"0.2","tokens":3})
@@ -108,6 +122,7 @@ fn stored_amount_text_is_written_in_canonical_form_and_only_amount_fields_take_t
         label: "Router".into(),
         position: 0,
         preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
     };
     let snapshot = json!({
         "resources":{
@@ -134,6 +149,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         label: "Platform".into(),
         position: 0,
         preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::ManualBrowserCapture,
     };
     let openai_snapshot = json!({
         "captured_at": 1_800_000_000,
@@ -166,6 +182,10 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         Some(&openai_snapshot),
         1_800_000_100,
     );
+    assert_eq!(public_openai["acquisition"], "manual_browser_capture");
+    assert_eq!(public_openai["freshness"], "fresh");
+    assert_eq!(public_openai["stale"], false);
+    assert_eq!(public_openai["expires_at"], 1_800_000_000 + 86_400);
     assert_eq!(
         public_openai["usage"]["resources"],
         json!({
@@ -185,13 +205,14 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
             }
         })
     );
-    let details_openai = details_account(
+    let details_openai = serde_json::to_value(details_account(
         (openai, Some(1_800_000_000), Some(openai_snapshot)),
         0,
         &DashboardSettings::default(),
         None,
         jackin_core::Timestamp(1_800_000_100),
-    );
+    ))
+    .unwrap_or_default();
     assert_eq!(
         details_openai["usage"]["resources"]["platformCredits"]["expires_at"],
         1_802_592_000
@@ -212,6 +233,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         label: "Cloud".into(),
         position: 1,
         preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::ManualBrowserCapture,
     };
     let google_snapshot = json!({
         "captured_at": 1_800_000_000,

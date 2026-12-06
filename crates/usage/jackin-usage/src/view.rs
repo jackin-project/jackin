@@ -12,9 +12,9 @@ pub mod text;
 pub use build::{ViewFilter, build};
 pub use card::card;
 pub use model::{
-    AccountQuota, Activity, Attention, Currency, Fact, Feed, Meter, Note, OfferState,
-    PositiveAmount, ProviderGroup, Reading, ResetCredit, ResetStatus, Role, TodayTokens, Unit,
-    UsageView, Used, UsedFraction, short_id,
+    AccountQuota, Activity, Attention, Currency, Fact, Meter, Note, OfferState, PositiveAmount,
+    ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView, Used,
+    UsedFraction, short_id,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;

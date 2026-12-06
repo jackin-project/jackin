@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::ConnectionError;
+use crate::state::AcquisitionMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +67,25 @@ impl UsageProvider {
             Self::OpenRouter => "openrouter",
             Self::OpenAiPlatform => "openai-platform",
             Self::GoogleCloudBilling => "google-cloud-billing",
+        }
+    }
+
+    pub const fn default_acquisition(self) -> AcquisitionMode {
+        match self {
+            Self::OpenAiPlatform | Self::GoogleCloudBilling => {
+                AcquisitionMode::ManualBrowserCapture
+            }
+            Self::Claude
+            | Self::ChatGpt
+            | Self::Muse
+            | Self::Grok
+            | Self::Kimi
+            | Self::Zai
+            | Self::MiniMax
+            | Self::Mimo
+            | Self::Antigravity
+            | Self::OpenCode
+            | Self::OpenRouter => AcquisitionMode::PolledApi,
         }
     }
 }
@@ -160,6 +180,7 @@ pub struct ConnectedAccount {
     pub label: String,
     pub position: i64,
     pub preferences: AccountPreferences,
+    pub acquisition: AcquisitionMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

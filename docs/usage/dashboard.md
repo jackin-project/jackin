@@ -10,7 +10,7 @@ The default warnings apply at 30% remaining and the critical level at 10%. Thres
 
 **Burning Fast** projects usage to the provider's reset using its window length. A projection needs at least a minute and 1% of the window to have elapsed. A limit already burning fast remains listed as its pace approaches the cap, until its projection falls to 90% or less of the cap. Optional pace marks show the elapsed share of the window on the used meter. **Use It or Lose It** flags a non-currency window longer than a day when over half remains and the reset is within the next 24 hours. Both Priority sections are enabled by default. Pace marks and the four notification switches start disabled.
 
-Alerts appear inside the terminal. The first reading establishes a baseline. A drop across warning and critical delivers the critical alert when enabled. Level alerts rearm on recovery. A rolling reset moving forward before its previous deadline keeps its alert history. A new window can alert again after the former reset has passed. Closing the console ends its notification session.
+Alerts appear inside the terminal. The first reading establishes a baseline. A drop across warning and critical delivers the critical alert when enabled. Level alerts rearm on recovery. A rolling reset moving forward before its previous deadline keeps its alert history. A new window can alert again after the former reset has passed. Past-reset meters (`rolled_over`) suppress **Critical**, **Used Up**, and **Burning Fast** alerts and contribute `0` used to combined accounts until the next reading arrives. Closing the console ends its notification session.
 
 ## Combining accounts and sharing
 

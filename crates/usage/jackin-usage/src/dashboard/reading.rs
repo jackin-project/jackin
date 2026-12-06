@@ -20,6 +20,7 @@ pub(super) struct Measure {
     pub reset: Option<i64>,
     pub period: Option<i64>,
     pub empty_balance: bool,
+    pub rolled_over: bool,
     pub parts: Vec<(String, f64)>,
     pub detail: Vec<String>,
     exact: ExactText,
@@ -101,13 +102,17 @@ pub(super) fn default_order(id: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-pub(super) fn read(body: &Value, now: Option<i64>) -> Vec<(String, Measure)> {
+pub(super) fn read(
+    body: &Value,
+    fetched_at: Option<i64>,
+    now: Option<i64>,
+) -> Vec<(String, Measure)> {
     let mut readings: Vec<_> = body["resources"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(id, resource)| {
-            let mut metric = decode(id, resource)?;
+            let mut metric = decode(id, resource, fetched_at, now)?;
             if id == "rateLimitResets" {
                 for grant in body["resets"].as_array().into_iter().flatten() {
                     let status = if grant["usable"] == true {
@@ -128,6 +133,8 @@ pub(super) fn read(body: &Value, now: Option<i64>) -> Vec<(String, Measure)> {
         && let Some(m) = decode(
             "payAsYouGo",
             &json!({"kind":"amount","unit":"usd","amount":cap}),
+            None,
+            None,
         )
     {
         readings.push(("payAsYouGo".into(), m));
@@ -237,6 +244,8 @@ fn history(id: &str, range: &Value, spend: bool) -> Option<Measure> {
     let mut m = decode(
         id,
         &json!({"kind":"history","unit":unit,"amount":totals[field]}),
+        None,
+        None,
     )?;
     if let Some((observed, expected)) = range["observedDays"]
         .as_u64()
@@ -325,7 +334,12 @@ fn scaled_integer(field: &Value, exponent: u32) -> Option<String> {
     ))
 }
 
-pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
+pub(super) fn decode(
+    id: &str,
+    v: &Value,
+    fetched_at: Option<i64>,
+    now: Option<i64>,
+) -> Option<Measure> {
     let kind = v["kind"].as_str()?;
     let mut unit = v
         .get("currency")
@@ -441,6 +455,8 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
         && !id.to_lowercase().contains("reset")
         && available == Some(0.0)
         && (!id.contains('/') || id.ends_with("/totalAvailable"));
+    let rolled_over =
+        now.is_some_and(|current| crate::state::is_rolled_over(fetched_at, reset, current));
     Some(Measure {
         label,
         unit,
@@ -451,6 +467,7 @@ pub(super) fn decode(id: &str, v: &Value) -> Option<Measure> {
         reset,
         period,
         empty_balance,
+        rolled_over,
         parts: Vec::new(),
         detail,
         exact: ExactText {
@@ -489,7 +506,7 @@ impl Measure {
             && self.unit != "day"
     }
     pub(super) fn spent(&self) -> bool {
-        if !self.bounded() {
+        if self.rolled_over || !self.bounded() {
             return false;
         }
         if let Some(exhausted) = self.exact.exhausted {
@@ -520,6 +537,19 @@ impl Measure {
         };
         let remaining = 1.0 - frac;
         let p = (100.0 * remaining).round();
+        if self.rolled_over {
+            return Metrics {
+                bounded,
+                spent: false,
+                severity: Severity::Normal,
+                remaining,
+                share: None,
+                bucket: -1,
+                burning: false,
+                unused: false,
+                runway: None,
+            };
+        }
         let severity = if !bounded {
             Severity::Normal
         } else if p <= f64::from(settings.critical) {
@@ -637,15 +667,6 @@ impl Measure {
             details.push(format!("Remaining · {}", self.display(true)));
         }
         details
-    }
-
-    pub(super) fn caption(&self, remaining: bool) -> String {
-        let value = self.compact_display(remaining);
-        if self.bounded() {
-            format!("{value} {}", if remaining { "remaining" } else { "used" })
-        } else {
-            value
-        }
     }
 
     pub(super) fn inspector_limit(&self, compact: bool) -> Option<String> {

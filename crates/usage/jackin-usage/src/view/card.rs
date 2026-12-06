@@ -5,11 +5,11 @@ use jackin_core::Timestamp;
 
 use super::detail;
 use super::model::{
-    AccountQuota, Feed, Meter, Note, OfferState, Reading, ResetStatus, TodayTokens, Unit,
-    UsageView, Used,
+    AccountQuota, Meter, Note, OfferState, ResetStatus, TodayTokens, Unit, UsageView, Used,
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 const MAIN_INDENT: usize = 4;
 const MAIN_NAME: usize = 16;
@@ -76,7 +76,13 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
 }
 
 fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Line {
-    let right = text::freshness(&account.reading, view.now, ctx.narrow());
+    let right = text::freshness(
+        account.acquisition,
+        account.freshness,
+        &account.outcome,
+        view.now,
+        ctx.narrow(),
+    );
     let right_width: usize = right.iter().map(Span::width).sum();
     let short = account.is_duplicate().then(|| account.short());
     let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
@@ -415,58 +421,82 @@ fn offer_parts(
 }
 
 fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let Reading::Failed {
-        message,
-        retry_at,
-        reconnect,
-        capture,
-        ..
-    } = &account.reading
+    let LastOutcome::Failed {
+        message, retry_at, ..
+    } = &account.outcome
     else {
         return Vec::new();
     };
+    let recovery = account.recovery_action();
     let mut parts = Vec::new();
     if let Some(at) = retry_at {
         parts.push(Part::new(
             format!("{}! refresh failed: {message}", " ".repeat(MAIN_INDENT)),
             Tone::Crit,
         ));
-        if *capture {
-            let command = text::capture_command(account.id, text::IdForm::Hyphenated);
-            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-        } else if *reconnect {
-            let command = text::reconnect_command(account.id, text::IdForm::Hyphenated);
-            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-        } else {
-            let retry = if *at <= view.now {
-                format!(
-                    "retry due since {}",
-                    text::clock(*at, view.now, view.utc_offset_secs)
-                )
-            } else {
-                format!("next retry in {}", text::rel(at.0 - view.now.0))
-            };
-            parts.push(Part::new(retry, Tone::Dim));
+        match recovery {
+            Some(RecoveryAction::Recapture) => {
+                let command = text::capture_command(account.id, text::IdForm::Hyphenated);
+                parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+            }
+            Some(RecoveryAction::Reconnect) => {
+                let command = text::reconnect_command(account.id, text::IdForm::Hyphenated);
+                parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+            }
+            _ => {
+                let retry = if *at <= view.now.0 {
+                    format!(
+                        "retry due since {}",
+                        text::clock(Timestamp(*at), view.now, view.utc_offset_secs)
+                    )
+                } else {
+                    format!("next retry in {}", text::rel(*at - view.now.0))
+                };
+                parts.push(Part::new(retry, Tone::Dim));
+            }
         }
     } else {
         parts.push(Part::new(
             format!("{}! {message}", " ".repeat(MAIN_INDENT)),
             Tone::Crit,
         ));
-        if *capture {
-            let command = text::capture_command(account.id, text::IdForm::Hyphenated);
-            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-        }
     }
     text::wrap(Vec::new(), FAILURE_INDENT, &parts, ctx.columns())
 }
 
 fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    match (account.feed, &account.reading) {
-        (Feed::StatusLine, Reading::Stale { at }) => text::wrap(
+    if !matches!(account.outcome, LastOutcome::Ok) {
+        return Vec::new();
+    }
+    match (account.acquisition, account.freshness) {
+        (
+            AcquisitionMode::PushStatusLine,
+            FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+        ) => text::wrap(
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
-            &text::split_parts(&text::status_line_note(*at, view.now), Tone::Dim),
+            &text::split_parts(
+                &text::status_line_note(Timestamp(fetched_at), view.now),
+                Tone::Dim,
+            ),
+            ctx.columns(),
+        ),
+        (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => text::wrap(
+            vec![Span::plain(" ".repeat(MAIN_INDENT))],
+            MAIN_INDENT,
+            &text::split_parts(&text::capture_note(account.id, None, view.now), Tone::Dim),
+            ctx.columns(),
+        ),
+        (
+            AcquisitionMode::ManualBrowserCapture,
+            FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+        ) => text::wrap(
+            vec![Span::plain(" ".repeat(MAIN_INDENT))],
+            MAIN_INDENT,
+            &text::split_parts(
+                &text::capture_note(account.id, Some(Timestamp(fetched_at)), view.now),
+                Tone::Dim,
+            ),
             ctx.columns(),
         ),
         _ => Vec::new(),

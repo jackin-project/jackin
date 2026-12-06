@@ -413,17 +413,10 @@ async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), C
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
     let outcome = refresh_selected(app, &db, &filter, provider, json).await?;
     if json {
-        return overview::emit(
-            app,
-            Some(&db),
-            &filter,
-            provider,
-            &outcome.messages,
-            outcome.first_error,
-        );
+        return overview::emit(app, Some(&db), &filter, provider, Some(&outcome));
     }
     overview::refreshed(app, &db, &filter, provider, &outcome)?;
-    let accounts = outcome.messages.len() - outcome.skipped.len();
+    let accounts = outcome.messages.len();
     match outcome.first_error {
         None => Ok(()),
         Some(_) => Err(failure(failure_summary(accounts, outcome.hubs_failed))),
@@ -443,26 +436,28 @@ fn failure_summary(accounts: usize, hubs: usize) -> String {
 
 #[derive(Default)]
 pub(super) struct RefreshOutcome {
-    first_error: Option<CommandError>,
-    messages: Vec<(Uuid, String)>,
-    skipped: Vec<Uuid>,
-    hubs_failed: usize,
+    pub(super) first_error: Option<CommandError>,
+    pub(super) total: usize,
+    pub(super) skipped: std::collections::BTreeMap<Uuid, jackin_usage::SkipReason>,
+    pub(super) messages: std::collections::BTreeMap<Uuid, String>,
+    pub(super) hubs_failed: usize,
 }
 
 impl RefreshOutcome {
-    fn message(&self, id: Uuid) -> Option<&str> {
-        self.messages
-            .iter()
-            .find(|(candidate, _)| *candidate == id)
-            .map(|(_, message)| message.as_str())
+    pub(super) fn message(&self, id: Uuid) -> Option<&str> {
+        self.messages.get(&id).map(String::as_str)
     }
 
-    fn skipped(&self, id: Uuid) -> bool {
-        self.skipped.contains(&id)
+    pub(super) fn skipped_reason(&self, id: Uuid) -> Option<jackin_usage::SkipReason> {
+        self.skipped.get(&id).copied()
     }
 
-    fn failed(&self, id: Uuid) -> bool {
-        self.message(id).is_some() && !self.skipped(id)
+    pub(super) fn skipped(&self, id: Uuid) -> bool {
+        self.skipped.contains_key(&id)
+    }
+
+    pub(super) fn failed(&self, id: Uuid) -> bool {
+        self.messages.contains_key(&id)
     }
 }
 
@@ -492,10 +487,14 @@ async fn refresh_selected(
             }
         }
     }
-    let accounts = db.list().map_err(failure)?;
-    let mut accounts = accounts
+    let accounts: Vec<_> = db
+        .list()
+        .map_err(failure)?
         .into_iter()
-        .filter(|a| selected(a, filter, provider));
+        .filter(|a| selected(a, filter, provider))
+        .collect();
+    outcome.total = accounts.len();
+    let mut accounts = accounts.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         while tasks.len() < 4 {
@@ -504,7 +503,12 @@ async fn refresh_selected(
             };
             let service = owned.clone();
             let cancel = app.cancel.clone();
-            tasks.spawn(async move { (account.id, service.refresh(&account, &cancel).await) });
+            tasks.spawn(async move {
+                (
+                    account.id,
+                    service.refresh_outcome(&account, true, &cancel).await,
+                )
+            });
         }
         let next = tokio::select! {
             biased;
@@ -513,15 +517,21 @@ async fn refresh_selected(
         };
         let Some(result) = next else { break };
         let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
-        if let Err(error) = result {
-            outcome.messages.push((id, error.to_string()));
-            if noisy {
-                app.io.note(&format!("{id}: {error}"));
+        match result {
+            Ok(Some(reason)) => {
+                outcome.skipped.insert(id, reason);
             }
-            if matches!(error, LoginError::NotDirect | LoginError::CaptureRequired) {
-                outcome.skipped.push(id);
-            } else {
-                outcome.first_error.get_or_insert_with(|| failure(error));
+            Ok(None) => {}
+            Err(error) => {
+                if noisy {
+                    app.io.note(&format!("{id}: {error}"));
+                }
+                if let Some(reason) = error.skip_reason() {
+                    outcome.skipped.insert(id, reason);
+                } else {
+                    outcome.messages.insert(id, error.to_string());
+                    outcome.first_error.get_or_insert_with(|| failure(error));
+                }
             }
         }
     }

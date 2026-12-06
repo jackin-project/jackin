@@ -134,3 +134,85 @@ async fn ls_with_no_connections_says_so_and_json_stays_an_empty_array() -> TestR
     })
     .await
 }
+
+#[tokio::test]
+async fn ls_shows_browser_snapshot_flag_footnote_and_recapture_hint() -> TestResult {
+    use jackin_core::Clock;
+    use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
+
+    guard(async {
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let harness = Harness::new(&world);
+        let path = harness
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "Platform",
+            "org-ls-test",
+        )?;
+
+        let waiting = harness.run(&["account", "usage", "ls"]).await?;
+        waiting.ok()?;
+        assert!(
+            waiting.stdout.contains("browser-snapshot"),
+            "{}",
+            waiting.stdout
+        );
+        assert!(
+            waiting
+                .stdout
+                .contains("browser-snapshot accounts update from imported captures"),
+            "{}",
+            waiting.stdout
+        );
+
+        let json = harness.run(&["account", "usage", "ls", "--json"]).await?;
+        json.ok()?;
+        let rows = json.value()?;
+        assert_eq!(rows[0]["acquisition"], "manual_browser_capture");
+        assert_eq!(rows[0]["status"], "waiting");
+
+        let version = db.version(id)?;
+        db.put_snapshot(
+            id,
+            version,
+            now - 60,
+            &serde_json::json!({
+                "resources": {
+                    "credits": {"kind":"balance","unit":"usd","available":10.0}
+                }
+            }),
+        )?;
+        let fresh = harness.run(&["account", "usage", "ls"]).await?;
+        fresh.ok()?;
+        assert!(
+            !fresh
+                .stdout
+                .contains("browser-snapshot accounts update from imported captures"),
+            "{}",
+            fresh.stdout
+        );
+
+        db.record_failure(
+            id,
+            version,
+            now,
+            FailureKind::Parse,
+            Some(60),
+            "invalid currency",
+        )?;
+        let wide = harness.run(&["account", "usage", "ls", "--wide"]).await?;
+        wide.ok()?;
+        let expected_cmd = format!("jackin usage capture {id}");
+        assert!(wide.stdout.contains("needs capture:"), "{}", wide.stdout);
+        assert!(wide.stdout.contains(&expected_cmd), "{}", wide.stdout);
+        Ok(())
+    })
+    .await
+}

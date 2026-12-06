@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_usage_provider_gemini::antigravity_statusline;
+use jackin_usage::antigravity_statusline::antigravity_statusline;
 use serde_json::json;
 use std::error::Error;
 

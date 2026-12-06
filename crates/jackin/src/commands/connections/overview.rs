@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_usage::accounts::{AccountRegistry, UsageProvider};
-use jackin_usage::view::{
-    self, Ctx, Line, Reading, Report, Span, Tone, UsageView, ViewFilter, render,
+use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
+use jackin_usage::export::{
+    EXPORT_SCHEMA, RefreshSummaryExport, UsageExportReport, export_account,
 };
-use serde_json::json;
+use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
+use jackin_usage::{LastOutcome, RecoveryAction, SkipReason};
 use std::sync::Arc;
-use uuid::Uuid;
 
 use super::{RefreshOutcome, database, failure, providers, selected};
 use crate::app::App;
@@ -29,16 +29,24 @@ pub(in crate::commands) fn overview(app: &mut App, json: bool) -> Result<(), Com
             .unwrap_or_default();
         let now = app.deps.host.clock.now().0;
         let catalog = providers::catalog(snapshots.iter().map(|(account, _, _)| account.provider));
-        let accounts: Vec<_> = snapshots
-            .iter()
-            .map(|(account, at, payload)| {
-                jackin_usage::export::snapshot_account(account, *at, payload.as_ref(), now)
-            })
-            .collect();
-        app.io.json(
-            &json!({"schema":1,"generated_at":now,"accounts":accounts,"providers":catalog}),
-        )?;
-        return if snapshots.iter().any(|(_, _, payload)| payload.is_some()) {
+        let mut accounts = Vec::with_capacity(snapshots.len());
+        if let Some(db) = db.as_ref() {
+            for (account, at, payload) in &snapshots {
+                let fault = db.failure(account.id).map_err(failure)?;
+                let outcome = LastOutcome::from_stored(fault.as_ref(), payload.as_ref(), None);
+                accounts.push(export_account(account, *at, payload.as_ref(), outcome, now));
+            }
+        }
+        let report = UsageExportReport {
+            schema: EXPORT_SCHEMA,
+            generated_at: now,
+            providers: Some(serde_json::to_value(catalog).map_err(failure)?),
+            summary: None,
+            accounts,
+        };
+        let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
+        app.io.json(&report)?;
+        return if has_usage {
             Ok(())
         } else {
             Err(CommandError::NoUsageSnapshot)
@@ -155,7 +163,7 @@ pub(super) fn snapshot(
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    emit(app, db.as_ref(), filter, provider, &[], None)
+    emit(app, db.as_ref(), filter, provider, None)
 }
 
 pub(super) fn emit(
@@ -163,44 +171,71 @@ pub(super) fn emit(
     db: Option<&AccountRegistry>,
     filter: &UsageFilter,
     provider: Option<UsageProvider>,
-    refresh_errors: &[(Uuid, String)],
-    first_error: Option<CommandError>,
+    refresh: Option<&RefreshOutcome>,
 ) -> Result<(), CommandError> {
+    let now = app.deps.host.clock.now().0;
     let mut rows = Vec::new();
     if let Some(db) = db {
-        let now = app.deps.host.clock.now().0;
         for (account, fetched_at, payload) in db.snapshots().map_err(failure)? {
             if selected(&account, filter, provider) {
-                let mut row = jackin_usage::export::snapshot_account(
+                let outcome =
+                    if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
+                        LastOutcome::RefreshSkipped { reason }
+                    } else if let Some(fault) = db.failure(account.id).map_err(failure)? {
+                        LastOutcome::from_stored(Some(&fault), payload.as_ref(), None)
+                    } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
+                        LastOutcome::Failed {
+                            kind: FailureKind::Service,
+                            message: message.to_owned(),
+                            retry_at: None,
+                        }
+                    } else {
+                        LastOutcome::from_stored(None, payload.as_ref(), None)
+                    };
+                rows.push(export_account(
                     &account,
                     fetched_at,
                     payload.as_ref(),
+                    outcome,
                     now,
-                );
-                if let Some(failure) = db.failure(account.id).map_err(failure)? {
-                    row["stale"] = true.into();
-                    row["failure"] = json!({
-                        "message": failure.message,
-                        "retry_at": failure.retry_at
-                    });
-                } else if let Some((_, message)) =
-                    refresh_errors.iter().find(|(id, _)| *id == account.id)
-                {
-                    row["failure"] = json!({"message": message});
-                }
-                rows.push(row);
+                ));
             }
         }
     }
     if rows.is_empty() && (provider.is_some() || filter.account.is_some()) {
         return Err(CommandError::Argument("no matching usage account".into()));
     }
-    app.io
-        .json(&json!({"schema":1,"generated_at":app.deps.host.clock.now().0,"accounts":rows}))?;
-    if let Some(error) = first_error {
-        return Err(error);
+    let summary = refresh.map(|r| {
+        let failed = r.messages.len();
+        let skipped = r.skipped.len();
+        RefreshSummaryExport {
+            total: r.total,
+            refreshed: r.total.saturating_sub(failed + skipped),
+            skipped,
+            failed,
+            hubs_failed: r.hubs_failed,
+        }
+    });
+    let report = UsageExportReport {
+        schema: EXPORT_SCHEMA,
+        generated_at: now,
+        accounts: rows,
+        providers: None,
+        summary,
+    };
+    let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
+    app.io.json(&report)?;
+    if let Some(error) = refresh.and_then(|r| r.first_error.as_ref()) {
+        return Err(failure(error.to_string()));
     }
-    if rows.iter().all(|r| r["usage"].is_null()) {
+    if refresh.is_some() {
+        return if report.accounts.is_empty() {
+            Err(CommandError::NoUsageSnapshot)
+        } else {
+            Ok(())
+        };
+    }
+    if !has_usage {
         return Err(CommandError::NoUsageSnapshot);
     }
     Ok(())
@@ -255,17 +290,37 @@ pub(super) fn refreshed(
     );
     for (group, quota) in view.accounts() {
         let name = format!("{} · {}", group.name, quota.label);
-        if outcome.skipped(quota.id) {
-            let reason = match group.provider {
-                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling => outcome
-                    .message(quota.id)
-                    .unwrap_or(view::text::STATUS_LINE_FEED),
-                _ => view::text::STATUS_LINE_FEED,
+        if let Some(reason) = outcome.skipped_reason(quota.id) {
+            let mut command = None;
+            let text = match reason {
+                SkipReason::PushFeedOnly => {
+                    "updated by the Antigravity status-line hook".to_owned()
+                }
+                SkipReason::CaptureRequired => {
+                    let cmd = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
+                    let msg = format!("manual browser capture required (run {cmd})");
+                    command = Some(cmd);
+                    msg
+                }
+                SkipReason::WithinPollCooldown => "within 5m poll cooldown".to_owned(),
+                SkipReason::RateLimitHold { retry_at } => format!(
+                    "rate-limited until {}",
+                    view::text::clock(
+                        jackin_core::Timestamp(retry_at),
+                        view.now,
+                        view.utc_offset_secs
+                    )
+                ),
             };
-            lines.extend(entry(
-                "  skipped ",
-                Tone::Warn,
-                &format!("{name}: {reason}"),
+            let full = format!("{name}: {text}");
+            let parts = match command {
+                Some(atom) => view::text::split_atomic(&full, Tone::Plain, &[atom]),
+                None => vec![view::text::Part::new(full, Tone::Plain)],
+            };
+            lines.extend(view::text::wrap(
+                vec![Span::new("  skipped ", Tone::Warn)],
+                ENTRY_INDENT,
+                &parts,
                 columns,
             ));
             continue;
@@ -279,13 +334,7 @@ pub(super) fn refreshed(
                     &format!("{name}: {message}"),
                     columns,
                 ));
-                if matches!(
-                    quota.reading,
-                    Reading::Failed {
-                        reconnect: true,
-                        ..
-                    }
-                ) {
+                if quota.recovery_action() == Some(RecoveryAction::Reconnect) {
                     let command =
                         view::text::reconnect_command(quota.id, view::text::IdForm::Hyphenated);
                     lines.extend(view::text::wrap(

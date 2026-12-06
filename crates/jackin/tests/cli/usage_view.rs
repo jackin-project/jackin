@@ -139,7 +139,7 @@ async fn snapshot_json_keeps_its_schema_and_matches_the_top_level_flag() -> Test
         assert_eq!(direct.stdout, top.stdout);
         assert!(!direct.stdout.contains('\u{1b}'));
         let report: Value = serde_json::from_str(&direct.stdout)?;
-        assert_eq!(report["schema"], 1);
+        assert_eq!(report["schema"], 2);
         assert_eq!(report["generated_at"], USAGE_VIEW_NOW);
         let accounts = report["accounts"].as_array().ok_or("accounts")?;
         assert_eq!(accounts.len(), 14);
@@ -149,7 +149,8 @@ async fn snapshot_json_keeps_its_schema_and_matches_the_top_level_flag() -> Test
         assert!(
             accounts
                 .iter()
-                .any(|row| row["failure"]["message"] == "HTTP 403 SERVICE_DISABLED")
+                .any(|row| row["outcome"]["state"] == "failed"
+                    && row["outcome"]["message"] == "HTTP 403 SERVICE_DISABLED")
         );
         Ok(())
     })
@@ -203,6 +204,98 @@ async fn snapshot_filters_cards_and_counts_only_the_selected_accounts() -> TestR
             .await?;
         assert_eq!(none.exit, ExitClass::Usage, "{}", none.stderr);
         assert!(none.stdout.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestResult {
+    use jackin_core::Clock;
+    use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, FailureKind, UsageProvider};
+
+    guard(async {
+        let fleet = fleet()?;
+        let overview = fleet.cli.run(&["usage", "--json"]).await?;
+        overview.ok()?;
+        let report: Value = serde_json::from_str(&overview.stdout)?;
+        assert_eq!(report["schema"], 2);
+        assert!(report["providers"].is_array());
+        let accounts = report["accounts"].as_array().ok_or("accounts")?;
+        assert!(accounts.iter().all(|row| row.get("failure").is_none()));
+        assert!(accounts.iter().any(|row| {
+            row["outcome"]["state"] == "failed"
+                && row["outcome"]["message"] == "HTTP 403 SERVICE_DISABLED"
+                && row["stale"] == true
+        }));
+
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let cli = Harness::new(&world);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "Platform",
+            "org-empty",
+        )?;
+        for args in [
+            vec!["usage", "--json"],
+            vec!["usage", "snapshot", "--json"],
+            vec!["usage", "details", "--json"],
+        ] {
+            let ran = cli.run(&args).await?;
+            assert_eq!(
+                ran.exit,
+                ExitClass::NoUsageSnapshot,
+                "{args:?}: {}",
+                ran.stderr
+            );
+            let parsed: Value = serde_json::from_str(&ran.stdout)?;
+            assert_eq!(parsed["schema"], 2);
+            assert_eq!(parsed["accounts"][0]["freshness"], "never_read");
+            assert_eq!(parsed["accounts"][0]["outcome"]["state"], "ok");
+        }
+
+        let version = db.version(id)?;
+        db.put_snapshot(
+            id,
+            version,
+            now - 120,
+            &serde_json::json!({
+                "resources": {
+                    "session": {
+                        "kind": "quota",
+                        "unit": "percent",
+                        "used": 90.0,
+                        "limit": 100.0,
+                        "resetsAt": now - 15
+                    }
+                }
+            }),
+        )?;
+        db.record_failure(
+            id,
+            version,
+            now,
+            FailureKind::Parse,
+            Some(60),
+            "bad payload",
+        )?;
+        let snap = cli.run(&["usage", "snapshot", "--json"]).await?;
+        snap.ok()?;
+        let snap_json: Value = serde_json::from_str(&snap.stdout)?;
+        let row = &snap_json["accounts"][0];
+        assert_eq!(row["freshness"], "past_reset");
+        assert_eq!(row["oldest_reset_at"], now - 15);
+        assert_eq!(row["usage"]["resources"]["session"]["rolled_over"], true);
+        assert_eq!(row["outcome"]["state"], "failed");
+        assert_eq!(row["outcome"]["recovery"], "recapture");
         Ok(())
     })
     .await

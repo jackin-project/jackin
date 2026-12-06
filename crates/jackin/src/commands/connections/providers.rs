@@ -23,21 +23,15 @@ pub(super) struct ProviderRow {
     name: &'static str,
     status: &'static str,
     pub(super) account_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unavailable_reason: Option<&'static str>,
 }
 
 impl fmt::Display for ProviderRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} · {} · ", self.name, self.id)?;
-        if let Some(reason) = self.unavailable_reason {
-            write!(f, "{reason}")
-        } else {
-            match self.account_count {
-                0 => f.write_str("Not connected"),
-                1 => f.write_str("1 connected account"),
-                n => write!(f, "{n} connected accounts"),
-            }
+        match self.account_count {
+            0 => f.write_str("Not connected"),
+            1 => f.write_str("1 connected account"),
+            n => write!(f, "{n} connected accounts"),
         }
     }
 }
@@ -51,14 +45,7 @@ fn product(id: &str) -> Result<UsageProduct, CommandError> {
 }
 
 pub(super) fn connector(id: &str) -> Result<UsageProvider, CommandError> {
-    let p = product(id)?;
-    p.connector.ok_or_else(|| {
-        CommandError::Argument(format!(
-            "{}: {}",
-            p.name,
-            p.unavailable_reason.unwrap_or("Usage tracking unavailable")
-        ))
-    })
+    Ok(product(id)?.provider)
 }
 
 pub(super) fn catalog(accounts: impl Iterator<Item = UsageProvider> + Clone) -> Vec<ProviderRow> {
@@ -66,20 +53,17 @@ pub(super) fn catalog(accounts: impl Iterator<Item = UsageProvider> + Clone) -> 
         .map(|p| {
             let account_count = accounts
                 .clone()
-                .filter(|provider| Some(*provider) == p.connector)
+                .filter(|provider| *provider == p.provider)
                 .count();
             ProviderRow {
                 id: p.id,
                 name: p.name,
-                status: if p.connector.is_none() {
-                    "unavailable"
-                } else if account_count == 0 {
+                status: if account_count == 0 {
                     "not_connected"
                 } else {
                     "connected"
                 },
                 account_count,
-                unavailable_reason: p.unavailable_reason,
             }
         })
         .collect()
@@ -137,12 +121,8 @@ fn cells(
     accounts: &[ConnectedAccount],
     identities: &BTreeMap<Uuid, String>,
 ) -> Cells {
-    let connector = providers()
-        .find(|p| p.id == row.id)
-        .and_then(|p| p.connector);
-    let (count, note) = if let Some(reason) = row.unavailable_reason {
-        ("-".to_owned(), Some((reason.to_owned(), Tone::Plain)))
-    } else if row.account_count == 0 {
+    let connector = providers().find(|p| p.id == row.id).map(|p| p.provider);
+    let (count, note) = if row.account_count == 0 {
         ("not connected".to_owned(), None)
     } else {
         (
@@ -175,7 +155,7 @@ fn table(
     identities: &BTreeMap<Uuid, String>,
     ctx: Ctx,
 ) -> Vec<Line> {
-    let tracked = totals.iter().filter(|r| r.status != "unavailable").count();
+    let tracked = totals.len();
     let connected = totals.iter().filter(|r| r.account_count > 0).count();
     let total: usize = totals.iter().map(|r| r.account_count).sum();
     let cells: Vec<Cells> = rows

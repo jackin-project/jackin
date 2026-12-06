@@ -922,7 +922,15 @@ async fn sign_in_converts_a_status_line_row_even_when_the_first_quota_read_is_de
     let fixture = Fixture::open().await?;
     let now = fixture.clock.now().0;
     let id = super::antigravity::statusline_account(&fixture.service, EMAIL, now).await?;
-    assert!(db(&fixture.path, &fixture.vault)?.is_statusline(id)?);
+    assert_eq!(
+        db(&fixture.path, &fixture.vault)?
+            .list()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or("missing account")?
+            .acquisition,
+        jackin_usage::AcquisitionMode::PushStatusLine
+    );
     fixture.prepare_login();
     let denied = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"SERVICE_DISABLED"}]}}"#;
     fixture.replace(
@@ -948,7 +956,15 @@ async fn sign_in_converts_a_status_line_row_even_when_the_first_quota_read_is_de
     assert_eq!(message, "the login was rejected");
     assert_clean(&message);
     let registry = db(&fixture.path, &fixture.vault)?;
-    assert!(!registry.is_statusline(id)?);
+    assert_eq!(
+        registry
+            .list()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or("missing account")?
+            .acquisition,
+        jackin_usage::AcquisitionMode::PolledApi
+    );
     let saved: Value = serde_json::from_slice(registry.credential(id)?.1.expose())?;
     assert_eq!(saved["access"], "access-1");
     let failure = registry.failure(id)?.ok_or("missing failure")?;

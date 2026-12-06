@@ -26,7 +26,6 @@ jackin-usage-provider-claude = { workspace = true }
 jackin-usage-provider-codex = { workspace = true }
 jackin-usage-provider-core = { workspace = true }
 jackin-usage-provider-cursor = { workspace = true }
-jackin-usage-provider-gemini = { workspace = true }
 jackin-usage-provider-grok = { workspace = true }
 jackin-usage-provider-kimi = { workspace = true }
 jackin-usage-provider-mimo = { workspace = true }
@@ -36,7 +35,7 @@ jackin-usage-provider-openrouter = { workspace = true }
 jackin-usage-provider-zai = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
@@ -57,7 +56,7 @@ gio = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 jackin-testkit = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "process", "rt", "time", "test-util"] }
 

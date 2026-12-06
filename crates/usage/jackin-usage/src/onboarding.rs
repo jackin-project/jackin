@@ -31,6 +31,7 @@ use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
+use crate::state::{AcquisitionMode, SkipReason};
 
 #[derive(Clone, Debug)]
 pub struct OwnedLogin {
@@ -81,6 +82,19 @@ pub enum LoginError {
         "this account is updated from a browser snapshot; import a new capture with jackin usage capture"
     )]
     CaptureRequired,
+}
+
+impl LoginError {
+    pub const fn skip_reason(&self) -> Option<SkipReason> {
+        match self {
+            Self::NotDirect => Some(SkipReason::PushFeedOnly),
+            Self::CaptureRequired => Some(SkipReason::CaptureRequired),
+            Self::Wait(retry_at) => Some(SkipReason::RateLimitHold {
+                retry_at: *retry_at,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -500,10 +514,7 @@ impl OwnedLogin {
         {
             return Err(ConnectionError::HubManaged.into());
         }
-        if matches!(
-            provider,
-            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-        ) {
+        if provider.default_acquisition() == AcquisitionMode::ManualBrowserCapture {
             if replace.is_some() {
                 return Err(ProviderError::Unsupported(
                     "browser-snapshot accounts are updated with a new capture, not reconnect",
@@ -758,20 +769,6 @@ impl OwnedLogin {
         })
     }
 
-    pub async fn register_browser_snapshot(
-        &self,
-        provider: UsageProvider,
-        label: &str,
-        identity: &str,
-    ) -> Result<Uuid, LoginError> {
-        let label = label.to_owned();
-        let identity = identity.to_owned();
-        self.with_registry(move |mut db| {
-            db.add_browser_snapshot_account(provider, &label, &identity)
-        })
-        .await
-    }
-
     pub async fn import_browser_snapshot(
         &self,
         id: Uuid,
@@ -887,6 +884,17 @@ impl OwnedLogin {
         manual: bool,
         cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
+        self.refresh_outcome(account, manual, cancel)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn refresh_outcome(
+        &self,
+        account: &ConnectedAccount,
+        manual: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SkipReason>, LoginError> {
         self.refresh_for(
             account,
             if manual {
@@ -904,24 +912,15 @@ impl OwnedLogin {
         account: &ConnectedAccount,
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
-    ) -> Result<(), LoginError> {
-        if matches!(
-            account.provider,
-            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-        ) {
-            return if trigger == RefreshTrigger::Manual {
-                Err(LoginError::CaptureRequired)
-            } else {
-                Ok(())
+    ) -> Result<Option<SkipReason>, LoginError> {
+        if let Some(reason) = account.acquisition.skip_reason() {
+            return match reason {
+                SkipReason::PushFeedOnly => Err(LoginError::NotDirect),
+                SkipReason::CaptureRequired if trigger == RefreshTrigger::Manual => {
+                    Err(LoginError::CaptureRequired)
+                }
+                _ => Ok(Some(reason)),
             };
-        }
-        if account.provider == UsageProvider::Antigravity
-            && matches!(
-                self.read_credential(account.id).await,
-                Err(LoginError::Store(ConnectionError::CredentialKind))
-            )
-        {
-            return Err(LoginError::NotDirect);
         }
         let manual = trigger != RefreshTrigger::Scheduled;
         let id = account.id;
@@ -937,7 +936,9 @@ impl OwnedLogin {
             return if manual {
                 Err(LoginError::Wait(failure.retry_at))
             } else {
-                Ok(())
+                Ok(Some(SkipReason::RateLimitHold {
+                    retry_at: failure.retry_at,
+                }))
             };
         }
         if !manual
@@ -946,7 +947,7 @@ impl OwnedLogin {
                 .iter()
                 .any(|(row, at, _)| row.id == id && at.is_some_and(|t| now < t.saturating_add(300)))
         {
-            return Ok(());
+            return Ok(Some(SkipReason::WithinPollCooldown));
         }
         let mut version = db.version(id)?;
         let attempt = tokio::time::timeout_at(deadline, async {
@@ -987,7 +988,7 @@ impl OwnedLogin {
                 &error.to_string(),
             )?;
         }
-        result
+        result.map(|()| None)
     }
 
     async fn fetch_into(

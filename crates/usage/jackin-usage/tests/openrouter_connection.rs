@@ -778,13 +778,13 @@ async fn the_stored_snapshot_round_trips_and_every_surface_shows_the_exact_text(
     assert_eq!(shown("week").as_deref(), Some("0.0025 usd"));
     assert_eq!(shown("month").as_deref(), Some("0.0000001 usd"));
     assert_eq!(shown("budget").as_deref(), Some("10000000000 usd"));
-    let report = export::details_account(
+    let report = serde_json::to_value(export::details_account(
         rows.remove(0),
         0,
         &registry.dashboard_settings()?,
         None,
         NOW,
-    );
+    ))?;
     let usage = &report["usage"];
     assert_eq!(
         usage["period_spend"]["today"]["spend"],
@@ -850,13 +850,13 @@ async fn stale_activity_keeps_dated_history_without_relative_labels() -> Result<
     }
     let mut rows = registry.snapshots()?;
     assert_eq!(rows[0].2.as_ref(), Some(&snapshot));
-    let report = jackin_usage::export::details_account(
+    let report = serde_json::to_value(jackin_usage::export::details_account(
         rows.remove(0),
         0,
         &registry.dashboard_settings()?,
         None,
         Timestamp(NOW.0 + 86_400),
-    );
+    ))?;
     assert_eq!(report["usage"]["activity"]["as_of"], "2025-01-06");
     assert_eq!(
         report["usage"]["activity"]["days"],

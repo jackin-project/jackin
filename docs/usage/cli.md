@@ -56,7 +56,7 @@ Antigravity (Google AI)  personal@example.com  Google AI Ultra      stale 1d 7h 
 Antigravity (Google AI)  personal@example.com  Google AI Ultra      failing 1d 5h  duplicate
 ```
 
-An account that needs a new sign-in is listed with a pointer to `jackin account usage reconnect <id>`.
+An account that needs a new sign-in is listed with a pointer to `jackin account usage reconnect <id>`. Manual browser-capture accounts (`openai-platform`, `google-cloud-billing`) show `browser-snapshot` in `FLAGS`, a dim capture footnote when non-fresh, and a pointer to `jackin usage capture <id>` when a capture failed.
 
 Local removal deletes the usage connection. Workspace execution bindings and gateway credentials have their own lifecycle under `jackin account`.
 
@@ -100,7 +100,7 @@ Use `jackin usage details` to inspect all saved accounts side by side in text. F
 `jackin usage`, `jackin usage details` and `jackin usage snapshot` print the same layout. A **Needs attention** block comes first and lists failing refreshes, accounts near a limit and duplicate connections. A **Stale** line follows when readings are old. Accounts are grouped by provider. Each account is a card with its plan, its freshness, and a bar for its main limit with the percentage used and the reset as both a relative and a local time. Secondary windows, credits and reset inventory are indented below the main limit. The percentage is always the amount used, and a reading too close to a bound shows `>99%` or `<1%`. Color appears only on a terminal. `NO_COLOR` and `TERM=dumb` turn it off.
 
 ```text
-Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
+Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 13 providers
 
 Needs attention (2)
   FAILING     Antigravity (Google AI) · personal@example.com #a0000014
@@ -116,7 +116,7 @@ Claude                                                                2 accounts
       Limit resets   3 ready · next expires 11 Dec
 ```
 
-`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data. Active refresh contacts providers that support polling, prints one line per account, and prints the refreshed snapshot as JSON only with `--json`, including a direct Antigravity account. An account fed by the Antigravity status-line hook has no provider read, so the summary lists it as skipped, counts it apart from failures, and does not fail the command. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. The snapshot becomes stale ten minutes after that reading. The console updates connected accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
+`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Active refresh contacts providers that support polling, prints one line per account, and prints the refreshed snapshot as JSON only with `--json`, including a direct Antigravity account. Accounts fed by the Antigravity status-line hook (`push_status_line`) or manual browser capture (`manual_browser_capture`) have no provider read, so `refresh` skips them with zero network egress, counts them apart from failures, and does not fail the command. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. The snapshot becomes stale ten minutes after that reading for polled and status-line accounts, or 24 hours after capture for manual browser-capture accounts. The console updates connected accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
 
 Use `jackin usage redeem` to redeem an eligible account reset. Select the displayed reset and confirm the prompt. Jackin checks eligibility again before submitting the request. A Z.AI reset the provider has not unlocked yet shows as queued, is left out of the ready count and cannot be redeemed until it becomes the next one. Reading, refreshing and exporting usage never redeems a reset.
 
@@ -138,20 +138,24 @@ Run `jackin usage proxy` and enter an HTTP, HTTPS or SOCKS5 proxy URL. Include p
 
 See the [terminal walkthrough](terminal-walkthrough.md) for the keyboard controls and the [dashboard guide](dashboard.md) for display settings.
 
-## Snapshot JSON schema 1
+## Snapshot JSON schema 2
 
-`jackin usage --json` and `jackin usage snapshot --json` read the local database without opening the credential store. Both write one JSON document to stdout. The schema is the same for both. Times are Unix seconds in UTC.
+`jackin usage --json`, `jackin usage snapshot --json`, `jackin usage refresh --json`, and `jackin usage details --json` emit the same `schema: 2` JSON contract. Read-write registry opens enable SQLite `WAL` mode, while read-only commands (`usage`, `snapshot`, `details`, `share`) open the local SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW`) without mutating journal mode or opening the credential store. Times are Unix seconds in UTC.
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Integer schema version, currently 1. |
+| `schema` | Integer schema version, currently 2. |
 | `generated_at` | Time jackin read the database. |
 | `accounts` | Array of matching accounts in saved order. |
 | `providers` | In `jackin usage --json`, the same product inventory as `jackin usage providers --json`. |
 | `account.id`, `account.provider`, `account.label` | Stable UUID, provider ID and user-visible name within each array entry. The snapshot export includes account labels. Use `usage share` for a redacted report. |
-| `fetched_at`, `expires_at`, `stale` | Last successful fetch, its ten-minute freshness deadline, and whether that deadline has passed. An account awaiting its first snapshot has `stale: true` and omits both timestamps. |
+| `acquisition` | Acquisition mode: `"polled_api"`, `"push_status_line"`, or `"manual_browser_capture"`. |
+| `freshness` | Freshness state: `"never_read"`, `"fresh"`, `"stale"`, or `"past_reset"`. |
+| `fetched_at`, `expires_at`, `stale` | Last successful fetch, its freshness deadline (10 minutes for `polled_api` and `push_status_line`; 24 hours for `manual_browser_capture`), and whether that deadline has passed or a meter has rolled over. An account awaiting its first snapshot has `stale: true` and omits both timestamps. |
+| `oldest_reset_at` | Present when `freshness` is `"past_reset"`; earliest expired `resets_at` among primary meters. |
+| `outcome` | Structured last outcome: `{"state":"ok"}`, `{"state":"failed","kind":...,"message":...,"retry_at":...,"recovery":...}`, or `{"state":"skipped","reason":...,"retry_at":...}` (`CaptureRequired` maps to `{"state":"skipped","reason":"capture_required"}`; skipped accounts never emit `"failure"`). |
 | `usage` | Null before the first successful fetch. Otherwise an object with optional `plan` and a `resources` map keyed by metric ID. |
-| `resources.<id>` | A reading with `kind` (consumption, balance, amount or quota) and `unit`. Numeric fields depend on the metric. These may include `used`, `limit`, `available`, `remaining`, `amount`, `window_seconds` and `resets_at`. Monetary readings can include `currency`. |
+| `resources.<id>` | A reading with `kind` (`consumption`, `balance`, `amount`, `quota`, or `offer`) and `unit`. Numeric fields depend on the metric. These may include `used`, `limit`, `available`, `remaining`, `amount`, `window_seconds`, `resets_at`, `expires_at`, and `rolled_over: true` when past reset. Monetary readings can include `currency`. |
 
 A reported zero is a number. An omitted field or resource has no reported value. Utilization and remaining fractions use a scale of 0–1. Remaining percentages use 0–100. Currency readings in minor units include an exponent (2 means hundredths). OpenRouter USD readings are the exception: they are exact decimal strings in major units, described in the next section. A quota can report a provider status such as `unlimited`, `not_in_plan` or `exhausted`. Reset inventory can include an ordered `resources.rateLimitResets.expires_at` array. Grant identifiers and private history ledgers stay in the local account store.
 

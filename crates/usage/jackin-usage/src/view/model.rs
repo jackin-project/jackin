@@ -5,8 +5,7 @@ use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-
-pub const FRESH_SECS: i64 = 600;
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 const SHORT_ID: usize = 8;
 const COMPARE_EPSILON: f64 = 1e-9;
@@ -33,37 +32,14 @@ pub struct AccountQuota {
     pub id: Uuid,
     pub label: String,
     pub plan: Option<String>,
-    pub reading: Reading,
+    pub acquisition: AcquisitionMode,
+    pub freshness: FreshnessState,
+    pub outcome: LastOutcome,
     pub duplicates: Vec<Uuid>,
-    pub feed: Feed,
     pub main: Option<Meter>,
     pub secondary: Vec<Meter>,
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Feed {
-    Provider,
-    StatusLine,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reading {
-    Waiting,
-    Fresh {
-        at: Timestamp,
-    },
-    Stale {
-        at: Timestamp,
-    },
-    Failed {
-        at: Option<Timestamp>,
-        message: String,
-        retry_at: Option<Timestamp>,
-        reconnect: bool,
-        capture: bool,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,28 +269,6 @@ impl Currency {
     }
 }
 
-impl Reading {
-    pub fn fetched_at(&self) -> Option<Timestamp> {
-        match self {
-            Reading::Waiting => None,
-            Reading::Fresh { at } | Reading::Stale { at } => Some(*at),
-            Reading::Failed { at, .. } => *at,
-        }
-    }
-
-    pub fn age(&self, now: Timestamp) -> Option<i64> {
-        self.fetched_at().map(|at| now.0.saturating_sub(at.0))
-    }
-
-    pub fn is_stale(&self, now: Timestamp) -> bool {
-        match self {
-            Reading::Stale { .. } => true,
-            Reading::Failed { at: Some(at), .. } => now.0.saturating_sub(at.0) >= FRESH_SECS,
-            Reading::Waiting | Reading::Fresh { .. } | Reading::Failed { at: None, .. } => false,
-        }
-    }
-}
-
 impl Meter {
     pub fn fraction(&self) -> UsedFraction {
         match &self.used {
@@ -331,6 +285,21 @@ impl Meter {
 impl AccountQuota {
     pub fn short(&self) -> String {
         short_id(self.id)
+    }
+
+    pub fn fetched_at(&self) -> Option<Timestamp> {
+        self.freshness.fetched_at().map(Timestamp)
+    }
+
+    pub fn age(&self, now: Timestamp) -> Option<i64> {
+        self.freshness.age(now.0)
+    }
+
+    pub fn recovery_action(&self) -> Option<RecoveryAction> {
+        match &self.outcome {
+            LastOutcome::Failed { kind, .. } => Some(self.acquisition.recovery_action(*kind)),
+            _ => None,
+        }
     }
 
     pub fn meters(&self) -> impl Iterator<Item = &Meter> {
@@ -360,8 +329,13 @@ impl UsageView {
     pub fn stale_ages(&self) -> Vec<i64> {
         let mut ages: Vec<i64> = self
             .accounts()
-            .filter(|(_, account)| account.reading.is_stale(self.now))
-            .filter_map(|(_, account)| account.reading.age(self.now))
+            .filter(|(_, account)| {
+                matches!(
+                    account.freshness,
+                    FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
+                )
+            })
+            .filter_map(|(_, account)| account.age(self.now))
             .collect();
         ages.sort_unstable();
         ages

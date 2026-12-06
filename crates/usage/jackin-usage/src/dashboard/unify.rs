@@ -47,13 +47,23 @@ pub(super) fn pool(
             row.plan.clone_from(&plan);
             row.pinned = accounts.iter().any(|a| a.preferences.pinned.contains(&id));
             row.stale = group.iter().any(|r| r.stale);
+            row.rolled_over = group.iter().all(|r| r.rolled_over);
             row.details = group
                 .iter()
                 .map(|r| format!("{} · {}", r.label, r.value))
                 .collect();
             let reading = &mut row.reading;
+            reading.rolled_over = row.rolled_over;
             reading.period = None;
-            reading.reset = group.iter().filter_map(|r| r.reading.reset).min();
+            reading.reset = if row.rolled_over {
+                group.iter().filter_map(|r| r.reading.reset).min()
+            } else {
+                group
+                    .iter()
+                    .filter(|r| !r.reading.rolled_over)
+                    .filter_map(|r| r.reading.reset)
+                    .min()
+            };
             reading.clear_exact();
             if group.iter().all(|r| {
                 r.reading.bounded()
@@ -63,7 +73,13 @@ pub(super) fn pool(
                 let limit = group.iter().filter_map(|r| r.reading.limit).sum::<f64>();
                 let used = group
                     .iter()
-                    .filter_map(|r| Some(r.reading.used?.min(r.reading.limit?)))
+                    .filter_map(|r| {
+                        if r.reading.rolled_over {
+                            Some(0.0)
+                        } else {
+                            Some(r.reading.used?.min(r.reading.limit?))
+                        }
+                    })
                     .sum::<f64>();
                 let scale = if reading.unit == "percent" {
                     100.0 / limit

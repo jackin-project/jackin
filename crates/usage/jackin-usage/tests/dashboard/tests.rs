@@ -325,3 +325,86 @@ fn a_stored_payload_with_the_retired_remaining_key_still_loads() -> Result {
     assert_eq!((loaded.warning, loaded.critical), (40, 15));
     Ok(())
 }
+
+#[test]
+fn past_reset_meters_suppress_alerts_priority_and_pooled_usage() -> Result {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut registry = db(&path, &vault)?;
+    registry.set_dashboard_settings(&DashboardSettings {
+        notify_warning: true,
+        notify_critical: true,
+        notify_burning: true,
+        ..Default::default()
+    })?;
+    let now = 1_800_000_000_i64;
+    let first = registry.add(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "One",
+        &scoped("one"),
+        &bytes("one"),
+    )?;
+    let second = registry.add(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "Two",
+        &scoped("two"),
+        &bytes("two"),
+    )?;
+    let rolled_body = json!({
+        "resources": {
+            "session": {"kind":"consumption","unit":"percent","limit":100,"used":100,"resetsAt":now - 10,"windowSeconds":18000},
+            "weekly": {"kind":"consumption","unit":"percent","limit":100,"used":95,"resetsAt":now - 10,"windowSeconds":604800}
+        }
+    });
+    let live_body = json!({
+        "resources": {
+            "session": {"kind":"consumption","unit":"percent","limit":100,"used":20,"resetsAt":now + 600,"windowSeconds":18000},
+            "weekly": {"kind":"consumption","unit":"percent","limit":100,"used":96,"resetsAt":now + 600,"windowSeconds":604800}
+        }
+    });
+    put(&mut registry, first, now - 120, &rolled_body)?;
+    let mut memory = DashboardMemory::default();
+    let d = Dashboard::load(&registry, &mut memory, now)?;
+    assert!(d.priority.is_empty(), "{:?}", d.priority);
+    assert!(d.alerts.is_empty(), "{:?}", d.alerts);
+    assert!(
+        d.all
+            .iter()
+            .all(|row| row.rolled_over && row.severity == Severity::Normal)
+    );
+
+    let warmup_body = json!({
+        "resources": {
+            "session": {"kind":"consumption","unit":"percent","limit":100,"used":20,"resetsAt":now + 600,"windowSeconds":18000},
+            "weekly": {"kind":"consumption","unit":"percent","limit":100,"used":50,"resetsAt":now + 600,"windowSeconds":604800}
+        }
+    });
+    put(&mut registry, second, now - 60, &warmup_body)?;
+    drop(Dashboard::load(&registry, &mut memory, now)?);
+    put(&mut registry, second, now - 30, &live_body)?;
+    let d = Dashboard::load(&registry, &mut memory, now)?;
+    assert!(
+        d.priority
+            .iter()
+            .any(|(sec, row)| *sec == Section::RunningOut && row.metric == "weekly")
+    );
+    assert!(!d.alerts.is_empty());
+
+    registry.set_dashboard_settings(&DashboardSettings {
+        unify_claude: true,
+        ..Default::default()
+    })?;
+    let d = Dashboard::load(&registry, &mut memory, now)?;
+    let pooled_session = d
+        .all
+        .iter()
+        .find(|row| row.metric == "session" && row.account.is_none())
+        .ok_or("missing unified session")?;
+    assert_eq!(pooled_session.display_fraction(false), Some(0.1));
+    assert!(!pooled_session.rolled_over);
+    assert_eq!(pooled_session.reset.as_deref(), Some("10m"));
+    Ok(())
+}

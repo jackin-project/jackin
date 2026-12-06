@@ -4,9 +4,10 @@
 use crate::accounts::{ConnectedAccount, ConnectionError, StoredSnapshot};
 use crate::dashboard::{DashboardRow, DashboardSettings};
 use crate::onboarding::OwnedLogin;
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use crate::view::{
-    self, AccountQuota, Attention, Ctx, Depth, Line, Meter, Note, Reading, UsageView, Used,
-    ViewFilter, card, detail as extras, short_id, text,
+    self, AccountQuota, Attention, Ctx, Depth, Line, Meter, Note, UsageView, Used, ViewFilter,
+    card, detail as extras, short_id, text,
 };
 use jackin_core::plain;
 use serde_json::Value;
@@ -38,13 +39,57 @@ pub struct ResetItem {
     pub usable: bool,
 }
 
-pub(crate) fn detail(
+fn account_metadata(
+    account: &ConnectedAccount,
+    payload: Option<&Value>,
+    now: jackin_core::Timestamp,
+) -> (Vec<ResetItem>, Option<String>, bool) {
+    let mut inventory = Vec::new();
+    let region = payload
+        .and_then(|data| data.get("region"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let device_login = payload
+        .and_then(|data| data.get("authMethod"))
+        .and_then(Value::as_str)
+        == Some("device");
+    if let Some(rows) = payload.and_then(|data| data["resets"].as_array()) {
+        let data = payload.unwrap_or(&Value::Null);
+        for (index, row) in rows.iter().enumerate() {
+            let eligible = crate::resets::ResetSelection::from_snapshot(
+                account.id,
+                account.provider,
+                data,
+                index,
+                now,
+            );
+            let title = eligible.as_ref().map_or_else(
+                |error| {
+                    let kind = row["kind"].as_str().unwrap_or("Reset");
+                    let expiry = row["expiresAt"]
+                        .as_i64()
+                        .map(jackin_core::Timestamp)
+                        .map_or_else(|| "unknown".into(), jackin_core::Timestamp::rfc3339);
+                    format!("{kind} · expiry {expiry} · {error}")
+                },
+                crate::resets::ResetSelection::description,
+            );
+            inventory.push(ResetItem {
+                index,
+                identity: row.to_string(),
+                description: plain(title),
+                usable: eligible.is_ok(),
+            });
+        }
+    }
+    (inventory, region, device_login)
+}
+
+pub(crate) fn export_detail_lines(
     (account, fetched, payload): StoredSnapshot,
     now: jackin_core::Timestamp,
     settings: &DashboardSettings,
-) -> AccountDetails {
-    let mut inventory = Vec::new();
-    let mut summary = Vec::new();
+) -> (String, Vec<String>) {
     let mut lines = Vec::new();
     if let Some(epoch) = fetched {
         lines.push(format!(
@@ -52,50 +97,13 @@ pub(crate) fn detail(
             jackin_core::Timestamp(epoch).rfc3339()
         ));
     }
-    let region = payload
-        .as_ref()
-        .and_then(|data| data.get("region"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let device_login = payload
-        .as_ref()
-        .and_then(|data| data.get("authMethod"))
-        .and_then(Value::as_str)
-        == Some("device");
     if let Some(data) = payload {
-        if let Some(rows) = data["resets"].as_array() {
-            for (index, row) in rows.iter().enumerate() {
-                let eligible = crate::resets::ResetSelection::from_snapshot(
-                    account.id,
-                    account.provider,
-                    &data,
-                    index,
-                    now,
-                );
-                let title = eligible.as_ref().map_or_else(
-                    |error| {
-                        let kind = row["kind"].as_str().unwrap_or("Reset");
-                        let expiry = row["expiresAt"]
-                            .as_i64()
-                            .map(jackin_core::Timestamp)
-                            .map_or_else(|| "unknown".into(), jackin_core::Timestamp::rfc3339);
-                        format!("{kind} · expiry {expiry} · {error}")
-                    },
-                    crate::resets::ResetSelection::description,
-                );
-                inventory.push(ResetItem {
-                    index,
-                    identity: row.to_string(),
-                    description: plain(title),
-                    usable: eligible.is_ok(),
-                });
-            }
-        }
+        let region = data.get("region").and_then(Value::as_str);
         match account.provider {
             crate::accounts::UsageProvider::Kimi
             | crate::accounts::UsageProvider::MiniMax
             | crate::accounts::UsageProvider::Mimo => {
-                if let Some(region) = region.as_deref() {
+                if let Some(region) = region {
                     let name = match region {
                         "cn" => "China",
                         "global" => "Global",
@@ -131,44 +139,25 @@ pub(crate) fn detail(
         }
         if let Some(plan) = data.get("plan").and_then(Value::as_str) {
             lines.push(format!("Plan · {plan}"));
-            summary.push(caption("Plan", plan));
         }
         let measurements =
             crate::dashboard::account_detail_lines(account.provider, &data, settings, now.0);
-        let overview = crate::dashboard::account_summary_lines(&account, &data, settings, now.0);
         if let Some(notice) = data["notice"].as_str() {
             lines.push(notice.to_owned());
-            summary.push(plain(notice));
         } else if measurements.is_empty() {
             lines.push("No limits reported.".into());
-            summary.push("No limits reported.".into());
-        } else if overview.is_empty() {
-            summary.push("No visible usage metrics.".into());
         }
-        summary.extend(overview);
         lines.extend(measurements);
     } else {
         lines.push("Waiting for first usage refresh.".into());
-        summary.push("Waiting for first usage refresh.".into());
     }
-    AccountDetails {
-        resets: inventory,
-        hub: None,
-        region,
-        device_login,
-        id: account.id.to_string(),
-        label: plain(account.label),
-        provider: account.provider.to_string(),
-        summary,
-        details: lines.into_iter().map(plain).collect(),
-    }
+    (account.label, lines.into_iter().map(plain).collect())
 }
 
 pub fn entries(service: &OwnedLogin) -> Result<Vec<AccountDetails>, ConnectionError> {
     let Some(db) = service.open_read_only_registry()? else {
         return Ok(Vec::new());
     };
-    let settings = db.dashboard_settings()?;
     let now = service.now();
     let view = view::build(&db, &ViewFilter::default(), now, service.utc_offset_secs())?;
     let mut stored = db.snapshots()?;
@@ -180,13 +169,19 @@ pub fn entries(service: &OwnedLogin) -> Result<Vec<AccountDetails>, ConnectionEr
         else {
             continue;
         };
-        let mut entry = detail(stored.remove(position), now, &settings);
-        entry.hub = db.hub_link(quota.id)?.map(|mirror| mirror.hub.to_string());
-        entry.provider = group.provider.to_string();
-        entry.label = usage_label(group.name, quota);
-        entry.summary = summary(&view, quota);
-        entry.details = plain_lines(&card(quota, &view, &Ctx::new(CARD_WIDTH), Depth::Full));
-        entries.push(entry);
+        let (account, _, payload) = stored.remove(position);
+        let (resets, region, device_login) = account_metadata(&account, payload.as_ref(), now);
+        entries.push(AccountDetails {
+            resets,
+            hub: db.hub_link(quota.id)?.map(|mirror| mirror.hub.to_string()),
+            region,
+            device_login,
+            id: account.id.to_string(),
+            label: usage_label(group.name, quota),
+            provider: group.provider.to_string(),
+            summary: summary(&view, quota),
+            details: plain_lines(&card(quota, &view, &Ctx::new(CARD_WIDTH), Depth::Full)),
+        });
     }
     Ok(entries)
 }
@@ -242,10 +237,16 @@ fn plain_lines(lines: &[Line]) -> Vec<String> {
 }
 
 fn freshness_text(account: &AccountQuota, view: &UsageView) -> String {
-    text::freshness(&account.reading, view.now, false)
-        .into_iter()
-        .map(|span| span.text)
-        .collect()
+    text::freshness(
+        account.acquisition,
+        account.freshness,
+        &account.outcome,
+        view.now,
+        false,
+    )
+    .into_iter()
+    .map(|span| span.text)
+    .collect()
 }
 
 fn main_line(view: &UsageView, meter: &Meter) -> String {
@@ -262,27 +263,52 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
     let plan = account.plan.as_deref().unwrap_or(NO_PLAN);
     let mut lines = vec![format!("{plan} · {}", freshness_text(account, view))];
     lines.extend(account.main.iter().map(|meter| main_line(view, meter)));
-    if let Reading::Failed {
-        message,
-        retry_at,
-        reconnect,
-        capture,
-        ..
-    } = &account.reading
+    if let LastOutcome::Failed {
+        message, retry_at, ..
+    } = &account.outcome
     {
         lines.push(if retry_at.is_some() {
             format!("! refresh failed: {message}")
         } else {
             format!("! {message}")
         });
-        if *capture {
-            lines.push(text::capture_command(account.id, text::IdForm::Simple));
-        } else if *reconnect {
-            lines.push(text::reconnect_command(account.id, text::IdForm::Simple));
+        if retry_at.is_some() {
+            match account.recovery_action() {
+                Some(RecoveryAction::Recapture) => {
+                    lines.push(text::capture_command(account.id, text::IdForm::Simple));
+                }
+                Some(RecoveryAction::Reconnect) => {
+                    lines.push(text::reconnect_command(account.id, text::IdForm::Simple));
+                }
+                _ => {}
+            }
         }
-    }
-    if let (view::Feed::StatusLine, Reading::Stale { at }) = (account.feed, &account.reading) {
-        lines.push(text::status_line_note(*at, view.now));
+    } else {
+        match (account.acquisition, account.freshness) {
+            (
+                AcquisitionMode::PushStatusLine,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => {
+                lines.push(text::status_line_note(
+                    jackin_core::Timestamp(fetched_at),
+                    view.now,
+                ));
+            }
+            (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => {
+                lines.push(text::capture_note(account.id, None, view.now));
+            }
+            (
+                AcquisitionMode::ManualBrowserCapture,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => {
+                lines.push(text::capture_note(
+                    account.id,
+                    Some(jackin_core::Timestamp(fetched_at)),
+                    view.now,
+                ));
+            }
+            _ => {}
+        }
     }
     lines.extend(
         account
@@ -348,10 +374,15 @@ fn inspector(view: &UsageView, account: &AccountQuota, window: Option<u32>) -> V
 }
 
 fn marks(account: &AccountQuota) -> Option<String> {
-    let state = match account.reading {
-        Reading::Stale { .. } => Some("stale"),
-        Reading::Failed { .. } => Some("failed"),
-        Reading::Waiting | Reading::Fresh { .. } => None,
+    let state = if matches!(account.outcome, LastOutcome::Failed { .. }) {
+        Some("failed")
+    } else if matches!(
+        account.freshness,
+        FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
+    ) {
+        Some("stale")
+    } else {
+        None
     };
     let duplicate = account.is_duplicate().then_some("dup");
     let marks: Vec<&str> = state.into_iter().chain(duplicate).collect();

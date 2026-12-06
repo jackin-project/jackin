@@ -21,7 +21,7 @@ To check your Ultra subscription, open the saved Antigravity account. Compare **
 
 A fresh installation opens **Priority**. Under **All Usage**, scroll with the arrow keys or **PgUp/PgDn**. An account with several metrics opens a chooser. A single reading opens directly. For a combined metric, choose a member to inspect its account.
 
-Use **Refresh** on the usage board to read providers that support manual refresh, including a direct Antigravity account, while Antigravity is closed. The console checks polling providers every five minutes while it runs. A failed refresh keeps the previous reading and shows its age and the error.
+Use **Refresh** on the usage board to read providers that support manual refresh, including a direct Antigravity account, while Antigravity is closed. The console checks polling providers every five minutes while it runs. Manual browser-capture accounts (`openai-platform`, `google-cloud-billing`) have a 24-hour freshness window and are updated via `jackin usage capture <id>` in the CLI rather than active refresh. A failed refresh keeps the previous reading and shows its age and the error.
 
 Open **Actions…** for settings and sharing. Settings control warning thresholds, reset and pace displays, alerts, grouping and name concealment. **Copy report** exports a redacted dashboard. Hidden metrics can be restored through **Undo hide** or the hidden-metric settings.
 

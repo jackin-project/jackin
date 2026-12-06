@@ -3,8 +3,8 @@
 
 use super::{AccountRegistry, LoginError, LoginPrompt, OwnedLogin, text_field};
 use crate::accounts::{CredentialVault, EnrollmentTarget};
+use crate::antigravity_statusline::{antigravity_account_email, antigravity_statusline};
 use jackin_usage_provider_core::ProviderError;
-use jackin_usage_provider_gemini::{antigravity_account_email, antigravity_statusline};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
