@@ -897,6 +897,7 @@ fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention>
                     ..
                 } = note
                     && *amount > 0.0
+                    && at.0 > now.0
                     && at.0.saturating_sub(now.0) <= EXPIRY_ATTENTION_SECS
                 {
                     entries.push(Attention::ExpiringBalance {

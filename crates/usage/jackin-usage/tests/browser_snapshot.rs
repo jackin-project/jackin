@@ -315,6 +315,13 @@ async fn snapshot_ages_to_stale_and_expired_snapshot_keeps_its_amount() -> Resul
         note,
         Note::Balance { amount, .. } if (*amount - 200.0).abs() < 1e-9
     )));
+    assert!(
+        !view
+            .attention
+            .iter()
+            .any(|item| matches!(item, Attention::ExpiringBalance { .. })),
+        "already-expired balance must not raise EXPIRING"
+    );
     Ok(())
 }
 
