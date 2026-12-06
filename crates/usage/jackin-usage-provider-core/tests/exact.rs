@@ -248,6 +248,51 @@ async fn a_hub_claude_login_allows_prepaid_credits_only_for_a_uuid_organization(
 }
 
 #[tokio::test]
+async fn a_hub_claude_login_allows_organization_candidates_only_exactly()
+-> Result<(), ProviderError> {
+    let hub = HubAddress::parse("http://127.0.0.1:9")?;
+    let http = Http::new(Duration::from_secs(2)).routed_via_hub(
+        hub,
+        "management-key".into(),
+        "auth".into(),
+        HubProvider::Claude,
+    );
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    for url in [
+        "https://api.anthropic.com/api/organizations".to_owned(),
+        "https://platform.claude.com/api/organizations".to_owned(),
+        format!("https://platform.claude.com/api/organizations/{org}/prepaid/credits"),
+        format!("https://api.anthropic.com/api/organizations/{org}/prepaid/credits"),
+    ] {
+        assert_ne!(
+            http.get(&url, Auth::Bearer("key"), &[]).await,
+            Err(ProviderError::Unsupported(
+                "the hub login cannot make this usage request"
+            )),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://platform.claude.com/api/organizations/not-a-uuid/prepaid/credits".to_owned(),
+        format!("https://api.anthropic.com/api/organizations/{org}/prepaid/credits?x=1"),
+        format!("https://platform.claude.com/api/organizations/{org}/prepaid/credits#frag"),
+        "https://platform.claude.com/api/oauth/organizations".to_owned(),
+        "https://platform.claude.com/api/organizations?x=1".to_owned(),
+        "https://api.anthropic.com/api/organizations/".to_owned(),
+        "https://platform.claude.com/api/organizations/".to_owned(),
+    ] {
+        assert_eq!(
+            http.get(&url, Auth::Bearer("key"), &[]).await,
+            Err(ProviderError::Unsupported(
+                "the hub login cannot make this usage request"
+            )),
+            "{url}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_hub_login_cannot_ask_for_exact_amounts() -> Result<(), ProviderError> {
     let hub = HubAddress::parse("http://127.0.0.1:9")?;
     let http = Http::new(Duration::from_secs(2)).routed_via_hub(

@@ -140,25 +140,43 @@ async fn read_prepaid(
     if !ctx.due("prepaidReadAt", 3600, 900) {
         return;
     }
-    let listed = match ctx
-        .get(
+    let platform_headers = [
+        HEADERS[0],
+        HEADERS[1],
+        HEADERS[2],
+        ("anthropic-client-platform", "web_console"),
+    ];
+    let list_candidates: [(&str, &[(&str, &str)]); 3] = [
+        (
             "https://api.anthropic.com/api/oauth/organizations",
             &HEADERS,
-        )
-        .await
-    {
-        Ok(body) => {
-            let rows = organizations(&body);
-            if rows.is_empty() { None } else { Some(rows) }
+        ),
+        ("https://api.anthropic.com/api/organizations", &HEADERS),
+        (
+            "https://platform.claude.com/api/organizations",
+            &platform_headers,
+        ),
+    ];
+    let mut listed = None;
+    let mut network_failed = false;
+    for (url, headers) in list_candidates {
+        match ctx.get(url, headers).await {
+            Ok(body) => {
+                let rows = organizations(&body);
+                if !rows.is_empty() {
+                    listed = Some(rows);
+                    break;
+                }
+            }
+            Err(ProviderError::Network(_)) => network_failed = true,
+            Err(ProviderError::Status(404)) => {}
+            Err(_) => break,
         }
-        Err(ProviderError::Network(_)) => {
-            keep_prior_stamp(ctx, out);
-            return;
-        }
-        Err(_) => None,
-    };
+    }
     if let Some(rows) = listed {
         read_listed(ctx, out, resolved_org, &rows).await;
+    } else if network_failed {
+        keep_prior_stamp(ctx, out);
     } else {
         read_single(ctx, out, resolved_org, profile_attempted).await;
     }
@@ -179,19 +197,39 @@ async fn fetch_prepaid(
     org: uuid::Uuid,
     label: &str,
 ) -> bool {
-    let url = format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
-    match ctx.get(&url, &HEADERS).await {
-        Ok(body) => {
-            if let Some(resource) = prepaid(&body, label) {
-                out["resources"][key] = resource;
-            } else if let Some(resources) = out["resources"].as_object_mut() {
-                resources.remove(key);
+    let platform_headers = [
+        HEADERS[0],
+        HEADERS[1],
+        HEADERS[2],
+        ("anthropic-client-platform", "web_console"),
+    ];
+    let oauth_url =
+        format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
+    let platform_url =
+        format!("https://platform.claude.com/api/organizations/{org}/prepaid/credits");
+    let api_url = format!("https://api.anthropic.com/api/organizations/{org}/prepaid/credits");
+    let candidates: [(&str, &[(&str, &str)]); 3] = [
+        (oauth_url.as_str(), &HEADERS),
+        (platform_url.as_str(), &platform_headers),
+        (api_url.as_str(), &HEADERS),
+    ];
+    let mut network_failed = false;
+    for (url, headers) in candidates {
+        match ctx.get(url, headers).await {
+            Ok(body) => {
+                if let Some(resource) = prepaid(&body, label) {
+                    out["resources"][key] = resource;
+                } else if let Some(resources) = out["resources"].as_object_mut() {
+                    resources.remove(key);
+                }
+                return false;
             }
-            false
+            Err(ProviderError::Network(_)) => network_failed = true,
+            Err(ProviderError::Status(404)) => {}
+            Err(_) => return false,
         }
-        Err(ProviderError::Network(_)) => true,
-        Err(_) => false,
     }
+    network_failed
 }
 
 async fn read_listed(

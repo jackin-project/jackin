@@ -99,12 +99,24 @@ impl HubProvider {
         }
         match self {
             Self::Claude => {
-                url.host_str() == Some("api.anthropic.com")
-                    && (matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
-                        || (url.query().is_none()
-                            && url.fragment().is_none()
-                            && (url.path() == "/api/oauth/organizations"
-                                || prepaid_credits_path(url.path()))))
+                let exact = url.query().is_none() && url.fragment().is_none();
+                match url.host_str() {
+                    Some("api.anthropic.com") => {
+                        matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
+                            || (exact
+                                && (matches!(
+                                    url.path(),
+                                    "/api/oauth/organizations" | "/api/organizations"
+                                ) || prepaid_credits_path(url.path())
+                                    || organizations_prepaid_path(url.path())))
+                    }
+                    Some("platform.claude.com") => {
+                        exact
+                            && (url.path() == "/api/organizations"
+                                || organizations_prepaid_path(url.path()))
+                    }
+                    _ => false,
+                }
             }
             Self::Grok => {
                 url.host_str() == Some("cli-chat-proxy.grok.com")
@@ -235,7 +247,15 @@ impl Http {
 }
 
 fn prepaid_credits_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/api/oauth/organizations/") else {
+    prepaid_under(path, "/api/oauth/organizations/")
+}
+
+fn organizations_prepaid_path(path: &str) -> bool {
+    prepaid_under(path, "/api/organizations/")
+}
+
+fn prepaid_under(path: &str, prefix: &str) -> bool {
+    let Some(rest) = path.strip_prefix(prefix) else {
         return false;
     };
     let Some(org) = rest.strip_suffix("/prepaid/credits") else {
