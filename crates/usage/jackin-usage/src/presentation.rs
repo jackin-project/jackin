@@ -14,7 +14,6 @@ use serde_json::Value;
 pub const RESETS: &str = "resets";
 
 const CARD_WIDTH: u16 = 80;
-const VALUE_COLUMNS: usize = 32;
 
 #[derive(Debug)]
 pub struct AccountDetails {
@@ -361,16 +360,10 @@ fn marks(account: &AccountQuota) -> Option<String> {
 }
 
 fn marked(account: &AccountQuota, value: &str) -> String {
-    let Some(marks) = marks(account) else {
-        return text::truncate(value, VALUE_COLUMNS);
-    };
-    let spaced = format!("{marks} · {value}");
-    let joined = if text::width(&spaced) <= VALUE_COLUMNS {
-        spaced
-    } else {
-        format!("{marks} {value}")
-    };
-    text::truncate(&joined, VALUE_COLUMNS)
+    match marks(account) {
+        Some(marks) => format!("{marks} · {value}"),
+        None => value.to_owned(),
+    }
 }
 
 pub fn meter_reading(view: &UsageView, account: &AccountQuota, meter: &Meter) -> ReadingText {

@@ -196,7 +196,8 @@ Antigravity (Google AI)                           2 accounts
     id a0000013-0000-4000-8000-000000000013
     fetched Mon 23 Nov 14:53 · stale
 
-  personal@example.com #a0000014 · Google AI …  failed 1d 5h
+  personal@example.com #a0000014                failed 1d 5h
+    Google AI Ultra
     Claude Weekly    ███████░ >99% used  resets in 1d 7h
                      <1% left
                      7d window from Thu 19 Nov 06:19
@@ -217,7 +218,7 @@ Antigravity (Google AI)                           2 accounts
       jackin account usage reconnect a0000014-0000-4000-8000-000000000014
     ! also connected as #a0000013 (same provider and label)
     id a0000014-0000-4000-8000-000000000014
-    fetched Mon 23 Nov 17:06 · fresh until Mon 17:16
+    fetched Mon 23 Nov 17:06 · stale
     Google project example-project
 
 OpenCode                                           1 account

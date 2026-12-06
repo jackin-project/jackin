@@ -21,7 +21,7 @@ const FAILURE_INDENT: usize = 6;
 
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
-    let mut lines = vec![header(account, view, ctx)];
+    let mut lines = header(account, view, ctx);
     if let Some(main) = &account.main {
         lines.extend(meter_block(
             main,
@@ -74,49 +74,58 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
     ])
 }
 
-fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Line {
+fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let right = text::freshness(&account.reading, view.now, ctx.narrow());
     let right_width: usize = right.iter().map(Span::width).sum();
     let short = account.is_duplicate().then(|| account.short());
     let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
     let room = ctx.columns().saturating_sub(right_width + MIN_GAP);
-    let mut label = account.label.clone();
-    let mut plan = account.plan.clone();
-    if let Some(value) = &plan {
-        let measure =
-            |label: &str, plan: &str| 2 + text::width(label) + short_width + 3 + text::width(plan);
-        let excess = measure(&label, value).saturating_sub(room);
-        if excess > 0 {
-            plan = Some(text::truncate(
-                value,
-                text::width(value).saturating_sub(excess).max(1),
-            ));
+    let build = |label: String, plan: Option<&str>| -> Line {
+        let mut spans = vec![Span::plain("  "), Span::strong(label)];
+        if let Some(short) = &short {
+            spans.push(Span::plain(" "));
+            spans.push(Span::dim(format!("#{short}")));
         }
+        if let Some(plan) = plan {
+            spans.push(Span::plain(" · "));
+            spans.push(Span::plain(plan));
+        }
+        let left_width: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::plain(
+            " ".repeat(
+                ctx.columns()
+                    .saturating_sub(left_width + right_width)
+                    .max(MIN_GAP),
+            ),
+        ));
+        spans.extend(right.clone());
+        Line::of(spans)
+    };
+    if let Some(plan) = &account.plan {
+        let fits = 2 + text::width(&account.label) + short_width + 3 + text::width(plan) <= room;
+        if fits {
+            return vec![build(account.label.clone(), Some(plan))];
+        }
+        let mut label = account.label.clone();
+        let excess = (2 + text::width(&label) + short_width).saturating_sub(room);
+        if excess > 0 {
+            label = text::truncate(&label, text::width(&label).saturating_sub(excess).max(1));
+        }
+        let mut lines = vec![build(label, None)];
+        lines.extend(text::wrap(
+            vec![Span::plain(" ".repeat(MAIN_INDENT))],
+            MAIN_INDENT,
+            &[Part::new(plan.clone(), Tone::Plain)],
+            ctx.columns(),
+        ));
+        return lines;
     }
-    let plan_width = plan.as_ref().map_or(0, |value| 3 + text::width(value));
-    let excess = (2 + text::width(&label) + short_width + plan_width).saturating_sub(room);
+    let mut label = account.label.clone();
+    let excess = (2 + text::width(&label) + short_width).saturating_sub(room);
     if excess > 0 {
         label = text::truncate(&label, text::width(&label).saturating_sub(excess).max(1));
     }
-    let mut spans = vec![Span::plain("  "), Span::strong(label)];
-    if let Some(short) = short {
-        spans.push(Span::plain(" "));
-        spans.push(Span::dim(format!("#{short}")));
-    }
-    if let Some(plan) = plan {
-        spans.push(Span::plain(" · "));
-        spans.push(Span::plain(plan));
-    }
-    let left_width: usize = spans.iter().map(Span::width).sum();
-    spans.push(Span::plain(
-        " ".repeat(
-            ctx.columns()
-                .saturating_sub(left_width + right_width)
-                .max(MIN_GAP),
-        ),
-    ));
-    spans.extend(right);
-    Line::of(spans)
+    vec![build(label, None)]
 }
 
 fn meter_block(
@@ -127,7 +136,7 @@ fn meter_block(
     ctx: Ctx,
     depth: Depth,
 ) -> Vec<Line> {
-    let mut lines = vec![gauge(meter, indent, name_width, view, ctx)];
+    let mut lines = gauge(meter, indent, name_width, view, ctx);
     if let Used::Amount { used, limit, unit } = &meter.used {
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(SUB_INDENT))],
@@ -142,7 +151,7 @@ fn meter_block(
     lines
 }
 
-fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx: Ctx) -> Line {
+fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let name_width = name_width.min(ctx.columns().saturating_sub(indent + 21).max(1));
     let lead = Span::plain(format!(
         "{:indent$}{} ",
@@ -174,19 +183,31 @@ fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx:
         (false, true) => &[(false, true)],
         (false, false) => &[(true, true), (false, true)],
     };
-    let mut line = Line::default();
     for (clock, was) in variants {
         let mut spans = head.clone();
         spans.extend(reset_spans(meter, view, *clock, *was));
-        line = Line::of(spans);
+        let line = Line::of(spans);
         if line.width() <= ctx.columns() {
-            break;
+            return vec![line];
         }
     }
-    if line.width() > ctx.columns() {
-        line = Line::of(head);
+    let mut lines = vec![Line::of(head)];
+    let mut phrase = reset_phrase(meter.resets_at, view, true);
+    if meter.rolled_over {
+        phrase.push_str(&format!(" · was {}", text::percent(meter.fraction())));
     }
-    line
+    let tone = if meter.rolled_over || meter.resets_at.is_none() {
+        Tone::Dim
+    } else {
+        Tone::Plain
+    };
+    lines.extend(text::wrap(
+        vec![Span::plain(" ".repeat(SUB_INDENT))],
+        SUB_INDENT,
+        &text::split_parts(&phrase, tone),
+        ctx.columns(),
+    ));
+    lines
 }
 
 pub fn reset_phrase(resets_at: Option<Timestamp>, view: &UsageView, with_clock: bool) -> String {

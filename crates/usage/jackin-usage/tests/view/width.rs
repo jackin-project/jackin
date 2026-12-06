@@ -233,6 +233,54 @@ fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
 }
 
 #[test]
+fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    for width in [40u16, 50, 60, 80, 120] {
+        let shown = text(&view, width, Report::Usage);
+        assert_fits(&shown, width);
+        for plan in ["Google AI Ultra", "Muse Code Max Usage", "SuperGrok Heavy"] {
+            assert!(
+                shown.contains(plan),
+                "{width}: missing plan {plan}\n{shown}"
+            );
+        }
+        assert!(!shown.contains("Google AI …"), "{width}: {shown}");
+        assert!(!shown.contains("Muse Code Max…"), "{width}: {shown}");
+        assert!(shown.contains("resets in 2d 15h"), "{width}: {shown}");
+        assert!(shown.contains("reset 11h 26m ago"), "{width}: {shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn snapshot_banner_and_failed_footer_survive_narrow_widths() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    for width in [40u16, 50, 60, 80, 120] {
+        let snapshot = text(&view, width, Report::Snapshot);
+        assert_fits(&snapshot, width);
+        let joined = snapshot.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined.contains("Saved readings only; no provider or credential access."),
+            "{width}: {snapshot}"
+        );
+        let stale = snapshot
+            .lines()
+            .any(|line| line.starts_with("Stale") || line.contains("jackin usage refresh"));
+        assert!(stale, "{width}: {snapshot}");
+        let details = text(&view, width, Report::Details);
+        assert_fits(&details, width);
+        assert!(!details.contains("fresh until"), "{width}: {details}");
+        assert!(
+            details.contains("fetched Mon 23 Nov 17:06 · stale"),
+            "{width}: {details}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn truncate_cuts_by_display_width() {
     let cut = view_text::truncate("日本語日本語", 7);
     assert_eq!(cut, "日本語…");

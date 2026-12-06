@@ -88,7 +88,8 @@ Antigravity (Google AI)                           2 accounts
     last update 1d 7h ago
     ! also connected as #a0000014 (same provider and label)
 
-  personal@example.com #a0000014 · Google AI …  failed 1d 5h
+  personal@example.com #a0000014                failed 1d 5h
+    Google AI Ultra
     Claude Weekly    ███████░ >99% used  resets in 1d 7h
       Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago

@@ -16,7 +16,6 @@ use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CredentialVault, DATABASE_PATH, FailureKind,
 };
 use jackin_usage::onboarding::OwnedLogin;
-use jackin_usage::view::text;
 use termrock::core::id::WidgetId;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -110,7 +109,7 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
     let screen = lab.console.screen();
     assert!(!screen.contains("remaining"), "{screen}");
     assert!(screen.contains("9% used · 2d 15h"), "{screen}");
-    assert!(screen.contains("reset 1h 49m ago · was 55%"), "{screen}");
+    assert!(screen.contains("reset 1h 49m ago"), "{screen}");
     assert_golden(&format!("{GOLDEN}/usage_all.txt"), &screen, &ids(&accounts))
 }
 
@@ -160,12 +159,7 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
     let (lab, accounts) = seeded().await?;
     let all = board(&lab, false).await?;
     for row in &all.rows {
-        assert!(
-            text::width(&row.value) <= 64,
-            "{}: {}",
-            row.title,
-            row.value
-        );
+        assert!(!row.value.contains('…'), "{}: {}", row.title, row.value);
         for text in [&row.value, &row.exact_value] {
             assert!(!text.contains("remaining"), "{}: {text}", row.title);
         }
@@ -184,6 +178,10 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
     assert_eq!(
         row("MiniMax Token Plan · General weekly")?.exact_value,
         "34% used"
+    );
+    assert_eq!(
+        row("Grok Account · Weekly")?.value,
+        "stale · reset 1h 49m ago · was 55%"
     );
     assert!(!all.providers.is_empty());
     assert!(
@@ -457,12 +455,7 @@ async fn all_usage_rows_carry_the_freshness_failure_and_duplicate_flags() -> Tes
     assert!(value(&format!("#{} · Claude Weekly", short(12)?))?.starts_with("stale · dup · "));
     assert!(value(&format!("#{} · Claude Weekly", short(13)?))?.starts_with("failed · dup · "));
     for row in &all.rows {
-        assert!(
-            text::width(&row.value) <= 64,
-            "{}: {}",
-            row.title,
-            row.value
-        );
+        assert!(!row.value.contains('…'), "{}: {}", row.title, row.value);
     }
     Ok(())
 }

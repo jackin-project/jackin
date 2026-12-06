@@ -30,7 +30,12 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     };
     let mut lines = title(view, kind, ctx);
     if kind == Report::Snapshot {
-        lines.push(Line::of(vec![Span::dim(BANNER)]));
+        lines.extend(text::wrap(
+            Vec::new(),
+            0,
+            &[Part::new(BANNER, Tone::Dim)],
+            ctx.columns(),
+        ));
     }
     let mut before = Vec::new();
     if kind != Report::Details {

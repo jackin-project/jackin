@@ -406,7 +406,9 @@ fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {
         return UNKNOWN_FETCH.to_owned();
     };
     let fetched = text::full_date(at, view.now, view.utc_offset_secs, false);
-    if matches!(account.reading, super::model::Reading::Stale { .. }) {
+    if account.reading.is_stale(view.now)
+        || matches!(account.reading, super::model::Reading::Failed { .. })
+    {
         return format!("fetched {fetched} · stale");
     }
     format!(

@@ -8,7 +8,7 @@
  │     ChatGPT / Codex · work@example.com · Weekly  stale · 1% used · 4d 6h ┃ │ 
  │     ChatGPT / Codex · home@example.com · Week…  stale · 2% used · 4d 12h ┃ │ 
  │     Muse · work@example.com · Weekly            stale · 99% used · 5d 8h ┃ │ 
- │     Grok Account · Weekly               stale reset 1h 49m ago · was 55% ┃ │ 
+ │     Grok Account · Weekly               stale · reset 1h 49m ago · was … ┃ │ 
  │     Kimi Code · Weekly                         stale · <1% used · 5d 22h ┃ │ 
  │     Z.ai Account · Weekly                        stale · 0% used · 5d 0h ┃ │ 
  │     MiniMax Token Plan · General weekly        stale · 34% used · 8h 27m ┆ │ 
