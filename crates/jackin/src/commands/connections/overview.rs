@@ -264,13 +264,18 @@ pub(super) fn refreshed(
                 &format!("{name}: {reason}"),
                 columns,
             ));
-            let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
-            lines.extend(view::text::wrap(
-                vec![Span::plain(" ".repeat(ENTRY_INDENT))],
-                ENTRY_INDENT,
-                &[view::text::Part::new(format!("run: {command}"), Tone::Dim).atom(command)],
-                columns,
-            ));
+            if matches!(
+                group.provider,
+                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+            ) {
+                let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
+                lines.extend(view::text::wrap(
+                    vec![Span::plain(" ".repeat(ENTRY_INDENT))],
+                    ENTRY_INDENT,
+                    &[view::text::Part::new(format!("run: {command}"), Tone::Dim).atom(command)],
+                    columns,
+                ));
+            }
             continue;
         }
         match outcome.message(quota.id) {
