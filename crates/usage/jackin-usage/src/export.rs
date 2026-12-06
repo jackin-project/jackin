@@ -73,34 +73,75 @@ fn public_usage(snapshot: &Value) -> Value {
 
 fn public_resource(resource: &Value) -> Option<Value> {
     let kind = resource["kind"].as_str()?;
-    if !matches!(kind, "consumption" | "balance" | "amount" | "quota") {
+    if !matches!(
+        kind,
+        "consumption" | "balance" | "amount" | "quota" | "offer"
+    ) {
         return None;
     }
-    let unit = resource["unit"].as_str()?;
-    let mut reading = json!({"kind":kind,"unit":unit});
-    for field in ["used", "limit", "remaining", "available", "amount"] {
-        if let Some(value) = amount(&resource[field]) {
-            reading[field] = value;
+    let mut reading = json!({"kind": kind});
+    if kind == "offer" {
+        if let Some(unit) = resource["unit"].as_str() {
+            reading["unit"] = unit.into();
         }
-    }
-    for field in [
-        "remaining_fraction",
-        "remaining_percent",
-        "utilization",
-        "starts_at",
-        "exponent",
-        "boost_permille",
-        "base_remaining_percent",
-        "remaining_ms",
-        "usd",
-    ] {
-        if resource[field].is_number() {
-            reading[field] = resource[field].clone();
+        if let Some(state) = resource["state"].as_str().filter(|s| !s.trim().is_empty()) {
+            reading["state"] = state.into();
+        }
+        if let Some(label) = resource["label"].as_str().filter(|s| !s.trim().is_empty()) {
+            reading["label"] = label.into();
+        }
+        if let Some(detail) = resource["detail"].as_str().filter(|s| !s.trim().is_empty()) {
+            reading["detail"] = detail.into();
+        }
+        if let Some(value) = amount(&resource["value"]) {
+            reading["value"] = value;
+        }
+    } else {
+        let unit = resource["unit"].as_str()?;
+        reading["unit"] = unit.into();
+        for field in ["used", "limit", "remaining", "available", "amount"] {
+            if let Some(value) = amount(&resource[field]) {
+                reading[field] = value;
+            }
+        }
+        for field in [
+            "remaining_fraction",
+            "remaining_percent",
+            "utilization",
+            "starts_at",
+            "exponent",
+            "boost_permille",
+            "base_remaining_percent",
+            "remaining_ms",
+            "usd",
+        ] {
+            if resource[field].is_number() {
+                reading[field] = resource[field].clone();
+            }
+        }
+        if reading.get("utilization").is_none()
+            && let Some(limit) = float(&reading["limit"]).filter(|n| *n > 0.0)
+            && let Some(used) = float(&reading["used"])
+        {
+            reading["utilization"] = json!(used / limit);
+        }
+        if let Some(currency) = resource["currency"]
+            .as_str()
+            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            reading["currency"] = currency.into();
+        }
+        if let Some(
+            status @ ("not_in_plan" | "unlimited" | "exhausted" | "limited" | "unreported"),
+        ) = resource["status"].as_str()
+        {
+            reading["status"] = status.into();
         }
     }
     for (field, alias) in [
         ("resets_at", "resetsAt"),
         ("window_seconds", "windowSeconds"),
+        ("expires_at", "expiresAt"),
     ] {
         if let Some(n) = resource[field]
             .as_i64()
@@ -108,23 +149,6 @@ fn public_resource(resource: &Value) -> Option<Value> {
         {
             reading[field] = n.into();
         }
-    }
-    if reading.get("utilization").is_none()
-        && let Some(limit) = float(&reading["limit"]).filter(|n| *n > 0.0)
-        && let Some(used) = float(&reading["used"])
-    {
-        reading["utilization"] = json!(used / limit);
-    }
-    if let Some(currency) = resource["currency"]
-        .as_str()
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
-    {
-        reading["currency"] = currency.into();
-    }
-    if let Some(status @ ("not_in_plan" | "unlimited" | "exhausted" | "limited" | "unreported")) =
-        resource["status"].as_str()
-    {
-        reading["status"] = status.into();
     }
     Some(reading)
 }

@@ -183,6 +183,16 @@
               "doctest": false,
               "source": "crates/jackin/tests/process/main.rs",
               "requires_features": false
+            },
+            {
+              "name": "build-script-build",
+              "kinds": [
+                "build-script"
+              ],
+              "tests": false,
+              "doctest": false,
+              "source": "crates/jackin/build.rs",
+              "requires_features": false
             }
           ]
         },
@@ -3263,5 +3273,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "d2f38eff19a1d8fdb59357d822759a9871c7b5b0932cf60a4746b13aebe750dd",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "74e0acb7314ee319e81cd307c4b5d9d39e808259da829ae7cff96c6f2da8519b"
+  "layout": "79f533c13800988c082b23b033c0605e1851eac2d726246ac2d266ddd821c0f5"
 }

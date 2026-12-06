@@ -13,7 +13,11 @@ use jackin_core::{
 use crate::error::CommandError;
 
 #[derive(Debug, Parser)]
-#[command(name = "jackin", about = "Run Codex in OpenShell sandboxes", version)]
+#[command(
+    name = "jackin",
+    about = "Run Codex in OpenShell sandboxes",
+    version = env!("JACKIN_VERSION")
+)]
 pub struct Cli {
     #[arg(long, global = true, help = "Gateway name from the jackin config")]
     pub gateway: Option<GatewayName>,

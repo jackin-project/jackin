@@ -249,12 +249,12 @@ async fn enrolled_offer_and_fifteen_day_expiry_raise_no_attention() -> Result<()
             .any(|a| matches!(a, Attention::ExpiringBalance { .. }))
     );
     let mut payload: serde_json::Value =
-        serde_json::from_slice(&openai_payload(NOW, NOW + 14 * DAY))?;
+        serde_json::from_slice(&openai_payload(NOW + 1, NOW + 14 * DAY))?;
     payload["offer"]["state"] = json!("enrolled");
     service
         .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
         .await?;
-    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW + 1), 0)?;
     assert!(
         view.attention
             .iter()
@@ -299,13 +299,14 @@ async fn google_snapshot_uses_currency_exponent_and_trial_offer_gate() -> Result
             .any(|note| matches!(note, Note::Offer { .. }))
     );
     let mut payload: serde_json::Value = serde_json::from_slice(&payload)?;
+    payload["captured_at"] = json!(NOW + 1);
     payload["trial_active"] = json!(true);
     payload["balance"]["currency"] = json!("JPY");
     payload["balance"]["available_minor"] = json!(300);
     service
         .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
         .await?;
-    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW + 1), 0)?;
     let (_, account) = view.account(id).expect("account renders");
     assert!(account.notes.iter().any(|note| matches!(
         note,
@@ -318,18 +319,30 @@ async fn google_snapshot_uses_currency_exponent_and_trial_offer_gate() -> Result
             .iter()
             .any(|note| matches!(note, Note::Offer { .. }))
     );
+    payload["captured_at"] = json!(NOW + 2);
     payload["balance"]["currency"] = json!("US");
-    service
+    let invalid = service
         .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-        .await?;
-    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
-    let (_, account) = view.account(id).expect("account renders");
+        .await;
     assert!(
-        !account
-            .notes
-            .iter()
-            .any(|note| matches!(note, Note::Balance { .. }))
+        matches!(
+            invalid,
+            Err(jackin_usage::onboarding::LoginError::Capture(_))
+        ),
+        "{invalid:?}"
     );
+    let db = registry(&path)?;
+    assert_eq!(
+        db.failure(id)?.expect("parse failure recorded").kind,
+        FailureKind::Parse
+    );
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW + 2), 0)?;
+    let (_, account) = view.account(id).expect("account renders");
+    assert!(account.notes.iter().any(|note| matches!(
+        note,
+        Note::Balance { amount, unit: Unit::Money(c), .. }
+        if (*amount - 300.0).abs() < 1e-9 && c.as_str() == "JPY"
+    )));
     Ok(())
 }
 
@@ -531,6 +544,58 @@ async fn future_captured_at_is_rejected_at_the_skew_boundary_and_prior_is_kept()
         .find(|(row, _, _)| row.id == id)
         .expect("snapshot kept");
     assert_eq!(fetched_ms, Some(NOW + 300));
+    Ok(())
+}
+
+#[tokio::test]
+async fn capture_rejects_non_increasing_captured_at_with_clear_parse_error() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = service
+        .register_browser_snapshot(
+            UsageProvider::OpenAiPlatform,
+            "Platform billing",
+            "org-fixture",
+        )
+        .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
+        .await?;
+    for stale_at in [NOW, NOW - 1] {
+        let err = service
+            .import_browser_snapshot(id, &openai_payload(stale_at, NOW + 30 * DAY))
+            .await;
+        assert!(
+            matches!(
+                err,
+                Err(jackin_usage::onboarding::LoginError::Capture(ref msg))
+                    if msg.contains("captured_at")
+            ),
+            "{err:?}"
+        );
+        let db = registry(&path)?;
+        assert_eq!(
+            db.failure(id)?.expect("capture order failure").kind,
+            FailureKind::Parse
+        );
+        let (_, fetched, _) = db
+            .snapshots()?
+            .into_iter()
+            .find(|(row, _, _)| row.id == id)
+            .expect("snapshot kept");
+        assert_eq!(fetched, Some(NOW));
+    }
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW + 1, NOW + 30 * DAY))
+        .await?;
+    let db = registry(&path)?;
+    let (_, fetched, _) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("snapshot updated");
+    assert_eq!(fetched, Some(NOW + 1));
     Ok(())
 }
 

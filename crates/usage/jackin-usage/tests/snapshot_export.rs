@@ -122,3 +122,139 @@ fn stored_amount_text_is_written_in_canonical_form_and_only_amount_fields_take_t
         assert!(reading.get(absent).is_none(), "{absent}: {reading}");
     }
 }
+
+#[test]
+fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_details() {
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    let openai = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::OpenAiPlatform,
+        label: "Platform".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+    };
+    let openai_snapshot = json!({
+        "captured_at": 1_800_000_000,
+        "source": "browser-snapshot",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 20000.0,
+                "exponent": 2,
+                "label": "API credit balance",
+                "expires_at": 1_802_592_000
+            },
+            "dataSharing": {
+                "kind": "offer",
+                "state": "eligible",
+                "label": "Data-sharing free tokens",
+                "detail": "Share inputs and outputs"
+            },
+            "ignored": {
+                "kind": "internal",
+                "unit": "usd"
+            }
+        }
+    });
+    let public_openai = snapshot_account(
+        &openai,
+        Some(1_800_000_000),
+        Some(&openai_snapshot),
+        1_800_000_100,
+    );
+    assert_eq!(
+        public_openai["usage"]["resources"],
+        json!({
+            "platformCredits": {
+                "kind": "balance",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 20000.0,
+                "exponent": 2,
+                "expires_at": 1_802_592_000
+            },
+            "dataSharing": {
+                "kind": "offer",
+                "state": "eligible",
+                "label": "Data-sharing free tokens",
+                "detail": "Share inputs and outputs"
+            }
+        })
+    );
+    let details_openai = details_account(
+        (openai, Some(1_800_000_000), Some(openai_snapshot)),
+        0,
+        &DashboardSettings::default(),
+        None,
+        jackin_core::Timestamp(1_800_000_100),
+    );
+    assert_eq!(
+        details_openai["usage"]["resources"]["platformCredits"]["expires_at"],
+        1_802_592_000
+    );
+    assert_eq!(
+        details_openai["usage"]["resources"]["dataSharing"],
+        json!({
+            "kind": "offer",
+            "state": "eligible",
+            "label": "Data-sharing free tokens",
+            "detail": "Share inputs and outputs"
+        })
+    );
+
+    let google = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::GoogleCloudBilling,
+        label: "Cloud".into(),
+        position: 1,
+        preferences: AccountPreferences::default(),
+    };
+    let google_snapshot = json!({
+        "captured_at": 1_800_000_000,
+        "source": "browser-snapshot",
+        "resources": {
+            "cloudCredits": {
+                "kind": "balance",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 30000.0,
+                "exponent": 2,
+                "expires_at": null
+            },
+            "freeTrial": {
+                "kind": "offer",
+                "state": "enrolled",
+                "label": "Free trial upgrade",
+                "value": 300.0,
+                "unit": "usd",
+                "expires_at": 1_805_000_000
+            }
+        }
+    });
+    let public_google = snapshot_account(
+        &google,
+        Some(1_800_000_000),
+        Some(&google_snapshot),
+        1_800_000_100,
+    );
+    assert!(
+        public_google["usage"]["resources"]["cloudCredits"]
+            .get("expires_at")
+            .is_none()
+    );
+    assert_eq!(
+        public_google["usage"]["resources"]["freeTrial"],
+        json!({
+            "kind": "offer",
+            "state": "enrolled",
+            "label": "Free trial upgrade",
+            "value": 300.0,
+            "unit": "usd",
+            "expires_at": 1_805_000_000
+        })
+    );
+}

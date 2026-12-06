@@ -75,11 +75,77 @@ fn currency_exponent(currency: &str) -> Option<u32> {
 
 pub const MAX_FUTURE_SKEW_SECS: i64 = 300;
 
+fn insert_balance(
+    resources: &mut serde_json::Map<String, Value>,
+    provider: UsageProvider,
+    claude_org: Option<uuid::Uuid>,
+    primary_org: Option<uuid::Uuid>,
+    captured_at: i64,
+    balance: &CaptureBalance,
+) -> Result<(), SnapshotImportError> {
+    if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
+        return Err(SnapshotImportError::parse(
+            "capture payload balance is invalid",
+        ));
+    }
+    let Some(exponent) = currency_exponent(&balance.currency) else {
+        return Err(SnapshotImportError::parse(
+            "capture payload balance currency is invalid",
+        ));
+    };
+    let currency = balance.currency.trim().to_ascii_uppercase();
+    let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
+    if let Some(org) = claude_org {
+        let is_primary = primary_org == Some(org);
+        let default_label = if is_primary {
+            "Prepaid credits".to_owned()
+        } else {
+            format!("Prepaid · {}", &org.to_string()[..8])
+        };
+        let mut resource = json!({
+            "kind": "balance",
+            "unit": currency.to_ascii_lowercase(),
+            "available": balance.available_minor,
+            "exponent": exponent,
+            "label": label.unwrap_or(&default_label),
+            "captured_at": captured_at,
+        });
+        if let Some(at) = balance.expires_at {
+            resource["expires_at"] = json!(at);
+        }
+        if is_primary {
+            resources.insert("prepaidCredits".to_owned(), resource);
+        } else {
+            resources.insert(format!("prepaidCredits/{org}"), resource);
+        }
+    } else {
+        let (key, default_label) = match provider {
+            UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
+            _ => ("cloudCredits", "Cloud credit balance"),
+        };
+        let mut resource = json!({
+            "kind": "balance",
+            "unit": currency.to_ascii_lowercase(),
+            "currency": currency,
+            "available": balance.available_minor,
+            "exponent": exponent,
+            "label": label.unwrap_or(default_label),
+        });
+        resource["expires_at"] = match balance.expires_at {
+            Some(at) => json!(at),
+            None => Value::Null,
+        };
+        resources.insert(key.to_owned(), resource);
+    }
+    Ok(())
+}
+
 pub fn build_snapshot(
     provider: UsageProvider,
     expected_identity: &str,
     payload: &[u8],
     now: i64,
+    last_fetched_at: Option<i64>,
     primary_org: Option<uuid::Uuid>,
 ) -> Result<(i64, Value), SnapshotImportError> {
     let parsed: CapturePayload = serde_json::from_slice(payload)
@@ -97,6 +163,11 @@ pub fn build_snapshot(
     if parsed.captured_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
         return Err(SnapshotImportError::parse(
             "capture payload captured_at is in the future; check the capture clock and re-run jackin usage capture",
+        ));
+    }
+    if last_fetched_at.is_some_and(|fetched_at| parsed.captured_at <= fetched_at) {
+        return Err(SnapshotImportError::parse(
+            "capture payload captured_at is not newer than the existing snapshot; re-run jackin usage capture with a fresh capture",
         ));
     }
     let identity = parsed
@@ -125,57 +196,14 @@ pub fn build_snapshot(
     };
     let mut resources = serde_json::Map::new();
     if let Some(balance) = &parsed.balance {
-        if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
-            return Err(SnapshotImportError::parse(
-                "capture payload balance is invalid",
-            ));
-        }
-        if let Some(exponent) = currency_exponent(&balance.currency) {
-            let currency = balance.currency.trim().to_ascii_uppercase();
-            let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
-            if let Some(org) = claude_org {
-                let is_primary = primary_org == Some(org);
-                let default_label = if is_primary {
-                    "Prepaid credits".to_owned()
-                } else {
-                    format!("Prepaid · {}", &org.to_string()[..8])
-                };
-                let mut resource = json!({
-                    "kind": "balance",
-                    "unit": currency.to_ascii_lowercase(),
-                    "available": balance.available_minor,
-                    "exponent": exponent,
-                    "label": label.unwrap_or(&default_label),
-                    "captured_at": parsed.captured_at,
-                });
-                if let Some(at) = balance.expires_at {
-                    resource["expires_at"] = json!(at);
-                }
-                if is_primary {
-                    resources.insert("prepaidCredits".to_owned(), resource);
-                } else {
-                    resources.insert(format!("prepaidCredits/{org}"), resource);
-                }
-            } else {
-                let (key, default_label) = match provider {
-                    UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
-                    _ => ("cloudCredits", "Cloud credit balance"),
-                };
-                let mut resource = json!({
-                    "kind": "balance",
-                    "unit": currency.to_ascii_lowercase(),
-                    "currency": currency,
-                    "available": balance.available_minor,
-                    "exponent": exponent,
-                    "label": label.unwrap_or(default_label),
-                });
-                resource["expires_at"] = match balance.expires_at {
-                    Some(at) => json!(at),
-                    None => Value::Null,
-                };
-                resources.insert(key.to_owned(), resource);
-            }
-        }
+        insert_balance(
+            &mut resources,
+            provider,
+            claude_org,
+            primary_org,
+            parsed.captured_at,
+            balance,
+        )?;
     }
     if let Some(offer) = &parsed.offer {
         if !matches!(offer.state.as_str(), "eligible" | "claimed" | "enrolled") {
