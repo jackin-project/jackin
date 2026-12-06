@@ -277,3 +277,41 @@ Verified balances (granted / spent / remaining, expiry):
 OpenAI org lesson: at first Platform login an org chooser appears
 (ChainArgos vs Personal); subscription credits live only on the
 ChatGPT-linked Personal org.
+
+## 8. Claimables registry (claim / setup / redeem surfaces)
+
+Track every surface where value must be claimed, enrolled, redeemed,
+or set up - not only balances. Jackin capability (commit 7d5dfba2):
+resource `{kind:"offer", state:"eligible|claimed|enrolled", value,
+unit, expires_at, detail}` -> `Note::Offer` + `Attention::Claimable`
+for eligible offers. Providers should emit offers alongside balances.
+
+Known surfaces (status 2026-12-06):
+- OpenAI data-sharing free tokens: Platform -> Data controls ->
+  Sharing -> "Share inputs and outputs" = Enabled for all projects
+  (ANY_ROLE) -> Save -> Content Sharing Agreement checkbox -> Submit.
+  Reward: 1M tokens/day flagship + 10M/day mini/nano on shared
+  traffic. Page then reads "You're enrolled for complimentary daily
+  tokens." Save without the agreement modal silently reverts.
+  alexey2 (org-jtkzA6GyjQIp8366BHkgRcdU) and zhokhov
+  (org-W6DF0aa6qqTqucIk1SbjuElF) enrolled 2026-12-06 with user consent.
+- OpenAI subscription API credits: auto-granted monthly to the ONE
+  ChatGPT-linked org (Personal); org chooser appears at first login.
+- OpenAI Promotions + "Free trial" pages under Billing: check for
+  promo codes / trial offers per org (none claimed).
+- Anthropic Ultra/Max API credit: claimable 7 days after subscribing,
+  one linked Console org, cycle-end expiry. Billing page calls
+  GET /credit_offers?kind=api_credit_bundle and exposes
+  settings.oc_overage_credit_claimed (alexey@ = true/claimed).
+- Anthropic prepaid auto-recharge (/prepaid/auto_recharge) and
+  credit_expiry policy: setup surfaces that change balance behaviour;
+  record state, do not toggle without consent.
+- Redeemable reset grants (already tracked): Claude cedar_ember,
+  Codex rate-limit resets, Z.AI resets - same claimable pattern with
+  expires_at; redeem is a state-changing POST, track only.
+- Google free trial: Upgrade button converts trial to full account;
+  remaining credit usable after upgrade - track days/value remaining.
+- Google committed use discounts (CUDs): purchase/commit surface,
+  Credits page excludes active CUDs (Commitments page).
+Rule: never claim/enrol/redeem automatically; surface CLAIMABLE with
+expiry and let the human decide, exactly like EXPIRING balances.
