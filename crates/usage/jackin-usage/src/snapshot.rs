@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use jackin_core::plain;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -8,7 +9,7 @@ use thiserror::Error;
 use crate::accounts::{FailureKind, UsageProvider};
 
 #[derive(Debug, Error)]
-#[error("{message}")]
+#[error("{}", plain(.message))]
 pub struct SnapshotImportError {
     pub kind: FailureKind,
     pub message: String,

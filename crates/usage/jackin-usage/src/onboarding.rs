@@ -75,7 +75,7 @@ pub enum LoginError {
     NotDirect,
     #[error("usage account operation was interrupted")]
     Worker,
-    #[error("{0}")]
+    #[error("{}", plain(.0))]
     Capture(String),
 }
 
