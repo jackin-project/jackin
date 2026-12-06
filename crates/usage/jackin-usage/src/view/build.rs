@@ -845,7 +845,7 @@ fn attention(
     entries
 }
 
-type ClaimableKey = (UsageProvider, String, String);
+type ClaimableKey = (UsageProvider, Uuid, String);
 
 fn claimable(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
     let mut findings: Vec<(ClaimableKey, Vec<Uuid>)> = Vec::new();
@@ -864,7 +864,7 @@ fn claimable(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
                 if expires_at.is_some_and(|at| at <= now) {
                     continue;
                 }
-                let group_key = (group.provider, account.label.clone(), key.clone());
+                let group_key = (group.provider, account.id, key.clone());
                 add_claimable(&mut findings, group_key, account.id);
             }
         }
