@@ -202,4 +202,20 @@ fn serve_profiles(server: &UsageServer) {
                 .is_some_and(|s| s.starts_with("https://api.anthropic.com/api/oauth/usage"))
         }),
     );
+    server.serve(
+        p,
+        Method::Post,
+        proxy,
+        Route::json(
+            200,
+            &json!({"status_code":403,"header":{},"body":"{}"}).to_string(),
+        )
+        .matching_json(|v| v["url"] == "https://api.anthropic.com/api/oauth/organizations"),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
 }

@@ -81,6 +81,12 @@ async fn claude_currency_grants_and_manual_read_floor() -> Result<()> {
     server.serve(
         p,
         Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
+    server.serve(
+        p,
+        Method::Get,
         "/api/oauth/profile",
         ok(json!({"organization":{"organization_type":"claude_enterprise"}})),
     );
@@ -130,6 +136,12 @@ async fn claude_grant_inventory_preserves_usability_for_each_row() -> Result<()>
     let http = http(&server, p)?;
     server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
     server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
     server.serve(p, Method::Get, "/api/oauth/usage?cedar_ember=1&skip_spend=1", ok(json!({"cedar_ember":{"eligible":true,"grants":[
         {"id":"active", "type":"weekly", "paused":false, "usable_now":true, "resets_left":2, "ends_at":1000},
         {"id":"unusable", "type":"session", "paused":false, "usable_now":false, "resets_left":2, "ends_at":1000},
@@ -173,6 +185,12 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
     let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
     server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
     server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org,"name":"Primary"}])),
+    );
     server.serve(
         p,
         Method::Get,
@@ -299,6 +317,12 @@ async fn claude_prepaid_403_without_prior_leaves_resource_absent() -> Result<()>
     server.serve(
         p,
         Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org,"name":"Primary"}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
         "/api/oauth/usage?cedar_ember=1&skip_spend=1",
         ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
     );
@@ -331,6 +355,12 @@ async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result
     let org = "00000000-0000-4000-8000-0000000000a1";
     let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
     server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
     server.serve(
         p,
         Method::Get,
@@ -431,6 +461,12 @@ async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
     server.serve(
         p,
         Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org,"name":"Primary"}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
         "/api/oauth/usage?cedar_ember=1&skip_spend=1",
         ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
     );
@@ -484,6 +520,12 @@ async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none
     let org = "00000000-0000-4000-8000-0000000000a1";
     let prepaid_path = format!("/api/oauth/organizations/{org}/prepaid/credits");
     server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
     server.serve(
         p,
         Method::Get,
@@ -572,6 +614,14 @@ async fn claude_prepaid_via_hub_resolves_organization_from_profile() -> Result<(
             },
         ),
     );
+    server.serve(
+        p,
+        Method::Post,
+        endpoint,
+        upstream(json!([{"uuid":org,"name":"Primary"}]), |v| {
+            v["url"] == "https://api.anthropic.com/api/oauth/organizations" && v["method"] == "GET"
+        }),
+    );
     server.serve(p,Method::Post,endpoint,upstream(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":500,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]}),|v|v["url"]=="https://api.anthropic.com/api/oauth/organizations/00000000-0000-4000-8000-0000000000a1/prepaid/credits" && v["method"]=="GET"));
     let out = read(
         UsageProvider::Claude,
@@ -587,6 +637,189 @@ async fn claude_prepaid_via_hub_resolves_organization_from_profile() -> Result<(
         json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
     );
     assert_eq!(out["prepaidReadAt"], 0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let other = "00000000-0000-4000-8000-0000000000b2";
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(p, Method::Get, "/api/oauth/organizations", ok(json!([{"uuid":org,"name":"Primary"},{"uuid":"not-a-uuid","name":"Bad"},{"uuid":other,"name":"  Acme\u{0007}\n Labs  "},{"uuid":other,"name":"Duplicate"}])));
+    server.serve(p, Method::Get, &format!("/api/oauth/organizations/{org}/prepaid/credits"), ok(json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":500,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]})));
+    server.serve(p, Method::Get, &format!("/api/oauth/organizations/{other}/prepaid/credits"), ok(json!({"currency":"JPY","tranches":[{"remaining_amount_minor_units":300,"expires_at":null,"currency":"JPY"}],"next_expires_at":"2027-01-01T00:00:00Z"})));
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        first["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+    );
+    assert_eq!(
+        first["resources"][format!("prepaidCredits/{other}")],
+        json!({"kind":"balance","label":"Prepaid · Acme Labs","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600})
+    );
+    assert_eq!(first["prepaidReadAt"], 0);
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{other}/prepaid/credits"),
+        ok(json!({"amount":999,"currency":"EUR"})),
+    );
+    let cached = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(100),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(
+        cached["resources"][format!("prepaidCredits/{other}")],
+        first["resources"][format!("prepaidCredits/{other}")]
+    );
+    assert_eq!(
+        cached["resources"]["prepaidCredits"],
+        first["resources"]["prepaidCredits"]
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":700,"currency":"USD"})),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{other}/prepaid/credits"),
+        Route::status(403),
+    );
+    let refreshed = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&cached),
+    )
+    .await?;
+    assert_eq!(refreshed["resources"]["prepaidCredits"]["available"], 700.0);
+    assert_eq!(
+        refreshed["resources"][format!("prepaidCredits/{other}")],
+        first["resources"][format!("prepaidCredits/{other}")]
+    );
+    assert_eq!(refreshed["prepaidReadAt"], 3700);
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{other}/prepaid/credits"),
+        ok(json!({"amount":100,"currency":"US"})),
+    );
+    let invalid = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(7400),
+        Some(&refreshed),
+    )
+    .await?;
+    assert!(
+        invalid["resources"]
+            .get(format!("prepaidCredits/{other}"))
+            .is_none()
+    );
+    assert_eq!(invalid["resources"]["prepaidCredits"]["available"], 700.0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_falls_back_to_single_org_when_organizations_unusable() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let other = "00000000-0000-4000-8000-0000000000b2";
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!({"unexpected":true})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":500,"currency":"USD"})),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(first["resources"]["prepaidCredits"]["available"], 500.0);
+    assert!(
+        first["resources"]
+            .get(format!("prepaidCredits/{other}"))
+            .is_none()
+    );
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!({"organizations":[{"id":other}]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{other}/prepaid/credits"),
+        ok(json!({"amount":250,"currency":"KWD"})),
+    );
+    let second = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(3700),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(second["resources"]["prepaidCredits"]["available"], 500.0);
+    assert_eq!(
+        second["resources"][format!("prepaidCredits/{other}")],
+        json!({"kind":"balance","label":format!("Prepaid · {other}"),"unit":"kwd","exponent":3,"available":250.0})
+    );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }

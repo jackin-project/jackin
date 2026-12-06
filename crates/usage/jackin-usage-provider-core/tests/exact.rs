@@ -208,6 +208,42 @@ async fn a_hub_claude_login_allows_prepaid_credits_only_for_a_uuid_organization(
             "{suffix}"
         );
     }
+    assert_ne!(
+        http.get(
+            "https://api.anthropic.com/api/oauth/organizations",
+            Auth::Bearer("key"),
+            &[]
+        )
+        .await,
+        Err(ProviderError::Unsupported(
+            "the hub login cannot make this usage request"
+        ))
+    );
+    for suffix in ["?x=1", "#frag", "?x=1#frag"] {
+        assert_eq!(
+            http.get(
+                &format!("https://api.anthropic.com/api/oauth/organizations{suffix}"),
+                Auth::Bearer("key"),
+                &[]
+            )
+            .await,
+            Err(ProviderError::Unsupported(
+                "the hub login cannot make this usage request"
+            )),
+            "{suffix}"
+        );
+    }
+    assert_eq!(
+        http.get(
+            "https://api.anthropic.com/api/oauth/organizations/",
+            Auth::Bearer("key"),
+            &[]
+        )
+        .await,
+        Err(ProviderError::Unsupported(
+            "the hub login cannot make this usage request"
+        ))
+    );
     Ok(())
 }
 

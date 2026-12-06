@@ -103,7 +103,8 @@ impl HubProvider {
                     && (matches!(url.path(), "/api/oauth/profile" | "/api/oauth/usage")
                         || (url.query().is_none()
                             && url.fragment().is_none()
-                            && prepaid_credits_path(url.path())))
+                            && (url.path() == "/api/oauth/organizations"
+                                || prepaid_credits_path(url.path()))))
             }
             Self::Grok => {
                 url.host_str() == Some("cli-chat-proxy.grok.com")
