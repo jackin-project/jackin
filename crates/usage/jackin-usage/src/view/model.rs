@@ -62,6 +62,7 @@ pub enum Reading {
         message: String,
         retry_at: Option<Timestamp>,
         reconnect: bool,
+        capture: bool,
     },
 }
 

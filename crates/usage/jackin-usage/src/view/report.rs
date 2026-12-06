@@ -172,6 +172,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 message,
                 retry_at,
                 reconnect,
+                capture,
                 ..
             } = &account.reading
             else {
@@ -184,6 +185,12 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 .collect();
             let mut command = None;
             let detail = match retry_at {
+                Some(_) if *capture => {
+                    let run = text::capture_command(account.id, text::IdForm::Hyphenated);
+                    let detail = format!("{message} · run: {run}");
+                    command = Some(run);
+                    detail
+                }
                 Some(_) if *reconnect => {
                     let run = text::reconnect_command(account.id, text::IdForm::Hyphenated);
                     let detail = format!("{message} · run: {run}");

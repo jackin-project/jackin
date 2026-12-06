@@ -77,6 +77,10 @@ pub enum LoginError {
     Worker,
     #[error("{}", plain(.0))]
     Capture(String),
+    #[error(
+        "this account is updated from a browser snapshot; import a new capture with jackin usage capture"
+    )]
+    CaptureRequired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -699,7 +703,7 @@ impl OwnedLogin {
                     .cloned()
                     .ok_or(ConnectionError::Changed)?;
                 let version = db.version(id)?;
-                match crate::snapshot::build_snapshot(account.provider, &expected, &payload) {
+                match crate::snapshot::build_snapshot(account.provider, &expected, &payload, now) {
                     Ok((captured_at, snapshot)) => {
                         db.put_snapshot(id, version, captured_at, &snapshot)
                     }
@@ -764,7 +768,11 @@ impl OwnedLogin {
             account.provider,
             UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
         ) {
-            return Ok(());
+            return if trigger == RefreshTrigger::Manual {
+                Err(LoginError::CaptureRequired)
+            } else {
+                Ok(())
+            };
         }
         if account.provider == UsageProvider::Antigravity
             && matches!(

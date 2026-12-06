@@ -26,10 +26,14 @@ fn registry(path: &Path) -> Result<AccountRegistry> {
 }
 
 fn login(path: &Path) -> OwnedLogin {
+    let clock = Arc::new(FakeClock::new());
+    clock.advance(std::time::Duration::from_secs(
+        u64::try_from(NOW - 1_767_225_600).unwrap_or_default(),
+    ));
     OwnedLogin::new(
         path.to_path_buf(),
         ProviderEndpoints::real(),
-        Arc::new(FakeClock::new()),
+        clock,
         MemoryVault::shared(),
     )
 }
@@ -399,7 +403,20 @@ async fn auto_refresh_skips_browser_snapshot_accounts_without_egress() -> Result
         .find(|row| row.id == id)
         .expect("account listed");
     let cancel = CancellationToken::new();
-    service.refresh(&account, &cancel).await?;
+    let manual = service.refresh(&account, &cancel).await;
+    assert!(
+        matches!(
+            manual,
+            Err(jackin_usage::onboarding::LoginError::CaptureRequired)
+        ),
+        "{manual:?}"
+    );
+    assert!(
+        manual
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.to_string().contains("jackin usage capture"))
+    );
     service.refresh_if_due(&account, false, &cancel).await?;
     let db = registry(&path)?;
     assert!(db.failure(id)?.is_none());
@@ -410,5 +427,169 @@ async fn auto_refresh_skips_browser_snapshot_accounts_without_egress() -> Result
         .expect("account listed");
     assert_eq!(fetched, None);
     assert!(payload.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn future_captured_at_is_rejected_at_the_skew_boundary_and_prior_is_kept() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = service
+        .register_browser_snapshot(
+            UsageProvider::OpenAiPlatform,
+            "Platform billing",
+            "org-fixture",
+        )
+        .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
+        .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW + 300, NOW + 30 * DAY))
+        .await?;
+    let db = registry(&path)?;
+    let (_, fetched, _) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("snapshot kept");
+    assert_eq!(fetched, Some(NOW + 300));
+    assert!(
+        service
+            .import_browser_snapshot(id, &openai_payload(NOW + 301, NOW + 30 * DAY))
+            .await
+            .is_err()
+    );
+    let db = registry(&path)?;
+    assert_eq!(
+        db.failure(id)?.expect("future failure recorded").kind,
+        FailureKind::Parse
+    );
+    let (_, fetched_after, payload) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("snapshot kept");
+    assert_eq!(fetched_after, Some(NOW + 300));
+    assert!(payload.is_some());
+    assert!(
+        service
+            .import_browser_snapshot(
+                id,
+                &openai_payload(NOW.saturating_mul(1000), NOW + 30 * DAY)
+            )
+            .await
+            .is_err()
+    );
+    let db = registry(&path)?;
+    let (_, fetched_ms, _) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("snapshot kept");
+    assert_eq!(fetched_ms, Some(NOW + 300));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingDeleteVault;
+
+impl jackin_usage::accounts::CredentialVault for FailingDeleteVault {
+    fn store(
+        &self,
+        _slot: uuid::Uuid,
+        _secret: &SecretBytes,
+    ) -> std::result::Result<(), ConnectionError> {
+        Ok(())
+    }
+
+    fn load(&self, _slot: uuid::Uuid) -> std::result::Result<SecretBytes, ConnectionError> {
+        Err(ConnectionError::MissingCredential)
+    }
+
+    fn delete(&self, _slot: uuid::Uuid) -> std::result::Result<(), ConnectionError> {
+        Err(ConnectionError::Vault)
+    }
+}
+
+#[test]
+fn metadata_only_removal_does_not_require_credential_deletion() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::new(FailingDeleteVault);
+    let mut db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
+    let id = db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )?;
+    db.remove(id)?;
+    assert!(db.list()?.is_empty());
+    let reopened = AccountRegistry::with_vault(&path, vault)?;
+    assert!(reopened.list()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapshot_failures_recommend_capture_not_reconnect() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = service
+        .register_browser_snapshot(
+            UsageProvider::OpenAiPlatform,
+            "Platform billing",
+            "org-fixture",
+        )
+        .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
+        .await?;
+    let mut mismatch: serde_json::Value =
+        serde_json::from_slice(&openai_payload(NOW + 60, NOW + 30 * DAY))?;
+    mismatch["identity"] = json!("org-other");
+    assert!(
+        service
+            .import_browser_snapshot(id, &serde_json::to_vec(&mismatch)?)
+            .await
+            .is_err()
+    );
+    let db = registry(&path)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let (_, account) = view.account(id).expect("account renders");
+    let Reading::Failed {
+        reconnect, capture, ..
+    } = account.reading
+    else {
+        panic!("expected failed reading, got {:?}", account.reading);
+    };
+    assert!(!reconnect);
+    assert!(capture);
+    let capture_command = format!("jackin usage capture {id}");
+    let rendered = view::render::plain(&view::report(
+        &view,
+        &view::Ctx::new(120),
+        view::Report::Usage,
+    ));
+    assert!(rendered.contains(&capture_command), "{rendered}");
+    assert!(!rendered.contains("usage reconnect"), "{rendered}");
+    assert!(
+        service
+            .import_browser_snapshot(id, b"{not json")
+            .await
+            .is_err()
+    );
+    let db = registry(&path)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let (_, account) = view.account(id).expect("account renders");
+    let Reading::Failed {
+        reconnect, capture, ..
+    } = account.reading
+    else {
+        panic!("expected failed reading, got {:?}", account.reading);
+    };
+    assert!(!reconnect);
+    assert!(capture);
     Ok(())
 }

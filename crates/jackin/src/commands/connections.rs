@@ -518,7 +518,7 @@ async fn refresh_selected(
             if noisy {
                 app.io.note(&format!("{id}: {error}"));
             }
-            if matches!(error, LoginError::NotDirect) {
+            if matches!(error, LoginError::NotDirect | LoginError::CaptureRequired) {
                 outcome.skipped.push(id);
             } else {
                 outcome.first_error.get_or_insert_with(|| failure(error));

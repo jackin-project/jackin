@@ -713,7 +713,7 @@ impl AccountRegistry {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = id.to_string();
         let retire = tx.execute(
-            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind != 'statusline'",
+            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind NOT IN ('statusline', 'browser-snapshot')",
             [&id],
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;

@@ -73,10 +73,13 @@ fn currency_exponent(currency: &str) -> Option<u32> {
     })
 }
 
+pub const MAX_FUTURE_SKEW_SECS: i64 = 300;
+
 pub fn build_snapshot(
     provider: UsageProvider,
     expected_identity: &str,
     payload: &[u8],
+    now: i64,
 ) -> Result<(i64, Value), SnapshotImportError> {
     let parsed: CapturePayload = serde_json::from_slice(payload)
         .map_err(|_| SnapshotImportError::parse("capture payload is not valid JSON"))?;
@@ -90,17 +93,24 @@ pub fn build_snapshot(
             "capture payload has no valid captured_at",
         ));
     }
+    if parsed.captured_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
+        return Err(SnapshotImportError::parse(
+            "capture payload captured_at is in the future; check the capture clock and re-run jackin usage capture",
+        ));
+    }
     let identity = parsed
         .identity
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| {
-            SnapshotImportError::auth("capture payload has no account identity; sign in again")
+            SnapshotImportError::auth(
+                "capture payload has no account identity; re-run jackin usage capture for the right account",
+            )
         })?;
     if identity != expected_identity {
         return Err(SnapshotImportError::auth(
-            "captured account does not match this account; sign in to the right account",
+            "captured account does not match this account; re-run jackin usage capture for the right account",
         ));
     }
     let mut resources = serde_json::Map::new();

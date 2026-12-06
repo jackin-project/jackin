@@ -232,11 +232,20 @@ fn reading(source: &Source, conceal: bool, now: Timestamp) -> Reading {
         }
     };
     if let Some(failure) = &source.failure {
+        let browser_snapshot = matches!(
+            source.account.provider,
+            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+        );
         return Reading::Failed {
             at,
             message: message(&failure.message),
             retry_at: Some(Timestamp(failure.retry_at)),
-            reconnect: failure.kind == FailureKind::Authentication,
+            reconnect: !browser_snapshot && failure.kind == FailureKind::Authentication,
+            capture: browser_snapshot
+                && matches!(
+                    failure.kind,
+                    FailureKind::Authentication | FailureKind::Parse
+                ),
         };
     }
     if let Some(notice) = source
@@ -249,6 +258,7 @@ fn reading(source: &Source, conceal: bool, now: Timestamp) -> Reading {
             message: message(notice),
             retry_at: None,
             reconnect: false,
+            capture: false,
         };
     }
     match at {
