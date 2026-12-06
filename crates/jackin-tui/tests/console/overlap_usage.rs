@@ -25,6 +25,15 @@ async fn check(
                     .requires_header("authorization", "Bearer synthetic-access"),
             );
         }
+        if provider == U::Claude {
+            server.serve(
+                public,
+                Method::Get,
+                "/api/oauth/organizations",
+                Route::status(403),
+            );
+            server.serve(public, Method::Get, "/api/organizations", Route::status(403));
+        }
         let key = Secret::new("synthetic-access".into());
         let now = Timestamp(1767225600);
         let snapshot = if matches!(provider, U::Zai | U::OpenRouter) {
