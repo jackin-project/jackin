@@ -112,42 +112,138 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         ctx.restore(&mut out, &["plan", "planReadAt"]);
     }
     ctx.restore(&mut out, &["prepaidReadAt"]);
-    if ctx.prior["resources"]["prepaidCredits"].is_object() {
-        out["resources"]["prepaidCredits"] = ctx.prior["resources"]["prepaidCredits"].clone();
+    if let Some(prior) = ctx.prior["resources"].as_object() {
+        for (key, value) in prior {
+            if (key == "prepaidCredits" || key.starts_with("prepaidCredits/")) && value.is_object()
+            {
+                out["resources"][key] = value.clone();
+            }
+        }
     }
     if ctx.due("prepaidReadAt", 3600, 900) {
-        if resolved_org.is_none() && !profile_attempted {
-            match ctx
-                .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
-                .await
-            {
-                Ok(profile) => {
-                    resolved_org = profile_org(&profile);
-                    if resolved_org.is_none() {
+        let mut enum_network = false;
+        let listed = match ctx
+            .get(
+                "https://api.anthropic.com/api/oauth/organizations",
+                &HEADERS,
+            )
+            .await
+        {
+            Ok(body) => {
+                let rows = organizations(&body);
+                if rows.is_empty() { None } else { Some(rows) }
+            }
+            Err(ProviderError::Network(_)) => {
+                enum_network = true;
+                None
+            }
+            Err(_) => None,
+        };
+        if enum_network {
+            if let Some(prior_at) = ctx.prior.get("prepaidReadAt").cloned() {
+                out["prepaidReadAt"] = prior_at;
+            } else if let Some(obj) = out.as_object_mut() {
+                obj.remove("prepaidReadAt");
+            }
+        } else if let Some(rows) = listed {
+            let primary = resolved_org.unwrap_or(rows[0].0);
+            let mut orgs: Vec<(uuid::Uuid, String)> = vec![(primary, String::new())];
+            for (id, name) in &rows {
+                if *id != primary {
+                    orgs.push((*id, name.clone()));
+                }
+            }
+            let keys: Vec<String> = orgs
+                .iter()
+                .enumerate()
+                .map(|(index, (id, _))| {
+                    if index == 0 {
+                        "prepaidCredits".to_owned()
+                    } else {
+                        format!("prepaidCredits/{id}")
+                    }
+                })
+                .collect();
+            if let Some(resources) = out["resources"].as_object_mut() {
+                resources.retain(|key, _| {
+                    !key.starts_with("prepaidCredits/") || keys.contains(key)
+                });
+            }
+            let mut network_failed = false;
+            for (index, (org, name)) in orgs.iter().enumerate() {
+                let key = &keys[index];
+                let label = if index == 0 {
+                    "Prepaid credits".to_owned()
+                } else if name.is_empty() {
+                    format!("Prepaid · {org}")
+                } else {
+                    format!("Prepaid · {name}")
+                };
+                let url = format!(
+                    "https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits"
+                );
+                match ctx.get(&url, &HEADERS).await {
+                    Ok(body) => {
+                        if let Some(resource) = prepaid(&body, &label) {
+                            out["resources"][key] = resource;
+                        } else if let Some(resources) = out["resources"].as_object_mut() {
+                            resources.remove(key);
+                        }
+                    }
+                    Err(ProviderError::Network(_)) => network_failed = true,
+                    Err(_) => {}
+                }
+            }
+            if network_failed {
+                if let Some(prior_at) = ctx.prior.get("prepaidReadAt") {
+                    out["prepaidReadAt"] = prior_at.clone();
+                } else if let Some(obj) = out.as_object_mut() {
+                    obj.remove("prepaidReadAt");
+                }
+            } else {
+                out["prepaidReadAt"] = json!(ctx.now);
+            }
+        } else {
+            let mut network_failed = false;
+            if resolved_org.is_none() && !profile_attempted {
+                match ctx
+                    .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
+                    .await
+                {
+                    Ok(profile) => {
+                        resolved_org = profile_org(&profile);
+                        if resolved_org.is_none() {
+                            out["prepaidReadAt"] = json!(ctx.now);
+                        }
+                    }
+                    Err(ProviderError::Network(_)) => network_failed = true,
+                    Err(_) => out["prepaidReadAt"] = json!(ctx.now),
+                }
+            } else if resolved_org.is_none() {
+                out["prepaidReadAt"] = json!(ctx.now);
+            }
+            if let Some(org) = resolved_org {
+                let url = format!(
+                    "https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits"
+                );
+                match ctx.get(&url, &HEADERS).await {
+                    Ok(body) => {
+                        if let Some(resource) = prepaid(&body, "Prepaid credits") {
+                            out["resources"]["prepaidCredits"] = resource;
+                        } else if let Some(resources) = out["resources"].as_object_mut() {
+                            resources.remove("prepaidCredits");
+                        }
                         out["prepaidReadAt"] = json!(ctx.now);
                     }
+                    Err(ProviderError::Network(_)) => {}
+                    Err(_) => out["prepaidReadAt"] = json!(ctx.now),
                 }
-                Err(ProviderError::Network(_)) => {}
-                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
-            }
-        } else if resolved_org.is_none() {
-            out["prepaidReadAt"] = json!(ctx.now);
-        }
-        if let Some(org) = resolved_org {
-            let url =
-                format!("https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits");
-            match ctx.get(&url, &HEADERS).await {
-                Ok(body) => {
-                    if let Some(resource) = prepaid(&body) {
-                        out["resources"]["prepaidCredits"] = resource;
-                    } else if let Some(resources) = out["resources"].as_object_mut() {
-                        resources.remove("prepaidCredits");
-                    }
-                    out["prepaidReadAt"] = json!(ctx.now);
+            } else if network_failed {
+                if let Some(prior_at) = ctx.prior.get("prepaidReadAt") {
+                    out["prepaidReadAt"] = prior_at.clone();
+                } else if let Some(obj) = out.as_object_mut() {
+                    obj.remove("prepaidReadAt");
                 }
-                Err(ProviderError::Network(_)) => {}
-                Err(ProviderError::RateLimited { .. }) => out["prepaidReadAt"] = json!(ctx.now),
-                Err(_) => out["prepaidReadAt"] = json!(ctx.now),
             }
         }
     }
@@ -159,6 +255,44 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["extraUsage"]["label"] = json!("Spend");
     }
     Ok(out)
+}
+
+fn organizations(body: &Value) -> Vec<(uuid::Uuid, String)> {
+    let rows: Vec<&Value> = if let Some(rows) = body.as_array() {
+        rows.iter().collect()
+    } else {
+        ["organizations", "data", "items"]
+            .iter()
+            .find_map(|key| body[*key].as_array())
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default()
+    };
+    let mut out: Vec<(uuid::Uuid, String)> = Vec::new();
+    for row in rows {
+        let Some(id) = row["uuid"]
+            .as_str()
+            .or_else(|| row["id"].as_str())
+            .filter(|value| !value.is_empty())
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        else {
+            continue;
+        };
+        if out.iter().any(|(existing, _)| *existing == id) {
+            continue;
+        }
+        let name = row["name"]
+            .as_str()
+            .or_else(|| row["display_name"].as_str())
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push((id, name));
+    }
+    out
 }
 
 fn profile_org(profile: &Value) -> Option<uuid::Uuid> {
@@ -180,7 +314,7 @@ fn currency_exponent(currency: &str) -> Option<u32> {
     })
 }
 
-fn prepaid(body: &Value) -> Option<Value> {
+fn prepaid(body: &Value, label: &str) -> Option<Value> {
     let container = if body["prepaid"].is_object() {
         &body["prepaid"]
     } else {
@@ -278,7 +412,7 @@ fn prepaid(body: &Value) -> Option<Value> {
         }
         expiries.iter().min().copied()
     };
-    let mut resource = json!({"kind":"balance","label":"Prepaid credits","unit":currency,"exponent":exponent,"available":total});
+    let mut resource = json!({"kind":"balance","label":label,"unit":currency,"exponent":exponent,"available":total});
     if let Some(earliest) = earliest {
         resource["expires_at"] = json!(earliest);
     }
