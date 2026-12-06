@@ -230,7 +230,7 @@ async fn details_text_is_the_details_report_without_color_and_json_keeps_its_key
         json.ok()?;
         assert!(!json.stdout.contains('\x1b'));
         let report: Value = serde_json::from_str(&json.stdout)?;
-        assert_eq!(report["schema"], 1);
+        assert_eq!(report["schema"], 2);
         assert_eq!(report["generated_at"], 1_795_534_620);
         let listed = report["accounts"].as_array().ok_or("accounts")?;
         assert_eq!(listed.len(), 14);

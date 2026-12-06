@@ -13,9 +13,10 @@ use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::presentation;
 use jackin_usage::view::card;
 use jackin_usage::view::{
-    AccountQuota, Attention, Currency, Fact, Note, OfferState, Reading, ResetStatus, Role,
-    TodayTokens, Unit, UsageView, Used, ViewFilter, build,
+    AccountQuota, Attention, Currency, Fact, Note, OfferState, ResetStatus, Role, TodayTokens,
+    Unit, UsageView, Used, ViewFilter, build,
 };
+use jackin_usage::{FreshnessState, LastOutcome};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -236,11 +237,16 @@ fn readings_distinguish_fresh_stale_failed_and_report_the_retry() -> Result<()> 
     let early = seeded.view(&ViewFilter::default(), Timestamp(1_795_484_400))?;
     let kinds: Vec<&str> = early
         .accounts()
-        .map(|(_, account)| match account.reading {
-            Reading::Fresh { .. } => "fresh",
-            Reading::Stale { .. } => "stale",
-            Reading::Failed { .. } => "failed",
-            Reading::Waiting => "waiting",
+        .map(|(_, account)| {
+            if matches!(account.outcome, LastOutcome::Failed { .. }) {
+                "failed"
+            } else {
+                match account.freshness {
+                    FreshnessState::Fresh { .. } => "fresh",
+                    FreshnessState::Stale { .. } | FreshnessState::PastReset { .. } => "stale",
+                    FreshnessState::NeverRead => "waiting",
+                }
+            }
         })
         .collect();
     assert_eq!(kinds.iter().filter(|kind| **kind == "fresh").count(), 12);
@@ -252,14 +258,13 @@ fn readings_distinguish_fresh_stale_failed_and_report_the_retry() -> Result<()> 
         &view,
         seeded.id_of("antigravity", "personal@example.com", 1)?,
     )?;
+    assert_eq!(failed.fetched_at(), Some(Timestamp(1_795_428_364)));
     assert_eq!(
-        failed.reading,
-        Reading::Failed {
-            at: Some(Timestamp(1_795_428_364)),
+        failed.outcome,
+        LastOutcome::Failed {
+            kind: FailureKind::Service,
             message: "HTTP 403 SERVICE_DISABLED".to_owned(),
-            retry_at: Some(Timestamp(1_795_447_730)),
-            reconnect: false,
-            capture: false,
+            retry_at: Some(1_795_447_730),
         }
     );
     assert_eq!(view.stale_ages().len(), 14);
@@ -865,8 +870,8 @@ fn dashboard_settings_drive_order_names_and_thresholds() -> Result<()> {
     assert!(!labels.iter().any(|label| label.contains('@')));
     let failed = view
         .accounts()
-        .find_map(|(_, account)| match &account.reading {
-            Reading::Failed { message, .. } => Some(message.as_str()),
+        .find_map(|(_, account)| match &account.outcome {
+            LastOutcome::Failed { message, .. } => Some(message.as_str()),
             _ => None,
         })
         .ok_or("no failed account")?;
@@ -1232,5 +1237,24 @@ fn one_account_with_two_near_limit_meters_gets_two_distinct_attention_rows() -> 
     let mut labels: Vec<&str> = near.iter().map(|row| row.label.as_str()).collect();
     labels.sort_unstable();
     assert_eq!(labels, ["Session", "Weekly"]);
+    Ok(())
+}
+
+#[test]
+fn past_reset_meter_is_omitted_from_near_limit_attention() -> Result<()> {
+    let (past, five) = (NOW.0 - 10, 18_000);
+    let (view, _) = crafted_view(
+        UsageProvider::Claude,
+        windows(&[("session", 99.0, Some(past), five)]),
+        &[],
+    )?;
+    assert!(
+        !view
+            .attention
+            .iter()
+            .any(|item| matches!(item, Attention::NearLimit { .. })),
+        "{:?}",
+        view.attention
+    );
     Ok(())
 }

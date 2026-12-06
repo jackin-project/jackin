@@ -3,7 +3,8 @@
 
 use jackin_core::Timestamp;
 use jackin_usage::presentation;
-use jackin_usage::view::{AccountQuota, Feed, Meter, Reading, Role, UsageView, Used, UsedFraction};
+use jackin_usage::view::{AccountQuota, Meter, Role, UsageView, Used, UsedFraction};
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use uuid::Uuid;
 
 fn reading(percent: f64) -> presentation::ReadingText {
@@ -20,9 +21,10 @@ fn reading(percent: f64) -> presentation::ReadingText {
         id: Uuid::nil(),
         label: "work".to_owned(),
         plan: None,
-        reading: Reading::Waiting,
+        acquisition: AcquisitionMode::PolledApi,
+        freshness: FreshnessState::NeverRead,
+        outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
-        feed: Feed::Provider,
         main: Some(meter.clone()),
         secondary: Vec::new(),
         notes: Vec::new(),

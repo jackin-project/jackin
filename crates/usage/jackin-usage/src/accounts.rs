@@ -27,6 +27,7 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::state::AcquisitionMode;
 pub use types::{
     AccountPreferences, CandidateIdentity, ConnectedAccount, CredentialVersion, KeyFingerprint,
     UsageProvider,
@@ -83,7 +84,7 @@ CREATE TABLE IF NOT EXISTS mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login T
 CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE FROM mirrors WHERE id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
-const COLUMNS: &str = "id, provider, label, position, preferences";
+const COLUMNS: &str = "id, provider, label, position, preferences, kind";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -205,6 +206,9 @@ impl AccountRegistry {
             mode | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(10))?;
+        if mode.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            db.pragma_update(None, "journal_mode", "WAL")?;
+        }
         Ok(Some(Self {
             db,
             directory,
@@ -235,12 +239,8 @@ impl AccountRegistry {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(10))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
-        db.execute_batch(
-            "INSERT OR IGNORE INTO retired_slots
-             SELECT slot FROM accounts WHERE provider='gemini' AND kind != 'statusline';
-             DELETE FROM accounts WHERE provider='gemini';",
-        )?;
         Ok(Self {
             db,
             directory,
@@ -293,18 +293,6 @@ impl AccountRegistry {
             )
             .optional()?
             .ok_or(ConnectionError::Changed)
-    }
-
-    pub fn is_statusline(&self, id: Uuid) -> Result<bool, ConnectionError> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT kind='statusline' FROM accounts WHERE id=?1",
-                [id.to_string()],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false))
     }
 
     pub fn credential(
@@ -476,18 +464,6 @@ impl AccountRegistry {
         )?;
         tx.commit()?;
         Ok(id)
-    }
-
-    pub fn is_browser_snapshot(&self, id: Uuid) -> Result<bool, ConnectionError> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT kind='browser-snapshot' FROM accounts WHERE id=?1",
-                [id.to_string()],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false))
     }
 
     pub fn replace(
@@ -778,11 +754,11 @@ impl AccountRegistry {
         ))?;
         Ok(stmt
             .query_map([], |r| {
-                let raw: Option<String> = r.get(6)?;
+                let raw: Option<String> = r.get(7)?;
                 let snapshot = raw
-                    .map(|s| serde_json::from_str(&s).map_err(|e| bad(6, e)))
+                    .map(|s| serde_json::from_str(&s).map_err(|e| bad(7, e)))
                     .transpose()?;
-                Ok((account(r)?, r.get(5)?, snapshot))
+                Ok((account(r)?, r.get(6)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
     }
@@ -926,5 +902,7 @@ fn account(row: &Row<'_>) -> rusqlite::Result<ConnectedAccount> {
         label: row.get(2)?,
         position: row.get(3)?,
         preferences: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|e| bad(4, e))?,
+        acquisition: AcquisitionMode::from_account_kind(&row.get::<_, String>(5)?)
+            .map_err(|e| bad(5, e))?,
     })
 }

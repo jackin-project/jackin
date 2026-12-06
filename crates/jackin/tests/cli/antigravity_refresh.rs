@@ -350,8 +350,10 @@ async fn a_failed_refresh_exits_with_failure_and_says_the_quota_is_unavailable()
         let (_, failed) = lab.succeeded_then_failed().await?;
         assert_eq!(failed.exit, ExitClass::Failure, "{}", failed.stderr);
         let body = failed.value()?;
+        assert_eq!(body["schema"], 2);
         let account = &body["accounts"][0];
-        let message = account["failure"]["message"]
+        assert_eq!(account["outcome"]["state"], "failed");
+        let message = account["outcome"]["message"]
             .as_str()
             .ok_or("missing refresh error")?;
         assert!(message.contains("unavailable"), "{message}");
@@ -498,16 +500,17 @@ async fn cli_refresh_of_a_statusline_snapshot_is_not_a_network_success() -> Test
         assert!(!ran.stderr.contains("last report"));
         assert!(!ran.stdout.contains("last report"));
         let body: Value = serde_json::from_str(&ran.stdout)?;
+        assert_eq!(body["schema"], 2);
         let account = &body["accounts"][0];
         assert_eq!(account["fetched_at"], observed);
         assert_eq!(
             account["usage"]["resources"]["3p-weekly"]["remaining_fraction"],
             0.05
         );
-        let message = account["failure"]["message"]
-            .as_str()
-            .ok_or("missing refresh error")?;
-        assert!(message.contains("status-line hook"), "{message}");
+        assert_eq!(account["outcome"]["state"], "skipped");
+        assert_eq!(account["outcome"]["reason"], "push_feed_only");
+        assert!(account.get("failure").is_none());
+        assert_eq!(body["summary"]["skipped"], 1);
         assert!(ran.stderr.contains("status-line hook"));
         Ok(())
     })
@@ -1003,6 +1006,130 @@ async fn a_failed_hub_sync_note_and_error_fit_80_piped_and_60_on_a_terminal() ->
         assert_ne!(tty.exit, ExitClass::Ok);
         assert_every_line_fits("terminal stderr", &tty.stderr, 60);
         assert_every_line_fits("terminal stdout", &tty.stdout, 60);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text() -> TestResult {
+    use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
+
+    guard(async {
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let mut cli = Harness::new(&world);
+        cli.env.push(("NO_COLOR".to_owned(), "1".to_owned()));
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "Platform",
+            "org-refresh-skip",
+        )?;
+
+        let json_never = cli.run(&["usage", "refresh", "--json"]).await?;
+        assert_eq!(json_never.exit, ExitClass::Ok, "{}", json_never.stderr);
+        let body: Value = serde_json::from_str(&json_never.stdout)?;
+        assert_eq!(body["schema"], 2);
+        assert_eq!(body["summary"]["total"], 1);
+        assert_eq!(body["summary"]["skipped"], 1);
+        assert_eq!(body["summary"]["failed"], 0);
+        assert_eq!(body["accounts"][0]["outcome"]["state"], "skipped");
+        assert_eq!(body["accounts"][0]["outcome"]["reason"], "capture_required");
+        assert!(body["accounts"][0].get("failure").is_none());
+
+        let version = db.version(id)?;
+        db.put_snapshot(
+            id,
+            version,
+            now - 30,
+            &serde_json::json!({
+                "resources": {
+                    "balance": {"kind":"balance","unit":"usd","available":42.0}
+                }
+            }),
+        )?;
+        let json_fresh = cli.run(&["usage", "refresh", "--json"]).await?;
+        assert_eq!(json_fresh.exit, ExitClass::Ok, "{}", json_fresh.stderr);
+        let fresh_body: Value = serde_json::from_str(&json_fresh.stdout)?;
+        assert_eq!(fresh_body["accounts"][0]["freshness"], "fresh");
+        assert_eq!(fresh_body["accounts"][0]["outcome"]["state"], "skipped");
+        assert_eq!(
+            fresh_body["accounts"][0]["outcome"]["reason"],
+            "capture_required"
+        );
+
+        let expected_cmd = format!("jackin usage capture {id}");
+        for width in [60u16, 80u16] {
+            let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(width)?;
+            let tty = cli
+                .command(&["usage", "refresh"])
+                .terminal(terminal)
+                .run()
+                .await?;
+            assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+            assert!(
+                tty.stdout.contains("manual browser capture required"),
+                "{}",
+                tty.stdout
+            );
+            assert!(tty.stdout.contains(&expected_cmd), "{}", tty.stdout);
+            assert!(!tty.stdout.contains("status-line hook"), "{}", tty.stdout);
+            assert_every_line_fits("refresh stdout", &tty.stdout, usize::from(width));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn refresh_json_emits_rate_limit_hold_as_skipped_not_failed() -> TestResult {
+    use jackin_core::SecretBytes;
+    use jackin_usage::accounts::{
+        AccountRegistry, CandidateIdentity, DATABASE_PATH, FailureKind, UsageProvider,
+    };
+
+    guard(async {
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let cli = Harness::new(&world);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add(
+            &jackin_core::CriticalWrite::begin(),
+            UsageProvider::OpenRouter,
+            "Router",
+            &CandidateIdentity::ApiKey(
+                match CandidateIdentity::api_key(&Secret::new("sk-rl".into())) {
+                    CandidateIdentity::ApiKey(fp) => fp,
+                    _ => unreachable!(),
+                },
+            ),
+            &SecretBytes::new(b"sk-rl".to_vec()),
+        )?;
+        let version = db.version(id)?;
+        db.record_failure(id, version, now, FailureKind::RateLimited, Some(120), "429")?;
+
+        let ran = cli.run(&["usage", "refresh", "--json"]).await?;
+        assert_eq!(ran.exit, ExitClass::Ok, "{}", ran.stderr);
+        let body: Value = serde_json::from_str(&ran.stdout)?;
+        assert_eq!(body["schema"], 2);
+        assert_eq!(body["summary"]["skipped"], 1);
+        assert_eq!(body["summary"]["failed"], 0);
+        assert_eq!(body["accounts"][0]["outcome"]["state"], "skipped");
+        assert_eq!(body["accounts"][0]["outcome"]["reason"], "rate_limit_hold");
+        assert_eq!(body["accounts"][0]["outcome"]["retry_at"], now + 120);
         Ok(())
     })
     .await

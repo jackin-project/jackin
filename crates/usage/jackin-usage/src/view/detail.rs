@@ -4,8 +4,8 @@
 use jackin_core::Timestamp;
 
 use super::model::{
-    AccountQuota, Activity, Currency, FRESH_SECS, Fact, Meter, Note, ResetCredit, ResetStatus,
-    Unit, UsageView, Used, UsedFraction,
+    AccountQuota, Activity, Currency, Fact, Meter, Note, ResetCredit, ResetStatus, Unit, UsageView,
+    Used, UsedFraction,
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -403,19 +403,17 @@ fn spend_lines(
 }
 
 fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {
-    let Some(at) = account.reading.fetched_at() else {
+    let Some(at) = account.fetched_at() else {
         return UNKNOWN_FETCH.to_owned();
     };
     let fetched = text::full_date(at, view.now, view.utc_offset_secs, false);
-    if account.reading.is_stale(view.now)
-        || matches!(account.reading, super::model::Reading::Failed { .. })
-    {
+    if account.freshness.is_stale_with(&account.outcome) {
         return format!("fetched {fetched} · stale");
     }
     format!(
         "fetched {fetched} · fresh until {}",
         text::clock(
-            Timestamp(at.0.saturating_add(FRESH_SECS)),
+            Timestamp(at.0.saturating_add(account.acquisition.freshness_ttl_secs())),
             view.now,
             view.utc_offset_secs
         )

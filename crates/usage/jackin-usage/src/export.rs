@@ -4,9 +4,122 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::ConnectedAccount;
+use crate::accounts::{ConnectedAccount, FailureKind, UsageProvider};
+use crate::state::{
+    AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
+};
 use jackin_usage_provider_core::Decimal;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+pub const EXPORT_SCHEMA: u32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UsageExportReport {
+    pub schema: u32,
+    pub generated_at: i64,
+    pub accounts: Vec<AccountExport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<RefreshSummaryExport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RefreshSummaryExport {
+    pub total: usize,
+    pub refreshed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub hubs_failed: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AccountExport {
+    pub account: AccountRefExport,
+    pub acquisition: AcquisitionMode,
+    pub freshness: &'static str,
+    pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_reset_at: Option<i64>,
+    pub outcome: OutcomeExport,
+    pub usage: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AccountRefExport {
+    pub id: Uuid,
+    pub provider: UsageProvider,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum OutcomeExport {
+    Ok,
+    Failed {
+        kind: FailureKind,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_at: Option<i64>,
+        recovery: RecoveryAction,
+    },
+    Skipped {
+        reason: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_at: Option<i64>,
+    },
+}
+
+impl OutcomeExport {
+    pub fn from_outcome(mode: AcquisitionMode, outcome: LastOutcome) -> Self {
+        match outcome {
+            LastOutcome::Ok => Self::Ok,
+            LastOutcome::Failed {
+                kind,
+                message,
+                retry_at,
+            } => Self::Failed {
+                kind,
+                message,
+                retry_at,
+                recovery: mode.recovery_action(kind),
+            },
+            LastOutcome::CaptureRequired
+            | LastOutcome::RefreshSkipped {
+                reason: SkipReason::CaptureRequired,
+            } => Self::Skipped {
+                reason: "capture_required",
+                retry_at: None,
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::PushFeedOnly,
+            } => Self::Skipped {
+                reason: "push_feed_only",
+                retry_at: None,
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::WithinPollCooldown,
+            } => Self::Skipped {
+                reason: "within_poll_cooldown",
+                retry_at: None,
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::RateLimitHold { retry_at },
+            } => Self::Skipped {
+                reason: "rate_limit_hold",
+                retry_at: Some(retry_at),
+            },
+        }
+    }
+}
 
 pub(crate) fn amount(value: &Value) -> Option<Value> {
     match value {
@@ -25,30 +138,58 @@ fn float(value: &Value) -> Option<f64> {
     }
 }
 
+pub fn export_account(
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    snapshot: Option<&Value>,
+    outcome: LastOutcome,
+    now: i64,
+) -> AccountExport {
+    let freshness = FreshnessState::evaluate(
+        account.acquisition,
+        account.provider,
+        fetched_at,
+        snapshot,
+        Some(&account.preferences.hidden),
+        now,
+    );
+    let stale = freshness.is_stale_with(&outcome);
+    let expires_at =
+        fetched_at.map(|at| at.saturating_add(account.acquisition.freshness_ttl_secs()));
+    let oldest_reset_at = freshness.oldest_reset_at();
+    AccountExport {
+        account: AccountRefExport {
+            id: account.id,
+            provider: account.provider,
+            label: account.label.clone(),
+        },
+        acquisition: account.acquisition,
+        freshness: freshness.as_str(),
+        stale,
+        fetched_at,
+        expires_at,
+        oldest_reset_at,
+        outcome: OutcomeExport::from_outcome(account.acquisition, outcome),
+        usage: snapshot.map(|s| public_usage(s, fetched_at, now)),
+        details: None,
+    }
+}
+
 pub fn snapshot_account(
     account: &ConnectedAccount,
     fetched_at: Option<i64>,
     snapshot: Option<&Value>,
     now: i64,
 ) -> Value {
-    let mut row = json!({
-        "account":{"id":account.id,"provider":account.provider,"label":account.label},
-        "stale":true,
-        "usage":snapshot.map(public_usage)
-    });
-    if let Some(at) = fetched_at {
-        let expires = at.saturating_add(600);
-        row["fetched_at"] = at.into();
-        row["expires_at"] = expires.into();
-        row["stale"] = (now >= expires).into();
-    }
-    row
+    let outcome = LastOutcome::from_stored(None, snapshot, None);
+    serde_json::to_value(export_account(account, fetched_at, snapshot, outcome, now))
+        .unwrap_or(Value::Null)
 }
 
-fn public_usage(snapshot: &Value) -> Value {
+fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
     let mut resources = Map::new();
     for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        if let Some(reading) = public_resource(resource) {
+        if let Some(reading) = public_resource(resource, fetched_at, now) {
             resources.insert(key.clone(), reading);
         }
     }
@@ -71,7 +212,7 @@ fn public_usage(snapshot: &Value) -> Value {
     usage
 }
 
-fn public_resource(resource: &Value) -> Option<Value> {
+fn public_resource(resource: &Value, fetched_at: Option<i64>, now: i64) -> Option<Value> {
     let kind = resource["kind"].as_str()?;
     if !matches!(
         kind,
@@ -149,6 +290,11 @@ fn public_resource(resource: &Value) -> Option<Value> {
         {
             reading[field] = n.into();
         }
+    }
+    if matches!(kind, "consumption" | "quota")
+        && is_rolled_over(fetched_at, reading["resets_at"].as_i64(), now)
+    {
+        reading["rolled_over"] = json!(true);
     }
     Some(reading)
 }

@@ -127,6 +127,10 @@ impl fmt::Display for Summary {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent display flags for pinned, hidden, stale, and rolled-over rows."
+)]
 pub struct DashboardRow {
     pub account: Option<Uuid>,
     pub members: Vec<Uuid>,
@@ -142,6 +146,7 @@ pub struct DashboardRow {
     pub hidden: bool,
     pub pace_mark: Option<f64>,
     pub stale: bool,
+    pub rolled_over: bool,
     pub severity: Severity,
     reading: Measure,
     section: Option<Section>,
@@ -196,8 +201,13 @@ pub fn concealed_label(index: usize) -> String {
     format!("Account {}", index + 1)
 }
 
-fn ordered_measures(body: &Value, order: &[String], now: Option<i64>) -> Vec<(String, Measure)> {
-    let mut metrics = reading::read(body, now);
+fn ordered_measures(
+    body: &Value,
+    order: &[String],
+    fetched_at: Option<i64>,
+    now: Option<i64>,
+) -> Vec<(String, Measure)> {
+    let mut metrics = reading::read(body, fetched_at, now);
     metrics.sort_by_key(|(id, _)| {
         let saved = order.iter().position(|v| v == id);
         (
@@ -209,18 +219,30 @@ fn ordered_measures(body: &Value, order: &[String], now: Option<i64>) -> Vec<(St
 }
 
 pub fn metric_order(body: &Value, order: &[String]) -> Vec<String> {
-    ordered_measures(body, order, None)
+    ordered_measures(body, order, None, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect()
 }
 
 impl Projection<'_> {
-    fn account(&mut self, account: &ConnectedAccount, body: &Value, label: &str, stale: bool) {
+    fn account(
+        &mut self,
+        account: &ConnectedAccount,
+        body: &Value,
+        label: &str,
+        fetched_at: Option<i64>,
+        stale: bool,
+    ) {
         let settings = self.settings;
         let now = self.now;
         let memory = &mut *self.memory;
-        let metrics = ordered_measures(body, &account.preferences.metric_order, Some(self.now));
+        let metrics = ordered_measures(
+            body,
+            &account.preferences.metric_order,
+            fetched_at,
+            Some(self.now),
+        );
         for (id, measure) in metrics {
             if account.preferences.hidden.contains(&id) {
                 continue;
@@ -242,6 +264,7 @@ impl Projection<'_> {
                 plan: body["plan"].as_str().map(str::to_owned),
                 pace_mark: None,
                 stale,
+                rolled_over: measure.rolled_over,
                 severity: Severity::Normal,
                 reading: measure,
                 section: None,
@@ -254,7 +277,7 @@ impl Projection<'_> {
             } else {
                 memory.burning.remove(&key);
             }
-            if !row.stale && calc.bounded {
+            if !row.stale && !row.rolled_over && calc.bounded {
                 self.alerts.extend(alerts::evaluate(
                     memory.states.entry(key).or_default(),
                     &row,
@@ -322,8 +345,11 @@ impl Dashboard {
                 waiting.push(account.id);
             }
             if let Some(body) = payload {
-                let stale = failed.is_some() || stamp.is_none_or(|s| now.saturating_sub(s) >= 600);
-                projected.account(&account, &body, &label, stale);
+                let stale = failed.is_some()
+                    || stamp.is_none_or(|s| {
+                        now.saturating_sub(s) >= account.acquisition.freshness_ttl_secs()
+                    });
+                projected.account(&account, &body, &label, stamp, stale);
             }
             if let Some((_, members)) = families.iter_mut().find(|(p, _)| *p == account.provider) {
                 members.push(account);
@@ -449,7 +475,7 @@ pub(crate) fn visible_resource_reset(
     resource: &Value,
     now: i64,
 ) -> Option<i64> {
-    let measure = reading::decode(key, resource)?;
+    let measure = reading::decode(key, resource, None, None)?;
     visible_reset(provider, key, &measure, now)
 }
 
@@ -459,7 +485,7 @@ pub(crate) fn account_detail_lines(
     settings: &DashboardSettings,
     now: i64,
 ) -> Vec<String> {
-    let mut metrics = reading::read(body, Some(now));
+    let mut metrics = reading::read(body, None, Some(now));
     metrics.sort_by_key(|(id, _)| reading::default_order(id));
     let mut lines = Vec::new();
     for (id, measure) in metrics {
@@ -472,46 +498,6 @@ pub(crate) fn account_detail_lines(
             ));
         }
         lines.extend(measure.detail);
-    }
-    lines
-}
-
-pub(crate) fn account_summary_lines(
-    account: &ConnectedAccount,
-    body: &Value,
-    settings: &DashboardSettings,
-    now: i64,
-) -> Vec<String> {
-    let mut metrics = ordered_measures(body, &account.preferences.metric_order, Some(now));
-    metrics.retain(|(id, _)| !account.preferences.hidden.contains(id));
-    metrics.sort_by_cached_key(|(_, measure)| {
-        match measure.metrics(settings, now, None).severity {
-            Severity::Critical => 0,
-            Severity::Warning => 1,
-            Severity::Normal if measure.kind == "history" => 3,
-            Severity::Normal => 2,
-        }
-    });
-    let additional = metrics.len().saturating_sub(3);
-    let mut lines: Vec<_> = metrics
-        .into_iter()
-        .take(3)
-        .map(|(id, measure)| {
-            let mut line = crate::presentation::caption(&measure.label, measure.caption(false));
-            if let Some(at) = visible_reset(account.provider, &id, &measure, now) {
-                let reset = reading::reset_text(at, now, settings.exact_resets);
-                line = crate::presentation::caption(
-                    line,
-                    crate::presentation::reset_caption(&reset, settings.exact_resets),
-                );
-            }
-            line
-        })
-        .collect();
-    match additional {
-        0 => {}
-        1 => lines.push("1 more metric".into()),
-        _ => lines.push(format!("{additional} more metrics")),
     }
     lines
 }

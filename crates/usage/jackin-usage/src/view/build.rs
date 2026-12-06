@@ -9,15 +9,16 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    AccountQuota, Activity, Attention, Currency, FRESH_SECS, Fact, Feed, Meter, Note, OfferState,
-    PositiveAmount, ProviderGroup, Reading, ResetCredit, ResetStatus, Role, TodayTokens, Unit,
-    UsageView, Used, UsedFraction,
+    AccountQuota, Activity, Attention, Currency, Fact, Meter, Note, OfferState, PositiveAmount,
+    ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView, Used,
+    UsedFraction,
 };
 use crate::accounts::{
-    AccountRegistry, ConnectedAccount, ConnectionError, FailureKind, RefreshFailure, UsageProvider,
+    AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, UsageProvider,
 };
 use crate::catalog;
 use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
+use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
 
 fn float(value: &Value) -> Option<f64> {
     match value {
@@ -69,7 +70,6 @@ struct Source {
     fetched_at: Option<i64>,
     payload: Option<Value>,
     failure: Option<RefreshFailure>,
-    feed: Feed,
 }
 
 pub fn build(
@@ -88,11 +88,6 @@ pub fn build(
             && filter.account.is_none_or(|id| id == account.id);
         if wanted {
             let failure = db.failure(account.id)?;
-            let feed = if db.is_statusline(account.id)? {
-                Feed::StatusLine
-            } else {
-                Feed::Provider
-            };
             sources.push(Source {
                 index,
                 identity: identities.get(&account.id).cloned(),
@@ -100,7 +95,6 @@ pub fn build(
                 fetched_at,
                 payload,
                 failure,
-                feed,
             });
         }
     }
@@ -137,7 +131,7 @@ fn assemble(
         groups.push(ProviderGroup {
             provider,
             name: catalog::providers()
-                .find(|product| product.connector == Some(provider))
+                .find(|product| product.provider == provider)
                 .map_or_else(|| provider.metric_group(), |product| product.name),
             accounts: members
                 .iter()
@@ -194,7 +188,20 @@ fn quota(
             .and_then(|body| body["plan"].as_str())
             .filter(|plan| !plan.trim().is_empty())
             .map(plain),
-        reading: reading(source, settings.conceal_names, now),
+        acquisition: source.account.acquisition,
+        freshness: FreshnessState::evaluate(
+            source.account.acquisition,
+            source.account.provider,
+            source.fetched_at,
+            source.payload.as_ref(),
+            Some(hidden),
+            now.0,
+        ),
+        outcome: LastOutcome::from_stored(
+            source.failure.as_ref(),
+            source.payload.as_ref(),
+            settings.conceal_names.then_some(CONCEALED_FAILURE),
+        ),
         duplicates: members
             .iter()
             .filter(|other| {
@@ -204,7 +211,6 @@ fn quota(
             })
             .map(|other| other.account.id)
             .collect(),
-        feed: source.feed,
         main,
         secondary: meters,
         notes: body
@@ -219,52 +225,6 @@ fn quota(
             })
             .unwrap_or_default(),
         facts: body.map(facts).unwrap_or_default(),
-    }
-}
-
-fn reading(source: &Source, conceal: bool, now: Timestamp) -> Reading {
-    let at = source.fetched_at.map(Timestamp);
-    let message = |text: &str| {
-        if conceal {
-            CONCEALED_FAILURE.to_owned()
-        } else {
-            plain(text)
-        }
-    };
-    if let Some(failure) = &source.failure {
-        let browser_snapshot = matches!(
-            source.account.provider,
-            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-        );
-        return Reading::Failed {
-            at,
-            message: message(&failure.message),
-            retry_at: Some(Timestamp(failure.retry_at)),
-            reconnect: !browser_snapshot && failure.kind == FailureKind::Authentication,
-            capture: browser_snapshot
-                && matches!(
-                    failure.kind,
-                    FailureKind::Authentication | FailureKind::Parse
-                ),
-        };
-    }
-    if let Some(notice) = source
-        .payload
-        .as_ref()
-        .and_then(|body| body["notice"].as_str())
-    {
-        return Reading::Failed {
-            at,
-            message: message(notice),
-            retry_at: None,
-            reconnect: false,
-            capture: false,
-        };
-    }
-    match at {
-        None => Reading::Waiting,
-        Some(at) if now.0.saturating_sub(at.0) >= FRESH_SECS => Reading::Stale { at },
-        Some(at) => Reading::Fresh { at },
     }
 }
 
@@ -348,15 +308,8 @@ fn meter(
         resets_at: resets_at
             .filter(|_| visible_resource_reset(provider, key, resource, now.0).is_some()),
         used,
-        rolled_over: rolled_over(fetched_at, resets_at, now),
+        rolled_over: is_rolled_over(fetched_at, resets_at.map(|t| t.0), now.0),
     })
-}
-
-fn rolled_over(fetched_at: Option<i64>, resets_at: Option<Timestamp>, now: Timestamp) -> bool {
-    matches!(
-        (fetched_at, resets_at),
-        (Some(fetched), Some(at)) if fetched < at.0 && at <= now
-    )
 }
 
 fn identify(key: &str, resource: &Value) -> (String, Role) {
@@ -497,7 +450,7 @@ fn remaining_quota(
         label: identify(key, resource).0,
         amount,
         resets_at,
-        rolled_over: rolled_over(fetched_at, resets_at, now),
+        rolled_over: is_rolled_over(fetched_at, resets_at.map(|t| t.0), now.0),
     })
 }
 
@@ -843,7 +796,7 @@ fn attention(
     let mut entries: Vec<Attention> = groups
         .iter()
         .flat_map(|group| &group.accounts)
-        .filter(|account| matches!(account.reading, Reading::Failed { .. }))
+        .filter(|account| matches!(account.outcome, LastOutcome::Failed { .. }))
         .map(|account| Attention::Failing {
             account: account.id,
         })
@@ -935,7 +888,8 @@ fn near_limit(
     for group in groups {
         for account in &group.accounts {
             for meter in account.meters() {
-                if !meter.live(now) || !meter.fraction().at_least(critical_at) {
+                if meter.rolled_over || !meter.live(now) || !meter.fraction().at_least(critical_at)
+                {
                     continue;
                 }
                 let key = (
@@ -978,7 +932,7 @@ fn duplicates(groups: &[ProviderGroup]) -> Vec<Attention> {
             seen.extend(members.iter().map(|member| member.id));
             let remove = members
                 .iter()
-                .find(|member| matches!(member.reading, Reading::Failed { .. }))
+                .find(|member| matches!(member.outcome, LastOutcome::Failed { .. }))
                 .or_else(|| members.last())
                 .map_or(account.id, |member| member.id);
             entries.push(Attention::Duplicate {

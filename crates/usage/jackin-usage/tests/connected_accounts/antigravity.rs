@@ -261,13 +261,13 @@ async fn untouched_antigravity_sessions_hide_their_future_reset_and_pace() -> Re
             .into_iter()
             .find(|r| r.0.id == id)
             .ok_or("missing snapshot")?;
-        let details = jackin_usage::export::details_account(
+        let details = serde_json::to_value(jackin_usage::export::details_account(
             snapshot,
             0,
             &settings,
             None,
             jackin_core::Timestamp(now),
-        );
+        ))?;
         assert_eq!(details["usage"]["resources"][metric]["resets_at"], at);
         let lines: Vec<String> = serde_json::from_value(details["details"].clone())?;
         assert_eq!(
@@ -535,7 +535,15 @@ async fn status_line_cannot_convert_a_direct_slot_rotated_during_its_read() -> R
         Err(LoginError::Store(ConnectionError::Changed))
     ));
     let registry = service.open_registry()?;
-    assert!(!registry.is_statusline(id)?);
+    assert_eq!(
+        registry
+            .list()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or("missing account")?
+            .acquisition,
+        jackin_usage::AcquisitionMode::PolledApi
+    );
     let (version, contents) = registry.credential(id)?;
     assert_eq!(version, new_version);
     assert_eq!(contents.expose(), b"renewed");
@@ -566,7 +574,15 @@ async fn cancelling_status_line_during_its_vault_read_cannot_publish() -> Result
     assert!(matches!(outcome?, Err(LoginError::Cancelled)));
     let registry = service.open_registry()?;
     assert_eq!(registry.version(id)?, old_version);
-    assert!(!registry.is_statusline(id)?);
+    assert_eq!(
+        registry
+            .list()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or("missing account")?
+            .acquisition,
+        jackin_usage::AcquisitionMode::PolledApi
+    );
     assert!(!update(&service, "me@example.com", None, service.now().0)?);
     Ok(())
 }
@@ -601,7 +617,10 @@ async fn status_line_enrollment_for_a_direct_google_account_with_a_credential_is
         Err(LoginError::Store(ConnectionError::DuplicateDirect))
     ));
     assert_eq!(registry.list()?.len(), 1);
-    assert!(!registry.is_statusline(registry.list()?.remove(0).id)?);
+    assert_eq!(
+        registry.list()?.remove(0).acquisition,
+        jackin_usage::AcquisitionMode::PolledApi
+    );
     Ok(())
 }
 
@@ -629,7 +648,10 @@ async fn status_line_enrollment_replaces_a_direct_row_whose_credential_is_missin
     assert_eq!(rows[0].id, id);
     assert_eq!(rows[0].label, "Work");
     assert_eq!(rows[0].preferences, prefs);
-    assert!(registry.is_statusline(id)?);
+    assert_eq!(
+        rows[0].acquisition,
+        jackin_usage::AcquisitionMode::PushStatusLine
+    );
     assert!(matches!(
         registry.credential(id),
         Err(ConnectionError::CredentialKind)
@@ -671,7 +693,10 @@ async fn direct_sign_in_cannot_convert_a_status_line_row_to_another_google_accou
         matches!(error, Err(ConnectionError::DifferentIdentity)),
         "{error:?}"
     );
-    assert!(registry.is_statusline(id)?);
+    assert_eq!(
+        registry.list()?.remove(0).acquisition,
+        jackin_usage::AcquisitionMode::PushStatusLine
+    );
     let kept = registry.list()?.remove(0);
     assert_eq!(kept.label, "me@example.com");
     let version = registry.version(id)?;
@@ -682,7 +707,10 @@ async fn direct_sign_in_cannot_convert_a_status_line_row_to_another_google_accou
         &oauth("ME@example.com"),
         &super::bytes("grant"),
     )?;
-    assert!(!registry.is_statusline(id)?);
+    assert_eq!(
+        registry.list()?.remove(0).acquisition,
+        jackin_usage::AcquisitionMode::PolledApi
+    );
     Ok(())
 }
 

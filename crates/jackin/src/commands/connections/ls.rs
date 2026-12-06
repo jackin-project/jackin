@@ -4,8 +4,9 @@
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::view::text;
 use jackin_usage::view::{
-    AccountQuota, Attention, Ctx, Feed, Line, Reading, Span, Tone, UsageView, ViewFilter, build,
+    AccountQuota, Attention, Ctx, Line, Span, Tone, UsageView, ViewFilter, build,
 };
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -52,10 +53,10 @@ pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError
                     object.insert("plan".into(), json!(quota.plan));
                     object.insert(
                         "fetched_at".into(),
-                        json!(quota.reading.fetched_at().map(|at| at.0)),
+                        json!(quota.fetched_at().map(|at| at.0)),
                     );
-                    object.insert("status".into(), json!(status_word(&quota.reading)));
-                    object.insert("last_error".into(), json!(last_error(&quota.reading)));
+                    object.insert("status".into(), json!(status_word(quota)));
+                    object.insert("last_error".into(), json!(last_error(quota)));
                     object.insert("duplicate_of".into(), json!(quota.duplicates));
                 }
                 Ok(value)
@@ -75,31 +76,36 @@ fn none_connected() -> Vec<Line> {
     ]
 }
 
-fn status_word(reading: &Reading) -> &'static str {
-    match reading {
-        Reading::Waiting => "waiting",
-        Reading::Fresh { .. } => "fresh",
-        Reading::Stale { .. } => "stale",
-        Reading::Failed { .. } => "failing",
+fn status_word(quota: &AccountQuota) -> &'static str {
+    if matches!(quota.outcome, LastOutcome::Failed { .. }) {
+        return "failing";
+    }
+    match quota.freshness {
+        FreshnessState::NeverRead => "waiting",
+        FreshnessState::Fresh { .. } => "fresh",
+        FreshnessState::Stale { .. } | FreshnessState::PastReset { .. } => "stale",
     }
 }
 
-fn last_error(reading: &Reading) -> Option<&str> {
-    match reading {
-        Reading::Failed { message, .. } => Some(message),
+fn last_error(quota: &AccountQuota) -> Option<&str> {
+    match &quota.outcome {
+        LastOutcome::Failed { message, .. } => Some(message),
         _ => None,
     }
 }
 
-fn status_cell(reading: &Reading, now: jackin_core::Timestamp) -> Vec<Span> {
-    let tone = match reading {
-        Reading::Waiting => Tone::Dim,
-        Reading::Fresh { .. } => Tone::Plain,
-        Reading::Stale { .. } => Tone::Warn,
-        Reading::Failed { .. } => Tone::Crit,
+fn status_cell(quota: &AccountQuota, now: jackin_core::Timestamp) -> Vec<Span> {
+    let tone = if matches!(quota.outcome, LastOutcome::Failed { .. }) {
+        Tone::Crit
+    } else {
+        match quota.freshness {
+            FreshnessState::NeverRead => Tone::Dim,
+            FreshnessState::Fresh { .. } => Tone::Plain,
+            FreshnessState::Stale { .. } | FreshnessState::PastReset { .. } => Tone::Warn,
+        }
     };
-    let mut cell = vec![Span::new(status_word(reading), tone)];
-    if let Some(age) = reading.age(now) {
+    let mut cell = vec![Span::new(status_word(quota), tone)];
+    if let Some(age) = quota.age(now) {
         cell.push(Span::plain(format!(" {}", text::rel(age))));
     }
     cell
@@ -110,18 +116,16 @@ fn cells(provider: &str, quota: &AccountQuota, view: &UsageView, wide: bool) -> 
         vec![Span::plain(provider)],
         vec![Span::strong(quota.label.as_str())],
         vec![Span::plain(quota.plan.as_deref().unwrap_or(NONE))],
-        status_cell(&quota.reading, view.now),
+        status_cell(quota, view.now),
         flags(quota),
     ];
     if wide {
-        row.push(vec![Span::plain(quota.reading.fetched_at().map_or_else(
+        row.push(vec![Span::plain(quota.fetched_at().map_or_else(
             || NONE.to_owned(),
             |at| text::full_date(at, view.now, view.utc_offset_secs, false),
         ))]);
         row.push(vec![Span::plain(quota.id.hyphenated().to_string())]);
-        row.push(vec![Span::plain(
-            last_error(&quota.reading).unwrap_or(NONE),
-        )]);
+        row.push(vec![Span::plain(last_error(quota).unwrap_or(NONE))]);
     }
     row
 }
@@ -131,8 +135,10 @@ fn flags(quota: &AccountQuota) -> Vec<Span> {
     if quota.is_duplicate() {
         flags.push(Span::new("duplicate", Tone::Warn));
     }
-    if quota.feed == Feed::StatusLine {
-        flags.push(Span::dim("status-line"));
+    match quota.acquisition {
+        AcquisitionMode::PolledApi => {}
+        AcquisitionMode::PushStatusLine => flags.push(Span::dim("status-line")),
+        AcquisitionMode::ManualBrowserCapture => flags.push(Span::dim("browser-snapshot")),
     }
     let mut cell = Vec::new();
     for flag in flags {
@@ -145,13 +151,11 @@ fn flags(quota: &AccountQuota) -> Vec<Span> {
 }
 
 fn needs_sign_in(quota: &AccountQuota) -> bool {
-    matches!(
-        quota.reading,
-        Reading::Failed {
-            reconnect: true,
-            ..
-        }
-    )
+    quota.recovery_action() == Some(RecoveryAction::Reconnect)
+}
+
+fn needs_capture(quota: &AccountQuota) -> bool {
+    quota.recovery_action() == Some(RecoveryAction::Recapture)
 }
 
 fn width(cell: &[Span]) -> usize {
@@ -187,6 +191,7 @@ fn grid(header: Vec<Vec<Span>>, body: Vec<Vec<Vec<Span>>>) -> Vec<Line> {
 }
 
 const RECONNECT_HINT: &str = "jackin account usage reconnect <id>";
+const CAPTURE_HINT: &str = "jackin usage capture <id>";
 const LS_WIDE: &str = "jackin account usage ls --wide";
 const RM_HINT: &str = "jackin account usage rm <id>";
 
@@ -216,7 +221,7 @@ fn summary(view: &UsageView, ctx: Ctx) -> Vec<Line> {
     ];
     let failing = view
         .accounts()
-        .filter(|(_, quota)| matches!(quota.reading, Reading::Failed { .. }))
+        .filter(|(_, quota)| matches!(quota.outcome, LastOutcome::Failed { .. }))
         .count();
     if failing > 0 {
         parts.push(format!("{failing} failing"));
@@ -271,7 +276,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         if wide {
             let which = if view
                 .account(*remove)
-                .is_some_and(|(_, found)| matches!(found.reading, Reading::Failed { .. }))
+                .is_some_and(|(_, found)| matches!(found.outcome, LastOutcome::Failed { .. }))
             {
                 "Remove the failing one"
             } else {
@@ -312,13 +317,58 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
             ctx,
         ));
     }
+    let recapturing: Vec<&AccountQuota> = view
+        .accounts()
+        .map(|(_, quota)| quota)
+        .filter(|quota| needs_capture(quota))
+        .collect();
+    if wide {
+        for quota in &recapturing {
+            let command = text::capture_command(quota.id, text::IdForm::Hyphenated);
+            lines.extend(flagged(
+                &format!("! {} needs capture: {command}", quota.label),
+                &[command],
+                Tone::Warn,
+                ctx,
+            ));
+        }
+    } else if !recapturing.is_empty() {
+        lines.extend(flagged(
+            &format!(
+                "! {} to re-capture: {CAPTURE_HINT} (IDs: {LS_WIDE})",
+                text::plural(recapturing.len(), "account")
+            ),
+            &[CAPTURE_HINT.to_owned(), LS_WIDE.to_owned()],
+            Tone::Warn,
+            ctx,
+        ));
+    }
     let hooked = view.accounts().any(|(_, quota)| {
-        quota.feed == Feed::StatusLine && matches!(quota.reading, Reading::Stale { .. })
+        quota.acquisition == AcquisitionMode::PushStatusLine
+            && matches!(
+                quota.freshness,
+                FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
+            )
     });
     if hooked {
         lines.extend(indented(
             "status-line accounts update when the Antigravity status-line hook runs; refresh cannot read them",
             &[],
+            Tone::Dim,
+            ctx,
+        ));
+    }
+    let captured = view.accounts().any(|(_, quota)| {
+        quota.acquisition == AcquisitionMode::ManualBrowserCapture
+            && !matches!(quota.freshness, FreshnessState::Fresh { .. })
+            && matches!(quota.outcome, LastOutcome::Ok)
+    });
+    if captured {
+        lines.extend(indented(
+            &format!(
+                "browser-snapshot accounts update from imported captures ({CAPTURE_HINT}); refresh cannot read them"
+            ),
+            &[CAPTURE_HINT.to_owned()],
             Tone::Dim,
             ctx,
         ));

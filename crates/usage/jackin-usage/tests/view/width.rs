@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::Timestamp;
 use jackin_testkit::{assert_golden, is_unsplittable_command};
+use jackin_usage::accounts::FailureKind;
 use jackin_usage::view::render::{self, Ctx, Span, Tone};
 use jackin_usage::view::text::Part;
 use jackin_usage::view::{
-    Currency, Feed, Note, OfferState, Reading, Report, Unit, UsageView, ViewFilter, report,
-    text as view_text,
+    Currency, Note, OfferState, Report, Unit, UsageView, ViewFilter, report, text as view_text,
 };
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
 
 use super::{NOW, Result, Seeded};
@@ -38,19 +38,25 @@ fn needing_sign_in(seeded: &Seeded) -> Result<UsageView> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
         for account in &mut group.accounts {
-            match &mut account.reading {
-                Reading::Failed {
-                    message,
-                    retry_at,
-                    reconnect,
-                    ..
-                } => {
+            match (&mut account.outcome, account.freshness) {
+                (
+                    LastOutcome::Failed {
+                        kind,
+                        message,
+                        retry_at,
+                    },
+                    _,
+                ) => {
+                    *kind = FailureKind::Authentication;
                     *message = "the credential is missing; sign in again".to_owned();
-                    *retry_at = Some(Timestamp(NOW.0 + 600));
-                    *reconnect = true;
+                    *retry_at = Some(NOW.0 + 600);
+                    account.acquisition = AcquisitionMode::PolledApi;
                 }
-                Reading::Stale { .. } if account.label == "personal@example.com" => {
-                    account.feed = Feed::StatusLine;
+                (
+                    LastOutcome::Ok,
+                    FreshnessState::Stale { .. } | FreshnessState::PastReset { .. },
+                ) if account.label == "personal@example.com" => {
+                    account.acquisition = AcquisitionMode::PushStatusLine;
                 }
                 _ => {}
             }

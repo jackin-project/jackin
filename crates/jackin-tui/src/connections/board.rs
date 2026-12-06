@@ -219,12 +219,18 @@ fn stored_reading(row: &DashboardRow, settings: &DashboardSettings) -> ReadingTe
             .map(|text| display::reset_caption(text, settings.exact_resets)),
         inspector: display::metric_inspector(row),
         details: display::metric_details(row, false),
-        level: match row.severity {
-            Severity::Normal => Level::Normal,
-            Severity::Warning => Level::Warning,
-            Severity::Critical => Level::Critical,
+        level: if row.rolled_over {
+            Level::Muted
+        } else {
+            match row.severity {
+                Severity::Normal => Level::Normal,
+                Severity::Warning => Level::Warning,
+                Severity::Critical => Level::Critical,
+            }
         },
-        bar: row.display_fraction(false).and_then(percent),
+        bar: (!row.rolled_over)
+            .then(|| row.display_fraction(false).and_then(percent))
+            .flatten(),
     }
 }
 
@@ -635,7 +641,7 @@ pub(super) fn load(
                     entry
                 })
                 .collect(),
-            unavailable_reason: product.unavailable_reason.map(str::to_owned),
+            unavailable_reason: None,
         })
         .collect();
     Ok(UsageBoard {

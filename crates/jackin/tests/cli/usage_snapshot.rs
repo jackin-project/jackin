@@ -125,7 +125,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         let all = cli.run(&["usage", "--json"]).await?;
         all.ok()?;
         let snapshot: Value = serde_json::from_str(&all.stdout)?;
-        assert_eq!(snapshot["schema"], 1);
+        assert_eq!(snapshot["schema"], 2);
         assert_eq!(snapshot["generated_at"], now);
         assert_eq!(
             snapshot["accounts"][1]["account"]["id"],

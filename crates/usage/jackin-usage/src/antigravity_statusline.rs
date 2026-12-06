@@ -62,6 +62,7 @@ impl Quota {
             .reset_time
             .as_deref()
             .and_then(parse_iso_epoch)
+            .filter(|&epoch| epoch > 0)
             .or_else(|| {
                 let seconds = self.reset_in_seconds.filter(|&seconds| seconds >= 0)?;
                 observed_at.checked_add(seconds)

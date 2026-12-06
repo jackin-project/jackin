@@ -12,7 +12,8 @@ use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
 };
 use jackin_usage::onboarding::OwnedLogin;
-use jackin_usage::view::{self, Attention, Note, Reading, Unit, ViewFilter};
+use jackin_usage::view::{self, Attention, Note, Unit, ViewFilter};
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +24,19 @@ const DAY: i64 = 86_400;
 
 fn registry(path: &Path) -> Result<AccountRegistry> {
     Ok(AccountRegistry::with_vault(path, MemoryVault::shared())?)
+}
+
+async fn register_browser_snapshot(
+    service: &OwnedLogin,
+    provider: UsageProvider,
+    label: &str,
+    identity: &str,
+) -> Result<uuid::Uuid> {
+    let label = label.to_owned();
+    let identity = identity.to_owned();
+    Ok(service
+        .with_registry(move |mut db| db.add_browser_snapshot_account(provider, &label, &identity))
+        .await?)
 }
 
 fn login(path: &Path) -> OwnedLogin {
@@ -151,8 +165,13 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
         "Cloud billing",
         "billing-fixture",
     )?;
+    let listed = db.list()?;
     for id in [openai, google] {
-        assert!(db.is_browser_snapshot(id)?);
+        let row = listed
+            .iter()
+            .find(|account| account.id == id)
+            .expect("listed");
+        assert_eq!(row.acquisition, AcquisitionMode::ManualBrowserCapture);
         assert!(matches!(
             db.credential(id),
             Err(ConnectionError::MissingCredential)
@@ -166,7 +185,8 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
     assert_eq!(view.account_count(), 2);
     for id in [openai, google] {
         let (_, account) = view.account(id).expect("account renders");
-        assert_eq!(account.reading, Reading::Waiting);
+        assert_eq!(account.freshness, FreshnessState::NeverRead);
+        assert_eq!(account.outcome, LastOutcome::Ok);
         assert!(account.notes.is_empty());
     }
     Ok(())
@@ -177,20 +197,21 @@ async fn openai_snapshot_renders_balance_expiring_and_claimable() -> Result<()> 
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 10 * DAY))
         .await?;
     let db = registry(&path)?;
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
     let (_, account) = view.account(id).expect("account renders");
-    assert_eq!(account.reading, Reading::Fresh { at: Timestamp(NOW) });
+    assert_eq!(account.freshness, FreshnessState::Fresh { fetched_at: NOW });
+    assert_eq!(account.outcome, LastOutcome::Ok);
     assert!(account.notes.iter().any(|note| matches!(
         note,
         Note::Balance { amount, unit: Unit::Money(c), expires_at: Some(at), .. }
@@ -221,13 +242,13 @@ async fn enrolled_offer_and_fifteen_day_expiry_raise_no_attention() -> Result<()
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     let mut payload: serde_json::Value =
         serde_json::from_slice(&openai_payload(NOW, NOW + 15 * DAY))?;
     payload["offer"]["state"] = json!("enrolled");
@@ -268,13 +289,13 @@ async fn google_snapshot_uses_currency_exponent_and_trial_offer_gate() -> Result
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::GoogleCloudBilling,
-            "Cloud billing",
-            "billing-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::GoogleCloudBilling,
+        "Cloud billing",
+        "billing-fixture",
+    )
+    .await?;
     let payload = serde_json::to_vec(&json!({
         "source": "browser-snapshot",
         "identity": "billing-fixture",
@@ -351,23 +372,23 @@ async fn snapshot_ages_to_stale_and_expired_snapshot_keeps_its_amount() -> Resul
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
-        .import_browser_snapshot(id, &openai_payload(NOW - 601, NOW - DAY))
+        .import_browser_snapshot(id, &openai_payload(NOW - 86_400, NOW - DAY))
         .await?;
     let db = registry(&path)?;
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
     let (_, account) = view.account(id).expect("account renders");
     assert_eq!(
-        account.reading,
-        Reading::Stale {
-            at: Timestamp(NOW - 601)
+        account.freshness,
+        FreshnessState::Stale {
+            fetched_at: NOW - 86_400
         }
     );
     assert!(account.notes.iter().any(|note| matches!(
@@ -389,13 +410,13 @@ async fn failed_captures_keep_the_prior_snapshot_and_split_failure_kinds() -> Re
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
         .await?;
@@ -444,13 +465,13 @@ async fn auto_refresh_skips_browser_snapshot_accounts_without_egress() -> Result
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::GoogleCloudBilling,
-            "Cloud billing",
-            "billing-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::GoogleCloudBilling,
+        "Cloud billing",
+        "billing-fixture",
+    )
+    .await?;
     let db = registry(&path)?;
     let account = db
         .list()?
@@ -490,13 +511,13 @@ async fn future_captured_at_is_rejected_at_the_skew_boundary_and_prior_is_kept()
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
         .await?;
@@ -552,13 +573,13 @@ async fn capture_rejects_non_increasing_captured_at_with_clear_parse_error() -> 
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
         .await?;
@@ -891,13 +912,13 @@ async fn snapshot_failures_recommend_capture_not_reconnect() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let service = login(&path);
-    let id = service
-        .register_browser_snapshot(
-            UsageProvider::OpenAiPlatform,
-            "Platform billing",
-            "org-fixture",
-        )
-        .await?;
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
         .await?;
@@ -913,14 +934,8 @@ async fn snapshot_failures_recommend_capture_not_reconnect() -> Result<()> {
     let db = registry(&path)?;
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
     let (_, account) = view.account(id).expect("account renders");
-    let Reading::Failed {
-        reconnect, capture, ..
-    } = account.reading
-    else {
-        panic!("expected failed reading, got {:?}", account.reading);
-    };
-    assert!(!reconnect);
-    assert!(capture);
+    assert!(matches!(account.outcome, LastOutcome::Failed { .. }));
+    assert_eq!(account.recovery_action(), Some(RecoveryAction::Recapture));
     let capture_command = format!("jackin usage capture {id}");
     let rendered = view::render::plain(&view::report(
         &view,
@@ -938,13 +953,7 @@ async fn snapshot_failures_recommend_capture_not_reconnect() -> Result<()> {
     let db = registry(&path)?;
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
     let (_, account) = view.account(id).expect("account renders");
-    let Reading::Failed {
-        reconnect, capture, ..
-    } = account.reading
-    else {
-        panic!("expected failed reading, got {:?}", account.reading);
-    };
-    assert!(!reconnect);
-    assert!(capture);
+    assert!(matches!(account.outcome, LastOutcome::Failed { .. }));
+    assert_eq!(account.recovery_action(), Some(RecoveryAction::Recapture));
     Ok(())
 }

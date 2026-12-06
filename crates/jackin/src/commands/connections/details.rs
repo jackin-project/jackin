@@ -5,8 +5,8 @@ use super::overview::context;
 use super::{database, failure, providers, selected};
 use crate::{app::App, cli::UsageFilter, error::CommandError};
 use jackin_usage::accounts::AccountRegistry;
+use jackin_usage::export::{EXPORT_SCHEMA, UsageExportReport};
 use jackin_usage::view::{Report, ViewFilter, build, report};
-use serde_json::json;
 use std::sync::Arc;
 
 pub(super) fn show(
@@ -45,12 +45,17 @@ pub(super) fn show(
             }
         }
         matched = !accounts.is_empty();
-        fetched = accounts.iter().any(|a| !a["usage"].is_null());
+        fetched = accounts.iter().any(|a| a.usage.is_some());
         if !matched && (provider.is_some() || filter.account.is_some()) {
             return Err(CommandError::Argument("no matching usage account".into()));
         }
-        app.io
-            .json(&json!({"schema":1,"generated_at":now.0,"accounts":accounts}))?;
+        app.io.json(&UsageExportReport {
+            schema: EXPORT_SCHEMA,
+            generated_at: now.0,
+            accounts,
+            providers: None,
+            summary: None,
+        })?;
     } else if let Some(db) = &db {
         let view = build(
             db,
@@ -65,7 +70,7 @@ pub(super) fn show(
         matched = view.account_count() > 0;
         fetched = view
             .accounts()
-            .any(|(_, account)| account.reading.fetched_at().is_some());
+            .any(|(_, account)| account.fetched_at().is_some());
         if !matched && (provider.is_some() || filter.account.is_some()) {
             return Err(CommandError::Argument("no matching usage account".into()));
         }

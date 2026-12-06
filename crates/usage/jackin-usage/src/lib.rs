@@ -3,6 +3,7 @@
 
 pub mod accounts;
 mod antigravity_quota;
+pub mod antigravity_statusline;
 pub mod browser;
 mod cache;
 pub mod catalog;
@@ -22,6 +23,7 @@ pub mod quota;
 mod request;
 pub mod resets;
 pub mod snapshot;
+pub mod state;
 mod text;
 pub mod view;
 mod window;
@@ -30,6 +32,7 @@ pub use deps::*;
 pub use host::*;
 pub use model::*;
 pub use request::*;
+pub use state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason};
 
 fn current_activity(activity: &serde_json::Value, now: i64) -> bool {
     time::OffsetDateTime::from_unix_timestamp(now)

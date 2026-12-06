@@ -7,8 +7,7 @@ use crate::accounts::UsageProvider;
 pub struct UsageProduct {
     pub id: &'static str,
     pub name: &'static str,
-    pub connector: Option<UsageProvider>,
-    pub unavailable_reason: Option<&'static str>,
+    pub provider: UsageProvider,
 }
 
 impl UsageProvider {
@@ -42,8 +41,7 @@ pub fn providers() -> impl Iterator<Item = UsageProduct> {
             UsageProvider::Zai => "Z.AI",
             _ => provider.metric_group(),
         },
-        connector: Some(provider),
-        unavailable_reason: None,
+        provider,
     })
 }
 

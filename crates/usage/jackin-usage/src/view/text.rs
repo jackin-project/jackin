@@ -5,8 +5,9 @@ use jackin_core::Timestamp;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{Currency, Reading, Unit, UsedFraction};
+use super::model::{Currency, Unit, UsedFraction};
 use super::render::{Line, Span, Tone};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 pub const BAR_CELLS: usize = 8;
 
@@ -310,22 +311,46 @@ pub fn offset_label(utc_offset_secs: i32) -> String {
     }
 }
 
-pub fn freshness(reading: &Reading, now: Timestamp, narrow: bool) -> Vec<Span> {
+pub fn freshness(
+    acquisition: AcquisitionMode,
+    freshness: FreshnessState,
+    outcome: &LastOutcome,
+    now: Timestamp,
+    narrow: bool,
+) -> Vec<Span> {
     let age = |at: Timestamp| rel(now.0.saturating_sub(at.0));
-    match reading {
-        Reading::Waiting => vec![Span::dim(if narrow {
+    if matches!(outcome, LastOutcome::Failed { .. }) {
+        return marked(
+            "failed",
+            Tone::Crit,
+            freshness.fetched_at().map(Timestamp).map(age),
+            narrow,
+        );
+    }
+    match freshness {
+        FreshnessState::NeverRead => vec![Span::dim(if narrow {
             "waiting"
         } else {
-            "waiting for first refresh"
+            match acquisition {
+                AcquisitionMode::PolledApi => "waiting for first refresh",
+                AcquisitionMode::PushStatusLine => "waiting for status-line hook",
+                AcquisitionMode::ManualBrowserCapture => "waiting for browser capture",
+            }
         })],
-        Reading::Fresh { at } if narrow => vec![Span::dim(format!("fresh {}", age(*at)))],
-        Reading::Fresh { at } => vec![Span::dim(format!("fetched {} ago", age(*at)))],
-        Reading::Stale { at } => {
-            let secs = now.0.saturating_sub(at.0);
-            let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
-            vec![Span::new(age(*at), tone)]
+        FreshnessState::Fresh { fetched_at } if narrow => {
+            vec![Span::dim(format!("fresh {}", age(Timestamp(fetched_at))))]
         }
-        Reading::Failed { at, .. } => marked("failed", Tone::Crit, at.map(age), narrow),
+        FreshnessState::Fresh { fetched_at } => {
+            vec![Span::dim(format!(
+                "fetched {} ago",
+                age(Timestamp(fetched_at))
+            ))]
+        }
+        FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
+            let secs = now.0.saturating_sub(fetched_at);
+            let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
+            vec![Span::new(age(Timestamp(fetched_at)), tone)]
+        }
     }
 }
 
@@ -366,13 +391,22 @@ pub fn remove_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin account usage rm {}", id_text(id, form))
 }
 
-pub const STATUS_LINE_FEED: &str = "updated by the Antigravity status-line hook";
-
 pub fn status_line_note(at: Timestamp, now: Timestamp) -> String {
     format!(
-        "{STATUS_LINE_FEED} · last update {} ago",
+        "updated by the Antigravity status-line hook · last update {} ago",
         rel(now.0.saturating_sub(at.0))
     )
+}
+
+pub fn capture_note(id: uuid::Uuid, at: Option<Timestamp>, now: Timestamp) -> String {
+    let cmd = capture_command(id, IdForm::Hyphenated);
+    match at {
+        Some(at) => format!(
+            "captured {} ago · import capture: {cmd}",
+            rel(now.0.saturating_sub(at.0))
+        ),
+        None => format!("import capture: {cmd}"),
+    }
 }
 
 pub fn plural(count: usize, noun: &str) -> String {

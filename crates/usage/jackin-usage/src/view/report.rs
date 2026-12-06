@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::card::{self, reset_phrase};
-use super::model::{AccountQuota, Attention, Note, OfferState, Reading, UsageView, short_id};
+use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
+use crate::state::{LastOutcome, RecoveryAction};
 
 const TAG_WIDTH: usize = 10;
 const DETAIL_INDENT: usize = 14;
@@ -173,16 +174,13 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
     match item {
         Attention::Failing { account } => {
             let (group, account) = view.account(*account)?;
-            let Reading::Failed {
-                message,
-                retry_at,
-                reconnect,
-                capture,
-                ..
-            } = &account.reading
+            let LastOutcome::Failed {
+                message, retry_at, ..
+            } = &account.outcome
             else {
                 return None;
             };
+            let recovery = account.recovery_action();
             let shorts: Vec<String> = account
                 .is_duplicate()
                 .then(|| account.short())
@@ -190,23 +188,23 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 .collect();
             let mut command = None;
             let detail = match retry_at {
-                Some(_) if *capture => {
+                Some(_) if recovery == Some(RecoveryAction::Recapture) => {
                     let run = text::capture_command(account.id, text::IdForm::Hyphenated);
                     let detail = format!("{message} · run: {run}");
                     command = Some(run);
                     detail
                 }
-                Some(_) if *reconnect => {
+                Some(_) if recovery == Some(RecoveryAction::Reconnect) => {
                     let run = text::reconnect_command(account.id, text::IdForm::Hyphenated);
                     let detail = format!("{message} · run: {run}");
                     command = Some(run);
                     detail
                 }
-                Some(at) if *at <= view.now => format!(
+                Some(at) if *at <= view.now.0 => format!(
                     "{message} · retry due since {}",
-                    text::clock(*at, view.now, view.utc_offset_secs)
+                    text::clock(jackin_core::Timestamp(*at), view.now, view.utc_offset_secs)
                 ),
-                Some(at) => format!("{message} · next retry in {}", text::rel(at.0 - view.now.0)),
+                Some(at) => format!("{message} · next retry in {}", text::rel(*at - view.now.0)),
                 None => message.clone(),
             };
             Some(AttentionText {
