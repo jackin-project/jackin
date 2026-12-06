@@ -16,7 +16,6 @@ use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CredentialVault, DATABASE_PATH, FailureKind,
 };
 use jackin_usage::onboarding::OwnedLogin;
-use jackin_usage::view::text;
 use termrock::core::id::WidgetId;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -110,7 +109,13 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
     let screen = lab.console.screen();
     assert!(!screen.contains("remaining"), "{screen}");
     assert!(screen.contains("9% used · 2d 15h"), "{screen}");
-    assert!(screen.contains("reset 1h 49m ago · was 55%"), "{screen}");
+    assert!(screen.contains("reset 1h 49m ago"), "{screen}");
+    assert!(screen.contains("was 55%"), "{screen}");
+    assert!(screen.contains("home@example.com · Weekly"), "{screen}");
+    assert!(screen.contains("personal@example.com"), "{screen}");
+    assert!(!screen.contains("Week…"), "{screen}");
+    assert!(!screen.contains("was …"), "{screen}");
+    assert!(!screen.contains("personal@e…"), "{screen}");
     assert_golden(&format!("{GOLDEN}/usage_all.txt"), &screen, &ids(&accounts))
 }
 
@@ -160,12 +165,7 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
     let (lab, accounts) = seeded().await?;
     let all = board(&lab, false).await?;
     for row in &all.rows {
-        assert!(
-            text::width(&row.value) <= 32,
-            "{}: {}",
-            row.title,
-            row.value
-        );
+        assert!(!row.value.contains('…'), "{}: {}", row.title, row.value);
         for text in [&row.value, &row.exact_value] {
             assert!(!text.contains("remaining"), "{}: {text}", row.title);
         }
@@ -184,6 +184,10 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
     assert_eq!(
         row("MiniMax Token Plan · General weekly")?.exact_value,
         "34% used"
+    );
+    assert_eq!(
+        row("Grok Account · Weekly")?.value,
+        "reset 1h 49m ago · was 55%"
     );
     assert!(!all.providers.is_empty());
     assert!(
@@ -404,28 +408,26 @@ async fn all_usage_marks_stale_and_duplicate_accounts_at_80x24() -> TestResult {
     assert!(
         lines_with(&top, "Claude · work@example.com · Weekly")
             .iter()
-            .any(|line| line.contains("stale · 9% used")),
+            .any(|line| line.contains("9% used")),
         "{top}"
     );
     focus_row(&mut lab)?;
     lab.console.keys("end")?;
     let bottom = lab.console.screen();
-    let antigravity = lines_with(&bottom, "Antigravity");
+    let antigravity = lines_with(&bottom, "personal@example.com");
     assert_eq!(antigravity.len(), 2, "{bottom}");
+    assert!(
+        antigravity.iter().all(|line| line.contains(">99% used")),
+        "{bottom}"
+    );
     assert!(
         antigravity
             .iter()
-            .all(|line| line.contains("stale") || line.contains("failed")),
+            .all(|line| line.contains("Claude Weekly")),
         "{bottom}"
     );
-    assert!(
-        antigravity.iter().all(|line| line.contains("dup")),
-        "{bottom}"
-    );
-    assert!(
-        antigravity.iter().any(|line| line.contains("failed · dup")),
-        "{bottom}"
-    );
+    let all = board(&lab, false).await?;
+    assert_eq!(all.summary, "14 accounts · all stale");
     assert_golden(
         &format!("{GOLDEN}/usage_all_end_80x24.txt"),
         &bottom,
@@ -453,16 +455,24 @@ async fn all_usage_rows_carry_the_freshness_failure_and_duplicate_flags() -> Tes
             .map(|row| row.value.clone())
             .ok_or_else(|| format!("missing row {title}"))
     };
-    assert!(value("work@example.com · Weekly")?.starts_with("stale · "));
-    assert!(value(&format!("#{} · Claude Weekly", short(12)?))?.starts_with("stale · dup · "));
-    assert!(value(&format!("#{} · Claude Weekly", short(13)?))?.starts_with("failed · dup · "));
+    assert_eq!(value("work@example.com · Weekly")?, "9% used · 2d 15h");
+    assert_eq!(
+        value(&format!("#{} · Claude Weekly", short(12)?))?,
+        ">99% used · 1d 7h"
+    );
+    assert_eq!(
+        value(&format!("#{} · Claude Weekly", short(13)?))?,
+        ">99% used · 1d 7h"
+    );
+    let failed_title = format!("#{} · Claude Weekly", short(13)?);
+    let failed = all
+        .rows
+        .iter()
+        .find(|row| row.title.contains(&failed_title))
+        .ok_or("failed row")?;
+    assert!(matches!(failed.severity, termrock::theme::Tone::Danger));
     for row in &all.rows {
-        assert!(
-            text::width(&row.value) <= 32,
-            "{}: {}",
-            row.title,
-            row.value
-        );
+        assert!(!row.value.contains('…'), "{}: {}", row.title, row.value);
     }
     Ok(())
 }
@@ -496,6 +506,11 @@ async fn priority_lists_the_cli_attention_entries_at_120x40() -> TestResult {
     for tag in ["FAILING", "NEAR LIMIT", "DUPLICATE"] {
         assert!(screen.contains(tag), "{tag}\n{screen}");
     }
+    assert!(
+        screen.contains("NEAR LIMIT · work@example.com · Muse"),
+        "{screen}"
+    );
+    assert!(screen.contains("99% used · 5d 8h"), "{screen}");
     assert!(!screen.contains("MiniMax"), "{screen}");
     assert_golden(
         &format!("{GOLDEN}/usage_priority_120x40.txt"),

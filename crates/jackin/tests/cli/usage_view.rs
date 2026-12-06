@@ -162,6 +162,7 @@ async fn a_terminal_gets_color_while_keeping_the_plain_characters() -> TestResul
         let fleet = fleet()?;
         let plain = fleet.cli.run(&["usage"]).await?;
         let (terminal, _probe) = ScriptedTerminal::new(Vec::new())?;
+        let terminal = terminal.sized(80)?;
         let colored = fleet
             .cli
             .command(&["usage"])

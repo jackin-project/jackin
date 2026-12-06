@@ -71,49 +71,18 @@ pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &
             currency,
         } => spend_lines([*today, *week, *month], *byok, *currency, ctx),
         Note::Daily { lines, .. } => daily_lines(lines, ctx),
-        Note::Offer {
-            state,
-            amount,
-            unit,
-            expires_at,
-            detail,
-            ..
-        } => offer_lines(
-            *state,
-            *amount,
-            *unit,
-            *expires_at,
-            detail.as_deref(),
-            view,
-            ctx,
-        ),
+        Note::Offer { expires_at, .. } => match expires_at {
+            Some(at) => sub(
+                &[format!(
+                    "expires {}",
+                    text::full_date(*at, view.now, view.utc_offset_secs, true)
+                )],
+                SUB_INDENT,
+                ctx,
+            ),
+            None => Vec::new(),
+        },
     }
-}
-
-fn offer_lines(
-    state: super::model::OfferState,
-    amount: Option<f64>,
-    unit: Option<Unit>,
-    expires_at: Option<Timestamp>,
-    detail: Option<&str>,
-    view: &UsageView,
-    ctx: Ctx,
-) -> Vec<Line> {
-    let mut parts = vec![state.as_str().to_owned()];
-    if let Some(amount) = amount {
-        parts.push(match unit {
-            Some(unit) => exact_amount(amount, unit),
-            None => exact_number(amount),
-        });
-    }
-    parts.extend(expires_at.map(|at| {
-        format!(
-            "expires {}",
-            text::full_date(at, view.now, view.utc_offset_secs, true)
-        )
-    }));
-    parts.extend(detail.map(str::to_owned));
-    sub(&parts, SUB_INDENT, ctx)
 }
 
 pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> {
@@ -412,16 +381,7 @@ fn daily_lines(lines: &[String], ctx: Ctx) -> Vec<Line> {
     lines
         .iter()
         .skip(1)
-        .flat_map(|line| {
-            sub(
-                &[text::truncate(
-                    line,
-                    ctx.columns().saturating_sub(SUB_INDENT),
-                )],
-                SUB_INDENT,
-                ctx,
-            )
-        })
+        .flat_map(|line| sub(std::slice::from_ref(line), SUB_INDENT, ctx))
         .collect()
 }
 
@@ -446,9 +406,14 @@ fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {
     let Some(at) = account.reading.fetched_at() else {
         return UNKNOWN_FETCH.to_owned();
     };
+    let fetched = text::full_date(at, view.now, view.utc_offset_secs, false);
+    if account.reading.is_stale(view.now)
+        || matches!(account.reading, super::model::Reading::Failed { .. })
+    {
+        return format!("fetched {fetched} · stale");
+    }
     format!(
-        "fetched {} · fresh until {}",
-        text::full_date(at, view.now, view.utc_offset_secs, false),
+        "fetched {fetched} · fresh until {}",
         text::clock(
             Timestamp(at.0.saturating_add(FRESH_SECS)),
             view.now,

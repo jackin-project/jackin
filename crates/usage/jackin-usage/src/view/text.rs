@@ -320,7 +320,11 @@ pub fn freshness(reading: &Reading, now: Timestamp, narrow: bool) -> Vec<Span> {
         })],
         Reading::Fresh { at } if narrow => vec![Span::dim(format!("fresh {}", age(*at)))],
         Reading::Fresh { at } => vec![Span::dim(format!("fetched {} ago", age(*at)))],
-        Reading::Stale { at } => marked("stale", Tone::Warn, Some(age(*at)), narrow),
+        Reading::Stale { at } => {
+            let secs = now.0.saturating_sub(at.0);
+            let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
+            vec![Span::new(age(*at), tone)]
+        }
         Reading::Failed { at, .. } => marked("failed", Tone::Crit, at.map(age), narrow),
     }
 }
