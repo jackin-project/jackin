@@ -408,3 +408,61 @@ fn past_reset_meters_suppress_alerts_priority_and_pooled_usage() -> Result {
     assert_eq!(pooled_session.reset.as_deref(), Some("10m"));
     Ok(())
 }
+
+#[test]
+fn mixed_within_ttl_past_reset_preserves_live_meter_alerts_and_ttl_stale_suppresses_them() -> Result
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut registry = db(&path, &vault)?;
+    registry.set_dashboard_settings(&DashboardSettings {
+        notify_warning: true,
+        notify_critical: true,
+        notify_burning: true,
+        ..Default::default()
+    })?;
+    let now = 1_800_000_000_i64;
+    let id = registry.add(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "Mixed",
+        &scoped("mixed"),
+        &bytes("mixed"),
+    )?;
+    let warmup = json!({
+        "resources": {
+            "session": {"kind":"consumption","unit":"percent","limit":100,"used":95,"resetsAt":now - 10,"windowSeconds":18000},
+            "weekly": {"kind":"consumption","unit":"percent","limit":100,"used":50,"resetsAt":now + 600,"windowSeconds":604800}
+        }
+    });
+    let critical = json!({
+        "resources": {
+            "session": {"kind":"consumption","unit":"percent","limit":100,"used":95,"resetsAt":now - 10,"windowSeconds":18000},
+            "weekly": {"kind":"consumption","unit":"percent","limit":100,"used":96,"resetsAt":now + 600,"windowSeconds":604800}
+        }
+    });
+    put(&mut registry, id, now - 150, &warmup)?;
+    let mut memory = DashboardMemory::default();
+    drop(Dashboard::load(&registry, &mut memory, now)?);
+    put(&mut registry, id, now - 120, &critical)?;
+    let d = Dashboard::load(&registry, &mut memory, now)?;
+    assert_eq!(d.alerts.len(), 1, "{:?}", d.alerts);
+    assert!(d.alerts[0].contains("Weekly"), "{:?}", d.alerts);
+    assert!(!d.alerts[0].contains("Session"), "{:?}", d.alerts);
+
+    let stale_id = registry.add(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "MixedStale",
+        &scoped("mixed-stale"),
+        &bytes("mixed-stale"),
+    )?;
+    let mut stale_memory = DashboardMemory::default();
+    put(&mut registry, stale_id, now - 601, &warmup)?;
+    drop(Dashboard::load(&registry, &mut stale_memory, now)?);
+    put(&mut registry, stale_id, now - 600, &critical)?;
+    let stale_d = Dashboard::load(&registry, &mut stale_memory, now)?;
+    assert!(stale_d.alerts.is_empty(), "{:?}", stale_d.alerts);
+    Ok(())
+}

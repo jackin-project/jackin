@@ -277,7 +277,7 @@ impl Projection<'_> {
             } else {
                 memory.burning.remove(&key);
             }
-            if !row.stale && calc.bounded {
+            if !row.stale && !row.rolled_over && calc.bounded {
                 self.alerts.extend(alerts::evaluate(
                     memory.states.entry(key).or_default(),
                     &row,
@@ -345,16 +345,10 @@ impl Dashboard {
                 waiting.push(account.id);
             }
             if let Some(body) = payload {
-                let freshness = crate::state::FreshnessState::evaluate(
-                    account.acquisition,
-                    account.provider,
-                    stamp,
-                    Some(&body),
-                    Some(&account.preferences.hidden),
-                    now,
-                );
                 let stale = failed.is_some()
-                    || !matches!(freshness, crate::state::FreshnessState::Fresh { .. });
+                    || stamp.is_none_or(|s| {
+                        now.saturating_sub(s) >= account.acquisition.freshness_ttl_secs()
+                    });
                 projected.account(&account, &body, &label, stamp, stale);
             }
             if let Some((_, members)) = families.iter_mut().find(|(p, _)| *p == account.provider) {
