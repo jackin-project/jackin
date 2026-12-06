@@ -294,7 +294,11 @@ Known surfaces (status 2026-12-06):
   traffic. Page then reads "You're enrolled for complimentary daily
   tokens." Save without the agreement modal silently reverts.
   alexey2 (org-jtkzA6GyjQIp8366BHkgRcdU) and zhokhov
-  (org-W6DF0aa6qqTqucIk1SbjuElF) enrolled 2026-12-06 with user consent.
+  (org-W6DF0aa6qqTqucIk1SbjuElF) enrolled 2026-12-06 with user consent
+  (verified: enrolled banner + ANY_ROLE persists after reload).
+  alexey@ Personal org: enrolment attempted, Google SSO passkey
+  ceremony in the isolated profile did not complete; enrol manually
+  via Platform -> Data controls -> Sharing when next signed in.
 - OpenAI subscription API credits: auto-granted monthly to the ONE
   ChatGPT-linked org (Personal); org chooser appears at first login.
 - OpenAI Promotions + "Free trial" pages under Billing: check for
