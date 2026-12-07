@@ -37,6 +37,7 @@ mod shell;
 mod signals;
 mod support;
 mod usage;
+mod usage_capture;
 mod usage_details;
 mod usage_local;
 mod usage_ls;

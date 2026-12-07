@@ -158,7 +158,11 @@ impl CandidateIdentity {
             (Self::BrowserSnapshot(id), OpenAiPlatform | GoogleCloudBilling)
                 if !id.trim().is_empty() =>
             {
-                Ok(("browser-snapshot", Some(id.trim())))
+                let trimmed = id.trim();
+                if !crate::browser_capture::is_valid_identity_segment(trimmed) {
+                    return Err(ConnectionError::Invalid);
+                }
+                Ok(("browser-snapshot", Some(trimmed)))
             }
             _ => Err(ConnectionError::CredentialKind),
         }

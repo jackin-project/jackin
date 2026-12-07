@@ -12,7 +12,7 @@ use tempfile::TempDir;
 const LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
-async fn piped_stdin_capture_imports_json_and_rejects_browser_flags() -> TestResult {
+async fn piped_stdin_capture_imports_json_and_allows_non_tty_browser_flags() -> TestResult {
     guard_within(LIMIT, async {
         let home = TempDir::new()?;
         let xdg = TempDir::new()?;
@@ -102,26 +102,35 @@ async fn piped_stdin_capture_imports_json_and_rejects_browser_flags() -> TestRes
         );
         assert!(String::from_utf8_lossy(&claude_out.stdout).contains("snapshot imported"));
 
-        for flag in ["--login", "--headless"] {
-            let rejected = crate::jackin_with_stdin(
-                home.path(),
-                xdg.path(),
-                &["usage", "capture", &openai_id.to_string(), flag],
-                &openai_payload,
-            )
-            .await?;
-            assert_eq!(
-                rejected.status.code(),
-                Some(2),
-                "{}",
-                String::from_utf8_lossy(&rejected.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&rejected.stderr).contains("piped stdin"),
-                "{}",
-                String::from_utf8_lossy(&rejected.stderr)
-            );
-        }
+        let headless_out = crate::jackin_with_stdin(
+            home.path(),
+            xdg.path(),
+            &["usage", "capture", &openai_id.to_string(), "--headless"],
+            &[],
+        )
+        .await?;
+        let headless_err = String::from_utf8_lossy(&headless_out.stderr);
+        assert_eq!(headless_out.status.code(), Some(1), "{headless_err}");
+        assert!(!headless_err.contains("piped stdin"), "{headless_err}");
+        assert!(
+            headless_err.contains("sign in") || headless_err.contains("browser"),
+            "{headless_err}"
+        );
+
+        let attach_out = crate::jackin_with_stdin(
+            home.path(),
+            xdg.path(),
+            &["usage", "capture", &openai_id.to_string(), "--attach"],
+            &[],
+        )
+        .await?;
+        let attach_err = String::from_utf8_lossy(&attach_out.stderr);
+        assert_eq!(attach_out.status.code(), Some(1), "{attach_err}");
+        assert!(!attach_err.contains("piped stdin"), "{attach_err}");
+        assert!(
+            attach_err.contains("remote debugging") || attach_err.contains("DevToolsActivePort"),
+            "{attach_err}"
+        );
         Ok(())
     })
     .await
