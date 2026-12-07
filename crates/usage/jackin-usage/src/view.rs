@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod balances;
 pub mod build;
 pub mod card;
 pub mod detail;
@@ -9,6 +10,7 @@ pub mod render;
 pub mod report;
 pub mod text;
 
+pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines};
 pub use build::{ViewFilter, build};
 pub use card::card;
 pub use model::{
