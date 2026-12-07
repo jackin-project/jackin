@@ -17,6 +17,7 @@ mod dispatch;
 pub mod export;
 pub mod grants;
 mod host;
+pub mod local;
 mod model;
 pub mod onboarding;
 pub mod presentation;

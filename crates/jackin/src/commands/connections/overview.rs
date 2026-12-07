@@ -9,12 +9,12 @@ use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFil
 use jackin_usage::{LastOutcome, RecoveryAction, SkipReason};
 use std::sync::Arc;
 
-use super::{RefreshOutcome, database, failure, providers, selected};
+use super::{RefreshOutcome, database, failure, local, providers, selected};
 use crate::app::App;
 use crate::cli::UsageFilter;
 use crate::error::CommandError;
 
-pub(in crate::commands) fn overview(app: &mut App, json: bool) -> Result<(), CommandError> {
+pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(), CommandError> {
     let db = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
@@ -60,6 +60,7 @@ pub(in crate::commands) fn overview(app: &mut App, json: bool) -> Result<(), Com
         },
         Report::Usage,
     )
+    .await
 }
 
 pub(super) fn context(app: &App) -> Ctx {
@@ -97,7 +98,7 @@ fn introduce(app: &mut App) -> Result<(), CommandError> {
     Err(CommandError::NoUsageSnapshot)
 }
 
-fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), CommandError> {
+async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), CommandError> {
     let provider = filter
         .provider
         .as_deref()
@@ -134,6 +135,14 @@ fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), Command
         };
     }
     print(app, &view, kind)?;
+    if kind == Report::Usage {
+        let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
+        let inventory = local::scan(app, Some(&db), conceal_names).await;
+        let rollup = view::local::overview_rollup_lines(&inventory, &context(app));
+        if !rollup.is_empty() {
+            app.io.lines(&[vec![Line::blank()], rollup].concat())?;
+        }
+    }
     let read = db
         .snapshots()
         .map_err(failure)?
@@ -146,13 +155,13 @@ fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), Command
     }
 }
 
-pub(super) fn snapshot(
+pub(super) async fn snapshot(
     app: &mut App,
     filter: &UsageFilter,
     json: bool,
 ) -> Result<(), CommandError> {
     if !json {
-        return show(app, filter, Report::Snapshot);
+        return show(app, filter, Report::Snapshot).await;
     }
     let provider = filter
         .provider

@@ -140,6 +140,8 @@ pub enum UsageCommand {
     },
     #[command(about = "Read usage for execution-account credential sources on this host")]
     Host(JsonArg),
+    #[command(about = "Discover local agent profiles and summarize their read-only usage")]
+    Local(UsageLocalArgs),
     #[command(about = "Print a redacted usage report for sharing")]
     Share,
 
@@ -191,6 +193,21 @@ pub enum UsageCommand {
         #[arg(help = "Reset number from the account inventory, starting at 1")]
         reset: std::num::NonZeroUsize,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct UsageLocalArgs {
+    #[arg(
+        long,
+        help = "Filter by local tool (claude-code, codex, omp, pi, opencode, grok, cursor, kimi, minimax, amp)"
+    )]
+    pub tool: Option<String>,
+    #[arg(long, help = "Filter by provider")]
+    pub provider: Option<String>,
+    #[arg(long, help = "Expand dormant profiles with zero recorded sessions")]
+    pub all: bool,
+    #[arg(long, help = "Print JSON")]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
