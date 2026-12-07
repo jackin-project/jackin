@@ -35,23 +35,11 @@ impl RefreshFailure {
 
 impl AccountRegistry {
     pub fn failure(&self, id: Uuid) -> Result<Option<RefreshFailure>, ConnectionError> {
-        let has_failed_at: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')",
-            [],
-            |row| row.get(0),
-        )?;
-        let failed_column = if has_failed_at {
-            "refresh_failures.failed_at"
-        } else {
-            "NULL"
-        };
         let row = self
             .db
             .query_row(
-                &format!(
-                    "SELECT refresh_failures.kind,failures,retry_at,message,{failed_column} FROM refresh_failures
-            JOIN accounts USING(id) WHERE id=?1 AND accounts.slot=refresh_failures.slot"
-                ),
+                "SELECT refresh_failures.kind,failures,retry_at,message,failed_at FROM refresh_failures
+            JOIN accounts USING(id) WHERE id=?1 AND accounts.slot=refresh_failures.slot",
                 [id.to_string()],
                 |r| {
                     Ok((

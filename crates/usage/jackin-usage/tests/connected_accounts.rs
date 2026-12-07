@@ -579,7 +579,7 @@ fn retry_after_holds_manual_refresh_and_stale_failures_cannot_restore_a_connecti
 }
 
 #[test]
-fn a_pre_change_failure_row_reads_without_a_failure_timestamp() -> Result<()> {
+fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let vault = Arc::new(Vault::default());
@@ -631,9 +631,7 @@ fn a_pre_change_failure_row_reads_without_a_failure_timestamp() -> Result<()> {
         jackin_testkit::MemoryVault::shared(),
     )?
     .ok_or("missing registry")?;
-    let status = read_only.failure(id)?.ok_or("missing failure")?;
-    assert_eq!(status.failed_at, None);
-    assert!(status.holds(100, false));
+    assert!(read_only.failure(id)?.is_none());
     Ok(())
 }
 

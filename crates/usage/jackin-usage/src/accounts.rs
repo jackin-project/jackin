@@ -184,6 +184,20 @@ impl AccountRegistry {
         path: &Path,
         vault: Arc<dyn CredentialVault>,
     ) -> Result<Option<Self>, ConnectionError> {
+        let existing = Self::open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY, vault.clone())?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        let outdated: bool = existing.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures')) AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !outdated {
+            return Ok(Some(existing));
+        }
+        drop(existing);
+        drop(Self::with_vault(path, vault.clone())?);
         Self::open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY, vault)
     }
 
