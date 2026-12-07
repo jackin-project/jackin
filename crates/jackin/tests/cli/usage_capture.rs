@@ -317,6 +317,11 @@ async fn usage_capture_headless_and_attach_run_without_tty_and_connect_rejects_b
         let port_dir = tempfile::TempDir::new()?;
         let port_file = port_dir.path().join("DevToolsActivePort");
         std::fs::write(&port_file, format!("{port}\n{ws_path}\n"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&port_file, std::fs::Permissions::from_mode(0o600))?;
+        }
 
         let mut cli = Harness::new(&world);
         cli.usage_browser_launcher =

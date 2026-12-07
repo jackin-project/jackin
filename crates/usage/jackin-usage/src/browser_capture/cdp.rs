@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::VecDeque;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use base64::Engine;
@@ -14,6 +15,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
+use url::{Host, Url};
 
 use super::{BrowserCaptureError, CaptureMode};
 
@@ -83,14 +85,53 @@ impl CdpClient {
         }
     }
 
+    pub(super) fn validate_ws_url(ws_url: &str) -> Result<Url, BrowserCaptureError> {
+        let parsed = Url::parse(ws_url).map_err(|_| {
+            BrowserCaptureError::Protocol("DevTools WebSocket URL is invalid".to_owned())
+        })?;
+        if parsed.scheme() != "ws"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(BrowserCaptureError::Protocol(
+                "DevTools WebSocket URL must be an unauthenticated ws:// URL".to_owned(),
+            ));
+        }
+        let is_loopback = match parsed.host() {
+            Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+            Some(Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+            _ => false,
+        };
+        if !is_loopback || parsed.port().is_none_or(|p| p == 0) {
+            return Err(BrowserCaptureError::Protocol(
+                "DevTools WebSocket URL must target a loopback port".to_owned(),
+            ));
+        }
+        let path = parsed.path();
+        if !path.starts_with("/devtools/")
+            || path.contains("..")
+            || path.contains('\\')
+            || path.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err(BrowserCaptureError::Protocol(
+                "DevTools WebSocket URL path is invalid".to_owned(),
+            ));
+        }
+        Ok(parsed)
+    }
+
     pub(super) async fn connect_websocket(
         ws_url: &str,
         cancel: &CancellationToken,
     ) -> Result<Self, BrowserCaptureError> {
+        let validated = Self::validate_ws_url(ws_url)?;
         let mut config = WebSocketConfig::default();
         config.max_message_size = Some(MAX_FRAME_BYTES);
         config.max_frame_size = Some(MAX_FRAME_BYTES);
-        let connect_fut = tokio_tungstenite::connect_async_with_config(ws_url, Some(config), false);
+        let connect_fut =
+            tokio_tungstenite::connect_async_with_config(validated.as_str(), Some(config), false);
         let (stream, _) = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
@@ -618,7 +659,7 @@ impl CdpClient {
         if let Some(target_id) = self.created_target_id.take() {
             let _closed = tokio::time::timeout(
                 CLOSE_TIMEOUT,
-                self.call(
+                self.call_optional(
                     None,
                     "Target.closeTarget",
                     json!({ "targetId": target_id }),

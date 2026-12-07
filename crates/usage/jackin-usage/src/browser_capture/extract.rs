@@ -130,39 +130,75 @@ fn push_unique(ids: &mut Vec<String>, candidate: &str) {
     }
 }
 
-fn parse_openai_api_orgs(responses: &[CapturedResponse]) -> Vec<String> {
-    let mut ids = Vec::new();
+struct OpenAiOrgEvidence {
+    member_orgs: Vec<String>,
+    default_orgs: Vec<String>,
+    active_orgs: Vec<String>,
+}
+
+fn parse_openai_api_org_evidence(
+    responses: &[CapturedResponse],
+    observed_org_headers: &[String],
+) -> OpenAiOrgEvidence {
+    let mut member_orgs = Vec::new();
+    let mut default_orgs = Vec::new();
+    let mut active_orgs = Vec::new();
+    for header in observed_org_headers {
+        push_unique(&mut active_orgs, header);
+    }
     for response in responses {
         let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
             continue;
         };
+        if let Some(header) = &response.request_org_header {
+            push_unique(&mut active_orgs, header);
+        }
         let path_lower = parsed_url.path().to_ascii_lowercase();
-        let is_org_endpoint = path_lower.contains("/organizations")
-            || path_lower.contains("/organization")
+        let is_org_list_endpoint = path_lower.contains("/organizations")
             || path_lower.contains("/v1/me")
             || path_lower.contains("/onboarding/login");
+        let is_single_org_endpoint = (path_lower.ends_with("/organization")
+            || path_lower.contains("/organizations/org-"))
+            && !is_org_list_endpoint;
         let is_billing_endpoint = path_lower.contains("/dashboard/billing");
-        if !(is_org_endpoint || is_billing_endpoint) {
+        if !(is_org_list_endpoint || is_single_org_endpoint || is_billing_endpoint) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        for key in ["org_id", "organization_id", "active_org_id", "default_org"] {
+        if let Some(org) = value.get("active_org_id").and_then(Value::as_str) {
+            push_unique(&mut member_orgs, org);
+            push_unique(&mut active_orgs, org);
+        }
+        if let Some(org) = value.get("default_org").and_then(Value::as_str) {
+            push_unique(&mut member_orgs, org);
+            push_unique(&mut default_orgs, org);
+        }
+        for key in ["org_id", "organization_id"] {
             if let Some(org) = value.get(key).and_then(Value::as_str) {
-                push_unique(&mut ids, org);
+                push_unique(&mut member_orgs, org);
+                if is_single_org_endpoint || is_billing_endpoint {
+                    push_unique(&mut active_orgs, org);
+                }
             }
         }
-        if is_org_endpoint {
+        if is_org_list_endpoint || is_single_org_endpoint {
             if let Some(id) = value.get("id").and_then(Value::as_str)
                 && id.starts_with("org-")
             {
-                push_unique(&mut ids, id);
+                push_unique(&mut member_orgs, id);
+                if is_single_org_endpoint {
+                    push_unique(&mut active_orgs, id);
+                }
             }
             if let Some(id) = value["organization"]["id"].as_str()
                 && id.starts_with("org-")
             {
-                push_unique(&mut ids, id);
+                push_unique(&mut member_orgs, id);
+                if is_single_org_endpoint {
+                    push_unique(&mut active_orgs, id);
+                }
             }
         }
         let org_arrays = [
@@ -170,20 +206,38 @@ fn parse_openai_api_orgs(responses: &[CapturedResponse]) -> Vec<String> {
             value["orgs"].as_array(),
             value["organizations"]["data"].as_array(),
             value["organizations"].as_array(),
-            is_org_endpoint.then(|| value["data"].as_array()).flatten(),
+            is_org_list_endpoint
+                .then(|| value["data"].as_array())
+                .flatten(),
         ];
         for orgs in org_arrays.into_iter().flatten() {
-            for org in orgs {
-                if let Some(id) = org["id"]
-                    .as_str()
-                    .or_else(|| org["organization_id"].as_str())
-                {
-                    push_unique(&mut ids, id);
-                }
-            }
+            record_org_list_entries(orgs, &mut member_orgs, &mut default_orgs);
         }
     }
-    ids
+    OpenAiOrgEvidence {
+        member_orgs,
+        default_orgs,
+        active_orgs,
+    }
+}
+
+fn record_org_list_entries(
+    orgs: &[Value],
+    member_orgs: &mut Vec<String>,
+    default_orgs: &mut Vec<String>,
+) {
+    for org in orgs {
+        let Some(id) = org["id"]
+            .as_str()
+            .or_else(|| org["organization_id"].as_str())
+        else {
+            continue;
+        };
+        push_unique(member_orgs, id);
+        if org["is_default"].as_bool().unwrap_or(false) {
+            push_unique(default_orgs, id);
+        }
+    }
 }
 
 fn parse_openai_dom_org_ids(page: &PageSnapshot) -> Vec<String> {
@@ -433,22 +487,15 @@ pub fn extract_openai_platform(
         };
     }
 
-    let member_orgs = parse_openai_api_orgs(responses);
-    if !member_orgs.is_empty() && !member_orgs.iter().any(|org| org == expected_org) {
+    let evidence = parse_openai_api_org_evidence(responses, observed_org_headers);
+    if !evidence.member_orgs.is_empty()
+        && !evidence.member_orgs.iter().any(|org| org == expected_org)
+    {
         return ExtractOutcome::IdentityMismatch {
-            observed: jackin_core::plain(&member_orgs[0]),
+            observed: jackin_core::plain(&evidence.member_orgs[0]),
         };
     }
 
-    let header_matched = observed_org_headers
-        .iter()
-        .any(|h| h.trim() == expected_org)
-        || responses.iter().any(|r| {
-            r.request_org_header
-                .as_deref()
-                .is_some_and(|h| h.trim() == expected_org)
-        });
-    let api_matched = member_orgs.iter().any(|org| org == expected_org) || header_matched;
     let any_other_org_header_seen = observed_org_headers
         .iter()
         .any(|h| !h.trim().is_empty() && h.trim() != expected_org)
@@ -457,14 +504,16 @@ pub fn extract_openai_platform(
                 .as_deref()
                 .is_some_and(|h| !h.trim().is_empty() && h.trim() != expected_org)
         });
+    let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
 
-    let dom_orgs = if api_matched {
+    let dom_orgs = if explicit_active_match {
         Vec::new()
     } else {
         parse_openai_dom_org_ids(page)
     };
     let dom_matched = dom_orgs.len() == 1 && dom_orgs[0] == expected_org;
-    if !api_matched && !dom_orgs.is_empty() && !dom_matched {
+    let dom_conflict = !dom_orgs.is_empty() && !dom_matched;
+    if !explicit_active_match && dom_conflict {
         let other = dom_orgs
             .iter()
             .find(|org| org.as_str() != expected_org)
@@ -475,14 +524,30 @@ pub fn extract_openai_platform(
         };
     }
 
+    let single_member_match =
+        evidence.member_orgs.len() == 1 && evidence.member_orgs[0] == expected_org;
+    let default_org_match = evidence.default_orgs.iter().any(|org| org == expected_org);
+    let membership_active_match =
+        (single_member_match || default_org_match) && !any_other_org_header_seen && !dom_conflict;
+    let api_matched = explicit_active_match || membership_active_match;
     let org_matched = api_matched || dom_matched;
-    let balance =
-        parse_openai_credit_grants(expected_org, responses, any_other_org_header_seen, now)
-            .or_else(|| {
-                (!any_other_org_header_seen)
-                    .then(|| parse_openai_dom_balance(page, now))
-                    .flatten()
-            });
+
+    let allow_headerless_fallback = !any_other_org_header_seen
+        && (evidence.member_orgs.len() <= 1
+            || default_org_match
+            || explicit_active_match
+            || dom_matched);
+    let balance = parse_openai_credit_grants(
+        expected_org,
+        responses,
+        !allow_headerless_fallback || any_other_org_header_seen,
+        now,
+    )
+    .or_else(|| {
+        allow_headerless_fallback
+            .then(|| parse_openai_dom_balance(page, now))
+            .flatten()
+    });
     let Some((available_minor, currency, expires_at)) = balance else {
         return ExtractOutcome::Pending;
     };
@@ -580,7 +645,7 @@ fn parse_proto_money(value: &Value) -> Option<(f64, String)> {
         Some(v) if !v.is_null() => parse_proto_i64(v)?,
         _ => 0,
     };
-    if units < 0 || nanos < 0 {
+    if units < 0 || !(0..1_000_000_000).contains(&nanos) {
         return None;
     }
     let major = (units as f64) + (nanos as f64) / 1_000_000_000.0;
@@ -646,61 +711,79 @@ fn parse_flat_gcp_money(value: &Value) -> Option<(f64, String)> {
     (available_minor.is_finite() && available_minor >= 0.0).then_some((available_minor, currency))
 }
 
-fn find_preferred_gcp_money(value: &Value, depth: usize) -> Option<(f64, String)> {
+enum GcpMoneySearch {
+    Found(f64, String),
+    Ambiguous,
+    NotFound,
+}
+
+fn collect_gcp_money_array<F>(items: &[Value], depth: usize, search: F) -> GcpMoneySearch
+where
+    F: Fn(&Value, usize) -> GcpMoneySearch + Copy,
+{
+    let mut sum_currency: Option<String> = None;
+    let mut sum_minor = 0.0_f64;
+    for item in items {
+        match search(item, depth + 1) {
+            GcpMoneySearch::Found(minor, currency) => match &sum_currency {
+                None => {
+                    sum_currency = Some(currency);
+                    sum_minor = minor;
+                }
+                Some(existing) if existing == &currency => {
+                    sum_minor += minor;
+                }
+                Some(_) => return GcpMoneySearch::Ambiguous,
+            },
+            GcpMoneySearch::Ambiguous => return GcpMoneySearch::Ambiguous,
+            GcpMoneySearch::NotFound => {}
+        }
+    }
+    sum_currency.map_or(GcpMoneySearch::NotFound, |currency| {
+        GcpMoneySearch::Found(sum_minor, currency)
+    })
+}
+
+fn find_preferred_gcp_money(value: &Value, depth: usize) -> GcpMoneySearch {
     if depth > 12 {
-        return None;
+        return GcpMoneySearch::NotFound;
     }
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                if is_preferred_gcp_balance_key(k) {
-                    if let Some(money) = parse_proto_money(v) {
-                        return Some(money);
-                    }
-                    if let Some(money) = find_preferred_gcp_money(v, depth + 1) {
-                        return Some(money);
-                    }
+                if !is_preferred_gcp_balance_key(k) {
+                    continue;
+                }
+                if let Some((minor, currency)) = parse_proto_money(v) {
+                    return GcpMoneySearch::Found(minor, currency);
+                }
+                match find_preferred_gcp_money(v, depth + 1) {
+                    GcpMoneySearch::NotFound => {}
+                    other => return other,
                 }
             }
             for (k, v) in map {
-                if !is_preferred_gcp_balance_key(k)
-                    && !is_excluded_gcp_money_key(k)
-                    && let Some(money) = find_preferred_gcp_money(v, depth + 1)
-                {
-                    return Some(money);
+                if is_preferred_gcp_balance_key(k) || is_excluded_gcp_money_key(k) {
+                    continue;
+                }
+                match find_preferred_gcp_money(v, depth + 1) {
+                    GcpMoneySearch::NotFound => {}
+                    other => return other,
                 }
             }
-            None
+            GcpMoneySearch::NotFound
         }
-        Value::Array(items) => {
-            let mut sum_currency: Option<String> = None;
-            let mut sum_minor = 0.0_f64;
-            for item in items {
-                if let Some((minor, currency)) = find_preferred_gcp_money(item, depth + 1) {
-                    match &sum_currency {
-                        None => {
-                            sum_currency = Some(currency);
-                            sum_minor = minor;
-                        }
-                        Some(existing) if existing == &currency => {
-                            sum_minor += minor;
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
-            sum_currency.map(|currency| (sum_minor, currency))
-        }
-        _ => None,
+        Value::Array(items) => collect_gcp_money_array(items, depth, find_preferred_gcp_money),
+        _ => GcpMoneySearch::NotFound,
     }
 }
 
-fn find_any_gcp_money(value: &Value, depth: usize) -> Option<(f64, String)> {
+fn find_any_gcp_money(value: &Value, depth: usize) -> GcpMoneySearch {
     if depth > 12 {
-        return None;
+        return GcpMoneySearch::NotFound;
     }
-    if let Some(money) = parse_proto_money(value) {
-        return Some(money);
+    if let Some((minor, currency)) = parse_proto_money(value) {
+        return GcpMoneySearch::Found(minor, currency);
     }
     match value {
         Value::Object(map) => {
@@ -708,16 +791,15 @@ fn find_any_gcp_money(value: &Value, depth: usize) -> Option<(f64, String)> {
                 if is_excluded_gcp_money_key(k) {
                     continue;
                 }
-                if let Some(money) = find_any_gcp_money(v, depth + 1) {
-                    return Some(money);
+                match find_any_gcp_money(v, depth + 1) {
+                    GcpMoneySearch::NotFound => {}
+                    other => return other,
                 }
             }
-            None
+            GcpMoneySearch::NotFound
         }
-        Value::Array(items) => items
-            .iter()
-            .find_map(|item| find_any_gcp_money(item, depth + 1)),
-        _ => None,
+        Value::Array(items) => collect_gcp_money_array(items, depth, find_any_gcp_money),
+        _ => GcpMoneySearch::NotFound,
     }
 }
 
@@ -821,10 +903,19 @@ fn parse_gcp_network(
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        let Some((available_minor, currency)) = parse_flat_gcp_money(&value)
-            .or_else(|| find_preferred_gcp_money(&value, 0))
-            .or_else(|| find_any_gcp_money(&value, 0))
-        else {
+        let money = if let Some(flat) = parse_flat_gcp_money(&value) {
+            Some(flat)
+        } else {
+            match find_preferred_gcp_money(&value, 0) {
+                GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
+                GcpMoneySearch::Ambiguous => None,
+                GcpMoneySearch::NotFound => match find_any_gcp_money(&value, 0) {
+                    GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
+                    GcpMoneySearch::Ambiguous | GcpMoneySearch::NotFound => None,
+                },
+            }
+        };
+        let Some((available_minor, currency)) = money else {
             continue;
         };
         if !available_minor.is_finite() || available_minor < 0.0 {

@@ -1782,7 +1782,15 @@ async fn invalid_identity_and_auth_failed_bare_capture_are_handled() -> Result<(
     let service = make_login(&path, Arc::clone(&clock), vault, stub.launcher.clone());
     let cancel = CancellationToken::new();
 
-    for bad in ["../evil?x=1", "org/bad", "org?x=1", "org#frag", "org bad"] {
+    for bad in [
+        "../evil?x=1",
+        "org/bad",
+        "org?x=1",
+        "org#frag",
+        "org bad",
+        ".",
+        "org%2fbad",
+    ] {
         let connect_err = service
             .with_registry(move |mut db| {
                 db.add_browser_snapshot_account(UsageProvider::GoogleCloudBilling, "Bad", bad)
@@ -2483,6 +2491,7 @@ async fn websocket_attach_creates_and_closes_only_temporary_tab_without_closing_
     )])));
     let (port, ws_path, recorder) = spawn_ws_cdp_server(Arc::clone(&frames)).await?;
     std::fs::write(&port_file, format!("{port}\n{ws_path}\n"))?;
+    std::fs::set_permissions(&port_file, std::fs::Permissions::from_mode(0o600))?;
 
     let launcher = SystemBrowserLauncher::default().with_devtools_active_port(port_file.clone());
     let service = make_login(
@@ -3107,19 +3116,135 @@ fn openai_multi_org_non_default_and_billing_organization_endpoints() -> Result<(
     assert_eq!(parsed["identity"], "org-work");
     assert_eq!(parsed["balance"]["available_minor"], 8850.0);
 
-    let ExtractOutcome::Ready(dom_bytes) = extract_openai_platform(
-        "org-work",
-        &page_without_org_in_text,
-        &[orgs_resp.clone(), me_resp],
-        &[],
-        NOW,
-    ) else {
-        return Err(
-            "expected Ready when membership matched and no conflicting org header exists".into(),
-        );
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &page_without_org_in_text,
+            &[orgs_resp.clone(), me_resp.clone()],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Pending
+    ));
+
+    let headerless_billing = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"total_available": 10.0}).to_string(),
     };
-    let dom_parsed: Value = serde_json::from_slice(&dom_bytes)?;
-    assert_eq!(dom_parsed["balance"]["available_minor"], 8850.0);
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &page_without_org_in_text,
+            &[orgs_resp.clone(), me_resp.clone(), headerless_billing],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Pending
+    ));
+
+    let dom_default_org_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "org-personal\nCredit balance\n$10.00".to_owned(),
+    };
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &dom_default_org_page,
+            &[orgs_resp.clone(), me_resp.clone()],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::IdentityMismatch { observed } if observed == "org-personal"
+    ));
+
+    let dom_work_org_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "org-work\nCredit balance\n$88.50".to_owned(),
+    };
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &dom_work_org_page,
+            &[orgs_resp.clone(), me_resp.clone()],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Ready(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn openai_multi_org_single_member_outsider_and_wrong_header_checks() -> Result<()> {
+    let page_without_org_in_text = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\n$88.50\nAuto-recharge is off".to_owned(),
+    };
+    let orgs_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/organizations".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "data": [
+                {"id": "org-personal", "is_default": true},
+                {"id": "org-work", "is_default": false}
+            ]
+        })
+        .to_string(),
+    };
+    let me_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/me".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "default_org": "org-personal",
+            "orgs": {
+                "data": [
+                    {"id": "org-personal", "is_default": true},
+                    {"id": "org-work", "is_default": false}
+                ]
+            }
+        })
+        .to_string(),
+    };
+    let dom_work_org_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "org-work\nCredit balance\n$88.50".to_owned(),
+    };
+
+    let single_org_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/organizations".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"data": [{"id": "org-only", "is_default": true}]}).to_string(),
+    };
+    assert!(matches!(
+        extract_openai_platform(
+            "org-only",
+            &page_without_org_in_text,
+            &[single_org_resp],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Ready(_)
+    ));
+
+    assert!(matches!(
+        extract_openai_platform(
+            "org-personal",
+            &dom_work_org_page,
+            &[orgs_resp.clone(), me_resp],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::IdentityMismatch { observed } if observed == "org-work"
+    ));
 
     assert!(matches!(
         extract_openai_platform(
@@ -3376,5 +3501,607 @@ async fn headless_gcp_redirect_grace_expires_to_auth_required() -> Result<()> {
         err,
         LoginError::BrowserCapture(BrowserCaptureError::AuthRequired(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_prefix_cookie_restore_rejects_malformed_domains_and_paths() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-host-neg",
+        15.0,
+    )])));
+    let (ws_url, recorder) = spawn_fake_cdp_server(frames).await?;
+    let stub = write_chromium_stub(&ws_url)?;
+    let service = make_login(&path, clock, Arc::clone(&vault), stub.launcher.clone());
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                "HostNeg",
+                "org-host-neg",
+            )
+        })
+        .await?;
+    let version = service.open_registry()?.version(id)?;
+    let session = BrowserSessionState {
+        cookies: vec![
+            CdpCookie {
+                name: "__Host-evil-slash".to_owned(),
+                value: "bad-1".to_owned(),
+                domain: "evil.com/.openai.com".to_owned(),
+                path: "/".to_owned(),
+                expires: None,
+                http_only: true,
+                secure: true,
+                same_site: None,
+            },
+            CdpCookie {
+                name: "__Host-evil-hash".to_owned(),
+                value: "bad-2".to_owned(),
+                domain: "evil.com#.openai.com".to_owned(),
+                path: "/".to_owned(),
+                expires: None,
+                http_only: true,
+                secure: true,
+                same_site: None,
+            },
+            CdpCookie {
+                name: "__Host-leading-dot".to_owned(),
+                value: "bad-3".to_owned(),
+                domain: ".platform.openai.com".to_owned(),
+                path: "/".to_owned(),
+                expires: None,
+                http_only: true,
+                secure: true,
+                same_site: None,
+            },
+            CdpCookie {
+                name: "__Host-nonroot-path".to_owned(),
+                value: "bad-4".to_owned(),
+                domain: "platform.openai.com".to_owned(),
+                path: "/api".to_owned(),
+                expires: None,
+                http_only: true,
+                secure: true,
+                same_site: None,
+            },
+            CdpCookie {
+                name: "__Host-good".to_owned(),
+                value: "good-val".to_owned(),
+                domain: "platform.openai.com".to_owned(),
+                path: "/".to_owned(),
+                expires: None,
+                http_only: true,
+                secure: true,
+                same_site: None,
+            },
+        ],
+        storage: None,
+    };
+    let secret = jackin_core::SecretBytes::new(serde_json::to_vec(&session)?);
+    service.open_registry()?.store_browser_session(
+        &jackin_core::CriticalWrite::begin(),
+        id,
+        version,
+        &secret,
+        (
+            NOW - 60,
+            &json!({"source": "browser-snapshot", "resources": {}}),
+        ),
+        Some((NOW - 60, "chromium")),
+    )?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::Headless), None, &cancel)
+        .await?;
+    let restored = recorder
+        .set_cookies
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(restored.len(), 1, "{restored:?}");
+    assert_eq!(restored[0]["name"], "__Host-good");
+    assert_eq!(restored[0]["url"], "https://platform.openai.com/");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stderr_sanitization_redacts_secrets_and_clean_login_close_is_not_shadowed() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let leak_bin = TempDir::new()?;
+    let leak_stub = leak_bin.path().join("chromium");
+    std::fs::write(
+        &leak_stub,
+        concat!(
+            "#!/bin/sh\n",
+            "printf '[1:2:INFO:CONSOLE(1)] \"js_secret_token\"\\n' >&2\n",
+            "printf 'GET https://auth.example/cb?code=secret-oauth-code#id_token=jwt-frag\\n' >&2\n",
+            "printf 'Authorization: Bearer super-secret-jwt\\n' >&2\n",
+            "printf 'Cookie: session=abc-cookie\\n' >&2\n",
+            "printf 'token=xyz123 password=hunter2 error=crash_marker\\n' >&2\n",
+            "exit 17\n",
+        ),
+    )?;
+    std::fs::set_permissions(&leak_stub, std::fs::Permissions::from_mode(0o755))?;
+    let service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::clone(&vault),
+        SystemBrowserLauncher::with_path_only(leak_bin.path().to_path_buf()),
+    );
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Leak", "org-leak")
+        })
+        .await?;
+    let ver = service.open_registry()?.version(id)?;
+    let secret =
+        jackin_core::SecretBytes::new(serde_json::to_vec(&BrowserSessionState::default())?);
+    service.open_registry()?.store_browser_session(
+        &jackin_core::CriticalWrite::begin(),
+        id,
+        ver,
+        &secret,
+        (
+            NOW - 60,
+            &json!({"source": "browser-snapshot", "resources": {}}),
+        ),
+        Some((NOW - 60, "chromium")),
+    )?;
+    let cancel = CancellationToken::new();
+    let err = service
+        .capture_browser_account(id, Some(CaptureMode::Headless), None, &cancel)
+        .await
+        .unwrap_err();
+    let LoginError::BrowserCapture(BrowserCaptureError::Protocol(msg)) = err else {
+        return Err(format!("expected Protocol error, got {err:?}").into());
+    };
+    assert!(msg.contains("https://auth.example/cb"), "{msg:?}");
+    assert!(msg.contains("crash_marker"), "{msg:?}");
+    for secret_needle in [
+        "CONSOLE(",
+        "js_secret_token",
+        "secret-oauth-code",
+        "jwt-frag",
+        "super-secret-jwt",
+        "abc-cookie",
+        "xyz123",
+        "hunter2",
+    ] {
+        assert!(
+            !msg.contains(secret_needle),
+            "secret {secret_needle:?} leaked in {msg:?}"
+        );
+    }
+
+    let warn_close_bin = TempDir::new()?;
+    let warn_close_stub = warn_close_bin.path().join("chromium");
+    std::fs::write(
+        &warn_close_stub,
+        "#!/bin/sh\nprintf '[1:2:ERROR:gpu] Metal warning\\n' >&2\nexec 4>&-\nexit 0\n",
+    )?;
+    std::fs::set_permissions(&warn_close_stub, std::fs::Permissions::from_mode(0o755))?;
+    let close_service = make_login(
+        &path,
+        clock,
+        vault,
+        SystemBrowserLauncher::with_path_only(warn_close_bin.path().to_path_buf()),
+    );
+    let close_err = close_service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    let LoginError::BrowserCapture(BrowserCaptureError::Protocol(close_msg)) = close_err else {
+        return Err(format!("expected Protocol error, got {close_err:?}").into());
+    };
+    assert_eq!(
+        close_msg,
+        "browser window was closed before sign-in finished"
+    );
+    Ok(())
+}
+
+async fn spawn_detaching_ws_server() -> Result<(u16, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let ws_path = "/devtools/browser/detach-test".to_owned();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let mut sent_detach = false;
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(text) = msg else {
+                if matches!(msg, Message::Close(_)) {
+                    break;
+                }
+                continue;
+            };
+            let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
+                continue;
+            };
+            let id = req["id"].as_u64().unwrap_or(0);
+            let method = req["method"].as_str().unwrap_or_default();
+            let result = match method {
+                "Target.createTarget" => json!({"targetId": "detach-tab-1"}),
+                "Target.attachToTarget" => json!({"sessionId": "detach-s1"}),
+                "Page.navigate" => json!({"frameId": "detach-f1"}),
+                "Runtime.evaluate" => {
+                    if !sent_detach {
+                        sent_detach = true;
+                        let ev = json!({
+                            "method": "Target.detachedFromTarget",
+                            "params": {"sessionId": "detach-s1"}
+                        });
+                        let _sent = ws.send(Message::Text(ev.to_string().into())).await;
+                    }
+                    let err_resp = json!({
+                        "id": id,
+                        "error": {"code": -32000, "message": "Inspected target navigated or closed"}
+                    });
+                    let _sent = ws.send(Message::Text(err_resp.to_string().into())).await;
+                    continue;
+                }
+                _ => json!({}),
+            };
+            let resp = json!({"id": id, "result": result});
+            if ws
+                .send(Message::Text(resp.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((port, ws_path))
+}
+
+#[tokio::test]
+async fn attach_validates_port_file_permissions_path_and_root_detach() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let writable_port = temp.path().join("DevToolsActivePort.writable");
+    std::fs::write(&writable_port, "9222\n/devtools/browser/abc\n")?;
+    std::fs::set_permissions(&writable_port, std::fs::Permissions::from_mode(0o666))?;
+    let writable_service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::clone(&vault),
+        SystemBrowserLauncher::default().with_devtools_active_port(writable_port),
+    );
+    let id = writable_service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "SecAttach", "org-sec")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let perm_err = writable_service
+        .capture_browser_account(id, Some(CaptureMode::AttachExisting), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        perm_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let bad_path_port = temp.path().join("DevToolsActivePort.badpath");
+    std::fs::write(&bad_path_port, "9222\n/not-devtools/abc?x=1\n")?;
+    std::fs::set_permissions(&bad_path_port, std::fs::Permissions::from_mode(0o600))?;
+    let bad_path_service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::clone(&vault),
+        SystemBrowserLauncher::default().with_devtools_active_port(bad_path_port),
+    );
+    let path_err = bad_path_service
+        .capture_browser_account(id, Some(CaptureMode::AttachExisting), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        path_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let link_target = temp.path().join("DevToolsActivePort.real");
+    std::fs::write(&link_target, "9222\n/devtools/browser/abc\n")?;
+    std::fs::set_permissions(&link_target, std::fs::Permissions::from_mode(0o600))?;
+    let link_port = temp.path().join("DevToolsActivePort.link");
+    std::os::unix::fs::symlink(&link_target, &link_port)?;
+    let link_service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::clone(&vault),
+        SystemBrowserLauncher::default().with_devtools_active_port(link_port),
+    );
+    let link_err = link_service
+        .capture_browser_account(id, Some(CaptureMode::AttachExisting), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        link_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let (port, ws_path) = spawn_detaching_ws_server().await?;
+    let detach_port = temp.path().join("DevToolsActivePort.detach");
+    std::fs::write(&detach_port, format!("{port}\n{ws_path}\n"))?;
+    std::fs::set_permissions(&detach_port, std::fs::Permissions::from_mode(0o600))?;
+    let detach_service = make_login(
+        &path,
+        clock,
+        vault,
+        SystemBrowserLauncher::default().with_devtools_active_port(detach_port),
+    );
+    let start = std::time::Instant::now();
+    let detach_err = detach_service
+        .capture_browser_account(id, Some(CaptureMode::AttachExisting), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let LoginError::BrowserCapture(BrowserCaptureError::Protocol(detach_msg)) = detach_err else {
+        return Err(format!("expected Protocol error on detach, got {detach_err:?}").into());
+    };
+    assert!(detach_msg.contains("closed"), "{detach_msg:?}");
+    Ok(())
+}
+
+async fn serve_third_party_oopif_session(mut rx: Receiver, mut tx: Sender) {
+    let mut buf = Vec::new();
+    let mut attached = false;
+    while let Some(req) = read_pipe_json(&mut rx, &mut buf).await {
+        let id = req["id"].as_u64().unwrap_or(0);
+        let method = req["method"].as_str().unwrap_or_default();
+        let sid = req["sessionId"].as_str().map(str::to_owned);
+        if method == "Browser.close" {
+            let _sent = send_pipe_json(&mut tx, &json!({"id": id, "result": {}})).await;
+            break;
+        }
+        let result = match method {
+            "Target.createTarget" => json!({"targetId": "root-t"}),
+            "Target.attachToTarget" => json!({"sessionId": "root-s"}),
+            "Page.navigate" => json!({"frameId": "main-f"}),
+            "Network.getAllCookies" => json!({"cookies": []}),
+            "Runtime.evaluate" => {
+                let expr = req["params"]["expression"].as_str().unwrap_or_default();
+                if expr.contains("window.localStorage") {
+                    json!({"result": {"type": "object", "value": Value::Null}})
+                } else if sid.as_deref() == Some("stripe-s") {
+                    json!({
+                        "result": {
+                            "type": "object",
+                            "value": {
+                                "url": "https://js.stripe.com/v3/elements-inner.html",
+                                "title": "Stripe",
+                                "text": "reCAPTCHA\nCredit balance\n$999.00"
+                            }
+                        }
+                    })
+                } else if sid.as_deref() == Some("recaptcha-s") {
+                    json!({
+                        "result": {
+                            "type": "object",
+                            "value": {
+                                "url": "https://console.cloud.google.com/recaptcha/api2/anchor",
+                                "title": "reCAPTCHA",
+                                "text": "reCAPTCHA"
+                            }
+                        }
+                    })
+                } else {
+                    if !attached {
+                        attached = true;
+                        attach_oopif_children(
+                            &mut tx,
+                            &[("stripe-s", "stripe-t"), ("recaptcha-s", "recaptcha-t")],
+                        )
+                        .await;
+                    }
+                    json!({
+                        "result": {
+                            "type": "object",
+                            "value": {
+                                "url": "https://console.cloud.google.com/billing/012345-ABCDEF-678901",
+                                "title": "Billing",
+                                "text": "Cloud credit balance\nUSD 75.00"
+                            }
+                        }
+                    })
+                }
+            }
+            _ => json!({}),
+        };
+        if send_pipe_json(&mut tx, &json!({"id": id, "result": result}))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn oopif_ignores_third_party_stripe_and_recaptcha_iframes() -> Result<()> {
+    let fifo_dir = TempDir::new()?;
+    let to_server = fifo_dir.path().join("to_server.fifo");
+    let from_server = fifo_dir.path().join("from_server.fifo");
+    let status = tokio::process::Command::new("mkfifo")
+        .arg(&to_server)
+        .arg(&from_server)
+        .spawn()?
+        .wait()
+        .await?;
+    assert!(status.success());
+    let to_clone = to_server.clone();
+    let from_clone = from_server.clone();
+    tokio::spawn(async move {
+        let Ok(rx) = OpenOptions::new().open_receiver(&to_clone) else {
+            return;
+        };
+        let Some(tx) = wait_for_pipe_sender(&from_clone).await else {
+            return;
+        };
+        serve_third_party_oopif_session(rx, tx).await;
+    });
+    let pipe = PipeEndpoint {
+        _fifo_dir: fifo_dir,
+        to_server,
+        from_server,
+    };
+    let stub = write_chromium_stub(&pipe)?;
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+    let service = make_login(&path, clock, vault, stub.launcher.clone());
+    let gcp_id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::GoogleCloudBilling,
+                "ThirdParty",
+                "012345-ABCDEF-678901",
+            )
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(gcp_id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    let snap = service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == gcp_id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(snap["resources"]["cloudCredits"]["available"], 7500.0);
+
+    let gcp_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Loading...".to_owned(),
+    };
+    let overflow_nanos = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "remainingAmount": {"currencyCode": "USD", "units": "10", "nanos": 1_000_000_000}
+        })
+        .to_string(),
+    };
+    assert_eq!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &gcp_page, &[overflow_nanos], NOW),
+        ExtractOutcome::Pending
+    );
+    let mixed_currency = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "credits": [
+                {"remainingBalance": {"currencyCode": "USD", "units": "10", "nanos": 0}},
+                {"remainingBalance": {"currencyCode": "EUR", "units": "20", "nanos": 0}}
+            ]
+        })
+        .to_string(),
+    };
+    assert_eq!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &gcp_page, &[mixed_currency], NOW),
+        ExtractOutcome::Pending
+    );
+    Ok(())
+}
+
+async fn attach_oopif_children(tx: &mut Sender, children: &[(&str, &str)]) {
+    for (child_sid, target_id) in children {
+        let ev = json!({
+            "method": "Target.attachedToTarget",
+            "sessionId": "root-s",
+            "params": {
+                "sessionId": child_sid,
+                "targetInfo": {"targetId": target_id, "type": "iframe"},
+                "waitingForDebugger": false
+            }
+        });
+        let _sent = send_pipe_json(tx, &ev).await;
+    }
+}
+
+#[tokio::test]
+async fn attach_falls_back_past_stale_port_file_to_live_browser() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let dead_port = dead_listener.local_addr()?.port();
+    drop(dead_listener);
+    let stale_port_file = temp.path().join("DevToolsActivePort.stale");
+    std::fs::write(
+        &stale_port_file,
+        format!("{dead_port}\n/devtools/browser/stale\n"),
+    )?;
+    std::fs::set_permissions(&stale_port_file, std::fs::Permissions::from_mode(0o600))?;
+
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-fallback",
+        333.0,
+    )])));
+    let (live_port, ws_path, recorder) = spawn_ws_cdp_server(Arc::clone(&frames)).await?;
+    let live_port_file = temp.path().join("DevToolsActivePort.live");
+    std::fs::write(&live_port_file, format!("{live_port}\n{ws_path}\n"))?;
+    std::fs::set_permissions(&live_port_file, std::fs::Permissions::from_mode(0o600))?;
+
+    let launcher = SystemBrowserLauncher::default()
+        .with_devtools_active_port(stale_port_file)
+        .with_devtools_active_port(live_port_file);
+    let service = make_login(&path, clock, vault, launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                "FallbackAttach",
+                "org-fallback",
+            )
+        })
+        .await?;
+
+    let cancel = CancellationToken::new();
+    let mode = service
+        .capture_browser_account(id, Some(CaptureMode::AttachExisting), None, &cancel)
+        .await?;
+    assert_eq!(mode, CaptureMode::AttachExisting);
+    assert_eq!(
+        recorder
+            .closed_targets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["attached-tab-1"]
+    );
+    let snap = service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(snap["resources"]["platformCredits"]["available"], 33300.0);
     Ok(())
 }

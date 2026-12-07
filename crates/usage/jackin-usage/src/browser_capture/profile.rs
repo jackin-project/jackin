@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::VecDeque;
+use std::fs::{DirBuilder, File};
+use std::io::Read as _;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jackin_core::plain;
-use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
 };
@@ -27,8 +29,11 @@ use crate::accounts::ConnectionError;
 
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const TERM_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+const CLEAN_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(150);
+const ACTIVE_PORT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_STDERR_BYTES: usize = 4096;
+const MAX_SURFACED_STDERR_BYTES: usize = 512;
 const MAX_ACTIVE_PORT_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,12 +178,17 @@ impl EphemeralProfileDir {
     pub(crate) fn create() -> Result<Self, BrowserCaptureError> {
         let simple = Uuid::new_v4().simple().to_string();
         let path = short_profile_root().join(format!("jb-{}", &simple[..12]));
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => return Err(BrowserCaptureError::PrivateProfile),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(BrowserCaptureError::Protocol(error.to_string())),
-        }
-        crate::accounts::private::directory(&path).map_err(map_private_error)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    BrowserCaptureError::PrivateProfile
+                } else {
+                    BrowserCaptureError::Protocol(error.to_string())
+                }
+            })?;
+        crate::accounts::private::check_directory(&path).map_err(map_private_error)?;
         Ok(Self { path })
     }
 
@@ -273,6 +283,137 @@ fn spawn_stderr_collector(
     (buffer, Some(task))
 }
 
+fn strip_url_queries_and_fragments(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < line.len() {
+        let rest_lower = &lower[i..];
+        let matched = ["https://", "http://", "wss://", "ws://"]
+            .into_iter()
+            .find(|scheme| rest_lower.starts_with(scheme));
+        if matched.is_some() {
+            let mut end = i;
+            let mut cut_at: Option<usize> = None;
+            for (rel, ch) in line[i..].char_indices() {
+                if ch.is_whitespace()
+                    || matches!(ch, '"' | '\'' | ')' | ']' | '}' | '>' | '<' | ',')
+                {
+                    break;
+                }
+                if (ch == '?' || ch == '#') && cut_at.is_none() {
+                    cut_at = Some(i + rel);
+                }
+                end = i + rel + ch.len_utf8();
+            }
+            let keep_until = cut_at.unwrap_or(end);
+            out.push_str(&line[i..keep_until]);
+            i = end;
+            continue;
+        }
+        let ch = line[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn scrub_sensitive_tokens(line: &str) -> String {
+    let mut working = line.to_owned();
+    for header in [
+        "authorization:",
+        "proxy-authorization:",
+        "cookie:",
+        "set-cookie:",
+        "x-api-key:",
+    ] {
+        let lower = working.to_ascii_lowercase();
+        if let Some(pos) = lower.find(header) {
+            let prefix_end = pos + header.len();
+            working = format!("{} <redacted>", working[..prefix_end].trim_end());
+        }
+    }
+    loop {
+        let lower = working.to_ascii_lowercase();
+        let Some(pos) = lower.find("bearer ") else {
+            break;
+        };
+        let token_start = pos + "bearer ".len();
+        let mut token_end = token_start;
+        for (rel, ch) in working[token_start..].char_indices() {
+            if ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}') {
+                break;
+            }
+            token_end = token_start + rel + ch.len_utf8();
+        }
+        if &working[token_start..token_end] == "<redacted>" {
+            break;
+        }
+        working.replace_range(token_start..token_end, "<redacted>");
+    }
+    for key in [
+        "access_token=",
+        "id_token=",
+        "refresh_token=",
+        "api_key=",
+        "apikey=",
+        "token=",
+        "code=",
+        "secret=",
+        "password=",
+        "session=",
+    ] {
+        let mut search_from = 0usize;
+        while search_from < working.len() {
+            let lower = working.to_ascii_lowercase();
+            let Some(rel) = lower[search_from..].find(key) else {
+                break;
+            };
+            let val_start = search_from + rel + key.len();
+            let mut val_end = val_start;
+            for (off, ch) in working[val_start..].char_indices() {
+                if ch.is_whitespace()
+                    || matches!(ch, '&' | ';' | ',' | '"' | '\'' | ')' | ']' | '}')
+                {
+                    break;
+                }
+                val_end = val_start + off + ch.len_utf8();
+            }
+            working.replace_range(val_start..val_end, "<redacted>");
+            search_from = val_start + "<redacted>".len();
+        }
+    }
+    working
+}
+
+fn cap_tail_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max_bytes;
+    while !text.is_char_boundary(start) && start < text.len() {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+pub(crate) fn sanitize_stderr_tail(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for line in raw.split(['\n', '\r']) {
+        let trimmed = plain(line.trim());
+        if trimmed.is_empty() || trimmed.contains("CONSOLE(") {
+            continue;
+        }
+        let no_query = strip_url_queries_and_fragments(&trimmed);
+        let scrubbed = scrub_sensitive_tokens(&no_query);
+        if !scrubbed.is_empty() {
+            kept.push(scrubbed);
+        }
+    }
+    let joined = kept.join("\n");
+    cap_tail_bytes(joined.trim(), MAX_SURFACED_STDERR_BYTES)
+}
+
 #[derive(Debug)]
 pub(crate) struct SystemBrowserProcess {
     child: Child,
@@ -280,6 +421,7 @@ pub(crate) struct SystemBrowserProcess {
     profile_dir: EphemeralProfileDir,
     stderr_buf: Arc<Mutex<VecDeque<u8>>>,
     stderr_task: Option<JoinHandle<()>>,
+    exit_status: Option<ExitStatus>,
 }
 
 impl SystemBrowserProcess {
@@ -299,37 +441,54 @@ impl SystemBrowserProcess {
             profile_dir,
             stderr_buf,
             stderr_task,
+            exit_status: None,
         }
     }
 
+    pub(crate) fn exited_cleanly(&self) -> bool {
+        self.exit_status.is_some_and(|status| status.success())
+    }
+
     pub(crate) async fn stderr_tail(&mut self) -> String {
-        if let Some(task) = self.stderr_task.take()
-            && tokio::time::timeout(STDERR_DRAIN_TIMEOUT, task)
+        if let Some(task) = self.stderr_task.take() {
+            let abort = task.abort_handle();
+            if tokio::time::timeout(STDERR_DRAIN_TIMEOUT, task)
                 .await
                 .is_err()
-        {}
-        let mut guard = self
-            .stderr_buf
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bytes = guard.make_contiguous();
-        let text = String::from_utf8_lossy(bytes);
-        plain(&text).trim().to_owned()
+            {
+                abort.abort();
+            }
+        }
+        let text = {
+            let mut guard = self
+                .stderr_buf
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let bytes = guard.make_contiguous();
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        sanitize_stderr_tail(&text)
     }
 
     pub(crate) async fn shutdown(&mut self) {
         if let Some(pgid) = self.pgid {
+            self.wait_for_child_exit(pgid, CLEAN_WAIT_TIMEOUT, Duration::from_millis(10), true)
+                .await;
             let _term = kill_process_group(pgid, Signal::TERM);
-            let deadline = tokio::time::Instant::now() + GRACEFUL_EXIT_TIMEOUT;
-            while tokio::time::Instant::now() < deadline {
-                if leader_exited_without_reap(pgid).unwrap_or(true) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+            if self.exit_status.is_none() {
+                self.wait_for_child_exit(
+                    pgid,
+                    GRACEFUL_EXIT_TIMEOUT,
+                    Duration::from_millis(25),
+                    false,
+                )
+                .await;
             }
             let _kill = kill_process_group(pgid, Signal::KILL);
             self.pgid = None;
-            let _reaped = self.child.wait().await;
+            if self.exit_status.is_none() {
+                self.exit_status = self.child.wait().await.ok();
+            }
             let cleanup_deadline = tokio::time::Instant::now() + TERM_EXIT_TIMEOUT;
             while tokio::time::Instant::now() < cleanup_deadline
                 && test_kill_process_group(pgid).is_ok()
@@ -338,6 +497,29 @@ impl SystemBrowserProcess {
             }
         }
         self.profile_dir.cleanup();
+    }
+
+    async fn wait_for_child_exit(
+        &mut self,
+        pgid: Pid,
+        timeout: Duration,
+        interval: Duration,
+        reap_when_orphan: bool,
+    ) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.exit_status = Some(status);
+                break;
+            }
+            if leader_exited_without_reap(pgid).unwrap_or(!reap_when_orphan) {
+                if reap_when_orphan {
+                    self.exit_status = self.child.wait().await.ok();
+                }
+                break;
+            }
+            tokio::time::sleep(interval).await;
+        }
     }
 }
 
@@ -372,7 +554,7 @@ pub(crate) struct AttachEndpoint {
 #[derive(Clone, Debug, Default)]
 pub struct SystemBrowserLauncher {
     path_only: Option<PathBuf>,
-    devtools_active_port: Option<PathBuf>,
+    devtools_active_ports: Vec<PathBuf>,
 }
 
 fn devtools_active_port_candidates(preferred: Option<&str>) -> Vec<(&'static str, PathBuf)> {
@@ -433,30 +615,106 @@ fn parse_devtools_active_port(raw: &str) -> Result<String, BrowserCaptureError> 
             "DevToolsActivePort is missing the WebSocket path".to_owned(),
         ));
     };
-    if !ws_path.starts_with('/')
+    if !ws_path.starts_with("/devtools/")
+        || ws_path.contains("..")
         || ws_path
             .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '?' | '#' | '\\'))
     {
         return Err(BrowserCaptureError::Protocol(
             "DevToolsActivePort has an invalid WebSocket path".to_owned(),
         ));
     }
-    Ok(format!("ws://127.0.0.1:{port}{ws_path}"))
+    let ws_url = format!("ws://127.0.0.1:{port}{ws_path}");
+    super::cdp::CdpClient::validate_ws_url(&ws_url)?;
+    Ok(ws_url)
 }
 
-async fn read_devtools_active_port_file(path: &Path) -> Result<String, BrowserCaptureError> {
-    let file = tokio::fs::File::open(path).await.map_err(|error| {
-        BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
+fn read_devtools_active_port_sync(path: &Path) -> Result<Option<String>, BrowserCaptureError> {
+    let fd = match rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(errno) if errno == rustix::io::Errno::NOENT => return Ok(None),
+        Err(errno) if errno == rustix::io::Errno::LOOP => {
+            return Err(BrowserCaptureError::Protocol(
+                "DevToolsActivePort must not be a symlink".to_owned(),
+            ));
+        }
+        Err(errno) => {
+            return Err(BrowserCaptureError::Protocol(format!(
+                "failed to open DevToolsActivePort: {errno}"
+            )));
+        }
+    };
+    let file = File::from(fd);
+    let meta = file.metadata().map_err(|error| {
+        BrowserCaptureError::Protocol(format!("failed to stat DevToolsActivePort: {error}"))
     })?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o022 != 0
+    {
+        return Err(BrowserCaptureError::Protocol(
+            "DevToolsActivePort must be a user-owned non-writable regular file".to_owned(),
+        ));
+    }
     let mut buf = String::new();
     file.take(MAX_ACTIVE_PORT_BYTES)
         .read_to_string(&mut buf)
-        .await
         .map_err(|error| {
             BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
         })?;
-    parse_devtools_active_port(&buf)
+    parse_devtools_active_port(&buf).map(Some)
+}
+
+async fn read_devtools_active_port_file(
+    path: PathBuf,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, BrowserCaptureError> {
+    let fut = tokio::task::spawn_blocking(move || read_devtools_active_port_sync(&path));
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(BrowserCaptureError::Cancelled),
+        res = tokio::time::timeout(ACTIVE_PORT_READ_TIMEOUT, fut) => {
+            match res {
+                Ok(Ok(inner)) => inner,
+                Ok(Err(_)) => Err(BrowserCaptureError::Protocol(
+                    "failed to read DevToolsActivePort".to_owned(),
+                )),
+                Err(_) => Err(BrowserCaptureError::Timeout),
+            }
+        }
+    }
+}
+
+async fn collect_attach_endpoints(
+    candidates: Vec<(&'static str, PathBuf)>,
+    cancel: &CancellationToken,
+) -> Result<Vec<AttachEndpoint>, BrowserCaptureError> {
+    let mut endpoints = Vec::new();
+    let mut last_error = None;
+    for (browser_name, candidate) in candidates {
+        match read_devtools_active_port_file(candidate, cancel).await {
+            Ok(Some(ws_url)) => endpoints.push(AttachEndpoint {
+                ws_url,
+                browser_name,
+            }),
+            Ok(None) => {}
+            Err(BrowserCaptureError::Cancelled) => return Err(BrowserCaptureError::Cancelled),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if endpoints.is_empty() {
+        return Err(last_error.unwrap_or_else(|| {
+            BrowserCaptureError::Protocol(
+                "no running Chrome remote debugging session found; open chrome://inspect/#remote-debugging in Chrome and retry".to_owned(),
+            )
+        }));
+    }
+    Ok(endpoints)
 }
 
 impl SystemBrowserLauncher {
@@ -464,62 +722,36 @@ impl SystemBrowserLauncher {
     pub fn with_path_only(dir: PathBuf) -> Self {
         Self {
             path_only: Some(dir),
-            devtools_active_port: None,
+            devtools_active_ports: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn with_devtools_active_port(mut self, path: PathBuf) -> Self {
-        self.devtools_active_port = Some(path);
+        self.devtools_active_ports.push(path);
         self
     }
 
-    pub(crate) async fn discover_attach_endpoint(
+    pub(crate) async fn discover_attach_candidates(
         &self,
         preferred_browser: Option<&str>,
-    ) -> Result<AttachEndpoint, BrowserCaptureError> {
-        if let Some(explicit) = &self.devtools_active_port {
-            let ws_url = read_devtools_active_port_file(explicit).await?;
-            return Ok(AttachEndpoint {
-                ws_url,
-                browser_name: "chrome",
-            });
+        cancel: &CancellationToken,
+    ) -> Result<Vec<AttachEndpoint>, BrowserCaptureError> {
+        if !self.devtools_active_ports.is_empty() {
+            let candidates = self
+                .devtools_active_ports
+                .iter()
+                .cloned()
+                .map(|path| ("chrome", path))
+                .collect();
+            return collect_attach_endpoints(candidates, cancel).await;
         }
         if let Some(dir) = &self.path_only {
             let candidate = dir.join("DevToolsActivePort");
-            if tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
-                let ws_url = read_devtools_active_port_file(&candidate).await?;
-                return Ok(AttachEndpoint {
-                    ws_url,
-                    browser_name: "chrome",
-                });
-            }
-            return Err(BrowserCaptureError::Protocol(
-                "no running Chrome remote debugging session found; enable chrome://inspect/#remote-debugging in Chrome".to_owned(),
-            ));
+            return collect_attach_endpoints(vec![("chrome", candidate)], cancel).await;
         }
-        let mut last_error = None;
-        for (browser_name, candidate) in devtools_active_port_candidates(preferred_browser) {
-            if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
-                continue;
-            }
-            match read_devtools_active_port_file(&candidate).await {
-                Ok(ws_url) => {
-                    return Ok(AttachEndpoint {
-                        ws_url,
-                        browser_name,
-                    });
-                }
-                Err(error) => {
-                    last_error = Some(error);
-                }
-            }
-        }
-        Err(last_error.unwrap_or_else(|| {
-            BrowserCaptureError::Protocol(
-                "no running Chrome remote debugging session found; open chrome://inspect/#remote-debugging in Chrome and retry".to_owned(),
-            )
-        }))
+        let candidates = devtools_active_port_candidates(preferred_browser);
+        collect_attach_endpoints(candidates, cancel).await
     }
 
     pub(crate) async fn launch(
