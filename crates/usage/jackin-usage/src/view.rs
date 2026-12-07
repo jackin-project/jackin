@@ -5,6 +5,7 @@ pub mod balances;
 pub mod build;
 pub mod card;
 pub mod detail;
+pub mod local;
 pub mod model;
 pub mod render;
 pub mod report;

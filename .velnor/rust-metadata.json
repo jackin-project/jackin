@@ -2417,6 +2417,16 @@
               "requires_features": false
             },
             {
+              "name": "local",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage/tests/local.rs",
+              "requires_features": false
+            },
+            {
               "name": "openrouter_connection",
               "kinds": [
                 "test"
@@ -3257,5 +3267,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "a0872cfa6b0deb265a1941de738ef0796c3a58e9f72d4c9cb0ba58684096304d",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "aafe11be6b20cecafc8566840a3c5c597956da19c18c76ec11da69647b3c9d7d"
+  "layout": "a475d07c5dcf3b9bb59a3920e89009e84b989062bac3c7603bd0382749fc3881"
 }
