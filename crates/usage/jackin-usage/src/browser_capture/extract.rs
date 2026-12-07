@@ -488,7 +488,9 @@ pub fn extract_openai_platform(
     }
 
     let evidence = parse_openai_api_org_evidence(responses, observed_org_headers);
-    if !evidence.member_orgs.is_empty()
+    let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
+    if !explicit_active_match
+        && !evidence.member_orgs.is_empty()
         && !evidence.member_orgs.iter().any(|org| org == expected_org)
     {
         return ExtractOutcome::IdentityMismatch {
@@ -509,7 +511,6 @@ pub fn extract_openai_platform(
             .active_orgs
             .iter()
             .any(|org| !org.is_empty() && org != expected_org);
-    let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
 
     let dom_orgs = if explicit_active_match {
         Vec::new()

@@ -3313,6 +3313,57 @@ fn openai_multi_org_single_member_outsider_and_wrong_header_checks() -> Result<(
     Ok(())
 }
 
+#[test]
+fn openai_partial_me_default_org_allows_explicit_active_org_match() -> Result<()> {
+    let page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\n$42.00".to_owned(),
+    };
+    let partial_me = CapturedResponse {
+        url: "https://api.openai.com/v1/me".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"default_org": "org-personal"}).to_string(),
+    };
+    let scoped_grants = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-work".to_owned()),
+        body: json!({"total_available": 42.0}).to_string(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-work",
+        &page,
+        &[partial_me.clone(), scoped_grants],
+        &["org-work".to_owned()],
+        NOW,
+    ) else {
+        return Err("expected Ready when OpenAI-Organization explicitly matches org-work".into());
+    };
+    let parsed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(parsed["identity"], "org-work");
+    assert_eq!(parsed["balance"]["available_minor"], 4200.0);
+
+    let headerless_grants = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"total_available": 42.0}).to_string(),
+    };
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &page,
+            &[partial_me, headerless_grants],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::IdentityMismatch { observed } if observed == "org-personal"
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn gcp_nested_proto_money_and_headless_redirect_grace() -> Result<()> {
     let gcp_page = PageSnapshot {
