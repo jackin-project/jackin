@@ -154,12 +154,12 @@ fn parse_openai_api_org_evidence(
             push_unique(&mut active_orgs, header);
         }
         let path_lower = parsed_url.path().to_ascii_lowercase();
-        let is_org_list_endpoint = path_lower.contains("/organizations")
-            || path_lower.contains("/v1/me")
-            || path_lower.contains("/onboarding/login");
-        let is_single_org_endpoint = (path_lower.ends_with("/organization")
-            || path_lower.contains("/organizations/org-"))
-            && !is_org_list_endpoint;
+        let is_single_org_endpoint =
+            path_lower.ends_with("/organization") || path_lower.contains("/organizations/org-");
+        let is_org_list_endpoint = !is_single_org_endpoint
+            && (path_lower.contains("/organizations")
+                || path_lower.contains("/v1/me")
+                || path_lower.contains("/onboarding/login"));
         let is_billing_endpoint = path_lower.contains("/dashboard/billing");
         if !(is_org_list_endpoint || is_single_org_endpoint || is_billing_endpoint) {
             continue;
@@ -504,6 +504,11 @@ pub fn extract_openai_platform(
                 .as_deref()
                 .is_some_and(|h| !h.trim().is_empty() && h.trim() != expected_org)
         });
+    let any_other_active_org_seen = any_other_org_header_seen
+        || evidence
+            .active_orgs
+            .iter()
+            .any(|org| !org.is_empty() && org != expected_org);
     let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
 
     let dom_orgs = if explicit_active_match {
@@ -528,11 +533,11 @@ pub fn extract_openai_platform(
         evidence.member_orgs.len() == 1 && evidence.member_orgs[0] == expected_org;
     let default_org_match = evidence.default_orgs.iter().any(|org| org == expected_org);
     let membership_active_match =
-        (single_member_match || default_org_match) && !any_other_org_header_seen && !dom_conflict;
+        (single_member_match || default_org_match) && !any_other_active_org_seen && !dom_conflict;
     let api_matched = explicit_active_match || membership_active_match;
     let org_matched = api_matched || dom_matched;
 
-    let allow_headerless_fallback = !any_other_org_header_seen
+    let allow_headerless_fallback = !any_other_active_org_seen
         && (evidence.member_orgs.len() <= 1
             || default_org_match
             || explicit_active_match

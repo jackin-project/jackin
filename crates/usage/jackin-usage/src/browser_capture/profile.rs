@@ -318,6 +318,30 @@ fn strip_url_queries_and_fragments(line: &str) -> String {
     out
 }
 
+fn redact_delimited_values(working: &mut String, prefix: &str, stop_ampersand: bool) {
+    let mut search_from = 0usize;
+    while search_from < working.len() {
+        let lower = working.to_ascii_lowercase();
+        let Some(rel) = lower[search_from..].find(prefix) else {
+            break;
+        };
+        let val_start = search_from + rel + prefix.len();
+        let mut val_end = val_start;
+        for (off, ch) in working[val_start..].char_indices() {
+            let stop_on_amp = stop_ampersand && ch == '&';
+            if ch.is_whitespace()
+                || stop_on_amp
+                || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+            {
+                break;
+            }
+            val_end = val_start + off + ch.len_utf8();
+        }
+        working.replace_range(val_start..val_end, "<redacted>");
+        search_from = val_start + "<redacted>".len();
+    }
+}
+
 fn scrub_sensitive_tokens(line: &str) -> String {
     let mut working = line.to_owned();
     for header in [
@@ -333,24 +357,7 @@ fn scrub_sensitive_tokens(line: &str) -> String {
             working = format!("{} <redacted>", working[..prefix_end].trim_end());
         }
     }
-    loop {
-        let lower = working.to_ascii_lowercase();
-        let Some(pos) = lower.find("bearer ") else {
-            break;
-        };
-        let token_start = pos + "bearer ".len();
-        let mut token_end = token_start;
-        for (rel, ch) in working[token_start..].char_indices() {
-            if ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}') {
-                break;
-            }
-            token_end = token_start + rel + ch.len_utf8();
-        }
-        if &working[token_start..token_end] == "<redacted>" {
-            break;
-        }
-        working.replace_range(token_start..token_end, "<redacted>");
-    }
+    redact_delimited_values(&mut working, "bearer ", false);
     for key in [
         "access_token=",
         "id_token=",
@@ -363,25 +370,7 @@ fn scrub_sensitive_tokens(line: &str) -> String {
         "password=",
         "session=",
     ] {
-        let mut search_from = 0usize;
-        while search_from < working.len() {
-            let lower = working.to_ascii_lowercase();
-            let Some(rel) = lower[search_from..].find(key) else {
-                break;
-            };
-            let val_start = search_from + rel + key.len();
-            let mut val_end = val_start;
-            for (off, ch) in working[val_start..].char_indices() {
-                if ch.is_whitespace()
-                    || matches!(ch, '&' | ';' | ',' | '"' | '\'' | ')' | ']' | '}')
-                {
-                    break;
-                }
-                val_end = val_start + off + ch.len_utf8();
-            }
-            working.replace_range(val_start..val_end, "<redacted>");
-            search_from = val_start + "<redacted>".len();
-        }
+        redact_delimited_values(&mut working, key, true);
     }
     working
 }

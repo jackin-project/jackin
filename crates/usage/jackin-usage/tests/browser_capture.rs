@@ -3169,7 +3169,7 @@ fn openai_multi_org_non_default_and_billing_organization_endpoints() -> Result<(
         extract_openai_platform(
             "org-work",
             &dom_work_org_page,
-            &[orgs_resp.clone(), me_resp.clone()],
+            &[orgs_resp, me_resp],
             &[],
             NOW,
         ),
@@ -3233,6 +3233,43 @@ fn openai_multi_org_single_member_outsider_and_wrong_header_checks() -> Result<(
             NOW,
         ),
         ExtractOutcome::Ready(_)
+    ));
+
+    let single_org_path_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/organizations/org-work".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"id": "org-work", "object": "organization"}).to_string(),
+    };
+    let headerless_billing = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"total_available": 50.0}).to_string(),
+    };
+    assert!(matches!(
+        extract_openai_platform(
+            "org-work",
+            &page_without_org_in_text,
+            &[
+                orgs_resp.clone(),
+                single_org_path_resp.clone(),
+                headerless_billing.clone(),
+            ],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Ready(_)
+    ));
+    assert!(matches!(
+        extract_openai_platform(
+            "org-personal",
+            &page_without_org_in_text,
+            &[orgs_resp.clone(), single_org_path_resp, headerless_billing],
+            &[],
+            NOW,
+        ),
+        ExtractOutcome::Pending
     ));
 
     assert!(matches!(
@@ -3625,6 +3662,7 @@ async fn stderr_sanitization_redacts_secrets_and_clean_login_close_is_not_shadow
             "printf '[1:2:INFO:CONSOLE(1)] \"js_secret_token\"\\n' >&2\n",
             "printf 'GET https://auth.example/cb?code=secret-oauth-code#id_token=jwt-frag\\n' >&2\n",
             "printf 'Authorization: Bearer super-secret-jwt\\n' >&2\n",
+            "printf 'Bearer bearer-tok-1; retry Bearer bearer-tok-2\\n' >&2\n",
             "printf 'Cookie: session=abc-cookie\\n' >&2\n",
             "printf 'token=xyz123 password=hunter2 error=crash_marker\\n' >&2\n",
             "exit 17\n",
@@ -3672,6 +3710,8 @@ async fn stderr_sanitization_redacts_secrets_and_clean_login_close_is_not_shadow
         "secret-oauth-code",
         "jwt-frag",
         "super-secret-jwt",
+        "bearer-tok-1",
+        "bearer-tok-2",
         "abc-cookie",
         "xyz123",
         "hunter2",
