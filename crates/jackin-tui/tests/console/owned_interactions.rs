@@ -109,11 +109,15 @@ async fn concealed_account_keeps_its_alias_across_dashboard_and_management() -> 
     open_all(&mut lab).await?;
     let screen = lab.console.screen_at(150, 65);
     assert!(
-        screen.contains("Account 2 · Weekly") && !screen.contains("Secret Beta"),
+        screen.contains("ChatGPT / Codex · Account 2")
+            && screen.contains("Weekly")
+            && !screen.contains("Secret Beta"),
         "{screen}"
     );
-    let codex_alias = screen.find("Account 2 · Weekly").ok_or("missing alias")?;
-    let claude_alias = screen.find("Account 1 · Weekly").ok_or("missing alias")?;
+    let codex_alias = screen
+        .find("ChatGPT / Codex · Account 2")
+        .ok_or("missing alias")?;
+    let claude_alias = screen.find("Claude · Account 1").ok_or("missing alias")?;
     assert!(codex_alias < claude_alias, "{screen}");
     lab.step("esc").await?;
     lab.console
@@ -262,11 +266,9 @@ async fn moving_provider_up_reorders_the_two_connected_products() -> TestResult 
     lab.step("enter down down enter").await?;
     activate(&mut lab, "usage.connected_board", "up").await?;
     let shown = lab.console.screen_at(150, 65);
-    let first = shown
-        .find("First product · Weekly")
-        .ok_or("first product missing")?;
+    let first = shown.find("First product").ok_or("first product missing")?;
     let second = shown
-        .find("Second product · Weekly")
+        .find("Second product")
         .ok_or("second product missing")?;
     assert!(second < first, "{shown}");
     Ok(())

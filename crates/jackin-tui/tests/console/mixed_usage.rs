@@ -42,10 +42,23 @@ async fn rows(lab: &mut Lab) -> Result<Vec<String>, Box<dyn std::error::Error>> 
     let mut seen = Vec::new();
     for _ in 0..128 {
         let shown = lab.console.screen();
-        let row = shown
-            .lines()
-            .find(|line| line.contains("▎›"))
+        let lines: Vec<&str> = shown.lines().collect();
+        let index = lines
+            .iter()
+            .position(|line| line.contains('▎'))
             .ok_or_else(|| format!("selected reading missing\n{shown}"))?;
+        let mut row = lines[index].to_owned();
+        if let Some(next) = lines.get(index + 1) {
+            let trimmed = next.replace('│', " ").trim().to_owned();
+            let has_value = ["used", "USD", "SGD", "credits"]
+                .iter()
+                .any(|word| next.contains(word));
+            if !trimmed.is_empty() && !has_value && !next.contains('─') {
+                row.push(' ');
+                row.push_str(&trimmed);
+            }
+        }
+        let row = row.as_str();
         if seen.last().is_some_and(|previous| previous == row) {
             return Ok(seen);
         }

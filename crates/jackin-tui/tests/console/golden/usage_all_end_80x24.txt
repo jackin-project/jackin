@@ -2,18 +2,18 @@
                                                                                 
  ╭─ All Usage ────────────────────────────────────────────────── 14 accounts ─╮ 
  │   Priority    Providers    Refresh    Attention…    Metrics                │ 
- │  Account / reading                                                Value    │ 
- │     ChatGPT / Codex · home@example.com · Weekly         2% used · 4d 12h ┆ │ 
- │     Muse · work@example.com · Weekly                    99% used · 5d 8h ┆ │ 
- │     Grok Account · Weekly                     reset 1h 49m ago · was 55% ┆ │ 
- │     Kimi Code · Weekly                                 <1% used · 5d 22h ┃ │ 
- │     Z.ai Account · Weekly                                0% used · 5d 0h ┃ │ 
- │     MiniMax Token Plan · General weekly                34% used · 8h 27m ┃ │ 
- │     MiMo Token Plan · Token Plan                       38% used · 17d 8h ┃ │ 
- │     #a0000013 · personal@example.com · Claude Weekly   >99% used · 1d 7h ┃ │ 
- │     #a0000014 · personal@example.com · Claude Weekly   >99% used · 1d 7h ┃ │ 
- │     OpenCode · work@example.com · Monthly             11% used · 13d 15h ┃ │ 
- │  ▎› OpenRouter Account · Free requests                  0% used · 8h 23m ┃ │ 
+ │     Account                       Reading      Value                       │ 
+ │     MiMo Token Plan               Token Plan   38% used · 17d 8h           │ 
+ │     Antigravity                                                            │ 
+ │     #a0000013 ·                   Claude       >99% used · 1d 7h           │ 
+ │     personal@example.com          Weekly                                   │ 
+ │     #a0000014 ·                   Claude       >99% used · 1d 7h           │ 
+ │     personal@example.com          Weekly                                   │ 
+ │     OpenCode                                                               │ 
+ │     OpenCode · work@example.com   Monthly      11% used · 13d 15h          │ 
+ │     OpenRouter                                                             │ 
+ │   ▎ OpenRouter Account            Free         0% used · 8h 23m            │ 
+ │                                   requests                                 │ 
  │    OpenRouter Account                                         OpenRouter   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Free requests                  0% used · 8h 23m                         │ 

@@ -109,13 +109,19 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
     let screen = lab.console.screen();
     assert!(!screen.contains("remaining"), "{screen}");
     assert!(screen.contains("9% used · 2d 15h"), "{screen}");
-    assert!(screen.contains("reset 1h 49m ago"), "{screen}");
-    assert!(screen.contains("was 55%"), "{screen}");
-    assert!(screen.contains("home@example.com · Weekly"), "{screen}");
-    assert!(screen.contains("personal@example.com"), "{screen}");
+    assert!(screen.contains("Claude · work@example.com"), "{screen}");
     assert!(!screen.contains("Week…"), "{screen}");
     assert!(!screen.contains("was …"), "{screen}");
     assert!(!screen.contains("personal@e…"), "{screen}");
+    let mut scrolled = screen.clone();
+    for _ in 0..16 {
+        lab.step("down").await?;
+        scrolled.push_str(&lab.console.screen());
+    }
+    assert!(scrolled.contains("reset 1h 49m ago"), "{scrolled}");
+    assert!(scrolled.contains("was 55%"), "{scrolled}");
+    assert!(scrolled.contains("home@example.com"), "{scrolled}");
+    assert!(scrolled.contains("personal@example.com"), "{scrolled}");
     assert_golden(&format!("{GOLDEN}/usage_all.txt"), &screen, &ids(&accounts))
 }
 
@@ -406,7 +412,7 @@ async fn all_usage_marks_stale_and_duplicate_accounts_at_80x24() -> TestResult {
     lab.console.settle().await?;
     let top = lab.console.screen();
     assert!(
-        lines_with(&top, "Claude · work@example.com · Weekly")
+        lines_with(&top, "Claude · work@example.com")
             .iter()
             .any(|line| line.contains("9% used")),
         "{top}"
@@ -416,16 +422,8 @@ async fn all_usage_marks_stale_and_duplicate_accounts_at_80x24() -> TestResult {
     let bottom = lab.console.screen();
     let antigravity = lines_with(&bottom, "personal@example.com");
     assert_eq!(antigravity.len(), 2, "{bottom}");
-    assert!(
-        antigravity.iter().all(|line| line.contains(">99% used")),
-        "{bottom}"
-    );
-    assert!(
-        antigravity
-            .iter()
-            .all(|line| line.contains("Claude Weekly")),
-        "{bottom}"
-    );
+    assert!(lines_with(&bottom, ">99% used").len() >= 2, "{bottom}");
+    assert!(lines_with(&bottom, "Claude").len() >= 2, "{bottom}");
     let all = board(&lab, false).await?;
     assert_eq!(all.summary, "14 accounts · all stale");
     assert_golden(
