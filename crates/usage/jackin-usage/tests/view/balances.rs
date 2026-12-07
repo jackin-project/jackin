@@ -119,10 +119,10 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
 }
 
 #[test]
-fn balances_table_threshold_is_100_columns() -> Result<()> {
+fn balances_table_threshold_is_120_columns() -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
-    assert!(!text(&view, 99).contains("Balances ("));
-    assert!(text(&view, 100).contains("Balances ("));
+    assert!(!text(&view, 119).contains("Balances ("));
+    assert!(text(&view, 120).contains("Balances ("));
     Ok(())
 }

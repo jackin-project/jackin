@@ -7,7 +7,7 @@ use super::model::{Note, Unit, UsageView};
 use super::render::{Ctx, Line, Span};
 use super::text;
 
-pub const BALANCES_MIN_WIDTH: u16 = 100;
+pub const BALANCES_MIN_WIDTH: u16 = 120;
 
 const HEADERS: [&str; 5] = ["Provider", "Account", "Wallet/Org", "Balance", "Expiry"];
 const FLEXIBLE: [bool; 5] = [true, true, true, false, false];
