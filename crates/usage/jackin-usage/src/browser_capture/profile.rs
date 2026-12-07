@@ -251,47 +251,181 @@ fn leader_exited_without_reap(pgid: Pid) -> Result<bool, rustix::io::Errno> {
     .is_some())
 }
 
+const STDERR_WINDOW_SIZE: usize = 24;
+const STDERR_HEADER_PREFIXES: [&[u8]; 5] = [
+    b"authorization:",
+    b"proxy-authorization:",
+    b"cookie:",
+    b"set-cookie:",
+    b"x-api-key:",
+];
+const STDERR_URL_SCHEMES: [&[u8]; 4] = [b"https://", b"http://", b"wss://", b"ws://"];
+const STDERR_TOKEN_PREFIXES: [&[u8]; 10] = [
+    b"access_token=",
+    b"id_token=",
+    b"refresh_token=",
+    b"api_key=",
+    b"apikey=",
+    b"token=",
+    b"code=",
+    b"secret=",
+    b"password=",
+    b"session=",
+];
+
+fn is_url_delimiter(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(byte, b'"' | b'\'' | b')' | b']' | b'}' | b'>' | b'<' | b',')
+}
+
+fn is_token_delimiter(byte: u8, stop_ampersand: bool) -> bool {
+    let stop_amp = stop_ampersand && byte == b'&';
+    byte.is_ascii_whitespace()
+        || stop_amp
+        || matches!(byte, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}')
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LineMode {
+    #[default]
+    Normal,
+    Suppressed,
+    RedactRestOfLine,
+    Url,
+    UrlSecret,
+    TokenSecret {
+        stop_ampersand: bool,
+    },
+}
+
 #[derive(Debug, Default)]
 struct StderrCollector {
     lines: VecDeque<String>,
     total_line_bytes: usize,
     current_line: VecDeque<u8>,
-    line_suppressed: bool,
-    window: [u8; 8],
+    mode: LineMode,
+    window: [u8; STDERR_WINDOW_SIZE],
     window_len: usize,
 }
 
 impl StderrCollector {
     fn push_bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if byte == b'\n' || byte == b'\r' {
-                self.flush_current_line();
-                continue;
+            self.push_byte(byte);
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        if byte == b'\n' || byte == b'\r' {
+            self.flush_current_line();
+            return;
+        }
+        if self.mode == LineMode::Suppressed {
+            return;
+        }
+        self.record_window_byte(byte);
+        if self.window_ends_exact(b"CONSOLE(") {
+            self.mode = LineMode::Suppressed;
+            self.current_line.clear();
+            return;
+        }
+        match self.mode {
+            LineMode::Suppressed | LineMode::RedactRestOfLine => return,
+            LineMode::Url => {
+                if is_url_delimiter(byte) {
+                    self.mode = LineMode::Normal;
+                } else if byte == b'?' || byte == b'#' {
+                    self.mode = LineMode::UrlSecret;
+                    return;
+                } else {
+                    self.push_bounded_byte(byte);
+                    return;
+                }
             }
-            if self.line_suppressed {
-                continue;
+            LineMode::UrlSecret => {
+                if !is_url_delimiter(byte) {
+                    return;
+                }
+                self.mode = LineMode::Normal;
             }
-            self.window.rotate_left(1);
-            self.window[7] = byte;
-            if self.window_len < 8 {
-                self.window_len += 1;
+            LineMode::TokenSecret { stop_ampersand } => {
+                if !is_token_delimiter(byte, stop_ampersand) {
+                    return;
+                }
+                self.mode = LineMode::Normal;
             }
-            if self.window_len == 8 && self.window == *b"CONSOLE(" {
-                self.line_suppressed = true;
-                self.current_line.clear();
-                continue;
-            }
-            if self.current_line.len() >= MAX_STDERR_BYTES {
-                let _dropped = self.current_line.pop_front();
-            }
-            self.current_line.push_back(byte);
+            LineMode::Normal => {}
+        }
+        self.push_bounded_byte(byte);
+        self.check_redaction_triggers();
+    }
+
+    fn record_window_byte(&mut self, byte: u8) {
+        self.window.rotate_left(1);
+        self.window[STDERR_WINDOW_SIZE - 1] = byte;
+        if self.window_len < STDERR_WINDOW_SIZE {
+            self.window_len += 1;
+        }
+    }
+
+    fn window_ends_exact(&self, suffix: &[u8]) -> bool {
+        self.window_len >= suffix.len()
+            && &self.window[STDERR_WINDOW_SIZE - suffix.len()..] == suffix
+    }
+
+    fn window_ends_ignore_ascii_case(&self, suffix: &[u8]) -> bool {
+        self.window_len >= suffix.len()
+            && self.window[STDERR_WINDOW_SIZE - suffix.len()..].eq_ignore_ascii_case(suffix)
+    }
+
+    fn push_bounded_byte(&mut self, byte: u8) {
+        if self.current_line.len() >= MAX_STDERR_BYTES {
+            let _dropped = self.current_line.pop_front();
+        }
+        self.current_line.push_back(byte);
+    }
+
+    fn push_bounded_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.push_bounded_byte(byte);
+        }
+    }
+
+    fn check_redaction_triggers(&mut self) {
+        if STDERR_HEADER_PREFIXES
+            .iter()
+            .any(|p| self.window_ends_ignore_ascii_case(p))
+        {
+            self.push_bounded_bytes(b" <redacted>");
+            self.mode = LineMode::RedactRestOfLine;
+            self.window_len = 0;
+        } else if STDERR_URL_SCHEMES
+            .iter()
+            .any(|s| self.window_ends_ignore_ascii_case(s))
+        {
+            self.mode = LineMode::Url;
+        } else if self.window_ends_ignore_ascii_case(b"bearer ") {
+            self.push_bounded_bytes(b"<redacted>");
+            self.mode = LineMode::TokenSecret {
+                stop_ampersand: false,
+            };
+            self.window_len = 0;
+        } else if STDERR_TOKEN_PREFIXES
+            .iter()
+            .any(|k| self.window_ends_ignore_ascii_case(k))
+        {
+            self.push_bounded_bytes(b"<redacted>");
+            self.mode = LineMode::TokenSecret {
+                stop_ampersand: true,
+            };
+            self.window_len = 0;
         }
     }
 
     fn flush_current_line(&mut self) {
-        let suppressed = self.line_suppressed;
-        self.line_suppressed = false;
-        self.window = [0; 8];
+        let suppressed = self.mode == LineMode::Suppressed;
+        self.mode = LineMode::Normal;
+        self.window = [0; STDERR_WINDOW_SIZE];
         self.window_len = 0;
         if suppressed || self.current_line.is_empty() {
             self.current_line.clear();
@@ -968,5 +1102,32 @@ mod tests {
         oversized_non_console.push_bytes(b"FATAL_TAIL\x1b[31m_REASON\x1b[0m\n");
         let fatal = oversized_non_console.finish_tail();
         assert!(fatal.contains("FATAL_TAIL"), "{fatal:?}");
+
+        let mut oversized_cookie = StderrCollector::default();
+        oversized_cookie.push_bytes(b"Cookie: a=1; ");
+        oversized_cookie.push_bytes(&vec![b'p'; 5000]);
+        oversized_cookie.push_bytes(b"; SID=google-secret\n");
+        let cookie_tail = oversized_cookie.finish_tail();
+        assert_eq!(cookie_tail, "Cookie: <redacted>");
+        assert!(!cookie_tail.contains("google-secret"), "{cookie_tail:?}");
+
+        let mut oversized_oauth_url = StderrCollector::default();
+        oversized_oauth_url.push_bytes(b"GET https://auth.example/cb?pad=");
+        oversized_oauth_url.push_bytes(&vec![b'0'; 5000]);
+        oversized_oauth_url.push_bytes(b"&state=oauth-secret");
+        let url_tail = oversized_oauth_url.finish_tail();
+        assert_eq!(url_tail, "GET https://auth.example/cb");
+        assert!(!url_tail.contains("oauth-secret"), "{url_tail:?}");
+
+        let mut oversized_bearer = StderrCollector::default();
+        oversized_bearer.push_bytes(b"Auth error: Bearer ");
+        oversized_bearer.push_bytes(&vec![b'z'; 5000]);
+        oversized_bearer.push_bytes(b"tail_bearer_secret\n");
+        let bearer_tail = oversized_bearer.finish_tail();
+        assert_eq!(bearer_tail, "Auth error: Bearer <redacted>");
+        assert!(
+            !bearer_tail.contains("tail_bearer_secret"),
+            "{bearer_tail:?}"
+        );
     }
 }
