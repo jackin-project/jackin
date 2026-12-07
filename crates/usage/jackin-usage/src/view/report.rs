@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use super::balances;
 use super::card::{self, reset_phrase};
 use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
@@ -46,6 +47,13 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     if !before.is_empty() {
         lines.push(Line::blank());
         lines.extend(before);
+    }
+    if kind != Report::Details {
+        let table = balances::balances_lines(view, ctx);
+        if !table.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(table);
+        }
     }
     for group in &view.groups {
         lines.push(Line::blank());
