@@ -33,7 +33,8 @@ futures = { workspace = true }
 jackin-testkit = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "process", "rt", "time"] }
+tokio-tungstenite = { workspace = true }
 
 [lints]
 workspace = true

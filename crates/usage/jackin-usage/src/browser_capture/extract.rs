@@ -367,7 +367,7 @@ fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, Strin
         }
         let joined = collect_bounded_window(&lines, idx, 5);
         if let Some((amount, currency)) = parse_amount_with_currency(&joined, true) {
-            let expires_at = parse_expiry_from_text(&page.text, now);
+            let expires_at = parse_expiry_from_text(&joined, now);
             return Some((scale_to_minor(amount, &currency), currency, expires_at));
         }
     }
@@ -610,7 +610,7 @@ fn gcp_balance_windows(text: &str) -> Vec<String> {
         {
             continue;
         }
-        let joined = collect_bounded_window(&lines, idx, 3);
+        let joined = collect_bounded_window(&lines, idx, 4);
         if !joined.is_empty() {
             windows.push(joined);
         }
@@ -629,10 +629,12 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
     }
 
     let mut reading = None;
+    let mut selected_window = None;
     let mut ambiguous_bare_dollar = false;
     for focused in &windows {
         if let Some((amount, currency)) = parse_amount_with_currency(focused, false) {
             reading = Some((scale_to_minor(amount, &currency), currency));
+            selected_window = Some(focused.as_str());
             break;
         }
         if !has_bare_dollar_amount(focused) {
@@ -643,6 +645,7 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
         {
             if let Some((amount, _)) = parse_amount_with_currency(focused, true) {
                 reading = Some((scale_to_minor(amount, &iso), iso));
+                selected_window = Some(focused.as_str());
                 break;
             }
         } else {
@@ -659,7 +662,7 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
     let Some((available_minor, currency)) = reading else {
         return Ok(None);
     };
-    let expires_at = parse_expiry_from_text(&page.text, now);
+    let expires_at = selected_window.and_then(|window| parse_expiry_from_text(window, now));
     let trial_active = lower.contains("free trial")
         && !lower.contains("trial ended")
         && !lower.contains("trial expired");

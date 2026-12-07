@@ -166,7 +166,7 @@ fn service(app: &App) -> Result<OwnedLogin, CommandError> {
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
-    .with_browser_launcher(Arc::clone(&app.deps.usage_browser_launcher));
+    .with_browser_launcher(app.deps.usage_browser_launcher.clone());
     Ok(login)
 }
 
