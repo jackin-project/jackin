@@ -178,6 +178,7 @@ fn extract_org_header(params: &serde_json::Value) -> Option<String> {
 }
 
 struct SessionState {
+    main_frame_id: Option<String>,
     requests: BTreeMap<String, TrackedRequest>,
     responses: VecDeque<extract::CapturedResponse>,
     response_bytes: usize,
@@ -186,8 +187,9 @@ struct SessionState {
 }
 
 impl SessionState {
-    fn new() -> Self {
+    fn new(main_frame_id: Option<String>) -> Self {
         Self {
+            main_frame_id,
             requests: BTreeMap::new(),
             responses: VecDeque::new(),
             response_bytes: 0,
@@ -270,11 +272,21 @@ impl SessionState {
             match event.method.as_str() {
                 "Page.frameNavigated" => {
                     if event.params["frame"]["parentId"].is_null() {
+                        self.main_frame_id = event.params["frame"]["id"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| self.main_frame_id.take());
                         self.reset_captured_state();
                     }
                 }
                 "Page.navigatedWithinDocument" => {
-                    self.reset_captured_state();
+                    let is_main = self
+                        .main_frame_id
+                        .as_deref()
+                        .is_none_or(|main| event.params["frameId"].as_str() == Some(main));
+                    if is_main {
+                        self.reset_captured_state();
+                    }
                 }
                 "Network.requestWillBeSent" => {
                     let Some(req_id) = event.params["requestId"].as_str() else {
@@ -380,14 +392,14 @@ async fn poll_until_ready(
 ) -> Result<Vec<u8>, BrowserCaptureError> {
     let session_id = client.attach_page(request.mode, cancel).await?;
     client.enable_domains(&session_id, cancel).await?;
-    client.navigate(&session_id, entry_url, cancel).await?;
+    let main_frame_id = client.navigate(&session_id, entry_url, cancel).await?;
 
     let timeout = match request.mode {
         CaptureMode::Headless => HEADLESS_TIMEOUT,
         CaptureMode::InteractiveLogin => INTERACTIVE_TIMEOUT,
     };
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut state = SessionState::new();
+    let mut state = SessionState::new(main_frame_id);
 
     loop {
         if cancel.is_cancelled() {

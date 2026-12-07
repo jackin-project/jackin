@@ -110,7 +110,8 @@ async fn serve_cdp_client(stream: tokio::net::TcpStream, frames: Arc<Mutex<VecDe
             }),
             "Target.createTarget" => json!({"targetId": "target-1"}),
             "Target.attachToTarget" => json!({"sessionId": "session-1"}),
-            "Page.enable" | "Network.enable" | "Runtime.enable" | "Page.navigate" => json!({}),
+            "Page.enable" | "Network.enable" | "Runtime.enable" => json!({}),
+            "Page.navigate" => json!({"frameId": "main-frame-1"}),
             "Runtime.evaluate" => {
                 let frame = {
                     let mut guard = frames
@@ -1174,6 +1175,178 @@ fn gcp_network_binding_localized_decimals_and_balance_window_scoping() -> Result
         extract_google_cloud_billing("012345-ABCDEF-678901", &malformed_page, &[], NOW),
         ExtractOutcome::Pending
     );
+
+    let leading_zero_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\nEUR 0,500".to_owned(),
+    };
+    assert_eq!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &leading_zero_page, &[], NOW),
+        ExtractOutcome::Pending
+    );
+
+    let multi_dot_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\nEUR 1.000.000".to_owned(),
+    };
+    let ExtractOutcome::Ready(multi_dot_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &multi_dot_page, &[], NOW)
+    else {
+        return Err("expected Ready for EUR 1.000.000".into());
+    };
+    let multi_dot: Value = serde_json::from_slice(&multi_dot_bytes)?;
+    assert_eq!(multi_dot["balance"]["currency"], "EUR");
+    assert_eq!(multi_dot["balance"]["available_minor"], 100_000_000.0);
+
+    let nav_before_card_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Overview\nCredits\nPayment overview\nAccount management\nCredit card ending 1234\n\nCredit balance\nUS$300.00".to_owned(),
+    };
+    let ExtractOutcome::Ready(nav_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &nav_before_card_page, &[], NOW)
+    else {
+        return Err("expected Ready when Credits nav precedes Credit balance card".into());
+    };
+    let nav: Value = serde_json::from_slice(&nav_bytes)?;
+    assert_eq!(nav["balance"]["currency"], "USD");
+    assert_eq!(nav["balance"]["available_minor"], 30000.0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn spa_navigated_within_document_preserves_subframe_and_resets_main_frame() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        CdpFrame {
+            page: PageSnapshot {
+                url: "https://platform.openai.com/settings/organization/billing/overview"
+                    .to_owned(),
+                title: "Billing".to_owned(),
+                text: "Loading".to_owned(),
+            },
+            events: vec![
+                (
+                    "Network.requestWillBeSent".to_owned(),
+                    json!({
+                        "requestId": "req-main",
+                        "request": {
+                            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+                            "headers": {"OpenAI-Organization": "org-spa"}
+                        }
+                    }),
+                ),
+                (
+                    "Page.navigatedWithinDocument".to_owned(),
+                    json!({"frameId": "sub-frame-1", "url": "https://widget.example/#tab"}),
+                ),
+                (
+                    "Network.responseReceived".to_owned(),
+                    json!({"requestId": "req-main", "response": {"status": 200}}),
+                ),
+                (
+                    "Network.loadingFinished".to_owned(),
+                    json!({"requestId": "req-main"}),
+                ),
+            ],
+            bodies: vec![(
+                "req-main".to_owned(),
+                json!({"total_available": 77.0}).to_string(),
+            )],
+        },
+        CdpFrame {
+            page: PageSnapshot {
+                url: "https://platform.openai.com/settings/organization/billing/overview"
+                    .to_owned(),
+                title: "Billing".to_owned(),
+                text: "Loaded".to_owned(),
+            },
+            events: Vec::new(),
+            bodies: Vec::new(),
+        },
+    ])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "SPA", "org-spa")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    let snap = service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(snap["resources"]["platformCredits"]["available"], 7700.0);
+
+    let reset_frames = Arc::new(Mutex::new(VecDeque::from([
+        CdpFrame {
+            page: PageSnapshot {
+                url: "https://platform.openai.com/settings/organization/billing/overview"
+                    .to_owned(),
+                title: "Billing".to_owned(),
+                text: "Loading".to_owned(),
+            },
+            events: vec![
+                (
+                    "Network.requestWillBeSent".to_owned(),
+                    json!({
+                        "requestId": "req-stale",
+                        "request": {
+                            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+                            "headers": {"OpenAI-Organization": "org-spa"}
+                        }
+                    }),
+                ),
+                (
+                    "Network.responseReceived".to_owned(),
+                    json!({"requestId": "req-stale", "response": {"status": 200}}),
+                ),
+                (
+                    "Network.loadingFinished".to_owned(),
+                    json!({"requestId": "req-stale"}),
+                ),
+                (
+                    "Page.navigatedWithinDocument".to_owned(),
+                    json!({"frameId": "main-frame-1", "url": "https://platform.openai.com/settings/organization/billing/overview#fresh"}),
+                ),
+            ],
+            bodies: vec![(
+                "req-stale".to_owned(),
+                json!({"total_available": 1.0}).to_string(),
+            )],
+        },
+        openai_ready_frame("org-spa", 99.0),
+    ])));
+    let reset_ws = spawn_fake_cdp_server(reset_frames).await?;
+    let reset_service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::new(FakeCdpLauncher::new(reset_ws)),
+    );
+    clock.advance(Duration::from_secs(60));
+    reset_service
+        .capture_browser_account(id, Some(CaptureMode::Headless), None, &cancel)
+        .await?;
+    let snap2 = reset_service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(snap2["resources"]["platformCredits"]["available"], 9900.0);
     Ok(())
 }
 

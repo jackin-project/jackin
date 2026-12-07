@@ -353,15 +353,16 @@ impl CdpClient {
         session_id: &str,
         url: &str,
         cancel: &CancellationToken,
-    ) -> Result<(), BrowserCaptureError> {
-        self.call(
-            Some(session_id),
-            "Page.navigate",
-            json!({ "url": url }),
-            cancel,
-        )
-        .await?;
-        Ok(())
+    ) -> Result<Option<String>, BrowserCaptureError> {
+        let result = self
+            .call(
+                Some(session_id),
+                "Page.navigate",
+                json!({ "url": url }),
+                cancel,
+            )
+            .await?;
+        Ok(result["frameId"].as_str().map(str::to_owned))
     }
 
     pub(super) async fn get_response_body(

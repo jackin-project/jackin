@@ -338,14 +338,18 @@ fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, Strin
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    let idx = lines
-        .iter()
-        .position(|line| line.to_ascii_lowercase().contains("credit balance"))?;
-    let window = &lines[idx..lines.len().min(idx + 5)];
-    let joined = window.join(" ");
-    let (amount, currency) = parse_amount_with_currency(&joined, true)?;
-    let expires_at = parse_expiry_from_text(&page.text, now);
-    Some((scale_to_minor(amount, &currency), currency, expires_at))
+    for (idx, line) in lines.iter().enumerate() {
+        if !line.to_ascii_lowercase().contains("credit balance") {
+            continue;
+        }
+        let window = &lines[idx..lines.len().min(idx + 5)];
+        let joined = window.join(" ");
+        if let Some((amount, currency)) = parse_amount_with_currency(&joined, true) {
+            let expires_at = parse_expiry_from_text(&page.text, now);
+            return Some((scale_to_minor(amount, &currency), currency, expires_at));
+        }
+    }
+    None
 }
 
 pub fn extract_openai_platform(
@@ -570,30 +574,38 @@ fn corroborating_iso_currency(text: &str) -> Option<String> {
     None
 }
 
-fn gcp_balance_window(text: &str) -> Option<String> {
+fn gcp_balance_windows(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    let idx = lines.iter().position(|line| {
+    let mut windows = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
         let lower = line.to_ascii_lowercase();
-        lower.contains("credit") || lower.contains("free trial")
-    })?;
-    let mut window = Vec::new();
-    for line in lines.iter().skip(idx).take(3) {
-        let lower = line.to_ascii_lowercase();
-        if !window.is_empty()
-            && (lower.contains("cost this month")
-                || lower.contains("total cost")
-                || lower.contains("invoice")
-                || lower.contains("billing details"))
+        if lower.contains("credit card")
+            || !(lower.contains("credit") || lower.contains("free trial"))
         {
-            break;
+            continue;
         }
-        window.push(*line);
+        let mut window = Vec::new();
+        for candidate in lines.iter().skip(idx).take(3) {
+            let cand_lower = candidate.to_ascii_lowercase();
+            if !window.is_empty()
+                && (cand_lower.contains("cost this month")
+                    || cand_lower.contains("total cost")
+                    || cand_lower.contains("invoice")
+                    || cand_lower.contains("billing details"))
+            {
+                break;
+            }
+            window.push(*candidate);
+        }
+        if !window.is_empty() {
+            windows.push(window.join(" "));
+        }
     }
-    Some(window.join(" "))
+    windows
 }
 
 fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, String> {
@@ -601,27 +613,38 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
         return Ok(None);
     }
     let lower = page.text.to_ascii_lowercase();
-    let Some(focused) = gcp_balance_window(&page.text) else {
+    let windows = gcp_balance_windows(&page.text);
+    if windows.is_empty() {
         return Ok(None);
-    };
+    }
 
-    let reading = if let Some((amount, currency)) = parse_amount_with_currency(&focused, false) {
-        Some((scale_to_minor(amount, &currency), currency))
-    } else if has_bare_dollar_amount(&focused) {
-        if let Some(iso) =
-            corroborating_iso_currency(&focused).or_else(|| corroborating_iso_currency(&page.text))
-        {
-            parse_amount_with_currency(&focused, true)
-                .map(|(amount, _)| (scale_to_minor(amount, &iso), iso))
-        } else {
-            return Err(
-                "ambiguous currency symbol '$' without ISO currency code on Google Cloud Billing page"
-                    .to_owned(),
-            );
+    let mut reading = None;
+    let mut ambiguous_bare_dollar = false;
+    for focused in &windows {
+        if let Some((amount, currency)) = parse_amount_with_currency(focused, false) {
+            reading = Some((scale_to_minor(amount, &currency), currency));
+            break;
         }
-    } else {
-        None
-    };
+        if !has_bare_dollar_amount(focused) {
+            continue;
+        }
+        if let Some(iso) =
+            corroborating_iso_currency(focused).or_else(|| corroborating_iso_currency(&page.text))
+        {
+            if let Some((amount, _)) = parse_amount_with_currency(focused, true) {
+                reading = Some((scale_to_minor(amount, &iso), iso));
+                break;
+            }
+        } else {
+            ambiguous_bare_dollar = true;
+        }
+    }
+    if reading.is_none() && ambiguous_bare_dollar {
+        return Err(
+            "ambiguous currency symbol '$' without ISO currency code on Google Cloud Billing page"
+                .to_owned(),
+        );
+    }
 
     let Some((available_minor, currency)) = reading else {
         return Ok(None);
@@ -701,7 +724,11 @@ fn valid_grouped_int(part: &str, sep: char) -> bool {
     let Some(first) = groups.next() else {
         return false;
     };
-    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+    if first.is_empty()
+        || first.len() > 3
+        || first.starts_with('0')
+        || !first.bytes().all(|b| b.is_ascii_digit())
+    {
         return false;
     }
     let mut count = 0usize;
@@ -765,6 +792,9 @@ fn normalize_number_token(token: &str) -> Option<String> {
         && valid_fraction(frac)
     {
         return Some(token.to_owned());
+    }
+    if dots > 1 && valid_grouped_int(token, '.') {
+        return Some(token.replace('.', ""));
     }
     None
 }
