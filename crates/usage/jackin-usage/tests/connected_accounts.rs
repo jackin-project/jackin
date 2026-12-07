@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use jackin_core::{Secret, SecretBytes};
 use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault,
-    UsageProvider,
+    FailureKind, UsageProvider,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -575,6 +575,63 @@ fn retry_after_holds_manual_refresh_and_stale_failures_cannot_restore_a_connecti
             .is_err()
     );
     assert!(registry.snapshots()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut registry = db(&path, &vault)?;
+    let id = registry.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "fixture",
+        &scoped("subject/org"),
+        &bytes("first"),
+        (50, &serde_json::json!({"available":0})),
+    )?;
+    let version = registry.version(id)?;
+    registry.record_failure(id, version, 60, FailureKind::Network, None, "offline")?;
+    let slot: String = rusqlite::Connection::open(&path)?.query_row(
+        "SELECT slot FROM accounts WHERE id=?1",
+        rusqlite::params![id.to_string()],
+        |row| row.get(0),
+    )?;
+    drop(registry);
+    let legacy_dir = temp.path().join("legacy");
+    std::fs::create_dir(&legacy_dir)?;
+    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
+    let legacy_path = legacy_dir.join("accounts.db");
+    let raw = rusqlite::Connection::open(&legacy_path)?;
+    raw.execute_batch(
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
+            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
+            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
+        );
+        CREATE TABLE refresh_failures (
+            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
+            retry_at INTEGER NOT NULL, message TEXT NOT NULL
+        );",
+    )?;
+    raw.execute(
+        "INSERT INTO accounts (id,provider,label,kind,slot,position) VALUES (?1,'claude','fixture','oauth',?2,0)",
+        rusqlite::params![id.to_string(), slot],
+    )?;
+    raw.execute(
+        "INSERT INTO refresh_failures (id,slot,kind,failures,retry_at,message) VALUES (?1,?2,'\"network\"',1,360,'offline')",
+        rusqlite::params![id.to_string(), slot],
+    )?;
+    drop(raw);
+    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
+    let read_only = AccountRegistry::open_read_only_with_vault(
+        &legacy_path,
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("missing registry")?;
+    assert!(read_only.failure(id)?.is_none());
     Ok(())
 }
 
