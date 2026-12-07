@@ -1059,6 +1059,16 @@ fn security_regressions_host_spoof_cross_org_currency_and_expiry_scan() -> Resul
         ExtractOutcome::IdentityMismatch { .. }
     ));
 
+    let openai_loading_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "org-alpha\nCredit balance\nLoading...\nCost this month\nUS$42.00".to_owned(),
+    };
+    assert_eq!(
+        extract_openai_platform("org-alpha", &openai_loading_page, &[], &[], NOW),
+        ExtractOutcome::Pending
+    );
+
     let cad_page = PageSnapshot {
         url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
         title: "Billing".to_owned(),
@@ -1347,6 +1357,70 @@ async fn spa_navigated_within_document_preserves_subframe_and_resets_main_frame(
         .and_then(|(_, _, v)| v)
         .ok_or("missing snapshot")?;
     assert_eq!(snap2["resources"]["platformCredits"]["available"], 9900.0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn remove_serializes_with_renewal_lease_and_blocks_post_remove_recreation() -> Result<()> {
+    use jackin_usage::accounts::ConnectionError;
+    use rustix::fs::{Mode, OFlags};
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-rm", 50.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, clock, launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Rm", "org-rm")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+
+    let db = service.open_registry()?;
+    let profile_dir = db.browser_profile_dir(id);
+    assert!(profile_dir.is_dir());
+    let lock_path = path
+        .parent()
+        .ok_or("parent")?
+        .join(format!("renew-{id}.lock"));
+    let fd = rustix::fs::open(
+        &lock_path,
+        OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let lease = std::fs::File::from(fd);
+    lease.lock()?;
+    drop(db);
+
+    let mut short_wait_db = service
+        .open_registry()?
+        .with_lock_wait(Duration::from_millis(60));
+    let busy = short_wait_db.remove(id).unwrap_err();
+    assert!(matches!(busy, ConnectionError::StoreBusy));
+    assert!(profile_dir.is_dir());
+    assert!(short_wait_db.list()?.iter().any(|row| row.id == id));
+
+    drop(lease);
+    short_wait_db.remove(id)?;
+    assert!(!profile_dir.exists());
+
+    let after_err = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        after_err,
+        LoginError::Store(ConnectionError::Changed)
+    ));
+    assert!(!profile_dir.exists());
     Ok(())
 }
 

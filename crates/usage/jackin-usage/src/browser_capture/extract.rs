@@ -328,6 +328,29 @@ fn parse_openai_data_sharing(
     None
 }
 
+fn is_unrelated_billing_heading(lower: &str) -> bool {
+    lower.contains("cost this month")
+        || lower.contains("total cost")
+        || lower.contains("invoice")
+        || lower.contains("billing details")
+        || lower.contains("auto-recharge")
+        || lower.contains("usage limits")
+        || lower.contains("payment method")
+        || lower.contains("spending limit")
+}
+
+fn collect_bounded_window(lines: &[&str], idx: usize, max_lines: usize) -> String {
+    let mut window = Vec::new();
+    for candidate in lines.iter().skip(idx).take(max_lines) {
+        let cand_lower = candidate.to_ascii_lowercase();
+        if !window.is_empty() && is_unrelated_billing_heading(&cand_lower) {
+            break;
+        }
+        window.push(*candidate);
+    }
+    window.join(" ")
+}
+
 fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, String, Option<i64>)> {
     if !is_openai_billing_url(&page.url) {
         return None;
@@ -342,8 +365,7 @@ fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, Strin
         if !line.to_ascii_lowercase().contains("credit balance") {
             continue;
         }
-        let window = &lines[idx..lines.len().min(idx + 5)];
-        let joined = window.join(" ");
+        let joined = collect_bounded_window(&lines, idx, 5);
         if let Some((amount, currency)) = parse_amount_with_currency(&joined, true) {
             let expires_at = parse_expiry_from_text(&page.text, now);
             return Some((scale_to_minor(amount, &currency), currency, expires_at));
@@ -588,21 +610,9 @@ fn gcp_balance_windows(text: &str) -> Vec<String> {
         {
             continue;
         }
-        let mut window = Vec::new();
-        for candidate in lines.iter().skip(idx).take(3) {
-            let cand_lower = candidate.to_ascii_lowercase();
-            if !window.is_empty()
-                && (cand_lower.contains("cost this month")
-                    || cand_lower.contains("total cost")
-                    || cand_lower.contains("invoice")
-                    || cand_lower.contains("billing details"))
-            {
-                break;
-            }
-            window.push(*candidate);
-        }
-        if !window.is_empty() {
-            windows.push(window.join(" "));
+        let joined = collect_bounded_window(&lines, idx, 3);
+        if !joined.is_empty() {
+            windows.push(joined);
         }
     }
     windows

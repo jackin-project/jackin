@@ -369,24 +369,12 @@ impl AccountRegistry {
     }
 
     fn mutation_lock(&self, wait: Option<Duration>) -> Result<File, ConnectionError> {
-        let f = private::file(&self.directory.join("credentials.lock"))?;
-        let Some(wait) = wait else {
-            f.lock()?;
-            return Ok(f);
-        };
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            match f.try_lock() {
-                Ok(()) => return Ok(f),
-                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(ConnectionError::StoreBusy);
-                    }
-                    std::thread::park_timeout(LOCK_POLL);
-                }
-            }
-        }
+        lock_file(&self.directory.join("credentials.lock"), wait)
+    }
+
+    fn lock_renewal(&self, id: Uuid, wait: Option<Duration>) -> Result<File, ConnectionError> {
+        self.version(id)?;
+        lock_file(&self.directory.join(format!("renew-{id}.lock")), wait)
     }
 
     pub(crate) fn renewal_file(&self, id: Uuid) -> Result<File, ConnectionError> {
@@ -729,6 +717,20 @@ impl AccountRegistry {
     }
 
     pub fn remove(&mut self, id: Uuid) -> Result<(), ConnectionError> {
+        let is_browser_snapshot: bool = self
+            .db
+            .query_row(
+                "SELECT kind = 'browser-snapshot' FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(ConnectionError::Changed)?;
+        let _lease = if is_browser_snapshot {
+            Some(self.lock_renewal(id, Some(self.lock_wait))?)
+        } else {
+            None
+        };
         let _lock = self.mutation_lock(Some(self.lock_wait))?;
         if self.hub_link(id)?.is_some() {
             return Err(ConnectionError::HubManaged);
@@ -814,6 +816,27 @@ impl AccountRegistry {
                 Ok((account(r)?, r.get(6)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
+    }
+}
+
+fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionError> {
+    let f = private::file(path)?;
+    let Some(wait) = wait else {
+        f.lock()?;
+        return Ok(f);
+    };
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(ConnectionError::StoreBusy);
+                }
+                std::thread::park_timeout(LOCK_POLL);
+            }
+        }
     }
 }
 
