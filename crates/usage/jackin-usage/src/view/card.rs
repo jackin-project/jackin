@@ -9,7 +9,7 @@ use super::model::{
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
-use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const MAIN_INDENT: usize = 4;
 const MAIN_NAME: usize = 16;
@@ -514,43 +514,28 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
     else {
         return Vec::new();
     };
-    let recovery = account.recovery_action();
     let mut parts = Vec::new();
     if let Some(at) = retry_at {
         parts.push(Part::new(
-            format!("{}! refresh failed: {message}", " ".repeat(MAIN_INDENT)),
+            format!(
+                "{}{}: {message}",
+                " ".repeat(MAIN_INDENT),
+                text::failure_prefix(account)
+            ),
             Tone::Crit,
         ));
-        match recovery {
-            Some(RecoveryAction::Recapture) => {
-                let command = if matches!(
-                    account.outcome,
-                    LastOutcome::Failed {
-                        kind: crate::accounts::FailureKind::Authentication,
-                        ..
-                    }
-                ) {
-                    text::capture_login_command(account.id, text::IdForm::Hyphenated)
-                } else {
-                    text::capture_command(account.id, text::IdForm::Hyphenated)
-                };
-                parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-            }
-            Some(RecoveryAction::Reconnect) => {
-                let command = text::reconnect_command(account.id, text::IdForm::Hyphenated);
-                parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-            }
-            _ => {
-                let retry = if *at <= view.now.0 {
-                    format!(
-                        "retry due since {}",
-                        text::clock(Timestamp(*at), view.now, view.utc_offset_secs)
-                    )
-                } else {
-                    format!("next retry in {}", text::rel(*at - view.now.0))
-                };
-                parts.push(Part::new(retry, Tone::Dim));
-            }
+        if let Some(command) = text::failure_recovery_command(account, text::IdForm::Hyphenated) {
+            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
+        } else {
+            let retry = if *at <= view.now.0 {
+                format!(
+                    "retry due since {}",
+                    text::clock(Timestamp(*at), view.now, view.utc_offset_secs)
+                )
+            } else {
+                format!("next retry in {}", text::rel(*at - view.now.0))
+            };
+            parts.push(Part::new(retry, Tone::Dim));
         }
     } else {
         parts.push(Part::new(

@@ -2196,3 +2196,68 @@ async fn socks5h_proxy_is_normalized_to_socks5_for_chromium_argv() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn interactive_login_maps_closed_pipe_and_emits_auth_note_on_billing_host() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let close_bin = TempDir::new()?;
+    let close_stub = close_bin.path().join("chromium");
+    std::fs::write(&close_stub, "#!/bin/sh\nexec 4>&-\nexit 0\n")?;
+    std::fs::set_permissions(&close_stub, std::fs::Permissions::from_mode(0o755))?;
+    let close_service = make_login(
+        &path,
+        Arc::clone(&clock),
+        Arc::clone(&vault),
+        SystemBrowserLauncher::with_path_only(close_bin.path().to_path_buf()),
+    );
+    let id = close_service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Closed", "org-note")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let closed_err = close_service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    let LoginError::BrowserCapture(BrowserCaptureError::Protocol(message)) = closed_err else {
+        return Err(format!("expected Protocol error, got {closed_err:?}").into());
+    };
+    assert_eq!(message, "browser window was closed before sign-in finished");
+
+    let unverified_frame = CdpFrame {
+        page: PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+            title: "Billing".to_owned(),
+            text: "Credit balance\n$100.00".to_owned(),
+        },
+        events: Vec::new(),
+        bodies: Vec::new(),
+    };
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        unverified_frame.clone(),
+        unverified_frame,
+        openai_ready_frame("org-note", 100.0),
+    ])));
+    let (pipe, _) = spawn_fake_cdp_server(frames).await?;
+    let stub = write_chromium_stub(&pipe)?;
+    let service = make_login(&path, clock, vault, stub.launcher.clone());
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), Some(tx), &cancel)
+        .await?;
+    let mut notes = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        notes.push(note);
+    }
+    let auth_notes: Vec<&String> = notes
+        .iter()
+        .filter(|note| note.contains("organization identity could not be verified"))
+        .collect();
+    assert_eq!(auth_notes.len(), 1, "{notes:?}");
+    Ok(())
+}

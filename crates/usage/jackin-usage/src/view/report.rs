@@ -6,7 +6,7 @@ use super::card::{self, reset_phrase};
 use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
-use crate::state::{LastOutcome, RecoveryAction};
+use crate::state::LastOutcome;
 
 const TAG_WIDTH: usize = 10;
 const DETAIL_INDENT: usize = 14;
@@ -207,42 +207,29 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             else {
                 return None;
             };
-            let recovery = account.recovery_action();
             let shorts: Vec<String> = account
                 .is_duplicate()
                 .then(|| account.short())
                 .into_iter()
                 .collect();
             let mut command = None;
-            let detail = match retry_at {
-                Some(_) if recovery == Some(RecoveryAction::Recapture) => {
-                    let run = if matches!(
-                        account.outcome,
-                        LastOutcome::Failed {
-                            kind: crate::accounts::FailureKind::Authentication,
-                            ..
-                        }
-                    ) {
-                        text::capture_login_command(account.id, text::IdForm::Hyphenated)
-                    } else {
-                        text::capture_command(account.id, text::IdForm::Hyphenated)
-                    };
+            let detail = match (
+                retry_at,
+                text::failure_recovery_command(account, text::IdForm::Hyphenated),
+            ) {
+                (Some(_), Some(run)) => {
                     let detail = format!("{message} · run: {run}");
                     command = Some(run);
                     detail
                 }
-                Some(_) if recovery == Some(RecoveryAction::Reconnect) => {
-                    let run = text::reconnect_command(account.id, text::IdForm::Hyphenated);
-                    let detail = format!("{message} · run: {run}");
-                    command = Some(run);
-                    detail
-                }
-                Some(at) if *at <= view.now.0 => format!(
+                (Some(at), None) if *at <= view.now.0 => format!(
                     "{message} · retry due since {}",
                     text::clock(jackin_core::Timestamp(*at), view.now, view.utc_offset_secs)
                 ),
-                Some(at) => format!("{message} · next retry in {}", text::rel(*at - view.now.0)),
-                None => message.clone(),
+                (Some(at), None) => {
+                    format!("{message} · next retry in {}", text::rel(*at - view.now.0))
+                }
+                (None, _) => message.clone(),
             };
             Some(AttentionText {
                 tag: "FAILING",

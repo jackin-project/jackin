@@ -5,10 +5,10 @@ use jackin_core::Timestamp;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{Currency, Unit, UsedFraction};
+use super::model::{AccountQuota, Currency, Unit, UsedFraction};
 use super::render::{Line, Span, Tone};
-use crate::accounts::UsageProvider;
-use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
+use crate::accounts::{FailureKind, UsageProvider};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 pub const BAR_CELLS: usize = 8;
 
@@ -443,6 +443,36 @@ pub fn capture_command(id: uuid::Uuid, form: IdForm) -> String {
 
 pub fn capture_login_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin usage capture {} --login", id_text(id, form))
+}
+
+pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
+    match account.acquisition {
+        AcquisitionMode::ManualBrowserCapture => "! capture failed",
+        _ => "! refresh failed",
+    }
+}
+
+pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<String> {
+    match account.recovery_action() {
+        Some(RecoveryAction::Recapture) => Some(
+            if matches!(
+                account.outcome,
+                LastOutcome::Failed {
+                    kind: FailureKind::Authentication,
+                    ..
+                }
+            ) {
+                capture_login_command(account.id, form)
+            } else {
+                capture_command(account.id, form)
+            },
+        ),
+        Some(RecoveryAction::Reconnect) => Some(reconnect_command(account.id, form)),
+        _ if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
+            Some(capture_login_command(account.id, form))
+        }
+        _ => None,
+    }
 }
 
 pub fn remove_command(id: uuid::Uuid, form: IdForm) -> String {
