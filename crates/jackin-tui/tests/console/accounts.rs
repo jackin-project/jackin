@@ -3,11 +3,14 @@
 
 use std::{sync::Arc, time::Duration};
 
-use jackin_console::backend::Effect;
+use jackin_console::app::Remote;
+use jackin_console::backend::{Effect, PlainKey, Ticket};
 use jackin_console::domain::account::{Account, CredentialSource, DetectedKind, UNSAVED_ID};
 use jackin_console::domain::agent::{Agent as ConsoleAgent, Provider};
 use jackin_console::domain::tuple::InstanceChoice;
 use jackin_console::launch::{EnvAnswer, LaunchEvent, LaunchTarget};
+use jackin_console::usage_connections::{LoginChoice, UsageAction, UsageUpdate};
+use jackin_console::world::Msg;
 use jackin_core::{
     Account as CoreAccount, AccountName, Agent, ConfigEdit, CredentialSource as Credential,
     GatewayName, OpenShellWorkspace, Provider as CoreProvider, ProviderName, RoleName,
@@ -15,9 +18,10 @@ use jackin_core::{
 };
 use jackin_openshell::Gateway;
 use jackin_testkit::{
-    ACCOUNT_ID, ConsoleRig, FakeGateway, ScriptedConnector, TestResult, connector_over, guard,
-    session_over,
+    ACCOUNT_ID, ConsoleRig, FakeGateway, Method, Route, ScriptedConnector, TestResult, UsageServer,
+    World, connector_over, guard, session_over,
 };
+use termrock::runtime::Application;
 use tokio_util::sync::CancellationToken;
 
 use super::support::Lab;
@@ -25,6 +29,10 @@ use super::support::Lab;
 type Out = Result<(), Box<dyn std::error::Error>>;
 
 type Case<'a> = (&'a str, Vec<&'a str>, Vec<ConfigEdit>, Option<&'a str>);
+
+const OPENROUTER_KEY_RESPONSE: &str = r#"{"data":{"is_management_key":false,"usage_daily":0,"usage_weekly":0,"usage_monthly":0,"effective_budget":{"limit_usd":0,"spend_usd":0,"reset_interval":"daily"},"free_model_daily_requests":{"used":0,"limit":0}}}"#;
+const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/settings/management-keys";
+const TEST_INPUT: &str = "fake-test-input";
 
 fn account(text: &str) -> Result<AccountName, Box<dyn std::error::Error>> {
     Ok(AccountName::parse(text)?)
@@ -1091,6 +1099,209 @@ async fn an_account_added_by_the_cli_shows_on_the_manager() -> TestResult {
         after_refresh(&mut lab, 12).await?;
         let world = &lab.world().accounts.accounts;
         assert!(world.iter().any(|a| a.display_name == "spare"));
+        Ok(())
+    })
+    .await
+}
+
+fn queued_usage_message(
+    console: &mut ConsoleRig,
+) -> Result<Option<Msg>, Box<dyn std::error::Error>> {
+    loop {
+        let app = console.console().app();
+        let Some(external) = app
+            .external()
+            .and_then(termrock::runtime::ExternalReceiver::try_recv)
+        else {
+            return Ok(None);
+        };
+        match external.downcast_ref::<Remote>() {
+            Some(Remote::Msg(message @ Msg::UsageConnection { .. })) => {
+                return Ok(Some(message.clone()));
+            }
+            Some(Remote::Msg(_)) => {}
+            Some(Remote::Reloaded(_)) => {
+                return Err(std::io::Error::other("unexpected console reload").into());
+            }
+            None => {
+                return Err(std::io::Error::other("unexpected external message").into());
+            }
+        }
+    }
+}
+
+async fn next_usage_message(console: &mut ConsoleRig) -> Result<Msg, Box<dyn std::error::Error>> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(message) = queued_usage_message(console)? {
+                return Ok(message);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::other("usage message timed out"))?
+}
+
+fn openrouter_login() -> LoginChoice {
+    LoginChoice {
+        provider: "openrouter".to_owned(),
+        device_login: None,
+        region: None,
+        replace: None,
+    }
+}
+
+async fn usage_console() -> Result<(World, ConsoleRig), Box<dyn std::error::Error>> {
+    let world = World::builder().build()?;
+    world
+        .seed_config(&jackin_core::Config::parse(
+            "default_gateway = \"fake-gateway\"\n\n[gateways.fake-gateway]\nopenshell_workspace = \"default\"\nbuilder = \"jackin-builder\"\nplatform = \"linux/arm64\"\n",
+        )?)
+        .await?;
+    let console = ConsoleRig::builder(&world).build().await?;
+    let server: &UsageServer = world.usage.get().await?;
+    server.serve(
+        jackin_core::Provider::Openrouter,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(200, OPENROUTER_KEY_RESPONSE)
+            .requires_header("authorization", &format!("Bearer {TEST_INPUT}")),
+    );
+    Ok((world, console))
+}
+
+#[tokio::test]
+async fn account_actions_leave_an_in_flight_sign_in_alive() -> TestResult {
+    guard(async {
+        const A: Ticket = 71;
+        const B: Ticket = 72;
+        let (world, mut console) = usage_console().await?;
+        let backend = Arc::clone(&console.console().app().world.backend);
+        let usage = backend.usage_connections().ok_or("usage connections")?;
+        usage.request(A, UsageAction::Begin(openrouter_login()));
+        assert_eq!(
+            next_usage_message(&mut console).await?,
+            Msg::UsageConnection {
+                ticket: A,
+                update: UsageUpdate::Key {
+                    url: OPENROUTER_KEY_URL.to_owned(),
+                },
+            }
+        );
+        usage.request(
+            B,
+            UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
+        );
+        assert_eq!(
+            next_usage_message(&mut console).await?,
+            Msg::UsageConnection {
+                ticket: B,
+                update: UsageUpdate::Failed("Sign-in interrupted".to_owned()),
+            }
+        );
+        usage.request(A, UsageAction::List);
+        usage.request(B, UsageAction::List);
+        let replies = [
+            next_usage_message(&mut console).await?,
+            next_usage_message(&mut console).await?,
+        ];
+        assert!(
+            replies.contains(&Msg::UsageConnection {
+                ticket: A,
+                update: UsageUpdate::Accounts(Vec::new()),
+            }),
+            "{replies:?}"
+        );
+        assert!(
+            replies.contains(&Msg::UsageConnection {
+                ticket: B,
+                update: UsageUpdate::Accounts(Vec::new()),
+            }),
+            "{replies:?}"
+        );
+        usage.request(
+            A,
+            UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
+        );
+        match next_usage_message(&mut console).await? {
+            Msg::UsageConnection {
+                ticket,
+                update: UsageUpdate::Saved(entry),
+            } => {
+                assert_eq!(ticket, A);
+                assert_eq!(entry.provider, "openrouter");
+                assert_eq!(entry.label, "OpenRouter Account");
+                assert!(
+                    entry
+                        .summary
+                        .iter()
+                        .chain(entry.details.iter())
+                        .all(|text| !text.contains(TEST_INPUT)),
+                    "{entry:?}"
+                );
+            }
+            message => panic!("expected saved account: {message:?}"),
+        }
+        assert!(queued_usage_message(&mut console)?.is_none());
+        assert!(world.usage.get().await?.mismatches().is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_submit_without_a_live_sign_in_reports_an_interruption() -> TestResult {
+    guard(async {
+        const A: Ticket = 73;
+        let (world, mut console) = usage_console().await?;
+        let backend = Arc::clone(&console.console().app().world.backend);
+        let usage = backend.usage_connections().ok_or("usage connections")?;
+        usage.request(A, UsageAction::Begin(openrouter_login()));
+        assert_eq!(
+            next_usage_message(&mut console).await?,
+            Msg::UsageConnection {
+                ticket: A,
+                update: UsageUpdate::Key {
+                    url: OPENROUTER_KEY_URL.to_owned(),
+                },
+            }
+        );
+        usage.request(
+            A,
+            UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
+        );
+        assert!(
+            matches!(
+                next_usage_message(&mut console).await?,
+                Msg::UsageConnection {
+                    ticket: A,
+                    update: UsageUpdate::Saved(_),
+                }
+            ),
+            "expected saved account"
+        );
+        usage.request(
+            A,
+            UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
+        );
+        assert_eq!(
+            next_usage_message(&mut console).await?,
+            Msg::UsageConnection {
+                ticket: A,
+                update: UsageUpdate::Failed("Sign-in interrupted".to_owned()),
+            }
+        );
+        usage.request(A, UsageAction::Skip);
+        assert_eq!(
+            next_usage_message(&mut console).await?,
+            Msg::UsageConnection {
+                ticket: A,
+                update: UsageUpdate::Failed("Sign-in interrupted".to_owned()),
+            }
+        );
+        assert!(queued_usage_message(&mut console)?.is_none());
+        assert!(world.usage.get().await?.mismatches().is_empty());
         Ok(())
     })
     .await
