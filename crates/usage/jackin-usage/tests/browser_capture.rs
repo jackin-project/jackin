@@ -664,6 +664,8 @@ fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
             10_000.0,
         ),
         ("Total - Credit balance\nUS$42.00", "USD", 4_200.0),
+        ("Credit balance\n$42.00 USD\n", "USD", 4_200.0),
+        ("Total - Credit balance\nUS$42.00 USD", "USD", 4_200.0),
     ] {
         let grouped_page = PageSnapshot {
             url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
@@ -707,6 +709,12 @@ fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
         "Credit balance\nUS$-42.00\n",
         "Credit balance\n(US$42.00)\n",
         "Credit balance\n(42.00 USD)\n",
+        "Credit balance\n-$42.00 USD\n",
+        "Credit balance\n-US$42.00 USD\n",
+        "Credit balance\n($42.00 USD)\n",
+        "Credit balance\n(US$42.00 USD)\n",
+        "Credit balance\n-€42.00 EUR\n",
+        "Credit balance\n(€42.00 EUR)\n",
     ] {
         let bad_page = PageSnapshot {
             url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
@@ -2055,7 +2063,7 @@ async fn mismatch_note_and_error_sanitize_terminal_control_sequences() -> Result
         page: PageSnapshot {
             url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
             title: "Billing".to_owned(),
-            text: "Credit balance\n$50.00\n".to_owned(),
+            text: "Loading...".to_owned(),
         },
         events: vec![(
             "Network.requestWillBeSent".to_owned(),
@@ -2070,7 +2078,7 @@ async fn mismatch_note_and_error_sanitize_terminal_control_sequences() -> Result
         bodies: Vec::new(),
     };
     let frames = Arc::new(Mutex::new(VecDeque::from([
-        mismatch_frame,
+        mismatch_frame.clone(),
         openai_ready_frame("org-expected", 50.0),
     ])));
     let (pipe, _) = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
@@ -2107,6 +2115,32 @@ async fn mismatch_note_and_error_sanitize_terminal_control_sequences() -> Result
     assert!(
         !mismatch_note.chars().any(|c| c.is_control() && c != '\n'),
         "control sequence leaked into mismatch note: {mismatch_note:?}"
+    );
+
+    {
+        let mut guard = frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clear();
+        guard.push_back(mismatch_frame);
+    }
+    let headless_err = service
+        .capture_browser_account(id, Some(CaptureMode::Headless), None, &cancel)
+        .await
+        .unwrap_err();
+    let LoginError::BrowserCapture(BrowserCaptureError::AuthRequired(message)) = headless_err
+    else {
+        return Err(
+            format!("expected AuthRequired on headless mismatch, got {headless_err:?}").into(),
+        );
+    };
+    assert!(
+        message.contains("org-evil"),
+        "expected sanitized org-evil in headless error: {message:?}"
+    );
+    assert!(
+        !message.chars().any(|c| c.is_control() && c != '\n'),
+        "control sequence leaked into headless auth error: {message:?}"
     );
     Ok(())
 }

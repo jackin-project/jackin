@@ -8,7 +8,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
+};
 use tokio::net::unix::pipe::{Receiver, Sender};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
@@ -216,6 +218,14 @@ fn set_nonblocking(fd: &OwnedFd) -> Result<(), BrowserCaptureError> {
         .map_err(|error| BrowserCaptureError::Protocol(format!("fcntl_setfl failed: {error}")))
 }
 
+fn leader_exited_without_reap(pgid: Pid) -> Result<bool, rustix::io::Errno> {
+    Ok(waitid(
+        WaitId::Pid(pgid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    )?
+    .is_some())
+}
+
 #[derive(Debug)]
 pub(crate) struct SystemBrowserProcess {
     child: Child,
@@ -236,33 +246,24 @@ impl SystemBrowserProcess {
         }
     }
 
-    async fn wait_group_exit(&mut self, pgid: Pid, timeout: Duration, leader_reaped: &mut bool) {
-        let deadline = tokio::time::Instant::now() + timeout;
-        while tokio::time::Instant::now() < deadline {
-            if !*leader_reaped && self.child.try_wait().ok().flatten().is_some() {
-                *leader_reaped = true;
-            }
-            if *leader_reaped && test_kill_process_group(pgid).is_err() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }
-
     pub(crate) async fn shutdown(&mut self) {
-        if let Some(pgid) = self.pgid.take() {
+        if let Some(pgid) = self.pgid {
             let _term = kill_process_group(pgid, Signal::TERM);
-            let mut leader_reaped = false;
-            self.wait_group_exit(pgid, GRACEFUL_EXIT_TIMEOUT, &mut leader_reaped)
-                .await;
-            if test_kill_process_group(pgid).is_ok() {
-                let _kill = kill_process_group(pgid, Signal::KILL);
-                self.wait_group_exit(pgid, TERM_EXIT_TIMEOUT, &mut leader_reaped)
-                    .await;
+            let deadline = tokio::time::Instant::now() + GRACEFUL_EXIT_TIMEOUT;
+            while tokio::time::Instant::now() < deadline {
+                if leader_exited_without_reap(pgid).unwrap_or(true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            if !leader_reaped {
-                let _killed = self.child.kill().await;
-                let _reaped = self.child.wait().await;
+            let _kill = kill_process_group(pgid, Signal::KILL);
+            self.pgid = None;
+            let _reaped = self.child.wait().await;
+            let cleanup_deadline = tokio::time::Instant::now() + TERM_EXIT_TIMEOUT;
+            while tokio::time::Instant::now() < cleanup_deadline
+                && test_kill_process_group(pgid).is_ok()
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }
         self.profile_dir.cleanup();
@@ -401,29 +402,32 @@ impl SystemBrowserLauncher {
             process.shutdown().await;
             return Err(BrowserCaptureError::Cancelled);
         }
-        match process.child.try_wait() {
-            Ok(Some(status)) => {
-                drop(tx);
-                drop(rx);
-                process.shutdown().await;
-                Err(BrowserCaptureError::Protocol(format!(
-                    "browser exited before DevTools became ready ({status})"
-                )))
-            }
-            Ok(None) => Ok(LaunchedBrowser {
-                tx,
-                rx,
-                browser_name: exe.name(),
-                process,
-            }),
-            Err(error) => {
-                drop(tx);
-                drop(rx);
-                process.shutdown().await;
-                Err(BrowserCaptureError::Protocol(format!(
-                    "failed to monitor browser process: {error}"
-                )))
+        if let Some(pgid) = process.pgid {
+            match leader_exited_without_reap(pgid) {
+                Ok(true) => {
+                    drop(tx);
+                    drop(rx);
+                    process.shutdown().await;
+                    return Err(BrowserCaptureError::Protocol(
+                        "browser exited before DevTools became ready".to_owned(),
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    drop(tx);
+                    drop(rx);
+                    process.shutdown().await;
+                    return Err(BrowserCaptureError::Protocol(format!(
+                        "failed to monitor browser process: {error}"
+                    )));
+                }
             }
         }
+        Ok(LaunchedBrowser {
+            tx,
+            rx,
+            browser_name: exe.name(),
+            process,
+        })
     }
 }

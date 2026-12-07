@@ -978,14 +978,38 @@ fn is_accounting_parenthesized(text: &str, start: usize, end: usize) -> bool {
     let before_paren = text[..start]
         .trim_end_matches(is_group_space)
         .ends_with('(');
-    let after_paren = text[end..]
-        .trim_start_matches(is_group_space)
-        .starts_with(')');
-    before_paren && after_paren
+    if !before_paren {
+        return false;
+    }
+    let after = text[end..].trim_start_matches(is_group_space);
+    if after.starts_with(')') {
+        return true;
+    }
+    let after_iso = after
+        .trim_start_matches(|c: char| c.is_ascii_uppercase())
+        .trim_start_matches(is_group_space);
+    after.len() != after_iso.len() && after_iso.starts_with(')')
 }
 
 fn is_negative_or_parenthesized(text: &str, start: usize, end: usize) -> bool {
     has_leading_negative_sign(text, start) || is_accounting_parenthesized(text, start, end)
+}
+
+fn strip_preceding_currency_prefix(text: &str, digit_pos: usize) -> usize {
+    const SYMBOLS: [&str; 12] = [
+        "AUS$", "CA$", "HK$", "NZ$", "SG$", "US$", "A$", "S$", "€", "£", "¥", "$",
+    ];
+    let before = text[..digit_pos].trim_end_matches(is_group_space);
+    for sym in SYMBOLS {
+        if let Some(stripped) = before.strip_suffix(sym) {
+            let sym_start = stripped.len();
+            let needs_alpha_boundary = sym.as_bytes()[0].is_ascii_alphabetic();
+            if !needs_alpha_boundary || preceding_is_non_alpha(text, sym_start) {
+                return sym_start;
+            }
+        }
+    }
+    digit_pos
 }
 
 fn extract_trailing_number_token(before: &str) -> Option<(usize, &str)> {
@@ -1090,14 +1114,17 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
             {
                 record(idx, iso.len(), amount, iso);
             }
-            if let Some((pos, candidate)) = extract_trailing_number_token(&text[..idx])
-                && !is_negative_or_parenthesized(text, pos, after_idx)
-                && let Some(normalized) = normalize_number_token(candidate)
-                && let Ok(amount) = normalized.parse::<f64>()
-                && amount.is_finite()
-                && amount >= 0.0
-            {
-                record(pos, iso.len(), amount, iso);
+            if let Some((pos, candidate)) = extract_trailing_number_token(&text[..idx]) {
+                let prefix_start = strip_preceding_currency_prefix(text, pos);
+                if !is_negative_or_parenthesized(text, pos, after_idx)
+                    && !is_negative_or_parenthesized(text, prefix_start, after_idx)
+                    && let Some(normalized) = normalize_number_token(candidate)
+                    && let Ok(amount) = normalized.parse::<f64>()
+                    && amount.is_finite()
+                    && amount >= 0.0
+                {
+                    record(prefix_start, iso.len(), amount, iso);
+                }
             }
         }
     }
