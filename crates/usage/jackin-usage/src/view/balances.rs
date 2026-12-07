@@ -189,29 +189,44 @@ pub fn platform_link_rows(view: &UsageView) -> Vec<PlatformLinkRow> {
     }
     let mut used: Vec<bool> = vec![false; codex.len()];
     for pass in 0..2 {
-        for row in &mut platforms {
+        let mut wanted: Vec<Option<usize>> = Vec::with_capacity(platforms.len());
+        for row in &platforms {
             if row.codex.is_some() {
+                wanted.push(None);
                 continue;
             }
-            let Some(token) = row
+            let token = row
                 .platform
                 .split_whitespace()
                 .last()
-                .map(str::to_lowercase)
-            else {
-                continue;
-            };
-            let candidates: Vec<usize> = codex
-                .iter()
-                .enumerate()
-                .filter(|(index, label)| {
-                    !used[*index] && email_part(label, pass == 0).is_some_and(|part| part == token)
+                .map(str::to_lowercase);
+            let candidates: Vec<usize> = token
+                .as_ref()
+                .map(|token| {
+                    codex
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, label)| {
+                            !used[*index]
+                                && email_part(label, pass == 0).is_some_and(|part| part == *token)
+                        })
+                        .map(|(index, _)| index)
+                        .collect()
                 })
-                .map(|(index, _)| index)
-                .collect();
-            if candidates.len() == 1 {
-                used[candidates[0]] = true;
-                row.codex = Some(codex[candidates[0]].to_owned());
+                .unwrap_or_default();
+            wanted.push((candidates.len() == 1).then(|| candidates[0]));
+        }
+        let mut claims: Vec<usize> = vec![0; codex.len()];
+        for candidate in wanted.iter().flatten() {
+            claims[*candidate] += 1;
+        }
+        for (row, candidate) in platforms.iter_mut().zip(&wanted) {
+            if let Some(candidate) = candidate
+                && claims[*candidate] == 1
+                && !used[*candidate]
+            {
+                used[*candidate] = true;
+                row.codex = Some(codex[*candidate].to_owned());
             }
         }
     }

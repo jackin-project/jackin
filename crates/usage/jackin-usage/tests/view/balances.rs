@@ -216,6 +216,29 @@ fn platform_link_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
 }
 
 #[test]
+fn platform_link_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    for group in &mut view.groups {
+        if group.provider == UsageProvider::ChatGpt {
+            group.accounts[0].label = "alexey@example.com".to_owned();
+            group.accounts.truncate(1);
+        }
+    }
+    with_platform(
+        &mut view,
+        vec![
+            platform_account("Personal alexey", "org-DDDDDDDDDDDDDDDDDDDD"),
+            platform_account("Work alexey", "org-EEEEEEEEEEEEEEEEEEEE"),
+        ],
+    );
+    let rows = platform_link_rows(&view);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.codex.is_none()), "{rows:?}");
+    Ok(())
+}
+
+#[test]
 fn balances_table_threshold_is_120_columns() -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
