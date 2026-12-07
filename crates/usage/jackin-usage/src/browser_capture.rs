@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use url::Url;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
@@ -467,7 +466,7 @@ pub async fn capture(
     cancel: &CancellationToken,
 ) -> Result<BrowserCaptureOutput, BrowserCaptureError> {
     let url = entry_url(request.provider, &request.expected_identity)?;
-    let mut launched = launcher
+    let launched = launcher
         .launch(
             request.mode,
             request.preferred_browser.as_deref(),
@@ -476,27 +475,17 @@ pub async fn capture(
         )
         .await?;
     let browser = launched.browser_name.to_owned();
-    let result = drive_capture(&launched.ws_url, &url, &request, clock, notes, cancel).await;
-    launched.process.shutdown().await;
+    let mut process = launched.process;
+    let mut client = cdp::CdpClient::from_pipes(launched.tx, launched.rx);
+    let result = poll_until_ready(&mut client, &url, &request, clock, notes, cancel).await;
+    client.close_browser().await;
+    drop(client);
+    process.shutdown().await;
     result.map(|(payload_json, session)| BrowserCaptureOutput {
         payload_json,
         browser,
         session,
     })
-}
-
-async fn drive_capture(
-    ws_url: &Url,
-    entry_url: &str,
-    request: &BrowserCaptureRequest,
-    clock: &dyn Clock,
-    notes: Option<mpsc::Sender<String>>,
-    cancel: &CancellationToken,
-) -> Result<(Vec<u8>, BrowserSessionState), BrowserCaptureError> {
-    let mut client = cdp::CdpClient::connect(ws_url, cancel).await?;
-    let result = poll_until_ready(&mut client, entry_url, request, clock, notes, cancel).await;
-    client.close_browser().await;
-    result
 }
 
 fn is_transient_nav_context_error(message: &str) -> bool {

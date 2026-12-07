@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::net::unix::pipe::{Receiver, Sender};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -15,8 +18,6 @@ use uuid::Uuid;
 use super::{BrowserCaptureError, CaptureMode};
 use crate::accounts::ConnectionError;
 
-const DEVTOOLS_POLL: Duration = Duration::from_millis(50);
-const DEVTOOLS_TIMEOUT: Duration = Duration::from_secs(15);
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const TERM_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -71,7 +72,7 @@ impl BrowserExecutable {
         }
     }
 
-    const fn binary_path(self) -> &'static str {
+    pub(crate) const fn program_path(self) -> &'static str {
         match self {
             Self::MacOsChrome => "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             Self::MacOsChromeCanary => {
@@ -91,41 +92,13 @@ impl BrowserExecutable {
         }
     }
 
-    fn command(self) -> Command {
-        match self {
-            Self::MacOsChrome => {
-                Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-            }
-            Self::MacOsChromeCanary => Command::new(
-                "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-            ),
-            Self::MacOsChromium => {
-                Command::new("/Applications/Chromium.app/Contents/MacOS/Chromium")
-            }
-            Self::MacOsBrave => {
-                Command::new("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
-            }
-            Self::MacOsEdge => {
-                Command::new("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
-            }
-            Self::HomebrewArmChromium => Command::new("/opt/homebrew/bin/chromium"),
-            Self::HomebrewIntelChromium => Command::new("/usr/local/bin/chromium"),
-            Self::PathGoogleChrome => Command::new("google-chrome"),
-            Self::PathGoogleChromeStable => Command::new("google-chrome-stable"),
-            Self::PathChromium => Command::new("chromium"),
-            Self::PathChromiumBrowser => Command::new("chromium-browser"),
-            Self::PathBraveBrowser => Command::new("brave-browser"),
-            Self::PathMicrosoftEdge => Command::new("microsoft-edge"),
-        }
-    }
-
     fn is_executable_file(path: &Path) -> bool {
         std::fs::metadata(path)
             .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
     }
 
     fn available_in_path_dirs(self, dirs: &[PathBuf]) -> bool {
-        let name = self.binary_path();
+        let name = self.program_path();
         dirs.iter()
             .any(|dir| Self::is_executable_file(&dir.join(name)))
     }
@@ -147,7 +120,7 @@ impl BrowserExecutable {
                 Self::ABSOLUTE_CANDIDATES
                     .iter()
                     .copied()
-                    .filter(|c| Self::is_executable_file(Path::new(c.binary_path()))),
+                    .filter(|c| Self::is_executable_file(Path::new(c.program_path()))),
             );
         }
         let dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -236,21 +209,11 @@ pub fn validate_proxy_url(proxy: &str) -> Result<String, BrowserCaptureError> {
     })
 }
 
-fn parse_devtools_active_port(contents: &str) -> Option<Url> {
-    let mut lines = contents.lines();
-    let port: u16 = lines.next()?.trim().parse().ok()?;
-    if port == 0 {
-        return None;
-    }
-    let path = lines.next()?.trim();
-    if !path.starts_with("/devtools/")
-        || path
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch == '?' || ch == '#')
-    {
-        return None;
-    }
-    Url::parse(&format!("ws://127.0.0.1:{port}{path}")).ok()
+fn set_nonblocking(fd: &OwnedFd) -> Result<(), BrowserCaptureError> {
+    let flags = fcntl_getfl(fd)
+        .map_err(|error| BrowserCaptureError::Protocol(format!("fcntl_getfl failed: {error}")))?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK)
+        .map_err(|error| BrowserCaptureError::Protocol(format!("fcntl_setfl failed: {error}")))
 }
 
 #[derive(Debug)]
@@ -312,7 +275,8 @@ impl Drop for SystemBrowserProcess {
 
 #[derive(Debug)]
 pub(crate) struct LaunchedBrowser {
-    pub(crate) ws_url: Url,
+    pub(crate) tx: Sender,
+    pub(crate) rx: Receiver,
     pub(crate) browser_name: &'static str,
     pub(crate) process: SystemBrowserProcess,
 }
@@ -337,15 +301,28 @@ impl SystemBrowserLauncher {
         proxy_url: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<LaunchedBrowser, BrowserCaptureError> {
+        if cancel.is_cancelled() {
+            return Err(BrowserCaptureError::Cancelled);
+        }
         let proxy = proxy_url.map(validate_proxy_url).transpose()?;
         let exe = BrowserExecutable::discover(self.path_only.as_deref(), preferred_browser)
             .ok_or(BrowserCaptureError::BrowserNotFound)?;
         let profile_dir = EphemeralProfileDir::create()?;
-        let port_file = profile_dir.path().join("DevToolsActivePort");
 
-        let mut cmd = exe.command();
-        cmd.arg(format!("--user-data-dir={}", profile_dir.path().display()))
-            .arg("--remote-debugging-port=0")
+        let (cmd_read, cmd_write) = std::io::pipe().map_err(|error| {
+            BrowserCaptureError::Protocol(format!("failed to create command pipe: {error}"))
+        })?;
+        let (evt_read, evt_write) = std::io::pipe().map_err(|error| {
+            BrowserCaptureError::Protocol(format!("failed to create event pipe: {error}"))
+        })?;
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("exec 3<&0 4>&1 </dev/null >/dev/null; exec \"$@\"")
+            .arg("jackin-browser")
+            .arg(exe.program_path())
+            .arg(format!("--user-data-dir={}", profile_dir.path().display()))
+            .arg("--remote-debugging-pipe")
             .arg("--password-store=basic");
         if cfg!(target_os = "macos") {
             cmd.arg("--use-mock-keychain");
@@ -370,8 +347,8 @@ impl SystemBrowserLauncher {
         {
             cmd.env("PATH", joined);
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
+        cmd.stdin(Stdio::from(cmd_read))
+            .stdout(Stdio::from(evt_write))
             .stderr(Stdio::null())
             .process_group(0)
             .kill_on_drop(true);
@@ -379,49 +356,56 @@ impl SystemBrowserLauncher {
         let child = cmd.spawn().map_err(|error| {
             BrowserCaptureError::Protocol(format!("failed to start browser: {error}"))
         })?;
+        drop(cmd);
         let mut process = SystemBrowserProcess::new(child, profile_dir);
 
-        let deadline = tokio::time::Instant::now() + DEVTOOLS_TIMEOUT;
-        loop {
-            if cancel.is_cancelled() {
+        let tx_fd = OwnedFd::from(cmd_write);
+        let rx_fd = OwnedFd::from(evt_read);
+        if let Err(error) = set_nonblocking(&tx_fd).and_then(|()| set_nonblocking(&rx_fd)) {
+            process.shutdown().await;
+            return Err(error);
+        }
+        let tx = match Sender::from_owned_fd(tx_fd) {
+            Ok(tx) => tx,
+            Err(error) => {
                 process.shutdown().await;
-                return Err(BrowserCaptureError::Cancelled);
+                return Err(BrowserCaptureError::Protocol(format!(
+                    "failed to open command pipe: {error}"
+                )));
             }
-            if let Ok(contents) = tokio::fs::read_to_string(&port_file).await
-                && let Some(ws_url) = parse_devtools_active_port(&contents)
-            {
-                return Ok(LaunchedBrowser {
-                    ws_url,
-                    browser_name: exe.name(),
-                    process,
-                });
-            }
-            match process.child.try_wait() {
-                Ok(Some(status)) => {
-                    process.shutdown().await;
-                    return Err(BrowserCaptureError::Protocol(format!(
-                        "browser exited before DevTools became ready ({status})"
-                    )));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    process.shutdown().await;
-                    return Err(BrowserCaptureError::Protocol(format!(
-                        "failed to monitor browser process: {error}"
-                    )));
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
+        };
+        let rx = match Receiver::from_owned_fd(rx_fd) {
+            Ok(rx) => rx,
+            Err(error) => {
                 process.shutdown().await;
-                return Err(BrowserCaptureError::Timeout);
+                return Err(BrowserCaptureError::Protocol(format!(
+                    "failed to open event pipe: {error}"
+                )));
             }
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    process.shutdown().await;
-                    return Err(BrowserCaptureError::Cancelled);
-                }
-                () = tokio::time::sleep(DEVTOOLS_POLL) => {}
+        };
+
+        if cancel.is_cancelled() {
+            process.shutdown().await;
+            return Err(BrowserCaptureError::Cancelled);
+        }
+        match process.child.try_wait() {
+            Ok(Some(status)) => {
+                process.shutdown().await;
+                Err(BrowserCaptureError::Protocol(format!(
+                    "browser exited before DevTools became ready ({status})"
+                )))
+            }
+            Ok(None) => Ok(LaunchedBrowser {
+                tx,
+                rx,
+                browser_name: exe.name(),
+                process,
+            }),
+            Err(error) => {
+                process.shutdown().await;
+                Err(BrowserCaptureError::Protocol(format!(
+                    "failed to monitor browser process: {error}"
+                )))
             }
         }
     }

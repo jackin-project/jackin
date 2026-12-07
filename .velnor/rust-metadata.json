@@ -116,11 +116,6 @@
               ]
             },
             {
-              "name": "futures",
-              "kind": "dev",
-              "manifest": null
-            },
-            {
               "name": "jackin-testkit",
               "kind": "dev",
               "manifest": "crates/jackin-testkit/Cargo.toml"
@@ -141,19 +136,12 @@
               "manifest": null,
               "features": [
                 "sync",
+                "io-util",
                 "macros",
                 "net",
                 "process",
                 "rt",
                 "time"
-              ]
-            },
-            {
-              "name": "tokio-tungstenite",
-              "kind": "dev",
-              "manifest": null,
-              "features": [
-                "connect"
               ]
             }
           ],
@@ -2235,14 +2223,6 @@
               ]
             },
             {
-              "name": "tokio-tungstenite",
-              "kind": "normal",
-              "manifest": null,
-              "features": [
-                "connect"
-              ]
-            },
-            {
               "name": "tokio-util",
               "kind": "normal",
               "manifest": null
@@ -3255,14 +3235,14 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "009aa8474dd9e5e26432f4f9b277821a4e130520de717782c1d28f5f873be093",
+    "Cargo.toml": "6a51cdf8050c9ce467751fe642ed8c169f6be4cd8a6c9dc2f4449e2739f91fbe",
     "crates/jackin-core/Cargo.toml": "04c029db8cc2ff115fa862c51d6362514737c8fb906dd6554d19e1b1ffc09fb3",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
     "crates/jackin-session/Cargo.toml": "2783ffb32252ef139168a7e7809ba27e6513215af117001804295545663130cc",
     "crates/jackin-testkit/Cargo.toml": "fd7d46b8ffdecdf0a729ac518cf1626c6b6d7ceab948ba7844958db574feaf07",
     "crates/jackin-tui/Cargo.toml": "6f540ae8df1d9b2c85dbafc7e1eceaf0327f9c575b6657df78a0aa4187e0342f",
-    "crates/jackin/Cargo.toml": "169e5c349e4614d0a7dea5693b52437eee3b3e9333afcba621247afc89dcef2f",
+    "crates/jackin/Cargo.toml": "711ccf74f0971e332c4532d2b75e510f5371cfdf97e9d70f602be0971b6ab664",
     "crates/usage/jackin-usage-provider-claude/Cargo.toml": "8a585594e1c95c6301ad39e7173cac73f6695253fbea3d13316dcb0af570dbd7",
     "crates/usage/jackin-usage-provider-codex/Cargo.toml": "84e88b1fc2d817a7c30f5c9b387035b2792c91845f6367fdfd8a0400912d9549",
     "crates/usage/jackin-usage-provider-core/Cargo.toml": "4b52f7f9fac25356cafbcf5f9d8adc6e427935c8fc7663db3961288ea942868b",
@@ -3274,7 +3254,7 @@
     "crates/usage/jackin-usage-provider-opencode/Cargo.toml": "9407c38d4d49990f32090a78162e44f0fef7d9556180e87fc80e7db3a8a7cce3",
     "crates/usage/jackin-usage-provider-openrouter/Cargo.toml": "be1a7c49fcb5964c7e90a271020a206a4cfb4dfc6faa4f6526e7f2ff7da062aa",
     "crates/usage/jackin-usage-provider-zai/Cargo.toml": "96721af941ffee4a68c58efbc6bd0473921a6fa73edc1bd80a9ed4e54bc84381",
-    "crates/usage/jackin-usage/Cargo.toml": "399e75aaafca819ea30b8b4bbd19808387f4e6fb9854be456dfe4e1133e51b53",
+    "crates/usage/jackin-usage/Cargo.toml": "a0872cfa6b0deb265a1941de738ef0796c3a58e9f72d4c9cb0ba58684096304d",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
   "layout": "aafe11be6b20cecafc8566840a3c5c597956da19c18c76ec11da69647b3c9d7d"

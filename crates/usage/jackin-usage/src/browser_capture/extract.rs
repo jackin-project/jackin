@@ -754,8 +754,58 @@ fn valid_grouped_int(part: &str, sep: char) -> bool {
     count > 0
 }
 
+fn is_group_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\u{00A0}' | '\u{202F}' | '\u{2009}')
+}
+
+fn valid_space_grouped_int(int_part: &str) -> bool {
+    let Some(sep) = int_part.chars().find(|&c| is_group_space(c)) else {
+        return false;
+    };
+    if int_part.chars().any(|c| is_group_space(c) && c != sep) {
+        return false;
+    }
+    let mut parts = int_part.split(sep);
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !(1..=3).contains(&first.len())
+        || first.starts_with('0')
+        || !first.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 1
+}
+
 fn valid_fraction(frac: &str) -> bool {
     (1..=2).contains(&frac.len()) && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn normalize_space_grouped_token(token: &str, commas: usize, dots: usize) -> Option<String> {
+    if commas + dots > 1 {
+        return None;
+    }
+    if commas == 0 && dots == 0 {
+        if valid_space_grouped_int(token) {
+            return Some(token.chars().filter(|c| !is_group_space(*c)).collect());
+        }
+        return None;
+    }
+    let sep = if commas == 1 { ',' } else { '.' };
+    let (int_part, frac) = token.split_once(sep)?;
+    if valid_space_grouped_int(int_part) && valid_fraction(frac) {
+        let digits: String = int_part.chars().filter(|c| !is_group_space(*c)).collect();
+        return Some(format!("{digits}.{frac}"));
+    }
+    None
 }
 
 fn normalize_number_token(token: &str) -> Option<String> {
@@ -767,6 +817,9 @@ fn normalize_number_token(token: &str) -> Option<String> {
     }
     let commas = token.matches(',').count();
     let dots = token.matches('.').count();
+    if token.chars().any(is_group_space) {
+        return normalize_space_grouped_token(token, commas, dots);
+    }
     if commas > 0 && dots > 0 {
         if dots == 1
             && let Some((int_part, frac)) = token.split_once('.')
@@ -815,8 +868,19 @@ fn normalize_number_token(token: &str) -> Option<String> {
 fn parse_number_prefix(s: &str) -> Option<f64> {
     let trimmed = s.trim_start();
     let mut end = 0;
-    for (idx, ch) in trimmed.char_indices() {
-        if ch.is_ascii_digit() || ch == ',' || ch == '.' {
+    let mut seen_sep = false;
+    let mut iter = trimmed.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if ch.is_ascii_digit() {
+            end = idx + ch.len_utf8();
+        } else if ch == ',' || ch == '.' {
+            seen_sep = true;
+            end = idx + ch.len_utf8();
+        } else if !seen_sep
+            && end > 0
+            && is_group_space(ch)
+            && iter.peek().is_some_and(|(_, next)| next.is_ascii_digit())
+        {
             end = idx + ch.len_utf8();
         } else {
             break;
@@ -895,30 +959,28 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
             let after_idx = idx + iso.len();
             let after_ok =
                 after_idx == text.len() || !text.as_bytes()[after_idx].is_ascii_alphabetic();
-            if preceding_is_non_alpha(text, idx)
-                && after_ok
-                && let Some(amount) = parse_number_prefix(&text[after_idx..])
-            {
+            if !preceding_is_non_alpha(text, idx) || !after_ok {
+                continue;
+            }
+            if let Some(amount) = parse_number_prefix(&text[after_idx..]) {
                 record(idx, iso.len(), amount, iso);
             }
-        }
-    }
-
-    let mut cursor = 0usize;
-    let mut prev_word: Option<(usize, &str)> = None;
-    for part in text.split_whitespace() {
-        if let Some(rel) = text[cursor..].find(part) {
-            let pos = cursor + rel;
-            cursor = pos + part.len();
-            if let Some((prev_pos, prev)) = prev_word {
-                let code = part.trim_matches(|c: char| !c.is_ascii_alphabetic());
-                if ISO_CODES.contains(&code)
-                    && let Some(amount) = parse_number_prefix(prev)
-                {
-                    record(prev_pos, code.len(), amount, code);
+            let before = text[..idx].trim_end();
+            let mut start = before.len();
+            for (c_idx, ch) in before.char_indices().rev() {
+                if ch.is_ascii_digit() || ch == ',' || ch == '.' || is_group_space(ch) {
+                    start = c_idx;
+                } else {
+                    break;
                 }
             }
-            prev_word = Some((pos, part));
+            let candidate = before[start..].trim_start();
+            if !candidate.is_empty()
+                && let Some(amount) = parse_number_prefix(candidate)
+            {
+                let pos = before.len() - candidate.len();
+                record(pos, iso.len(), amount, iso);
+            }
         }
     }
 

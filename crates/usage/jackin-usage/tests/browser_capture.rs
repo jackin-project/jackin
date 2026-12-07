@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
 use jackin_core::{Clock, Secret};
 use jackin_testkit::{FakeClock, MemoryVault};
 use jackin_usage::ProviderEndpoints;
@@ -24,11 +23,10 @@ use jackin_usage::onboarding::{LoginError, OwnedLogin};
 use jackin_usage::{AcquisitionMode, RecoveryAction, SkipReason};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe::{OpenOptions, Receiver, Sender};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
-use url::Url;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -48,6 +46,12 @@ struct CdpRecorder {
     storage_scripts: Mutex<Vec<String>>,
 }
 
+struct PipeEndpoint {
+    _fifo_dir: TempDir,
+    to_server: PathBuf,
+    from_server: PathBuf,
+}
+
 struct StubBrowser {
     _bin_dir: TempDir,
     launcher: SystemBrowserLauncher,
@@ -55,9 +59,7 @@ struct StubBrowser {
     dir_log: PathBuf,
 }
 
-fn write_chromium_stub(ws_url: &Url) -> Result<StubBrowser> {
-    let port = ws_url.port().ok_or("missing ws port")?;
-    let ws_path = ws_url.path();
+fn write_chromium_stub(pipe: &PipeEndpoint) -> Result<StubBrowser> {
     let bin_dir = TempDir::new()?;
     let argv_log = bin_dir.path().join("argv.log");
     let dir_log = bin_dir.path().join("dirs.log");
@@ -65,9 +67,11 @@ fn write_chromium_stub(ws_url: &Url) -> Result<StubBrowser> {
     std::fs::write(
         &stub,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --user-data-dir=*) dir=\"${{arg#--user-data-dir=}}\" ;;\n  esac\ndone\nprintf '%s\\n' \"$dir\" >> \"{}\"\nprintf '%s\\n%s\\n' \"{port}\" \"{ws_path}\" > \"$dir/DevToolsActivePort\"\nsleep 60\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nhas_pipe=0\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --user-data-dir=*) dir=\"${{arg#--user-data-dir=}}\" ;;\n    --remote-debugging-pipe) has_pipe=1 ;;\n    --remote-debugging-port*) exit 91 ;;\n  esac\ndone\nif [ \"$has_pipe\" -ne 1 ]; then exit 92; fi\nprintf '%s\\n' \"$dir\" >> \"{}\"\nexec 5>\"{}\"\ncat <&3 >&5 &\nP=$!\ntrap 'kill \"$P\" 2>/dev/null; wait \"$P\" 2>/dev/null; exit 0' TERM INT\ncat < \"{}\" >&4\nkill \"$P\" 2>/dev/null\nwait \"$P\" 2>/dev/null\n",
             argv_log.display(),
-            dir_log.display()
+            dir_log.display(),
+            pipe.to_server.display(),
+            pipe.from_server.display(),
         ),
     )?;
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
@@ -78,6 +82,33 @@ fn write_chromium_stub(ws_url: &Url) -> Result<StubBrowser> {
         argv_log,
         dir_log,
     })
+}
+
+async fn send_pipe_json(tx: &mut Sender, value: &Value) -> std::io::Result<()> {
+    let mut bytes = value.to_string().into_bytes();
+    bytes.push(0);
+    tx.write_all(&bytes).await?;
+    tx.flush().await
+}
+
+async fn read_pipe_json(rx: &mut Receiver, buf: &mut Vec<u8>) -> Option<Value> {
+    let mut chunk = [0_u8; 8192];
+    loop {
+        if let Some(pos) = buf.iter().position(|&b| b == 0) {
+            let frame: Vec<u8> = buf.drain(..=pos).collect();
+            let body = &frame[..pos];
+            if !body.is_empty()
+                && let Ok(val) = serde_json::from_slice::<Value>(body)
+            {
+                return Some(val);
+            }
+            continue;
+        }
+        match rx.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
 }
 
 fn next_frame(frames: &Mutex<VecDeque<CdpFrame>>) -> Option<CdpFrame> {
@@ -92,7 +123,7 @@ fn next_frame(frames: &Mutex<VecDeque<CdpFrame>>) -> Option<CdpFrame> {
 }
 
 async fn handle_runtime_evaluate(
-    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    tx: &mut Sender,
     id: u64,
     expr: &str,
     session_id: Option<&str>,
@@ -120,7 +151,7 @@ async fn handle_runtime_evaluate(
             "id": id,
             "error": {"code": -32000, "message": frame.page.title},
         });
-        let _sent = ws.send(Message::Text(err.to_string().into())).await;
+        let _sent = send_pipe_json(tx, &err).await;
         return None;
     }
     for (ev_method, ev_params) in &frame.events {
@@ -129,7 +160,7 @@ async fn handle_runtime_evaluate(
             "params": ev_params,
             "sessionId": session_id.unwrap_or("session-1"),
         });
-        let _sent = ws.send(Message::Text(ev.to_string().into())).await;
+        let _sent = send_pipe_json(tx, &ev).await;
     }
     let page_val = json!({
         "url": frame.page.url,
@@ -140,22 +171,15 @@ async fn handle_runtime_evaluate(
     Some(json!({"result": {"type": "object", "value": page_val}}))
 }
 
-async fn serve_cdp_client(
-    stream: tokio::net::TcpStream,
-    frames: Arc<Mutex<VecDeque<CdpFrame>>>,
-    recorder: Arc<CdpRecorder>,
+async fn serve_cdp_session(
+    mut rx: Receiver,
+    mut tx: Sender,
+    frames: &Mutex<VecDeque<CdpFrame>>,
+    recorder: &CdpRecorder,
 ) {
-    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-        return;
-    };
+    let mut read_buf = Vec::new();
     let mut current_frame: Option<CdpFrame> = None;
-    while let Some(Ok(msg)) = ws.next().await {
-        let Message::Text(text) = msg else {
-            continue;
-        };
-        let Ok(req) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
+    while let Some(req) = read_pipe_json(&mut rx, &mut read_buf).await {
         let id = req["id"].as_u64().unwrap_or(0);
         let method = req["method"].as_str().unwrap_or_default();
         let session_id = req["sessionId"].as_str().map(str::to_owned);
@@ -216,11 +240,11 @@ async fn serve_cdp_client(
             "Runtime.evaluate" => {
                 let expr = req["params"]["expression"].as_str().unwrap_or_default();
                 let Some(value) = handle_runtime_evaluate(
-                    &mut ws,
+                    &mut tx,
                     id,
                     expr,
                     session_id.as_deref(),
-                    &frames,
+                    frames,
                     &mut current_frame,
                 )
                 .await
@@ -244,40 +268,62 @@ async fn serve_cdp_client(
             }
             "Browser.close" => {
                 let resp = json!({"id": id, "result": {}});
-                let _sent = ws.send(Message::Text(resp.to_string().into())).await;
+                let _sent = send_pipe_json(&mut tx, &resp).await;
                 break;
             }
             _ => json!({}),
         };
         let resp = json!({"id": id, "result": result});
-        if ws
-            .send(Message::Text(resp.to_string().into()))
-            .await
-            .is_err()
-        {
+        if send_pipe_json(&mut tx, &resp).await.is_err() {
             break;
+        }
+    }
+}
+
+async fn wait_for_pipe_sender(from_server: &Path) -> Option<Sender> {
+    loop {
+        match OpenOptions::new().open_sender(from_server) {
+            Ok(tx) => return Some(tx),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
 
 async fn spawn_fake_cdp_server(
     frames: Arc<Mutex<VecDeque<CdpFrame>>>,
-) -> Result<(Url, Arc<CdpRecorder>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
+) -> Result<(PipeEndpoint, Arc<CdpRecorder>)> {
+    let fifo_dir = TempDir::new()?;
+    let to_server = fifo_dir.path().join("to_server.fifo");
+    let from_server = fifo_dir.path().join("from_server.fifo");
+    let status = tokio::process::Command::new("mkfifo")
+        .arg(&to_server)
+        .arg(&from_server)
+        .spawn()?
+        .wait()
+        .await?;
+    assert!(status.success(), "mkfifo failed: {status}");
     let recorder = Arc::new(CdpRecorder::default());
     let rec_clone = Arc::clone(&recorder);
+    let to_clone = to_server.clone();
+    let from_clone = from_server.clone();
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve_cdp_client(
-                stream,
-                Arc::clone(&frames),
-                Arc::clone(&rec_clone),
-            ));
+        loop {
+            let Ok(rx) = OpenOptions::new().open_receiver(&to_clone) else {
+                break;
+            };
+            let Some(tx) = wait_for_pipe_sender(&from_clone).await else {
+                break;
+            };
+            serve_cdp_session(rx, tx, &frames, &rec_clone).await;
         }
     });
     Ok((
-        Url::parse(&format!("ws://127.0.0.1:{port}/devtools/browser/test"))?,
+        PipeEndpoint {
+            _fifo_dir: fifo_dir,
+            to_server,
+            from_server,
+        },
         recorder,
     ))
 }
@@ -510,6 +556,49 @@ fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
     assert_eq!(gcp_card["balance"]["available_minor"], 4200.0);
     assert!(gcp_card["balance"]["expires_at"].is_null());
 
+    for (snippet, expected_currency, expected_minor) in [
+        ("Credit balance\nEUR 1\u{202F}234,56\n", "EUR", 123_456.0),
+        ("Credit balance\nEUR 1\u{00A0}234,56\n", "EUR", 123_456.0),
+        ("Credit balance\nUSD 1 234.56\n", "USD", 123_456.0),
+        ("Credit balance\nUSD 1 234\n", "USD", 123_400.0),
+        ("Credit balance\n1\u{202F}234,56 EUR\n", "EUR", 123_456.0),
+    ] {
+        let grouped_page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: snippet.to_owned(),
+        };
+        let ExtractOutcome::Ready(grouped_bytes) =
+            extract_google_cloud_billing("012345-ABCDEF-678901", &grouped_page, &[], NOW)
+        else {
+            return Err(format!("expected grouped amount extraction for {snippet:?}").into());
+        };
+        let grouped: Value = serde_json::from_slice(&grouped_bytes)?;
+        assert_eq!(grouped["balance"]["currency"], expected_currency);
+        assert_eq!(grouped["balance"]["available_minor"], expected_minor);
+    }
+
+    for malformed in [
+        "Credit balance\nEUR 1 23\n",
+        "Credit balance\nEUR 1\u{202F}23\n",
+        "Credit balance\nUSD 0 500\n",
+        "Credit balance\nUSD 1 234.567\n",
+        "Credit balance\n1 23 EUR\n",
+    ] {
+        let bad_page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: malformed.to_owned(),
+        };
+        assert!(
+            matches!(
+                extract_google_cloud_billing("012345-ABCDEF-678901", &bad_page, &[], NOW),
+                ExtractOutcome::Pending | ExtractOutcome::ParseError(_)
+            ),
+            "malformed amount should not be truncated: {malformed:?}"
+        );
+    }
+
     let bare_dollar_page = PageSnapshot {
         url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
         title: "Billing".to_owned(),
@@ -648,7 +737,8 @@ async fn login_to_autonomous_refresh_lifecycle_vault_cookies_and_ephemeral_clean
 
     let argv = std::fs::read_to_string(&stub.argv_log)?;
     assert!(argv.contains("--headless=new"));
-    assert!(argv.contains("--remote-debugging-port=0"));
+    assert!(argv.contains("--remote-debugging-pipe"));
+    assert!(!argv.contains("--remote-debugging-port"));
     assert!(argv.contains("--password-store=basic"));
     if cfg!(target_os = "macos") {
         assert!(argv.contains("--use-mock-keychain"));

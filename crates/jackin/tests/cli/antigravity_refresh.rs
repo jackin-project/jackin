@@ -1103,16 +1103,27 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
     .await
 }
 
-async fn serve_signed_out_cdp(stream: tokio::net::TcpStream) {
-    use futures::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
+async fn serve_signed_out_cdp_pipes(
+    mut rx: tokio::net::unix::pipe::Receiver,
+    mut tx: tokio::net::unix::pipe::Sender,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-        return;
-    };
-    while let Some(Ok(Message::Text(text))) = ws.next().await {
-        let Ok(req) = serde_json::from_str::<Value>(&text) else {
-            continue;
+    let mut read_buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let req = loop {
+            if let Some(pos) = read_buf.iter().position(|&b| b == 0) {
+                let frame: Vec<u8> = read_buf.drain(..=pos).collect();
+                if let Ok(val) = serde_json::from_slice::<Value>(&frame[..pos]) {
+                    break val;
+                }
+                continue;
+            }
+            match rx.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => read_buf.extend_from_slice(&chunk[..n]),
+            }
         };
         let id = req["id"].as_u64().unwrap_or(0);
         let method = req["method"].as_str().unwrap_or_default();
@@ -1130,18 +1141,21 @@ async fn serve_signed_out_cdp(stream: tokio::net::TcpStream) {
                 }
             }),
             "Browser.close" => {
-                let resp = serde_json::json!({"id": id, "result": {}});
-                let _sent = ws.send(Message::Text(resp.to_string().into())).await;
+                let mut resp = serde_json::json!({"id": id, "result": {}})
+                    .to_string()
+                    .into_bytes();
+                resp.push(0);
+                let _sent = tx.write_all(&resp).await;
+                let _flushed = tx.flush().await;
                 break;
             }
             _ => serde_json::json!({}),
         };
-        let resp = serde_json::json!({"id": id, "result": result});
-        if ws
-            .send(Message::Text(resp.to_string().into()))
-            .await
-            .is_err()
-        {
+        let mut resp = serde_json::json!({"id": id, "result": result})
+            .to_string()
+            .into_bytes();
+        resp.push(0);
+        if tx.write_all(&resp).await.is_err() || tx.flush().await.is_err() {
             break;
         }
     }
@@ -1155,20 +1169,42 @@ async fn spawn_signed_out_cdp_stub() -> Result<
     Box<dyn std::error::Error>,
 > {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::net::unix::pipe::OpenOptions;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
+    let bin_dir = tempfile::TempDir::new()?;
+    let to_server = bin_dir.path().join("to_server.fifo");
+    let from_server = bin_dir.path().join("from_server.fifo");
+    let status = tokio::process::Command::new("mkfifo")
+        .arg(&to_server)
+        .arg(&from_server)
+        .spawn()?
+        .wait()
+        .await?;
+    assert!(status.success(), "mkfifo failed: {status}");
+    let to_clone = to_server.clone();
+    let from_clone = from_server.clone();
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve_signed_out_cdp(stream));
+        loop {
+            let Ok(rx) = OpenOptions::new().open_receiver(&to_clone) else {
+                break;
+            };
+            let tx = loop {
+                match OpenOptions::new().open_sender(&from_clone) {
+                    Ok(tx) => break tx,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            };
+            serve_signed_out_cdp_pipes(rx, tx).await;
         }
     });
-    let bin_dir = tempfile::TempDir::new()?;
     let stub = bin_dir.path().join("chromium");
     std::fs::write(
         &stub,
         format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --user-data-dir=*) dir=\"${{arg#--user-data-dir=}}\" ;;\n  esac\ndone\nprintf '%s\\n/devtools/browser/test\\n' \"{port}\" > \"$dir/DevToolsActivePort\"\nsleep 60\n"
+            "#!/bin/sh\nexec 5>\"{}\"\ncat <&3 >&5 &\nP=$!\ntrap 'kill \"$P\" 2>/dev/null; wait \"$P\" 2>/dev/null; exit 0' TERM INT\ncat < \"{}\" >&4\nkill \"$P\" 2>/dev/null\nwait \"$P\" 2>/dev/null\n",
+            to_server.display(),
+            from_server.display(),
         ),
     )?;
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
