@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::Path;
+use std::process::{Command, Stdio};
+
 use clap::CommandFactory;
 use jackin::{Cli, ExitClass};
-use jackin_testkit::{TestResult, World, guard};
+use jackin_testkit::{TestResult, World, git_command, guard};
+use tempfile::TempDir;
 
 use super::support::{Failure, Harness};
 
@@ -120,6 +124,72 @@ fn the_clap_definition_is_consistent() {
     Cli::command().debug_assert();
 }
 
+fn clean_git(cmd: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let mut cmd = git_command();
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.spawn()?.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn run_build_script_raw(
+    bin: &Path,
+    manifest_dir: &Path,
+    pkg_version: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut cmd = Command::new("env");
+    clean_git(&mut cmd)
+        .arg("--")
+        .arg(bin)
+        .env("CARGO_MANIFEST_DIR", manifest_dir)
+        .env("CARGO_PKG_VERSION", pkg_version)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.spawn()?.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "build script failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn run_build_script(
+    bin: &Path,
+    manifest_dir: &Path,
+    pkg_version: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let stdout = run_build_script_raw(bin, manifest_dir, pkg_version)?;
+    let value = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("cargo:rustc-env=JACKIN_VERSION="))
+        .ok_or("missing JACKIN_VERSION line")?;
+    Ok(value.to_owned())
+}
+
 #[tokio::test]
 async fn help_and_version_print_to_stdout_and_a_bare_invocation_prints_help_without_a_gateway()
 -> TestResult {
@@ -134,17 +204,28 @@ async fn help_and_version_print_to_stdout_and_a_bare_invocation_prints_help_with
 
         let version = harness.run(&["--version"]).await?;
         assert_eq!(version.exit, ExitClass::Ok);
-        assert!(version.stdout.contains(env!("CARGO_PKG_VERSION")));
-        let sha = version
-            .stdout
-            .split('(')
-            .nth(1)
-            .and_then(|rest| rest.split(')').next())
-            .unwrap_or_default();
+        let trimmed = version.stdout.trim_end_matches('\n');
+        let pkg = env!("CARGO_PKG_VERSION");
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let head_sha = git(manifest_dir, &["rev-parse", "HEAD"])?;
+        let tag_ref = format!("refs/tags/v{pkg}^{{commit}}");
+        let is_release = git(manifest_dir, &["rev-parse", "--verify", "-q", &tag_ref])
+            .is_ok_and(|tag| tag == head_sha);
+        let expected_prefix = if is_release {
+            format!("jackin {pkg} (")
+        } else {
+            format!("jackin {pkg}-dev (")
+        };
         assert!(
-            sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()),
-            "expected git short sha in version output, got: {}",
-            version.stdout
+            trimmed.starts_with(&expected_prefix) && trimmed.ends_with(')'),
+            "unexpected version output: {trimmed}"
+        );
+        let sha = &trimmed[expected_prefix.len()..trimmed.len() - 1];
+        assert!(
+            sha.len() >= 7
+                && sha.chars().all(|c| c.is_ascii_hexdigit())
+                && head_sha.starts_with(sha),
+            "expected git short sha prefix of {head_sha} in version output, got: {trimmed}"
         );
         assert!(version.stderr.is_empty());
 
@@ -155,4 +236,111 @@ async fn help_and_version_print_to_stdout_and_a_bare_invocation_prints_help_with
         Ok(())
     })
     .await
+}
+
+#[test]
+fn build_script_formats_dev_release_tag_and_no_git_versions_from_real_git_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let bin = temp.path().join("build_script");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compile = Command::new("rustc")
+        .args(["--edition", "2024"])
+        .arg(manifest_dir.join("build.rs"))
+        .arg("-o")
+        .arg(&bin)
+        .env("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("CARGO_MANIFEST_DIR", manifest_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?
+        .wait_with_output()?;
+    assert!(
+        compile.status.success(),
+        "rustc failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let no_git = temp.path().join("no-git");
+    std::fs::create_dir_all(&no_git)?;
+    assert_eq!(run_build_script(&bin, &no_git, "0.9.0")?, "0.9.0");
+
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo)?;
+    git(&repo, &["init"])?;
+    git(&repo, &["config", "user.name", "Test"])?;
+    git(&repo, &["config", "user.email", "test@example.com"])?;
+    std::fs::write(repo.join("README.md"), "init\n")?;
+    git(&repo, &["add", "README.md"])?;
+    git(&repo, &["commit", "-m", "first"])?;
+
+    let sha1 = git(&repo, &["rev-parse", "HEAD"])?;
+    let short1 = &sha1[..8];
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0-dev ({short1})")
+    );
+
+    git(&repo, &["tag", "v9.9.9"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0-dev ({short1})")
+    );
+
+    git(&repo, &["tag", "v0.9.0"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short1})")
+    );
+
+    git(&repo, &["commit", "--allow-empty", "-m", "second"])?;
+    let sha2 = git(&repo, &["rev-parse", "HEAD"])?;
+    let short2 = &sha2[..8];
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0-dev ({short2})")
+    );
+
+    git(&repo, &["tag", "-f", "-a", "v0.9.0", "-m", "release"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short2})")
+    );
+
+    git(&repo, &["pack-refs", "--all"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short2})")
+    );
+
+    git(&repo, &["tag", "-f", "v0.9.0"])?;
+    git(&repo, &["pack-refs", "--all"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short2})")
+    );
+
+    git(&repo, &["checkout", "-b", "feature/slash-test"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "slash"])?;
+    git(&repo, &["pack-refs", "--all"])?;
+    let sha3 = git(&repo, &["rev-parse", "HEAD"])?;
+    let short3 = &sha3[..8];
+    let slash_stdout = run_build_script_raw(&bin, &repo, "0.9.0")?;
+    assert!(
+        slash_stdout
+            .lines()
+            .any(|line| line == format!("cargo:rustc-env=JACKIN_VERSION=0.9.0-dev ({short3})")),
+        "{slash_stdout}"
+    );
+    let expected_heads_rerun = format!(
+        "cargo:rerun-if-changed={}",
+        repo.join(".git/refs/heads").display()
+    );
+    assert!(
+        slash_stdout
+            .lines()
+            .any(|line| line == expected_heads_rerun),
+        "expected {expected_heads_rerun} in:\n{slash_stdout}"
+    );
+    Ok(())
 }
