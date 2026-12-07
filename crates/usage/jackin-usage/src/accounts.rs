@@ -198,7 +198,7 @@ impl AccountRegistry {
             return Ok(None);
         };
         let outdated: bool = existing.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures')) AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')",
+            "SELECT (EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures')) AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')) OR NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
             [],
             |row| row.get(0),
         )?;
