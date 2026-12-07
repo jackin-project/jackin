@@ -636,13 +636,21 @@ fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()
 }
 
 #[test]
-fn a_database_without_browser_profiles_initializes_the_table_on_read_only_open() -> Result<()> {
+fn browser_profile_migration_drains_slots_clears_browser_failures_and_drops_legacy_state()
+-> Result<()> {
     let temp = tempfile::tempdir()?;
     let legacy_dir = temp.path().join("legacy");
     std::fs::create_dir(&legacy_dir)?;
     std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
-    let legacy_path = legacy_dir.join("accounts.db");
-    let raw = rusqlite::Connection::open(&legacy_path)?;
+    let path = legacy_dir.join("accounts.sqlite3");
+    let vault = Arc::new(Vault::default());
+    let browser_id = Uuid::new_v4();
+    let other_id = Uuid::new_v4();
+    let browser_slot = Uuid::new_v4();
+    let other_slot = Uuid::new_v4();
+    vault.store(browser_slot, &bytes("old browser session"))?;
+    vault.store(other_slot, &bytes("other account"))?;
+    let raw = rusqlite::Connection::open(&path)?;
     raw.execute_batch(
         "CREATE TABLE accounts (
             id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
@@ -652,28 +660,80 @@ fn a_database_without_browser_profiles_initializes_the_table_on_read_only_open()
         CREATE TABLE refresh_failures (
             id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
             retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
-        );",
+        );
+        CREATE TABLE browser_profiles (
+            id TEXT PRIMARY KEY, signed_in_at INTEGER NOT NULL, browser TEXT NOT NULL
+        );
+        CREATE TABLE retired_slots (slot TEXT PRIMARY KEY);
+        CREATE TRIGGER clear_removed_browser_profile AFTER DELETE ON accounts BEGIN
+            DELETE FROM browser_profiles WHERE id=OLD.id;
+        END;",
     )?;
-    let id = Uuid::new_v4();
-    let slot = Uuid::new_v4();
     raw.execute(
-        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position) VALUES (?1,'openai-platform','Platform','browser-snapshot','org-fixture',?2,0)",
-        rusqlite::params![id.to_string(), slot.to_string()],
+        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position)
+         VALUES (?1,'openai-platform','Browser','browser-snapshot','org-browser',?2,0)",
+        rusqlite::params![browser_id.to_string(), browser_slot.to_string()],
+    )?;
+    raw.execute(
+        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position)
+         VALUES (?1,'claude','Other','oauth','other-user',?2,1)",
+        rusqlite::params![other_id.to_string(), other_slot.to_string()],
+    )?;
+    raw.execute(
+        "INSERT INTO browser_profiles VALUES (?1,100,'chrome')",
+        rusqlite::params![browser_id.to_string()],
+    )?;
+    raw.execute(
+        "INSERT INTO refresh_failures VALUES (?1,?2,'service',1,200,'browser failure',100)",
+        rusqlite::params![browser_id.to_string(), browser_slot.to_string()],
+    )?;
+    raw.execute(
+        "INSERT INTO refresh_failures VALUES (?1,?2,'network',1,200,'other failure',100)",
+        rusqlite::params![other_id.to_string(), other_slot.to_string()],
     )?;
     drop(raw);
-    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
-    let read_only = AccountRegistry::open_read_only_with_vault(
-        &legacy_path,
-        jackin_testkit::MemoryVault::shared(),
-    )?
-    .ok_or("missing registry")?;
-    let listed = read_only.list()?;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, id);
-    assert_eq!(listed[0].acquisition, AcquisitionMode::ManualBrowserCapture);
-    let snapshots = read_only.snapshots()?;
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].0.id, id);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let registry = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    assert_eq!(
+        registry
+            .list()?
+            .into_iter()
+            .find(|row| row.id == browser_id)
+            .map(|row| row.acquisition),
+        Some(AcquisitionMode::BrowserCapture)
+    );
+    assert!(!vault.values.lock().unwrap().contains_key(&browser_slot));
+    assert!(vault.values.lock().unwrap().contains_key(&other_slot));
+    let migrated = rusqlite::Connection::open(&path)?;
+    let table_exists: bool = migrated.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
+        [],
+        |row| row.get(0),
+    )?;
+    let trigger_exists: bool = migrated.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='clear_removed_browser_profile')",
+        [],
+        |row| row.get(0),
+    )?;
+    let browser_failures: i64 = migrated.query_row(
+        "SELECT count(*) FROM refresh_failures WHERE id=?1",
+        rusqlite::params![browser_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let other_failures: i64 = migrated.query_row(
+        "SELECT count(*) FROM refresh_failures WHERE id=?1",
+        rusqlite::params![other_id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert!(!table_exists);
+    assert!(!trigger_exists);
+    assert_eq!(browser_failures, 0);
+    assert_eq!(other_failures, 1);
+    drop(migrated);
+    drop(registry);
+    let reopened = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    assert_eq!(reopened.list()?.len(), 2);
+    assert!(vault.values.lock().unwrap().contains_key(&other_slot));
     Ok(())
 }
 

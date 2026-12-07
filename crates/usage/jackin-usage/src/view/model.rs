@@ -377,7 +377,7 @@ impl UsageView {
 
     pub fn manual_capture_ids(&self) -> Vec<Uuid> {
         self.accounts()
-            .filter(|(_, account)| account.acquisition == AcquisitionMode::ManualBrowserCapture)
+            .filter(|(_, account)| account.acquisition == AcquisitionMode::BrowserCapture)
             .map(|(_, account)| account.id)
             .collect()
     }

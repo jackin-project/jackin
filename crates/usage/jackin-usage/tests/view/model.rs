@@ -1572,7 +1572,7 @@ fn failure_recovery_command_uses_login_for_manual_parse_failure_and_none_for_ok(
         label: "alexey".to_owned(),
         identity: Some("org-123".to_owned()),
         plan: None,
-        acquisition: jackin_usage::AcquisitionMode::ManualBrowserCapture,
+        acquisition: jackin_usage::AcquisitionMode::BrowserCapture,
         freshness: FreshnessState::Fresh {
             fetched_at: NOW.0 - 60,
         },

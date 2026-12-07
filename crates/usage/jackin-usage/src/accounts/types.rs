@@ -72,9 +72,7 @@ impl UsageProvider {
 
     pub const fn default_acquisition(self) -> AcquisitionMode {
         match self {
-            Self::OpenAiPlatform | Self::GoogleCloudBilling => {
-                AcquisitionMode::ManualBrowserCapture
-            }
+            Self::OpenAiPlatform | Self::GoogleCloudBilling => AcquisitionMode::BrowserCapture,
             Self::Claude
             | Self::ChatGpt
             | Self::Muse

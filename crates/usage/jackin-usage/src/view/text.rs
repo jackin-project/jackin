@@ -314,8 +314,8 @@ pub fn offset_label(utc_offset_secs: i32) -> String {
 
 pub fn acquisition_verb(acquisition: AcquisitionMode) -> &'static str {
     match acquisition {
-        AcquisitionMode::PolledApi | AcquisitionMode::BrowserSession => "fetched",
-        AcquisitionMode::ManualBrowserCapture => "captured",
+        AcquisitionMode::PolledApi => "fetched",
+        AcquisitionMode::BrowserCapture => "captured",
         AcquisitionMode::PushStatusLine => "updated",
     }
 }
@@ -389,11 +389,9 @@ pub fn freshness(
             "waiting"
         } else {
             match acquisition {
-                AcquisitionMode::PolledApi | AcquisitionMode::BrowserSession => {
-                    "waiting for first refresh"
-                }
+                AcquisitionMode::PolledApi => "waiting for first refresh",
+                AcquisitionMode::BrowserCapture => "waiting for browser capture",
                 AcquisitionMode::PushStatusLine => "waiting for status-line hook",
-                AcquisitionMode::ManualBrowserCapture => "waiting for browser capture",
             }
         })],
         FreshnessState::Fresh { fetched_at } => {
@@ -403,14 +401,10 @@ pub fn freshness(
                 (AcquisitionMode::PolledApi, false) => {
                     (Tone::Dim, format!("live · {verb} {shown_age} ago"))
                 }
-                (AcquisitionMode::BrowserSession, true) => (Tone::Dim, format!("web {shown_age}")),
-                (AcquisitionMode::BrowserSession, false) => {
-                    (Tone::Dim, format!("live (web) · {verb} {shown_age} ago"))
-                }
-                (AcquisitionMode::ManualBrowserCapture, true) => {
+                (AcquisitionMode::BrowserCapture, true) => {
                     (Tone::Warn, format!("manual {shown_age}"))
                 }
-                (AcquisitionMode::ManualBrowserCapture, false) => {
+                (AcquisitionMode::BrowserCapture, false) => {
                     (Tone::Warn, format!("manual · {verb} {shown_age} ago"))
                 }
                 (AcquisitionMode::PushStatusLine, true) => (Tone::Dim, format!("hook {shown_age}")),
@@ -423,17 +417,15 @@ pub fn freshness(
         FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
             let secs = now.0.saturating_sub(fetched_at);
             let is_reset = matches!(freshness, FreshnessState::PastReset { .. });
-            let tone = if acquisition == AcquisitionMode::ManualBrowserCapture || secs > 3600 {
+            let tone = if acquisition == AcquisitionMode::BrowserCapture || secs > 3600 {
                 Tone::Warn
             } else {
                 Tone::Dim
             };
             let (narrow_prefix, wide_prefix) = match (acquisition, is_reset) {
-                (AcquisitionMode::ManualBrowserCapture, _) => ("manual stale", "manual · stale"),
+                (AcquisitionMode::BrowserCapture, _) => ("manual stale", "manual · stale"),
                 (AcquisitionMode::PolledApi, true) => ("reset", "reset"),
                 (AcquisitionMode::PolledApi, false) => ("stale", "stale"),
-                (AcquisitionMode::BrowserSession, true) => ("reset (web)", "reset (web)"),
-                (AcquisitionMode::BrowserSession, false) => ("stale (web)", "stale (web)"),
                 (AcquisitionMode::PushStatusLine, true) => ("hook reset", "hook reset"),
                 (AcquisitionMode::PushStatusLine, false) => ("hook stale", "hook stale"),
             };
@@ -487,7 +479,7 @@ pub fn capture_login_command(id: uuid::Uuid, form: IdForm) -> String {
 
 pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
     match account.acquisition {
-        AcquisitionMode::ManualBrowserCapture => "! capture failed",
+        AcquisitionMode::BrowserCapture => "! capture failed",
         _ => "! refresh failed",
     }
 }
@@ -495,7 +487,7 @@ pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
 pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<String> {
     match account.recovery_action() {
         Some(RecoveryAction::Recapture) => Some(
-            if account.acquisition == AcquisitionMode::ManualBrowserCapture
+            if account.acquisition == AcquisitionMode::BrowserCapture
                 || matches!(
                     account.outcome,
                     LastOutcome::Failed {
@@ -510,7 +502,7 @@ pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<
             },
         ),
         Some(RecoveryAction::Reconnect) => Some(reconnect_command(account.id, form)),
-        Some(_) if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
+        Some(_) if account.acquisition == AcquisitionMode::BrowserCapture => {
             Some(capture_login_command(account.id, form))
         }
         _ => None,

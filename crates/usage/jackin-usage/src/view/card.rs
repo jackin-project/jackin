@@ -582,7 +582,7 @@ fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) 
         return Vec::new();
     }
     match (account.acquisition, account.freshness) {
-        (AcquisitionMode::ManualBrowserCapture, _) => {
+        (AcquisitionMode::BrowserCapture, _) => {
             let cmd = text::capture_login_command(account.id, text::IdForm::Hyphenated);
             text::wrap(
                 vec![Span::plain(" ".repeat(MAIN_INDENT))],

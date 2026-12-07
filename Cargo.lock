@@ -2954,6 +2954,7 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows-native-keyring-store",
+ "zeroize",
 ]
 
 [[package]]
