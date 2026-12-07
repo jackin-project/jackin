@@ -933,9 +933,11 @@ fn local_profile_details(profile: &LocalProfile, view: &UsageView) -> Vec<String
         details.push(caption("Region", region));
     }
     if let Some(sessions) = profile.metrics.sessions_total {
-        let mut activity = format!("{sessions} sessions");
+        let session_noun = if sessions == 1 { "session" } else { "sessions" };
+        let mut activity = format!("{sessions} {session_noun}");
         if let Some(messages) = profile.metrics.messages_total {
-            activity.push_str(&format!(" · {messages} messages"));
+            let message_noun = if messages == 1 { "message" } else { "messages" };
+            activity.push_str(&format!(" · {messages} {message_noun}"));
         }
         details.push(caption("Activity", activity));
     }

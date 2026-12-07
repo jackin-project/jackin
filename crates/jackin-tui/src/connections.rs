@@ -55,7 +55,7 @@ pub(crate) struct Schedule {
     next: AtomicI64,
     next_hub: AtomicI64,
     active: AtomicBool,
-    local: std::sync::Mutex<Option<(i64, LocalInventory)>>,
+    local: std::sync::Mutex<Option<(i64, bool, LocalInventory)>>,
 }
 
 pub(crate) struct Attempt {
@@ -284,25 +284,27 @@ impl JackinBackend {
                 Some(prompt)=rx.recv()=>self.prompt(ticket,prompt),
             }
         };
-        let local = self.local_inventory(service, false, service.now().0).await;
+        let local = self.local_inventory(service, true, service.now().0).await;
         saved(service, id, Some(&local)).map_err(|e| e.to_string())
     }
 
     async fn local_inventory(&self, service: &OwnedLogin, force: bool, now: i64) -> LocalInventory {
         const LOCAL_TTL_SECS: i64 = 60;
-        if !force
-            && let Some((at, cached)) = locked(&self.usage_schedule.local).as_ref()
-            && now.saturating_sub(*at) < LOCAL_TTL_SECS
-        {
-            return cached.clone();
-        }
-        let inventory_fut = {
+        let (conceal, inventory_fut) = {
             let db = service.open_read_only_registry().ok().flatten();
             let conceal = db
                 .as_ref()
                 .and_then(|reg| reg.dashboard_settings().ok())
                 .is_some_and(|s| s.conceal_names);
-            jackin_usage::local::scan_local_profiles(
+            if !force
+                && let Some((at, cached_conceal, cached)) =
+                    locked(&self.usage_schedule.local).as_ref()
+                && *cached_conceal == conceal
+                && now.saturating_sub(*at) < LOCAL_TTL_SECS
+            {
+                return cached.clone();
+            }
+            let fut = jackin_usage::local::scan_local_profiles(
                 self.inputs.host.fs.as_ref(),
                 &self.inputs.env,
                 &self.inputs.host.home,
@@ -310,11 +312,73 @@ impl JackinBackend {
                 service.utc_offset_secs(),
                 db.as_ref(),
                 conceal,
-            )
+            );
+            (conceal, fut)
         };
         let inventory = inventory_fut.await;
-        *locked(&self.usage_schedule.local) = Some((now, inventory.clone()));
+        *locked(&self.usage_schedule.local) = Some((now, conceal, inventory.clone()));
         inventory
+    }
+}
+
+async fn board_update(
+    backend: JackinBackend,
+    service: OwnedLogin,
+    priority: bool,
+    edit: jackin_console::usage_connections::BoardEdit,
+    ticket: Ticket,
+    cancel: CancellationToken,
+) -> Msg {
+    if let jackin_console::usage_connections::BoardEdit::Refresh(provider) = &edit
+        && let Err(error) = refresh_accounts(
+            &service,
+            provider.is_none(),
+            true,
+            provider.as_deref(),
+            &cancel,
+        )
+        .await
+    {
+        return failure(ticket, error);
+    }
+    if let jackin_console::usage_connections::BoardEdit::Proxy(url) = &edit
+        && let Err(e) = service
+            .configure_proxy(
+                url.as_ref()
+                    .map(|k| Secret::new(k.expose().to_owned()))
+                    .as_ref(),
+            )
+            .await
+    {
+        return failure(ticket, e.to_string());
+    }
+    let prepared_service = service.clone();
+    let prepared =
+        tokio::task::spawn_blocking(move || board::prepare(&prepared_service, priority, edit))
+            .await;
+    let (priority, force_local) = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(e)) => return failure(ticket, e),
+        Err(_) => return failure(ticket, AdapterError::Dashboard.to_string()),
+    };
+    let now = service.now().0;
+    let local = backend.local_inventory(&service, force_local, now).await;
+    let state = Arc::clone(&backend.dashboard);
+    let output = tokio::task::spawn_blocking(move || {
+        board::load(
+            &service,
+            priority,
+            jackin_console::usage_connections::BoardEdit::Read,
+            &mut locked(&state),
+            now,
+            &local,
+        )
+    })
+    .await;
+    match output {
+        Ok(Ok(board)) => message(ticket, UsageUpdate::Board(Box::new(board))),
+        Ok(Err(e)) => failure(ticket, e),
+        Err(_) => failure(ticket, AdapterError::Dashboard.to_string()),
     }
 }
 
@@ -344,51 +408,10 @@ impl UsageConnections for JackinBackend {
         match action {
             UsageAction::Board { priority, edit } => {
                 let backend = self.clone();
-                let state = Arc::clone(&self.dashboard);
                 let cancel = self.inputs.cancel.child_token();
                 self.bridge.spawn(
                     failure(ticket, AdapterError::Dashboard.to_string()),
-                    async move {
-                        let force_local = matches!(
-                            edit,
-                            jackin_console::usage_connections::BoardEdit::Refresh(_)
-                        );
-                        if let jackin_console::usage_connections::BoardEdit::Refresh(provider) =
-                            &edit
-                            && let Err(error) = refresh_accounts(
-                                &service,
-                                provider.is_none(),
-                                true,
-                                provider.as_deref(),
-                                &cancel,
-                            )
-                            .await
-                        {
-                            return failure(ticket, error);
-                        }
-                        if let jackin_console::usage_connections::BoardEdit::Proxy(url) = &edit
-                            && let Err(e) = service
-                                .configure_proxy(
-                                    url.as_ref()
-                                        .map(|k| Secret::new(k.expose().to_owned()))
-                                        .as_ref(),
-                                )
-                                .await
-                        {
-                            return failure(ticket, e.to_string());
-                        }
-                        let now = service.now().0;
-                        let local = backend.local_inventory(&service, force_local, now).await;
-                        let output = tokio::task::spawn_blocking(move || {
-                            board::load(&service, priority, edit, &mut locked(&state), now, &local)
-                        })
-                        .await;
-                        match output {
-                            Ok(Ok(board)) => message(ticket, UsageUpdate::Board(Box::new(board))),
-                            Ok(Err(e)) => failure(ticket, e),
-                            Err(_) => failure(ticket, AdapterError::Dashboard.to_string()),
-                        }
-                    },
+                    board_update(backend, service, priority, edit, ticket, cancel),
                 );
             }
             UsageAction::Begin(choice) => {
@@ -574,6 +597,7 @@ async fn account_action(
                 .connect_hub(&address, &Secret::new(key.expose().to_owned()), id, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
         UsageAction::SyncHub(id) => {
@@ -582,11 +606,13 @@ async fn account_action(
                 .sync_hub(id, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
         UsageAction::RemoveHub(id) => {
             let id = Uuid::parse_str(&id).map_err(|_| AdapterError::HubId.to_string())?;
             service.remove_hub(id).await.map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
         UsageAction::List => {

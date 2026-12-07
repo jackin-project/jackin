@@ -548,6 +548,38 @@ fn attention(view: &UsageView, accounts: &[UsageEntry]) -> Vec<UsageEntry> {
         .collect()
 }
 
+pub(super) fn prepare(
+    service: &OwnedLogin,
+    priority: bool,
+    edit: BoardEdit,
+) -> Result<(bool, bool), ConnectionError> {
+    let force_local = matches!(
+        edit,
+        BoardEdit::Refresh(_)
+            | BoardEdit::Settings(_)
+            | BoardEdit::Move {
+                scope: OrderingScope::Account,
+                ..
+            }
+    );
+    if matches!(edit, BoardEdit::DefaultTab) {
+        let db = match service.open_read_only_registry()? {
+            Some(db) => db,
+            None => service.open_registry()?,
+        };
+        let settings = db.dashboard_settings()?;
+        return Ok((!settings.default_all, force_local));
+    }
+    if !matches!(
+        edit,
+        BoardEdit::Read | BoardEdit::Refresh(_) | BoardEdit::Proxy(_)
+    ) {
+        let mut db = service.open_registry()?;
+        apply(&mut db, edit)?;
+    }
+    Ok((priority, force_local))
+}
+
 pub(super) fn load(
     service: &OwnedLogin,
     priority: bool,

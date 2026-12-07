@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use super::owned_usage::BOARD;
 use jackin_core::{CriticalWrite, SecretBytes};
 use jackin_testkit::{
     ConsoleRig, MemoryVault, Rig, TestResult, USAGE_VIEW_NOW, guard, pin_usage_view_clock,
 };
 use jackin_usage::accounts::{AccountRegistry, CandidateIdentity, DATABASE_PATH, UsageProvider};
 use serde_json::json;
+use termrock::core::id::WidgetId;
 
 async fn seed_profiles(home: &std::path::Path) -> TestResult {
     let claude_dir = home.join(".claude2");
@@ -109,6 +111,23 @@ fn seed_accounts(path: &std::path::Path) -> TestResult {
     Ok(())
 }
 
+async fn focus_id(console: &mut ConsoleRig, id: WidgetId) -> TestResult {
+    for _ in 0..32 {
+        if console.console().app().shell.focus.current() == Some(id) {
+            return Ok(());
+        }
+        console.keys("tab")?;
+        console.settle().await?;
+    }
+    Err(format!("cannot focus {id:?}:\n{}", console.screen()).into())
+}
+
+async fn activate_id(console: &mut ConsoleRig, id: WidgetId) -> TestResult {
+    focus_id(console, id).await?;
+    console.keys("enter")?;
+    console.settle().await
+}
+
 #[tokio::test]
 async fn unified_screen_hides_sentinel_and_renders_clean_provider_labels_and_local_profiles()
 -> TestResult {
@@ -163,6 +182,18 @@ async fn unified_screen_hides_sentinel_and_renders_clean_provider_labels_and_loc
             "{priority_screen}"
         );
 
+        console.keys("2")?;
+        console.settle().await?;
+        let all_screen = console.screen();
+        assert!(
+            all_screen.contains("Accounts & Usage › All Accounts"),
+            "{all_screen}"
+        );
+        assert!(
+            all_screen.contains("Local profiles: ~/.claude2"),
+            "{all_screen}"
+        );
+
         console.keys("3")?;
         console.settle().await?;
         let local_screen = console.screen();
@@ -204,6 +235,37 @@ async fn unified_screen_hides_sentinel_and_renders_clean_provider_labels_and_loc
             "{c_exec_screen}"
         );
         assert!(!c_exec_screen.contains("Unsupported"), "{c_exec_screen}");
+
+        console.keys("2")?;
+        console.settle().await?;
+        activate_id(&mut console, WidgetId::of(BOARD).sub("more")).await?;
+        activate_id(&mut console, WidgetId::of(BOARD).sub("settings")).await?;
+        focus_id(&mut console, WidgetId::of(BOARD).sub("conceal_names")).await?;
+        console.keys("space")?;
+        console.settle().await?;
+        activate_id(&mut console, WidgetId::of(BOARD).sub("save")).await?;
+
+        let concealed_all = console.screen();
+        assert!(!concealed_all.contains("~/.claude2"), "{concealed_all}");
+        assert!(
+            !concealed_all.contains("work@example.com"),
+            "{concealed_all}"
+        );
+
+        console.keys("3")?;
+        console.settle().await?;
+        let concealed_local = console.screen();
+        assert!(concealed_local.contains("profile-"), "{concealed_local}");
+        assert!(!concealed_local.contains("~/.claude2"), "{concealed_local}");
+        assert!(!concealed_local.contains("~/.codex"), "{concealed_local}");
+        assert!(
+            !concealed_local.contains("~/.omp/profiles/work"),
+            "{concealed_local}"
+        );
+        assert!(
+            !concealed_local.contains("work@example.com"),
+            "{concealed_local}"
+        );
         Ok(())
     })
     .await
