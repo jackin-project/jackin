@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use jackin_core::{Secret, SecretBytes};
 use jackin_usage::accounts::{
-    AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault,
-    FailureKind, UsageProvider,
+    AccountPreferences, AccountRegistry, AcquisitionMode, CandidateIdentity, ConnectionError,
+    CredentialVault, FailureKind, UsageProvider,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -632,6 +632,48 @@ fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()
     )?
     .ok_or("missing registry")?;
     assert!(read_only.failure(id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_database_without_browser_profiles_initializes_the_table_on_read_only_open() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let legacy_dir = temp.path().join("legacy");
+    std::fs::create_dir(&legacy_dir)?;
+    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
+    let legacy_path = legacy_dir.join("accounts.db");
+    let raw = rusqlite::Connection::open(&legacy_path)?;
+    raw.execute_batch(
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
+            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
+            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
+        );
+        CREATE TABLE refresh_failures (
+            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
+            retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
+        );",
+    )?;
+    let id = Uuid::new_v4();
+    let slot = Uuid::new_v4();
+    raw.execute(
+        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position) VALUES (?1,'openai-platform','Platform','browser-snapshot','org-fixture',?2,0)",
+        rusqlite::params![id.to_string(), slot.to_string()],
+    )?;
+    drop(raw);
+    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
+    let read_only = AccountRegistry::open_read_only_with_vault(
+        &legacy_path,
+        jackin_testkit::MemoryVault::shared(),
+    )?
+    .ok_or("missing registry")?;
+    let listed = read_only.list()?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].acquisition, AcquisitionMode::ManualBrowserCapture);
+    let snapshots = read_only.snapshots()?;
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].0.id, id);
     Ok(())
 }
 
