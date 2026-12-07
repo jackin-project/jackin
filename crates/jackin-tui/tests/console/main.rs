@@ -10,6 +10,7 @@ mod extension_usage;
 mod fixed;
 mod github;
 mod lifecycle;
+mod local_profiles;
 mod mixed_usage;
 mod onepassword;
 mod overlap_usage;

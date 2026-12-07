@@ -132,7 +132,7 @@ async fn no_account_kind_puts_a_credential_value_into_a_projected_field_or_a_scr
             ));
         }
         found.extend(leaks("the registry", &format!("{registry:#?}")));
-        console.keys("u")?;
+        console.keys("u 4")?;
         let usage = console.screen();
         for name in ["work", "envy", "vault", "keyfile"] {
             assert!(usage.contains(name), "the usage page lists {name}: {usage}");

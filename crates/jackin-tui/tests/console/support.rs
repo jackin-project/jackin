@@ -118,7 +118,8 @@ impl Lab {
         self.console.settle().await?;
         let view = self.console.screen();
         assert!(
-            view.contains(&format!("Accounts › {provider} › {name}")),
+            view.contains("Accounts & Usage › Execution")
+                && view.contains(&format!("{provider} · {name}")),
             "{view}"
         );
         Ok(())
@@ -131,6 +132,7 @@ impl Lab {
 
     pub(crate) async fn open_form(&mut self, name: &str) -> TestResult {
         self.step("c").await?;
+        self.step("e").await?;
         self.step("a").await?;
         self.step("enter").await?;
         self.console.type_text(name);

@@ -1072,6 +1072,7 @@ async fn an_account_added_by_the_cli_shows_on_the_visible_accounts_view() -> Tes
     guard(async {
         let mut lab = Lab::open().await?;
         lab.step("c").await?;
+        lab.step("4").await?;
         let before = lab.console.screen();
         assert!(!before.contains("spare"), "{before}");
         cli_adds_an_account(&lab, "spare").await?;

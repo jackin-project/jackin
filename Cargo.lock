@@ -2750,7 +2750,7 @@ dependencies = [
 [[package]]
 name = "jackin-console"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "clap",
  "ratatui",
@@ -6637,7 +6637,7 @@ dependencies = [
 [[package]]
 name = "termrock"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "termrock-catalog",
  "termrock-cli",
@@ -6665,7 +6665,7 @@ dependencies = [
 [[package]]
 name = "termrock-catalog"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-collections",
@@ -6679,7 +6679,7 @@ dependencies = [
 [[package]]
 name = "termrock-cli"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "clap",
  "termrock-core",
@@ -6689,7 +6689,7 @@ dependencies = [
 [[package]]
 name = "termrock-collections"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6708,7 +6708,7 @@ dependencies = [
 [[package]]
 name = "termrock-controls"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-core",
@@ -6722,7 +6722,7 @@ dependencies = [
 [[package]]
 name = "termrock-core"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "clap",
  "ratatui",
@@ -6735,7 +6735,7 @@ dependencies = [
 [[package]]
 name = "termrock-dialogs"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-collections",
@@ -6755,7 +6755,7 @@ dependencies = [
 [[package]]
 name = "termrock-editors"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6773,7 +6773,7 @@ dependencies = [
 [[package]]
 name = "termrock-feedback"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6787,7 +6787,7 @@ dependencies = [
 [[package]]
 name = "termrock-fields"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6803,7 +6803,7 @@ dependencies = [
 [[package]]
 name = "termrock-grid"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6819,7 +6819,7 @@ dependencies = [
 [[package]]
 name = "termrock-layout"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6834,7 +6834,7 @@ dependencies = [
 [[package]]
 name = "termrock-metrics"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "serde_json",
 ]
@@ -6842,7 +6842,7 @@ dependencies = [
 [[package]]
 name = "termrock-navigation"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-collections",
@@ -6859,7 +6859,7 @@ dependencies = [
 [[package]]
 name = "termrock-overlays"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6874,7 +6874,7 @@ dependencies = [
 [[package]]
 name = "termrock-runtime"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-core",
@@ -6886,7 +6886,7 @@ dependencies = [
 [[package]]
 name = "termrock-session"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "libc",
  "ratatui",
@@ -6898,7 +6898,7 @@ dependencies = [
 [[package]]
 name = "termrock-shell"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",
@@ -6917,7 +6917,7 @@ dependencies = [
 [[package]]
 name = "termrock-terminal"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termpane",
@@ -6934,7 +6934,7 @@ dependencies = [
 [[package]]
 name = "termrock-text"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-metrics",
@@ -6945,7 +6945,7 @@ dependencies = [
 [[package]]
 name = "termrock-theme"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-core",
@@ -6954,7 +6954,7 @@ dependencies = [
 [[package]]
 name = "termrock-viewport"
 version = "0.1.0"
-source = "git+https://github.com/tailrocks/termrock?rev=b6e61b3dd357ca19084b56340b9d24dfaf7f13ad#b6e61b3dd357ca19084b56340b9d24dfaf7f13ad"
+source = "git+https://github.com/tailrocks/termrock?rev=6caf299fa76793c97bc35a0f48775a3aeee49e6b#6caf299fa76793c97bc35a0f48775a3aeee49e6b"
 dependencies = [
  "ratatui",
  "termrock-controls",

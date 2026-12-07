@@ -47,6 +47,7 @@ async fn the_live_form_labels_the_sources_and_preselects_the_local_folder() -> T
     guard(async {
         let mut lab = Lab::open().await?;
         lab.step("c").await?;
+        lab.step("e").await?;
         lab.step("a").await?;
         let form = lab.console.screen();
         assert!(
@@ -218,6 +219,7 @@ async fn an_env_account_shows_as_a_host_variable_and_its_edit_is_refused_with_th
             .await?;
         lab.reopen().await?;
         lab.step("c").await?;
+        lab.step("e").await?;
         for _ in 0..8 {
             if lab.console.screen().contains("Credential    Host env") {
                 break;

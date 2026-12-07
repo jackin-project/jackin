@@ -1,24 +1,24 @@
-  jackin❯    File   Go   Help       …  Accounts › Overview  inside the sandbox  
+  jackin❯    File   Go   Help               …  Accounts & Usage › All Accounts  
                                                                                 
- ╭─ Accounts ──────────────────────────────────────── 14 usage · 1 execution ─╮ 
- │ ▎   Overview                                                             ┃ │ 
- │     Usage accounts                                           14 accounts ┃ │ 
- │       Claude · work@example.com                                   Claude ┃ │ 
- │       Claude · work2@example.com                                  Claude ┃ │ 
- │       ChatGPT / Codex · work@example.com                 ChatGPT / Codex ┆ │ 
- │       ChatGPT / Codex · home@example.com                 ChatGPT / Codex ┆ │ 
- │       Muse · work@example.com                                       Muse ┆ │ 
- │       Grok Account                                                  Grok ┆ │ 
- │       Kimi Code                                                     Kimi ┆ │ 
- │       Z.ai Account                                                  Z.ai ┆ │ 
- │       MiniMax Token Plan                                         MiniMax ┆ │ 
+ ╭─ Accounts & Usage ─────────────────────────────────────────── 14 accounts ─╮ 
+ │   1/p Priority    2/a All Accounts    3/l Local Profiles    4/e Execution  │ 
+ │   Priority    Connect…    Providers    Refresh    Attention…    Manage     │ 
+ │   Readings                                                                 │ 
+ │     Account                       Reading      Value                       │ 
+ │     Claude                                                                 │ 
+ │   ▎ Claude · work@example.com     Weekly       9% used · 2d 15h            │ 
+ │     Claude · work2@example.com    Weekly       2% used · 5d 3h             │ 
+ │     ChatGPT / Codex                                                        │ 
+ │     ChatGPT / Codex ·             Weekly       1% used · 4d 6h             │ 
+ │     work@example.com                                                       │ 
+ │     ChatGPT / Codex ·             Weekly       2% used · 4d 12h            │ 
+ │     home@example.com                                                       │ 
+ │     Muse                                                                   │ 
+ │    Claude · work@example.com                                      Claude   │ 
+ │    ─────────────────────────────────────────────────────────────────────   │ 
+ │    Weekly                          ━━──────────  9% used · 2d 15h          │ 
+ │    Fable weekly                    ────────────  0% used · 2d 15h          │ 
+ │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
-   Overview                              14 usage · 1 execution · Tab details   
-   ──────────────────────────────────────────────────────────────────────────   
-   Select Usage accounts to browse connected identities.                        
-                                                                                
-                                                                                
-                                                                                
-                                                                                
- Enter Details  r Refresh execution  n Add usage account  Esc Back  …           
+ 1–4 Lens  ↑↓ Move  Enter Readings  m Manage  r Refresh  Esc Back  …            

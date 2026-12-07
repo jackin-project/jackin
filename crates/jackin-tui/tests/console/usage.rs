@@ -36,7 +36,7 @@ async fn usage_page_lists_accounts_with_no_windows() -> TestResult {
                 .all(|a| a.usage.windows.is_empty()),
             "no usage window is invented"
         );
-        console.keys("u")?;
+        console.keys("u 4")?;
         let screen = console.screen();
         assert!(screen.contains("work"), "{screen}");
         assert!(screen.contains("spare"), "{screen}");

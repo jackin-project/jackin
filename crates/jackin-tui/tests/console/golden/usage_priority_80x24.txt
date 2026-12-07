@@ -1,14 +1,14 @@
-  jackin❯    File   Go   Help          …  Usage › Overview  inside the sandbox  
+  jackin❯    File   Go   Help                   …  Accounts & Usage › Priority  
                                                                                 
- ╭─ Priority ──────────────────────────────────────────────────── 4 readings ─╮ 
- │   All Usage    Providers    Refresh    Attention…    Details               │ 
+ ╭─ Accounts & Usage ──────────────────────────────────────────── 4 readings ─╮ 
+ │   1/p Priority    2/a All Accounts    3/l Local Profiles    4/e Execution  │ 
+ │   All Accounts    Connect…    Providers    Refresh    Attention…           │ 
+ │   Details                                                                  │ 
  │  Reading                                                          Value    │ 
  │  ▎› FAILING · Antigravity (Google AI) · personal@exampl… failed 1d 0h ago  │ 
- │     NEAR LIMIT · Muse · work@example.com · Muse          99% used · 5d 8h  │ 
+ │     NEAR LIMIT · Muse · work@example.com                 99% used · 5d 8h  │ 
  │     NEAR LIMIT · Antigravity (Google AI) · personal@ex… >99% used · 1d 7h  │ 
  │     DUPLICATE · Antigravity (Google AI) · pers… duplicate · 2 connections  │ 
- │                                                                            │ 
- │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
@@ -17,8 +17,8 @@
  │    FAILING · Antigravity (Google AI) · personal@example.com… Antigravity   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Refresh                                       failed 1d 0h ago          │ 
- │                                                                            │ 
+ │    Plan · Google AI Ultra                                                  │ 
  │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
- p Priority  → Full text  a All Usage  ↑↓ Move  Enter Open  Esc Back  …         
+ 1–4 Lens  → Full text  ↑↓ Move  Enter Details  r Refresh  Esc Back  …          

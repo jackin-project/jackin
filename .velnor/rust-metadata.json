@@ -3245,7 +3245,7 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "92e00ee8a745e82eb76d9b05e9b330169c3b4bc23f1daa9d41266cd2b63c10d3",
+    "Cargo.toml": "39bf37e7acafbc12882077b82fe490c9edcd7fb698d77db0751f3866711da8ba",
     "crates/jackin-core/Cargo.toml": "04c029db8cc2ff115fa862c51d6362514737c8fb906dd6554d19e1b1ffc09fb3",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",

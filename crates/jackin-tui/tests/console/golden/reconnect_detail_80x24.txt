@@ -1,8 +1,8 @@
-  jackin❯    File   Go   Help                     …  Accounts › Usage accounts  
+  jackin❯    File   Go   Help               …  Accounts & Usage › All Accounts  
                                                                                 
- ╭─ Accounts ───────────────────────────────────────── 1 usage · 1 execution ─╮ 
- │     Overview                                                             ┃ │ 
- │     Usage accounts                                             1 account ┃ │ 
+ ╭─ Accounts & Usage ───────────────────────────────────────────── 1 account ─╮ 
+ │   1/p Priority    2/a All Accounts    3/l Local Profiles    4/e Execution  │ 
+ │   Priority    Connect…    Providers    Refresh    Attention…    Manage     │ 
  │ ╭─ Account usage ──────────────────────────────────────────────────── × ─╮ │ 
  │ │   Antigravity · personal@example.com · Antigravity (Google AI)         │ │ 
  │ │   Google AI Ultra · failed · fetched 1d 5h ago                         │ │ 
@@ -12,13 +12,13 @@
  │ │                                                                        │ │ 
  │ │                                                                        │ │ 
  │ │                                                                        │ │ 
- ╰─│                                                                        │─╯ 
-   │     Reconnect Antigravity…   Rename…   Remove…   All accounts   Back   │   
-   │                                                Cancel  ▎Full details   │   
-   ╰────────────────────────────────────────────────────────────────────────╯   
-   1 account                                                                    
-                                                                                
-                                                                                
-                                                                                
+ │ │                                                                        │ │ 
+ │ │     Reconnect Antigravity…   Rename…   Remove…   All accounts   Back   │ │ 
+ │ │                                                Cancel  ▎Full details   │ │ 
+ │ ╰────────────────────────────────────────────────────────────────────────╯ │ 
+ │    Claude Weekly                ━━━━━━━━━━━━  failed · >99% used · 1d 7h   │ 
+ │    Weekly                       ────────────  failed · <1% used · 3d 20h   │ 
+ │                                                                            │ 
+ ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
  Tab Next field  Enter Full details  Esc Cancel                                 

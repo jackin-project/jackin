@@ -12,6 +12,7 @@ use jackin_console::usage_connections::{UsageAction, UsageConnections, UsageEntr
 use jackin_console::world::Msg;
 use jackin_core::Secret;
 use jackin_usage::accounts::{ConnectedAccount, ConnectionError};
+use jackin_usage::local::LocalInventory;
 use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, open_browser};
 use jackin_usage::presentation as display;
 use serde_json::Value;
@@ -54,6 +55,7 @@ pub(crate) struct Schedule {
     next: AtomicI64,
     next_hub: AtomicI64,
     active: AtomicBool,
+    local: std::sync::Mutex<Option<(i64, bool, LocalInventory)>>,
 }
 
 pub(crate) struct Attempt {
@@ -77,35 +79,49 @@ fn failure(ticket: Ticket, e: impl std::fmt::Display) -> Msg {
     message(ticket, UsageUpdate::Failed(e.to_string()))
 }
 
-fn entries(service: &OwnedLogin) -> Result<Vec<UsageEntry>, ConnectionError> {
+fn entries(
+    service: &OwnedLogin,
+    local: Option<&LocalInventory>,
+) -> Result<Vec<UsageEntry>, ConnectionError> {
     Ok(display::entries(service)?
         .into_iter()
-        .map(|a| UsageEntry {
-            id: a.id,
-            provider: a.provider,
-            label: a.label,
-            summary: a.summary.into_boxed_slice(),
-            details: a.details,
-            hub: a.hub,
-            region: a.region,
-            device_login: a.device_login,
-            resets: a
-                .resets
-                .into_iter()
-                .map(|r| jackin_console::usage_connections::ResetItem {
-                    index: r.index,
-                    identity: r.identity,
-                    description: r.description,
-                    usable: r.usable,
-                })
-                .collect(),
+        .map(|a| {
+            let linked_profiles = Uuid::parse_str(&a.id)
+                .ok()
+                .and_then(|id| local.map(|inv| display::linked_profile_badges(inv, id)))
+                .unwrap_or_default();
+            UsageEntry {
+                id: a.id,
+                provider: a.provider,
+                label: a.label,
+                summary: a.summary.into_boxed_slice(),
+                details: a.details,
+                hub: a.hub,
+                region: a.region,
+                device_login: a.device_login,
+                resets: a
+                    .resets
+                    .into_iter()
+                    .map(|r| jackin_console::usage_connections::ResetItem {
+                        index: r.index,
+                        identity: r.identity,
+                        description: r.description,
+                        usable: r.usable,
+                    })
+                    .collect(),
+                linked_profiles,
+            }
         })
         .collect())
 }
 
-fn saved(service: &OwnedLogin, id: Uuid) -> Result<UsageUpdate, ConnectionError> {
+fn saved(
+    service: &OwnedLogin,
+    id: Uuid,
+    local: Option<&LocalInventory>,
+) -> Result<UsageUpdate, ConnectionError> {
     Ok(UsageUpdate::Saved(
-        entries(service)?
+        entries(service, local)?
             .into_iter()
             .find(|entry| entry.id == id.to_string())
             .ok_or(ConnectionError::Changed)?,
@@ -268,7 +284,101 @@ impl JackinBackend {
                 Some(prompt)=rx.recv()=>self.prompt(ticket,prompt),
             }
         };
-        saved(service, id).map_err(|e| e.to_string())
+        let local = self.local_inventory(service, true, service.now().0).await;
+        saved(service, id, Some(&local)).map_err(|e| e.to_string())
+    }
+
+    async fn local_inventory(&self, service: &OwnedLogin, force: bool, now: i64) -> LocalInventory {
+        const LOCAL_TTL_SECS: i64 = 60;
+        let (conceal, inventory_fut) = {
+            let db = service.open_read_only_registry().ok().flatten();
+            let conceal = db
+                .as_ref()
+                .and_then(|reg| reg.dashboard_settings().ok())
+                .is_some_and(|s| s.conceal_names);
+            if !force
+                && let Some((at, cached_conceal, cached)) =
+                    locked(&self.usage_schedule.local).as_ref()
+                && *cached_conceal == conceal
+                && now.saturating_sub(*at) < LOCAL_TTL_SECS
+            {
+                return cached.clone();
+            }
+            let fut = jackin_usage::local::scan_local_profiles(
+                self.inputs.host.fs.as_ref(),
+                &self.inputs.env,
+                &self.inputs.host.home,
+                jackin_core::Timestamp(now),
+                service.utc_offset_secs(),
+                db.as_ref(),
+                conceal,
+            );
+            (conceal, fut)
+        };
+        let inventory = inventory_fut.await;
+        *locked(&self.usage_schedule.local) = Some((now, conceal, inventory.clone()));
+        inventory
+    }
+}
+
+async fn board_update(
+    backend: JackinBackend,
+    service: OwnedLogin,
+    priority: bool,
+    edit: jackin_console::usage_connections::BoardEdit,
+    ticket: Ticket,
+    cancel: CancellationToken,
+) -> Msg {
+    if let jackin_console::usage_connections::BoardEdit::Refresh(provider) = &edit
+        && let Err(error) = refresh_accounts(
+            &service,
+            provider.is_none(),
+            true,
+            provider.as_deref(),
+            &cancel,
+        )
+        .await
+    {
+        return failure(ticket, error);
+    }
+    if let jackin_console::usage_connections::BoardEdit::Proxy(url) = &edit
+        && let Err(e) = service
+            .configure_proxy(
+                url.as_ref()
+                    .map(|k| Secret::new(k.expose().to_owned()))
+                    .as_ref(),
+            )
+            .await
+    {
+        return failure(ticket, e.to_string());
+    }
+    let prepared_service = service.clone();
+    let prepared =
+        tokio::task::spawn_blocking(move || board::prepare(&prepared_service, priority, edit))
+            .await;
+    let (priority, force_local) = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(e)) => return failure(ticket, e),
+        Err(_) => return failure(ticket, AdapterError::Dashboard.to_string()),
+    };
+    let now = service.now().0;
+    let local = backend.local_inventory(&service, force_local, now).await;
+    let state = Arc::clone(&backend.dashboard);
+    let output = tokio::task::spawn_blocking(move || {
+        board::load(
+            &service,
+            priority,
+            jackin_console::usage_connections::BoardEdit::Read,
+            &mut locked(&state),
+            now,
+            &local,
+        )
+    })
+    .await;
+    match output {
+        Ok(Ok(board)) => message(ticket, UsageUpdate::Board(Box::new(board))),
+        Ok(Err(e)) => failure(ticket, e),
+        Err(_) => failure(ticket, AdapterError::Dashboard.to_string()),
     }
 }
 
@@ -283,6 +393,7 @@ impl UsageConnections for JackinBackend {
     fn accounts_opened(&self) {
         self.usage_schedule.next_hub.store(0, Ordering::Release);
         self.usage_schedule.next.store(0, Ordering::Release);
+        *locked(&self.usage_schedule.local) = None;
         self.schedule_usage(self.inputs.host.clock.now().0);
     }
 
@@ -296,46 +407,11 @@ impl UsageConnections for JackinBackend {
         };
         match action {
             UsageAction::Board { priority, edit } => {
-                let state = Arc::clone(&self.dashboard);
+                let backend = self.clone();
                 let cancel = self.inputs.cancel.child_token();
                 self.bridge.spawn(
                     failure(ticket, AdapterError::Dashboard.to_string()),
-                    async move {
-                        if let jackin_console::usage_connections::BoardEdit::Refresh(provider) =
-                            &edit
-                            && let Err(error) = refresh_accounts(
-                                &service,
-                                provider.is_none(),
-                                true,
-                                provider.as_deref(),
-                                &cancel,
-                            )
-                            .await
-                        {
-                            return failure(ticket, error);
-                        }
-                        if let jackin_console::usage_connections::BoardEdit::Proxy(url) = &edit
-                            && let Err(e) = service
-                                .configure_proxy(
-                                    url.as_ref()
-                                        .map(|k| Secret::new(k.expose().to_owned()))
-                                        .as_ref(),
-                                )
-                                .await
-                        {
-                            return failure(ticket, e.to_string());
-                        }
-                        let now = service.now().0;
-                        let output = tokio::task::spawn_blocking(move || {
-                            board::load(&service, priority, edit, &mut locked(&state), now)
-                        })
-                        .await;
-                        match output {
-                            Ok(Ok(board)) => message(ticket, UsageUpdate::Board(Box::new(board))),
-                            Ok(Err(e)) => failure(ticket, e),
-                            Err(_) => failure(ticket, AdapterError::Dashboard.to_string()),
-                        }
-                    },
+                    board_update(backend, service, priority, edit, ticket, cancel),
                 );
             }
             UsageAction::Begin(choice) => {
@@ -402,10 +478,11 @@ impl UsageConnections for JackinBackend {
                     url: None,
                 });
 
+                let backend = self.clone();
                 self.bridge.spawn(
                     failure(ticket, AdapterError::Operation.to_string()),
                     async move {
-                        let result = account_action(&service, action, &cancel).await;
+                        let result = account_action(&backend, &service, action, &cancel).await;
                         match result {
                             Ok(update) => message(ticket, update),
                             Err(e) => failure(ticket, e),
@@ -478,6 +555,7 @@ pub fn read_usage_board(
         jackin_console::usage_connections::BoardEdit::Read,
         &mut jackin_usage::dashboard::DashboardMemory::default(),
         service.now().0,
+        &LocalInventory::default(),
     )
 }
 
@@ -498,6 +576,7 @@ fn hubs(service: &OwnedLogin) -> Result<UsageUpdate, ConnectionError> {
 }
 
 async fn account_action(
+    backend: &JackinBackend,
     service: &OwnedLogin,
     action: UsageAction,
     cancel: &CancellationToken,
@@ -518,6 +597,7 @@ async fn account_action(
                 .connect_hub(&address, &Secret::new(key.expose().to_owned()), id, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
         UsageAction::SyncHub(id) => {
@@ -526,16 +606,23 @@ async fn account_action(
                 .sync_hub(id, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
         UsageAction::RemoveHub(id) => {
             let id = Uuid::parse_str(&id).map_err(|_| AdapterError::HubId.to_string())?;
             service.remove_hub(id).await.map_err(|e| e.to_string())?;
+            *locked(&backend.usage_schedule.local) = None;
             hubs(service).map_err(|e| e.to_string())
         }
-        UsageAction::List => entries(service)
-            .map(UsageUpdate::Accounts)
-            .map_err(|e| e.to_string()),
+        UsageAction::List => {
+            let local = backend
+                .local_inventory(service, false, service.now().0)
+                .await;
+            entries(service, Some(&local))
+                .map(UsageUpdate::Accounts)
+                .map_err(|e| e.to_string())
+        }
         UsageAction::Redeem {
             account,
             index,
@@ -571,7 +658,10 @@ async fn account_action(
                 .redeem_reset(selection, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut row = entries(service)
+            let local = backend
+                .local_inventory(service, false, service.now().0)
+                .await;
+            let mut row = entries(service, Some(&local))
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .find(|r| r.id == account)
@@ -585,8 +675,11 @@ async fn account_action(
                 .with_registry(move |mut db| db.remove(id))
                 .await
                 .map_err(|e| e.to_string())?;
+            let local = backend
+                .local_inventory(service, true, service.now().0)
+                .await;
             Ok(UsageUpdate::Accounts(
-                entries(service).map_err(|e| e.to_string())?,
+                entries(service, Some(&local)).map_err(|e| e.to_string())?,
             ))
         }
         UsageAction::Rename { id, name } => {
@@ -602,7 +695,10 @@ async fn account_action(
                 })
                 .await
                 .map_err(|e| e.to_string())?;
-            saved(service, id).map_err(|e| e.to_string())
+            let local = backend
+                .local_inventory(service, true, service.now().0)
+                .await;
+            saved(service, id, Some(&local)).map_err(|e| e.to_string())
         }
         UsageAction::Refresh(id) => {
             let id = Uuid::parse_str(&id).map_err(|_| AdapterError::AccountId.to_string())?;
@@ -617,7 +713,10 @@ async fn account_action(
                 .refresh(&account, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
-            saved(service, id).map_err(|e| e.to_string())
+            let local = backend
+                .local_inventory(service, true, service.now().0)
+                .await;
+            saved(service, id, Some(&local)).map_err(|e| e.to_string())
         }
         _ => Err(AdapterError::Unsupported.to_string()),
     }
@@ -766,8 +865,15 @@ mod tui_refresh {
             assert_eq!(resources[key]["resets_at"], reset, "{key}");
         }
         let mut memory = DashboardMemory::default();
-        let board = board::load(&service, false, BoardEdit::Read, &mut memory, clock.now().0)
-            .expect("board");
+        let board = board::load(
+            &service,
+            false,
+            BoardEdit::Read,
+            &mut memory,
+            clock.now().0,
+            &LocalInventory::default(),
+        )
+        .expect("board");
         let rendered: Vec<_> = board
             .rows
             .iter()

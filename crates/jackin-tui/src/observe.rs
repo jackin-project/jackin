@@ -72,6 +72,7 @@ pub(crate) struct Inputs {
     refresh_gate: tokio::sync::Mutex<()>,
     pub(crate) op: OpSnapshot,
     pub(crate) op_cli: OnePasswordCli,
+    pub(crate) env: EnvSnapshot,
     pub(crate) sources: SourceDesk,
     pub(crate) sessions: SessionSet,
     pub(crate) roles: Arc<RoleCatalog>,
@@ -149,7 +150,7 @@ impl Inputs {
             limits,
         } = parts;
         let op_cli = OnePasswordCli::new(Arc::clone(&host.runner));
-        let sources = SourceDesk::new(Arc::clone(&host.fs), env, op_cli.clone());
+        let sources = SourceDesk::new(Arc::clone(&host.fs), env.clone(), op_cli.clone());
         Inputs {
             config,
             desk,
@@ -159,6 +160,7 @@ impl Inputs {
             refresh_gate: tokio::sync::Mutex::new(()),
             op,
             op_cli,
+            env,
             sources,
             sessions,
             roles,
