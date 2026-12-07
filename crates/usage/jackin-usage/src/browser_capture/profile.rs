@@ -251,36 +251,109 @@ fn leader_exited_without_reap(pgid: Pid) -> Result<bool, rustix::io::Errno> {
     .is_some())
 }
 
-fn push_stderr_chunk(sink: &Mutex<VecDeque<u8>>, bytes: &[u8]) {
-    let mut guard = sink
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for &byte in bytes {
-        if guard.len() >= MAX_STDERR_BYTES {
-            let _dropped = guard.pop_front();
+#[derive(Debug, Default)]
+struct StderrCollector {
+    lines: VecDeque<String>,
+    total_line_bytes: usize,
+    current_line: VecDeque<u8>,
+    line_suppressed: bool,
+    window: [u8; 8],
+    window_len: usize,
+}
+
+impl StderrCollector {
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == b'\n' || byte == b'\r' {
+                self.flush_current_line();
+                continue;
+            }
+            if self.line_suppressed {
+                continue;
+            }
+            self.window.rotate_left(1);
+            self.window[7] = byte;
+            if self.window_len < 8 {
+                self.window_len += 1;
+            }
+            if self.window_len == 8 && self.window == *b"CONSOLE(" {
+                self.line_suppressed = true;
+                self.current_line.clear();
+                continue;
+            }
+            if self.current_line.len() >= MAX_STDERR_BYTES {
+                let _dropped = self.current_line.pop_front();
+            }
+            self.current_line.push_back(byte);
         }
-        guard.push_back(byte);
+    }
+
+    fn flush_current_line(&mut self) {
+        let suppressed = self.line_suppressed;
+        self.line_suppressed = false;
+        self.window = [0; 8];
+        self.window_len = 0;
+        if suppressed || self.current_line.is_empty() {
+            self.current_line.clear();
+            return;
+        }
+        let raw = {
+            let slice = self.current_line.make_contiguous();
+            String::from_utf8_lossy(slice).into_owned()
+        };
+        self.current_line.clear();
+        if let Some(sanitized) = sanitize_stderr_line(&raw) {
+            self.push_sanitized_line(sanitized);
+        }
+    }
+
+    fn push_sanitized_line(&mut self, sanitized: String) {
+        let capped = cap_tail_bytes(&sanitized, MAX_STDERR_BYTES);
+        self.total_line_bytes += capped.len();
+        self.lines.push_back(capped);
+        while self.total_line_bytes > MAX_STDERR_BYTES {
+            let Some(evicted) = self.lines.pop_front() else {
+                self.total_line_bytes = 0;
+                break;
+            };
+            self.total_line_bytes = self.total_line_bytes.saturating_sub(evicted.len());
+        }
+    }
+
+    fn finish_tail(&mut self) -> String {
+        self.flush_current_line();
+        let mut joined = String::new();
+        for line in &self.lines {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(line);
+        }
+        cap_tail_bytes(joined.trim(), MAX_SURFACED_STDERR_BYTES)
     }
 }
 
 fn spawn_stderr_collector(
     stderr: Option<ChildStderr>,
-) -> (Arc<Mutex<VecDeque<u8>>>, Option<JoinHandle<()>>) {
-    let buffer = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_BYTES)));
+) -> (Arc<Mutex<StderrCollector>>, Option<JoinHandle<()>>) {
+    let collector = Arc::new(Mutex::new(StderrCollector::default()));
     let Some(mut pipe) = stderr else {
-        return (buffer, None);
+        return (collector, None);
     };
-    let sink = Arc::clone(&buffer);
+    let sink = Arc::clone(&collector);
     let task = tokio::spawn(async move {
         let mut chunk = [0_u8; 1024];
         loop {
             match pipe.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => push_stderr_chunk(&sink, &chunk[..n]),
+                Ok(n) => sink
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push_bytes(&chunk[..n]),
             }
         }
     });
-    (buffer, Some(task))
+    (collector, Some(task))
 }
 
 fn strip_url_queries_and_fragments(line: &str) -> String {
@@ -386,21 +459,14 @@ fn cap_tail_bytes(text: &str, max_bytes: usize) -> String {
     text[start..].to_owned()
 }
 
-pub(crate) fn sanitize_stderr_tail(raw: &str) -> String {
-    let mut kept = Vec::new();
-    for line in raw.split(['\n', '\r']) {
-        let trimmed = plain(line.trim());
-        if trimmed.is_empty() || trimmed.contains("CONSOLE(") {
-            continue;
-        }
-        let no_query = strip_url_queries_and_fragments(&trimmed);
-        let scrubbed = scrub_sensitive_tokens(&no_query);
-        if !scrubbed.is_empty() {
-            kept.push(scrubbed);
-        }
+fn sanitize_stderr_line(raw_line: &str) -> Option<String> {
+    let trimmed = plain(raw_line.trim());
+    if trimmed.is_empty() || trimmed.contains("CONSOLE(") {
+        return None;
     }
-    let joined = kept.join("\n");
-    cap_tail_bytes(joined.trim(), MAX_SURFACED_STDERR_BYTES)
+    let no_query = strip_url_queries_and_fragments(&trimmed);
+    let scrubbed = scrub_sensitive_tokens(&no_query);
+    (!scrubbed.is_empty()).then_some(scrubbed)
 }
 
 #[derive(Debug)]
@@ -408,7 +474,7 @@ pub(crate) struct SystemBrowserProcess {
     child: Child,
     pgid: Option<Pid>,
     profile_dir: EphemeralProfileDir,
-    stderr_buf: Arc<Mutex<VecDeque<u8>>>,
+    stderr_buf: Arc<Mutex<StderrCollector>>,
     stderr_task: Option<JoinHandle<()>>,
     exit_status: Option<ExitStatus>,
 }
@@ -417,7 +483,7 @@ impl SystemBrowserProcess {
     fn new(
         child: Child,
         profile_dir: EphemeralProfileDir,
-        stderr_buf: Arc<Mutex<VecDeque<u8>>>,
+        stderr_buf: Arc<Mutex<StderrCollector>>,
         stderr_task: Option<JoinHandle<()>>,
     ) -> Self {
         let pgid = child
@@ -448,15 +514,10 @@ impl SystemBrowserProcess {
                 abort.abort();
             }
         }
-        let text = {
-            let mut guard = self
-                .stderr_buf
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let bytes = guard.make_contiguous();
-            String::from_utf8_lossy(bytes).into_owned()
-        };
-        sanitize_stderr_tail(&text)
+        self.stderr_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish_tail()
     }
 
     pub(crate) async fn shutdown(&mut self) {
@@ -875,5 +936,37 @@ impl SystemBrowserLauncher {
             browser_name: exe.name(),
             process,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StderrCollector;
+
+    #[test]
+    fn oversized_console_lines_are_dropped_with_and_without_trailing_newline() {
+        let mut with_nl = StderrCollector::default();
+        let prefix = b"[1:2:INFO:CONSOL";
+        let mid = b"E(1)] ";
+        with_nl.push_bytes(prefix);
+        with_nl.push_bytes(mid);
+        with_nl.push_bytes(&vec![b'x'; 5200]);
+        with_nl.push_bytes(b" leaked_console_secret\ncrash_tail\n");
+        let tail = with_nl.finish_tail();
+        assert_eq!(tail, "crash_tail");
+        assert!(!tail.contains("leaked_console_secret"));
+
+        let mut without_nl = StderrCollector::default();
+        without_nl.push_bytes(b"[1:2:INFO:CONSOLE(42)] ");
+        without_nl.push_bytes(&vec![b'y'; 5200]);
+        without_nl.push_bytes(b" unterminated_console_secret");
+        let empty = without_nl.finish_tail();
+        assert!(empty.is_empty(), "{empty:?}");
+
+        let mut oversized_non_console = StderrCollector::default();
+        oversized_non_console.push_bytes(&vec![b'0'; 4500]);
+        oversized_non_console.push_bytes(b"FATAL_TAIL\x1b[31m_REASON\x1b[0m\n");
+        let fatal = oversized_non_console.finish_tail();
+        assert!(fatal.contains("FATAL_TAIL"), "{fatal:?}");
     }
 }

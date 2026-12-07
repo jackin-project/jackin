@@ -3711,6 +3711,7 @@ async fn stderr_sanitization_redacts_secrets_and_clean_login_close_is_not_shadow
         concat!(
             "#!/bin/sh\n",
             "printf '[1:2:INFO:CONSOLE(1)] \"js_secret_token\"\\n' >&2\n",
+            "printf '[1:2:INFO:CONSOLE(1)] \"%05200d long_console_secret\"\\n' 0 >&2\n",
             "printf 'GET https://auth.example/cb?code=secret-oauth-code#id_token=jwt-frag\\n' >&2\n",
             "printf 'Authorization: Bearer super-secret-jwt\\n' >&2\n",
             "printf 'Bearer bearer-tok-1; retry Bearer bearer-tok-2\\n' >&2\n",
@@ -3758,6 +3759,7 @@ async fn stderr_sanitization_redacts_secrets_and_clean_login_close_is_not_shadow
     for secret_needle in [
         "CONSOLE(",
         "js_secret_token",
+        "long_console_secret",
         "secret-oauth-code",
         "jwt-frag",
         "super-secret-jwt",
