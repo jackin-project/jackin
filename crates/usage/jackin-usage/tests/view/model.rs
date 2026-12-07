@@ -16,7 +16,7 @@ use jackin_usage::view::{
     AccountQuota, Attention, Currency, Fact, Note, OfferState, ResetStatus, Role, TodayTokens,
     Unit, UsageView, Used, ViewFilter, build,
 };
-use jackin_usage::{FreshnessState, LastOutcome};
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -1623,6 +1623,76 @@ fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()>
         normalized.contains(&format!("jackin usage capture {id}")),
         "{rendered}"
     );
+    assert!(!rendered.contains("Stale"), "{rendered}");
+    assert!(!normalized.contains("refresh or ·"), "{rendered}");
+    assert!(
+        normalized.contains(&format!(
+            "jackin usage refresh or jackin usage capture {id}"
+        )),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &seeded.dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Browser",
+        "org-stale-banner",
+    )?;
+    let version = registry.version(id)?;
+    registry.put_snapshot(
+        id,
+        version,
+        NOW.0,
+        &json!({
+            "resources": {
+                "platformCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "scale": 100,
+                    "available": 12500.0,
+                    "label": "API credit balance"
+                }
+            }
+        }),
+    )?;
+    let polled_count = registry
+        .list()?
+        .into_iter()
+        .filter(|account| account.acquisition == AcquisitionMode::PolledApi)
+        .count();
+    let view = build(
+        &registry,
+        &ViewFilter::default(),
+        Timestamp(NOW.0 + 365 * 86_400),
+        0,
+    )?;
+    assert_eq!(view.refreshable_count(), polled_count);
+    assert_eq!(view.refreshable_stale_ages().len(), polled_count);
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(160),
+        jackin_usage::view::Report::Usage,
+    ));
+    let normalized = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized.contains("Stale"), "{rendered}");
+    assert!(
+        normalized.contains("Browser 1 account, captured"),
+        "{rendered}"
+    );
+    assert!(
+        normalized.contains(&format!(
+            "jackin usage refresh or jackin usage capture {id}"
+        )),
+        "{rendered}"
+    );
     Ok(())
 }
 
@@ -1654,7 +1724,7 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         label: "alexey".to_owned(),
         identity: Some("org-123".to_owned()),
         plan: None,
-        acquisition: jackin_usage::AcquisitionMode::BrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
         freshness: FreshnessState::Fresh {
             fetched_at: NOW.0 - 60,
         },

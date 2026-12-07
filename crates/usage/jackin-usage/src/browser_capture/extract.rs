@@ -35,6 +35,8 @@ pub(crate) enum OfferProbe {
 pub(crate) struct OpenAiAccumulator {
     pub expected_org: String,
     pub verified_org: bool,
+    pub api_grants_verified: bool,
+    pub fallback_used: bool,
     pub balance: Option<CreditBalanceReading>,
     pub data_sharing: OfferProbe,
 }
@@ -329,6 +331,59 @@ pub(crate) fn parse_openai_dom_org_ids(page: &PageSnapshot) -> Vec<String> {
         }
     }
     ids
+}
+
+pub(crate) struct OpenAiOrgVerification {
+    evidence: OpenAiOrgEvidence,
+    pub(crate) any_other_active_org_seen: bool,
+    pub(crate) verified: bool,
+    allow_headerless_fallback: bool,
+}
+
+pub(crate) fn verify_openai_org_evidence(
+    expected_org: &str,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    observed_org_headers: &[String],
+) -> OpenAiOrgVerification {
+    let evidence = parse_openai_api_org_evidence(responses, observed_org_headers);
+    let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
+    let any_other_header_seen = observed_org_headers
+        .iter()
+        .any(|header| !header.trim().is_empty() && header.trim() != expected_org)
+        || responses.iter().any(|response| {
+            response
+                .request_org_header
+                .as_deref()
+                .is_some_and(|header| !header.trim().is_empty() && header.trim() != expected_org)
+        });
+    let any_other_active_org_seen = any_other_header_seen
+        || evidence
+            .active_orgs
+            .iter()
+            .any(|org| !org.is_empty() && org != expected_org);
+    let dom_orgs = if explicit_active_match {
+        Vec::new()
+    } else {
+        parse_openai_dom_org_ids(page)
+    };
+    let dom_matched = dom_orgs.len() == 1 && dom_orgs[0] == expected_org;
+    let dom_conflict = !dom_orgs.is_empty() && !dom_matched;
+    let single_member_match =
+        evidence.member_orgs.len() == 1 && evidence.member_orgs[0] == expected_org;
+    let default_org_match = evidence.default_orgs.iter().any(|org| org == expected_org)
+        && evidence.default_orgs.iter().all(|org| org == expected_org);
+    let membership_active_match =
+        (single_member_match || default_org_match) && !any_other_active_org_seen && !dom_conflict;
+    let verified = explicit_active_match || membership_active_match || dom_matched;
+    let allow_headerless_fallback = !any_other_active_org_seen
+        && (explicit_active_match || membership_active_match || dom_matched);
+    OpenAiOrgVerification {
+        evidence,
+        any_other_active_org_seen,
+        verified,
+        allow_headerless_fallback,
+    }
 }
 
 fn is_openai_billing_url(url: &str) -> bool {
@@ -695,12 +750,13 @@ pub(crate) fn parse_openai_credit_grants_dom(
             expiries.push(expiry);
         }
     }
+    let grants_verified = !expiries.is_empty() || balance.0 == 0.0;
     Some(CreditBalanceReading {
         available_minor: balance.0,
         currency: balance.1,
         expires_at: expiries.into_iter().min(),
         label: Some("API credit balance".to_owned()),
-        grants_verified: true,
+        grants_verified,
     })
 }
 
@@ -726,31 +782,56 @@ pub(crate) fn step_openai_accumulator(
     observed_org_headers: &[String],
     now: i64,
 ) {
-    let has_other_org = observed_org_headers
-        .iter()
-        .any(|header| !header.trim().is_empty() && header.trim() != accumulator.expected_org)
-        || responses.iter().any(|response| {
-            response
-                .request_org_header
-                .as_deref()
-                .is_some_and(|header| {
-                    !header.trim().is_empty() && header.trim() != accumulator.expected_org
-                })
-        });
-    let balance =
-        parse_openai_credit_grants(&accumulator.expected_org, responses, has_other_org, now)
-            .or_else(|| parse_openai_credit_grants_dom(page, now))
-            .or_else(|| {
-                parse_openai_dom_balance(page, now).map(
-                    |(available_minor, currency, expires_at)| CreditBalanceReading {
-                        available_minor,
-                        currency,
-                        expires_at,
-                        label: Some("API credit balance".to_owned()),
-                        grants_verified: false,
-                    },
+    let verification = verify_openai_org_evidence(
+        &accumulator.expected_org,
+        page,
+        responses,
+        observed_org_headers,
+    );
+    let has_other_org = verification.any_other_active_org_seen || accumulator.fallback_used;
+    let allow_headerless_fallback = !accumulator.fallback_used
+        && !verification.any_other_active_org_seen
+        && (verification.allow_headerless_fallback || accumulator.verified_org);
+    let api_balance =
+        parse_openai_credit_grants(&accumulator.expected_org, responses, has_other_org, now);
+    if api_balance
+        .as_ref()
+        .is_some_and(|balance| balance.grants_verified)
+        && responses.iter().any(|response| {
+            parse_https_host(&response.url, "api.openai.com")
+                .is_some_and(|url| url.path().to_ascii_lowercase().contains("credit_grants"))
+                && parse_openai_credit_grants(
+                    &accumulator.expected_org,
+                    std::slice::from_ref(response),
+                    has_other_org,
+                    now,
                 )
-            });
+                .is_some_and(|balance| balance.grants_verified)
+        })
+    {
+        accumulator.api_grants_verified = true;
+    }
+    let balance = api_balance
+        .or_else(|| {
+            allow_headerless_fallback
+                .then(|| parse_openai_credit_grants_dom(page, now))
+                .flatten()
+        })
+        .or_else(|| {
+            allow_headerless_fallback
+                .then(|| {
+                    parse_openai_dom_balance(page, now).map(
+                        |(available_minor, currency, expires_at)| CreditBalanceReading {
+                            available_minor,
+                            currency,
+                            expires_at,
+                            label: Some("API credit balance".to_owned()),
+                            grants_verified: false,
+                        },
+                    )
+                })
+                .flatten()
+        });
     if balance.is_some() {
         accumulator.balance = balance;
     }
@@ -758,7 +839,11 @@ pub(crate) fn step_openai_accumulator(
     let probe = match api_probe {
         OfferProbe::Confirmed(_) => api_probe,
         OfferProbe::Pending | OfferProbe::Inconclusive => {
-            let dom_probe = parse_openai_data_sharing_dom(page);
+            let dom_probe = if allow_headerless_fallback {
+                parse_openai_data_sharing_dom(page)
+            } else {
+                OfferProbe::Inconclusive
+            };
             if matches!(dom_probe, OfferProbe::Pending) {
                 api_probe
             } else {
@@ -855,69 +940,49 @@ pub fn extract_openai_platform(
         };
     }
 
-    let evidence = parse_openai_api_org_evidence(responses, observed_org_headers);
-    let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
+    let verification =
+        verify_openai_org_evidence(expected_org, page, responses, observed_org_headers);
+    let explicit_active_match = verification
+        .evidence
+        .active_orgs
+        .iter()
+        .any(|org| org == expected_org);
     if !explicit_active_match
-        && !evidence.member_orgs.is_empty()
-        && !evidence.member_orgs.iter().any(|org| org == expected_org)
+        && !verification.evidence.member_orgs.is_empty()
+        && !verification
+            .evidence
+            .member_orgs
+            .iter()
+            .any(|org| org == expected_org)
     {
         return ExtractOutcome::IdentityMismatch {
-            observed: jackin_core::plain(&evidence.member_orgs[0]),
+            observed: jackin_core::plain(&verification.evidence.member_orgs[0]),
         };
     }
-
-    let any_other_org_header_seen = observed_org_headers
-        .iter()
-        .any(|h| !h.trim().is_empty() && h.trim() != expected_org)
-        || responses.iter().any(|r| {
-            r.request_org_header
-                .as_deref()
-                .is_some_and(|h| !h.trim().is_empty() && h.trim() != expected_org)
-        });
-    let any_other_active_org_seen = any_other_org_header_seen
-        || evidence
-            .active_orgs
-            .iter()
-            .any(|org| !org.is_empty() && org != expected_org);
-
-    let dom_orgs = if explicit_active_match {
-        Vec::new()
-    } else {
-        parse_openai_dom_org_ids(page)
-    };
-    let dom_matched = dom_orgs.len() == 1 && dom_orgs[0] == expected_org;
-    let dom_conflict = !dom_orgs.is_empty() && !dom_matched;
-    if !explicit_active_match && dom_conflict {
-        let other = dom_orgs
-            .iter()
-            .find(|org| org.as_str() != expected_org)
-            .cloned()
-            .unwrap_or_else(|| dom_orgs[0].clone());
-        return ExtractOutcome::IdentityMismatch {
-            observed: jackin_core::plain(&other),
-        };
+    if !explicit_active_match {
+        let dom_orgs = parse_openai_dom_org_ids(page);
+        let dom_conflict =
+            !(dom_orgs.is_empty() || dom_orgs.len() == 1 && dom_orgs[0] == expected_org);
+        if dom_conflict {
+            let other = dom_orgs
+                .iter()
+                .find(|org| org.as_str() != expected_org)
+                .cloned()
+                .unwrap_or_default();
+            return ExtractOutcome::IdentityMismatch {
+                observed: jackin_core::plain(&other),
+            };
+        }
     }
-
-    let single_member_match =
-        evidence.member_orgs.len() == 1 && evidence.member_orgs[0] == expected_org;
-    let default_org_match = evidence.default_orgs.iter().any(|org| org == expected_org);
-    let membership_active_match =
-        (single_member_match || default_org_match) && !any_other_active_org_seen && !dom_conflict;
-    let api_matched = explicit_active_match || membership_active_match;
-    let org_matched = api_matched || dom_matched;
-
-    let allow_headerless_fallback = !any_other_active_org_seen
-        && (evidence.member_orgs.len() <= 1
-            || default_org_match
-            || explicit_active_match
-            || dom_matched);
     let mut accumulator = OpenAiAccumulator {
         expected_org: expected_org.to_owned(),
-        verified_org: org_matched,
+        verified_org: verification.verified,
+        api_grants_verified: false,
+        fallback_used: false,
         balance: None,
         data_sharing: OfferProbe::Inconclusive,
     };
-    if allow_headerless_fallback {
+    if verification.allow_headerless_fallback {
         step_openai_accumulator(&mut accumulator, page, responses, observed_org_headers, now);
     } else {
         accumulator.balance = parse_openai_credit_grants(expected_org, responses, true, now);
@@ -1491,7 +1556,13 @@ fn merge_gcp_evidence(
             }));
         }
         if readings.is_empty() {
-            return Ok(Some(dom));
+            return Ok(Some(GcpReading {
+                available_minor: dom.available_minor,
+                currency: dom.currency,
+                expires_at: expiry.filter(|expiry| *expiry > now),
+                trial_active,
+                label,
+            }));
         }
     }
     let Some((available_minor, currency)) = preferred_money else {
@@ -1518,14 +1589,29 @@ pub(crate) fn step_gcp_accumulator(
     else {
         return Ok(());
     };
+    let previous = accumulator.balance.as_ref();
+    let balance_increased = previous.is_none_or(|previous| {
+        previous.currency != reading.currency || reading.available_minor > previous.available_minor
+    });
+    let reading_expiry = reading.expires_at.filter(|expiry| *expiry > now);
+    let previous_expiry = (!balance_increased)
+        .then(|| previous.and_then(|balance| balance.expires_at.filter(|expiry| *expiry > now)))
+        .flatten();
+    let expires_at = reading_expiry.or(previous_expiry);
+    let grants_verified = reading_expiry.is_some()
+        || (previous_expiry.is_some() && previous.is_some_and(|balance| balance.grants_verified));
+    let label = reading.label.or_else(|| {
+        previous
+            .and_then(|balance| balance.label.as_deref())
+            .filter(|label| *label != "Cloud credit balance")
+            .map(str::to_owned)
+    });
     accumulator.balance = Some(CreditBalanceReading {
         available_minor: reading.available_minor,
         currency: reading.currency,
-        expires_at: reading.expires_at,
-        label: reading
-            .label
-            .or_else(|| Some("Cloud credit balance".to_owned())),
-        grants_verified: reading.expires_at.is_some(),
+        expires_at,
+        label: label.or_else(|| Some("Cloud credit balance".to_owned())),
+        grants_verified,
     });
     if reading.trial_active.is_some() {
         accumulator.trial_active = reading.trial_active;

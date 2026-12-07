@@ -123,7 +123,9 @@ impl CdpClient {
             () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
             result = tokio::time::timeout(timeout, connect) => match result {
                 Ok(Ok(pair)) => pair,
-                Ok(Err(error)) if error.to_string().contains("Connection refused") => {
+                Ok(Err(tokio_tungstenite::tungstenite::Error::Io(ref io)))
+                    if io.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
                     return Err(BrowserCaptureError::BrowserNotConnected);
                 }
                 Ok(Err(error)) => return Err(BrowserCaptureError::Protocol(format!("failed to connect to Chrome DevTools WebSocket: {error}"))),
@@ -495,4 +497,18 @@ fn parse_ws_payload(bytes: &[u8]) -> Result<ReadOutcome, BrowserCaptureError> {
         BrowserCaptureError::Protocol("CDP WebSocket returned invalid JSON".to_owned())
     })?;
     Ok(ReadOutcome::Message(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CdpClient;
+
+    #[test]
+    fn validate_ws_url_rejects_non_loopback_hosts() {
+        let error =
+            CdpClient::validate_ws_url("ws://192.0.2.1:9222/devtools/browser/id").unwrap_err();
+        assert!(matches!(error, super::BrowserCaptureError::Protocol(_)));
+        let url = CdpClient::validate_ws_url("ws://127.0.0.1:9222/devtools/browser/id").unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+    }
 }

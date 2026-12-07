@@ -142,6 +142,8 @@ impl SessionState {
                 extract::OpenAiAccumulator {
                     expected_org: target.identity.clone(),
                     verified_org: false,
+                    api_grants_verified: false,
+                    fallback_used: false,
                     balance: None,
                     data_sharing: extract::OfferProbe::Pending,
                 }
@@ -174,7 +176,7 @@ impl SessionState {
 
 fn is_interesting_request(provider: UsageProvider, url: &str) -> bool {
     match provider {
-        UsageProvider::OpenAiPlatform => url.starts_with("https://api.openai.com/"),
+        UsageProvider::OpenAiPlatform => extract::parse_https_host(url, "api.openai.com").is_some(),
         UsageProvider::GoogleCloudBilling => {
             url.starts_with("https://console.cloud.google.com/m/billing")
                 || url.starts_with("https://cloudbilling.clients6.google.com/")
@@ -228,13 +230,14 @@ async fn handle_event(
                 return Ok(());
             };
             let org_header = request_header(&event.params, "openai-organization");
-            if let Some(org) = org_header
-                .as_ref()
-                .filter(|_| url.contains("api.openai.com"))
+            if state.provider == UsageProvider::OpenAiPlatform
+                && extract::parse_https_host(url, "api.openai.com").is_some()
+                && let Some(org) = &org_header
             {
                 state.observed_orgs.push(org.clone());
             }
-            if url.starts_with("https://api.openai.com/")
+            if state.provider == UsageProvider::OpenAiPlatform
+                && extract::parse_https_host(url, "api.openai.com").is_some()
                 && let Some(authorization) = request_header(&event.params, "authorization")
                     .filter(|header| header.starts_with("Bearer "))
             {
@@ -326,33 +329,13 @@ fn verify_openai_org(state: &mut SessionState) -> Result<(), BrowserCaptureError
         .openai
         .as_mut()
         .ok_or_else(|| BrowserCaptureError::Protocol("OpenAI accumulator is missing".to_owned()))?;
-    if state
-        .observed_orgs
-        .iter()
-        .any(|org| !org.trim().is_empty() && org.trim() != accumulator.expected_org)
-    {
-        return Err(BrowserCaptureError::AuthRequired(
-            "OpenAI request used a different organization".to_owned(),
-        ));
-    }
-    let evidence = extract::parse_openai_api_org_evidence(&state.responses, &state.observed_orgs);
-    let dom_orgs = extract::parse_openai_dom_org_ids(&state.page);
-    if evidence
-        .member_orgs
-        .iter()
-        .any(|org| org == &accumulator.expected_org)
-        || evidence
-            .active_orgs
-            .iter()
-            .any(|org| org == &accumulator.expected_org)
-        || dom_orgs.iter().any(|org| org == &accumulator.expected_org)
-        || state
-            .observed_orgs
-            .iter()
-            .any(|org| org.trim() == accumulator.expected_org)
-    {
-        accumulator.verified_org = true;
-    }
+    let verification = extract::verify_openai_org_evidence(
+        &accumulator.expected_org,
+        &state.page,
+        &state.responses,
+        &state.observed_orgs,
+    );
+    accumulator.verified_org |= verification.verified;
     Ok(())
 }
 
@@ -442,9 +425,15 @@ async fn stage(
         }
         if !plan.stop_on_offer
             && state.openai.as_ref().is_some_and(|acc| {
-                acc.balance
-                    .as_ref()
-                    .is_some_and(|balance| balance.grants_verified)
+                let verification = extract::verify_openai_org_evidence(
+                    &acc.expected_org,
+                    &state.page,
+                    &state.responses,
+                    &state.observed_orgs,
+                );
+                acc.verified_org
+                    && acc.api_grants_verified
+                    && !verification.any_other_active_org_seen
             })
         {
             return Ok(());
@@ -595,13 +584,17 @@ async fn openai_org_fallback(
         .iter()
         .any(|org| org != &target.identity)
         || dom_orgs.iter().any(|org| org != &target.identity);
+    if !ui_shows_other_org {
+        return Ok(());
+    }
     if !evidence
         .member_orgs
         .iter()
         .any(|org| org == &target.identity)
-        || !ui_shows_other_org
     {
-        return Ok(());
+        return Err(BrowserCaptureError::AuthRequired(
+            "the selected OpenAI organization is not available in this browser account".to_owned(),
+        ));
     }
     let Some(auth) = auth else {
         return Err(BrowserCaptureError::AuthRequired(
@@ -614,17 +607,29 @@ async fn openai_org_fallback(
         .evaluate_json_async(session_id, &expression, Duration::from_secs(5), cancel)
         .await?;
     drop(expression);
-    if !fetched["body"].is_object() {
-        return Ok(());
-    }
+    let status = fetched["status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok())
+        .filter(|status| (100..400).contains(status))
+        .ok_or_else(|| {
+            BrowserCaptureError::AuthRequired(
+                "OpenAI returned an error for the selected organization".to_owned(),
+            )
+        })?;
+    let body = fetched
+        .get("body")
+        .filter(|body| body.is_object())
+        .ok_or_else(|| {
+            BrowserCaptureError::AuthRequired(
+                "OpenAI returned an invalid grants response for the selected organization"
+                    .to_owned(),
+            )
+        })?;
     let response = extract::CapturedResponse {
         url: "https://api.openai.com/dashboard/billing/credit_grants".to_owned(),
-        status: fetched["status"]
-            .as_u64()
-            .and_then(|status| u16::try_from(status).ok())
-            .unwrap_or(200),
+        status,
         request_org_header: Some(target.identity.clone()),
-        body: fetched["body"].to_string(),
+        body: body.to_string(),
     };
     if extract::parse_openai_credit_grants(
         &target.identity,
@@ -639,6 +644,10 @@ async fn openai_org_fallback(
         ));
     }
     state.responses.push(response);
+    if let Some(accumulator) = &mut state.openai {
+        accumulator.fallback_used = true;
+        accumulator.verified_org = true;
+    }
     step_state(state, clock.now().0)
 }
 
@@ -762,7 +771,29 @@ pub async fn capture_single(
     cancel: &CancellationToken,
 ) -> Result<CaptureOutput, BrowserCaptureError> {
     let mut client = connect(discovery, mode, cancel).await?;
-    capture_tab(&mut client, target, None, false, clock, cancel).await
+    let browser_targets = client.list_targets(cancel).await?;
+    let contexts = contexts(&browser_targets);
+    let mut result = Err(BrowserCaptureError::BrowserSignInRequired);
+    for context in &contexts {
+        result = capture_tab(
+            &mut client,
+            target,
+            context.as_deref(),
+            false,
+            clock,
+            cancel,
+        )
+        .await;
+        if result.is_ok()
+            || !result
+                .as_ref()
+                .err()
+                .is_some_and(BrowserCaptureError::is_sign_in)
+        {
+            break;
+        }
+    }
+    result
 }
 
 pub async fn capture_batch(

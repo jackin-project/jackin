@@ -26,8 +26,17 @@ async fn handle_cli_eval(
     sid: &str,
     expr: &str,
 ) -> Value {
-    if expr.contains("window.localStorage") {
-        return json!({"result": {"type": "object", "value": Value::Null}});
+    if expr.contains("data-controls/sharing") || expr.contains("share inputs") {
+        return json!({
+            "result": {
+                "type": "object",
+                "value": {
+                    "url": "https://platform.openai.com/settings/organization/data-controls/sharing",
+                    "title": "Data sharing",
+                    "text": "Data sharing\nDisable sharing"
+                }
+            }
+        });
     }
     for ev in [
         json!({
@@ -112,20 +121,20 @@ async fn serve_cli_ws_connection(
                 }
                 json!({"success": true})
             }
+            "Target.getTargets" => json!({"targetInfos": []}),
             "Target.attachToTarget" => json!({"sessionId": "s1"}),
             "Page.navigate" => json!({"frameId": "f1"}),
-            "Network.getAllCookies" => json!({
-                "cookies": [{
-                    "name": "__Secure-next-auth.session-token",
-                    "value": "cli-secret",
-                    "domain": ".openai.com",
-                    "path": "/",
-                    "httpOnly": true,
-                    "secure": true
-                }]
-            }),
             "Network.getResponseBody" => json!({
-                "body": json!({"total_available": 135.0}).to_string(),
+                "body": json!({
+                    "total_available": 135.0,
+                    "grants": {
+                        "data": [{
+                            "grant_amount": 135.0,
+                            "used_amount": 0.0,
+                            "expires_at": 2_000_000_000_i64
+                        }]
+                    }
+                }).to_string(),
                 "base64Encoded": false
             }),
             "Runtime.evaluate" => {

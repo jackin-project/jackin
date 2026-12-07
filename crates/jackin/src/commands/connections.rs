@@ -606,6 +606,9 @@ async fn refresh_selected(
     let browser_outcomes = owned
         .refresh_browser_accounts(&browser_accounts, RefreshTrigger::Manual, &app.cancel)
         .await;
+    if app.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
     for (id, result) in browser_outcomes {
         match result {
             Ok(Some(reason)) => {

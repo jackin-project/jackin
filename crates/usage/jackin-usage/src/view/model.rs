@@ -366,12 +366,12 @@ impl UsageView {
     }
 
     pub fn refreshable_stale_ages(&self) -> Vec<i64> {
-        self.stale_ages_matching(|account| account.acquisition.supports_active_refresh())
+        self.stale_ages_matching(|account| account.acquisition == AcquisitionMode::PolledApi)
     }
 
     pub fn refreshable_count(&self) -> usize {
         self.accounts()
-            .filter(|(_, account)| account.acquisition.supports_active_refresh())
+            .filter(|(_, account)| account.acquisition == AcquisitionMode::PolledApi)
             .count()
     }
 
