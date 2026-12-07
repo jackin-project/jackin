@@ -76,31 +76,37 @@ fn read_packed_ref(common_dir: &Path, reference: &str) -> Option<String> {
     matched
 }
 
+fn emit_rerun_nearest_existing(path: &Path, stop_at: &Path) {
+    for candidate in path.ancestors() {
+        if candidate.exists() {
+            println!("cargo:rerun-if-changed={}", candidate.display());
+            break;
+        }
+        if candidate == stop_at {
+            break;
+        }
+    }
+}
+
 fn read_git_head(manifest_dir: &Path) -> Option<GitHead> {
     let git_dir = find_git_dir(manifest_dir)?;
     let head_path = git_dir.join("HEAD");
-    if head_path.exists() {
-        println!("cargo:rerun-if-changed={}", head_path.display());
-    }
+    emit_rerun_nearest_existing(&head_path, &git_dir);
     let common_dir = resolve_common_dir(&git_dir);
     let packed_refs = common_dir.join("packed-refs");
     if packed_refs.exists() {
         println!("cargo:rerun-if-changed={}", packed_refs.display());
     }
+    emit_rerun_nearest_existing(&common_dir.join("refs/tags"), &common_dir);
     let head = fs::read_to_string(&head_path).ok()?;
     let head = head.trim();
     let full_sha = if let Some(reference) = head.strip_prefix("ref:") {
         let reference = reference.trim();
         let ref_path = common_dir.join(reference);
+        emit_rerun_nearest_existing(&ref_path, &common_dir);
         if ref_path.exists() {
-            println!("cargo:rerun-if-changed={}", ref_path.display());
             fs::read_to_string(ref_path).ok()?.trim().to_owned()
         } else {
-            if let Some(parent) = ref_path.parent()
-                && parent.exists()
-            {
-                println!("cargo:rerun-if-changed={}", parent.display());
-            }
             read_packed_ref(&common_dir, reference)?
         }
     } else {
@@ -115,10 +121,6 @@ fn read_git_head(manifest_dir: &Path) -> Option<GitHead> {
 }
 
 fn is_exact_release_tag(common_dir: &Path, full_sha: &str, pkg_version: &str) -> bool {
-    let tags_dir = common_dir.join("refs/tags");
-    if tags_dir.exists() {
-        println!("cargo:rerun-if-changed={}", tags_dir.display());
-    }
     let tag_ref = format!("refs/tags/v{pkg_version}");
     let loose = common_dir.join(&tag_ref);
     if loose.exists() {
@@ -147,10 +149,15 @@ fn is_exact_release_tag(common_dir: &Path, full_sha: &str, pkg_version: &str) ->
 }
 
 fn main() {
-    let pkg_version =
-        std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| {
+        option_env!("CARGO_PKG_VERSION")
+            .unwrap_or("0.0.0")
+            .to_owned()
+    });
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(
+        || PathBuf::from(option_env!("CARGO_MANIFEST_DIR").unwrap_or(".")),
+        PathBuf::from,
+    );
     let version = match read_git_head(&manifest_dir) {
         Some(head) if is_exact_release_tag(&head.common_dir, &head.full_sha, &pkg_version) => {
             format!("{pkg_version} ({})", head.short_sha)

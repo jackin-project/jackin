@@ -153,13 +153,15 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> 
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
-fn run_build_script(
+fn run_build_script_raw(
     bin: &Path,
     manifest_dir: &Path,
     pkg_version: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new("env");
     clean_git(&mut cmd)
+        .arg("--")
+        .arg(bin)
         .env("CARGO_MANIFEST_DIR", manifest_dir)
         .env("CARGO_PKG_VERSION", pkg_version)
         .stdout(Stdio::piped())
@@ -172,7 +174,15 @@ fn run_build_script(
         )
         .into());
     }
-    let stdout = String::from_utf8(out.stdout)?;
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn run_build_script(
+    bin: &Path,
+    manifest_dir: &Path,
+    pkg_version: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let stdout = run_build_script_raw(bin, manifest_dir, pkg_version)?;
     let value = stdout
         .lines()
         .find_map(|line| line.strip_prefix("cargo:rustc-env=JACKIN_VERSION="))
@@ -234,12 +244,13 @@ fn build_script_formats_dev_release_tag_and_no_git_versions_from_real_git_state(
     let temp = TempDir::new()?;
     let bin = temp.path().join("build_script");
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let compile = Command::new(rustc)
+    let compile = Command::new("rustc")
         .args(["--edition", "2024"])
         .arg(manifest_dir.join("build.rs"))
         .arg("-o")
         .arg(&bin)
+        .env("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("CARGO_MANIFEST_DIR", manifest_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?
@@ -291,10 +302,45 @@ fn build_script_formats_dev_release_tag_and_no_git_versions_from_real_git_state(
     );
 
     git(&repo, &["tag", "-f", "-a", "v0.9.0", "-m", "release"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short2})")
+    );
+
     git(&repo, &["pack-refs", "--all"])?;
     assert_eq!(
         run_build_script(&bin, &repo, "0.9.0")?,
         format!("0.9.0 ({short2})")
+    );
+
+    git(&repo, &["tag", "-f", "v0.9.0"])?;
+    git(&repo, &["pack-refs", "--all"])?;
+    assert_eq!(
+        run_build_script(&bin, &repo, "0.9.0")?,
+        format!("0.9.0 ({short2})")
+    );
+
+    git(&repo, &["checkout", "-b", "feature/slash-test"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "slash"])?;
+    git(&repo, &["pack-refs", "--all"])?;
+    let sha3 = git(&repo, &["rev-parse", "HEAD"])?;
+    let short3 = &sha3[..8];
+    let slash_stdout = run_build_script_raw(&bin, &repo, "0.9.0")?;
+    assert!(
+        slash_stdout
+            .lines()
+            .any(|line| line == format!("cargo:rustc-env=JACKIN_VERSION=0.9.0-dev ({short3})")),
+        "{slash_stdout}"
+    );
+    let expected_heads_rerun = format!(
+        "cargo:rerun-if-changed={}",
+        repo.join(".git/refs/heads").display()
+    );
+    assert!(
+        slash_stdout
+            .lines()
+            .any(|line| line == expected_heads_rerun),
+        "expected {expected_heads_rerun} in:\n{slash_stdout}"
     );
     Ok(())
 }
