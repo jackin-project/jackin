@@ -322,6 +322,12 @@ impl AccountQuota {
                 .iter()
                 .all(|note| matches!(note, Note::Balance { .. }))
     }
+
+    pub fn is_healthy_live(&self) -> bool {
+        self.acquisition.supports_active_refresh()
+            && matches!(self.freshness, FreshnessState::Fresh { .. })
+            && matches!(self.outcome, LastOutcome::Ok)
+    }
 }
 
 impl UsageView {
@@ -339,19 +345,45 @@ impl UsageView {
         self.groups.iter().map(|group| group.accounts.len()).sum()
     }
 
-    pub fn stale_ages(&self) -> Vec<i64> {
+    fn stale_ages_matching(&self, predicate: impl Fn(&AccountQuota) -> bool) -> Vec<i64> {
         let mut ages: Vec<i64> = self
             .accounts()
             .filter(|(_, account)| {
-                matches!(
-                    account.freshness,
-                    FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
-                )
+                predicate(account)
+                    && matches!(
+                        account.freshness,
+                        FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
+                    )
             })
             .filter_map(|(_, account)| account.age(self.now))
             .collect();
         ages.sort_unstable();
         ages
+    }
+
+    pub fn stale_ages(&self) -> Vec<i64> {
+        self.stale_ages_matching(|_| true)
+    }
+
+    pub fn refreshable_stale_ages(&self) -> Vec<i64> {
+        self.stale_ages_matching(|account| account.acquisition.supports_active_refresh())
+    }
+
+    pub fn refreshable_count(&self) -> usize {
+        self.accounts()
+            .filter(|(_, account)| account.acquisition.supports_active_refresh())
+            .count()
+    }
+
+    pub fn manual_capture_ids(&self) -> Vec<Uuid> {
+        self.accounts()
+            .filter(|(_, account)| account.acquisition == AcquisitionMode::ManualBrowserCapture)
+            .map(|(_, account)| account.id)
+            .collect()
+    }
+
+    pub fn hook_stale_ages(&self) -> Vec<i64> {
+        self.stale_ages_matching(|account| account.acquisition == AcquisitionMode::PushStatusLine)
     }
 }
 

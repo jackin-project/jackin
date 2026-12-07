@@ -4,15 +4,24 @@
 use jackin_core::Timestamp;
 
 use crate::accounts::UsageProvider;
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 use super::model::{Note, Unit, UsageView};
-use super::render::{Ctx, Line, Span};
+use super::render::{Ctx, Line, Span, Tone};
 use super::text;
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
 
-const HEADERS: [&str; 5] = ["Provider", "Account", "Wallet/Org", "Balance", "Expiry"];
-const FLEXIBLE: [bool; 5] = [true, true, true, false, false];
+const HEADERS: [&str; 7] = [
+    "Provider",
+    "Account",
+    "Wallet/Org",
+    "Balance",
+    "Expiry",
+    "Tracking",
+    "Updated",
+];
+const FLEXIBLE: [bool; 7] = [true, true, true, false, false, false, false];
 const MIN_FLEXIBLE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +31,10 @@ pub struct BalanceRow {
     pub wallet: String,
     pub balance: String,
     pub expiry: String,
+    pub tracking: String,
+    pub tracking_tone: Tone,
+    pub updated: String,
+    pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
 }
 
@@ -32,14 +45,6 @@ fn org_id(account: &super::model::AccountQuota) -> Option<String> {
         .map(str::trim)
         .filter(|id| id.starts_with("org-") && id.len() > 4)
         .map(str::to_owned)
-}
-
-fn short_org(org: &str) -> String {
-    if org.chars().count() > 12 {
-        format!("{}…", org.chars().take(12).collect::<String>())
-    } else {
-        org.to_owned()
-    }
 }
 
 fn platform_codex_links(
@@ -120,27 +125,44 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
                     approx,
                     expires_at,
                     ..
-                } => Some(BalanceRow {
-                    provider: group.name.to_owned(),
-                    account: text::compact_account_label(
-                        group.provider,
-                        group.name,
-                        &account.label,
-                    ),
-                    wallet: if group.provider == UsageProvider::OpenAiPlatform {
-                        let base =
-                            org_id(account).map_or_else(|| label.clone(), |org| short_org(&org));
-                        match links.get(&(account.id, account.label.clone())) {
-                            Some(codex) => format!("{codex} · {base}"),
-                            None => base,
-                        }
+                } => {
+                    let compact =
+                        text::compact_account_label(group.provider, group.name, &account.label);
+                    let account_label = if account.is_duplicate() {
+                        format!("{compact} #{}", account.short())
                     } else {
-                        label.clone()
-                    },
-                    balance: balance_text(*amount, *unit, *approx),
-                    expiry: expiry_text(*expires_at, view),
-                    expires_at: *expires_at,
-                }),
+                        compact
+                    };
+                    let tracking = account.acquisition.tracking_label().to_owned();
+                    let tracking_tone =
+                        if account.acquisition == AcquisitionMode::ManualBrowserCapture {
+                            Tone::Warn
+                        } else {
+                            Tone::Dim
+                        };
+                    let (updated, updated_tone) = balance_updated(account, view);
+                    Some(BalanceRow {
+                        provider: group.name.to_owned(),
+                        account: account_label,
+                        wallet: if group.provider == UsageProvider::OpenAiPlatform {
+                            let base = org_id(account)
+                                .map_or_else(|| label.clone(), |org| text::short_identity(&org));
+                            match links.get(&(account.id, account.label.clone())) {
+                                Some(codex) => format!("{codex} · {base}"),
+                                None => base,
+                            }
+                        } else {
+                            label.clone()
+                        },
+                        balance: balance_text(*amount, *unit, *approx),
+                        expiry: expiry_text(*expires_at, view),
+                        tracking,
+                        tracking_tone,
+                        updated,
+                        updated_tone,
+                        expires_at: *expires_at,
+                    })
+                }
                 _ => None,
             })
         })
@@ -157,6 +179,37 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
         .then_with(|| left.wallet.cmp(&right.wallet))
     });
     rows
+}
+
+fn balance_updated(account: &super::model::AccountQuota, view: &UsageView) -> (String, Tone) {
+    if matches!(account.outcome, LastOutcome::Failed { .. }) {
+        let text = match account.age(view.now) {
+            Some(age) => format!("failed {}", text::rel(age)),
+            None => "failed".to_owned(),
+        };
+        return (text, Tone::Crit);
+    }
+    match account.freshness {
+        FreshnessState::NeverRead => ("never".to_owned(), Tone::Dim),
+        FreshnessState::Fresh { fetched_at } => (
+            format!("{} ago", text::rel(view.now.0.saturating_sub(fetched_at))),
+            Tone::Dim,
+        ),
+        FreshnessState::Stale { fetched_at } => (
+            format!("stale {}", text::rel(view.now.0.saturating_sub(fetched_at))),
+            Tone::Warn,
+        ),
+        FreshnessState::PastReset { fetched_at, .. } => {
+            let secs = view.now.0.saturating_sub(fetched_at);
+            let tone =
+                if account.acquisition == AcquisitionMode::ManualBrowserCapture || secs > 3600 {
+                    Tone::Warn
+                } else {
+                    Tone::Dim
+                };
+            (format!("reset {}", text::rel(secs)), tone)
+        }
+    }
 }
 
 fn balance_text(amount: f64, unit: Unit, approx: Option<(f64, super::model::Currency)>) -> String {
@@ -199,12 +252,22 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         rows.len()
     ))])];
     lines.push(Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]));
-    lines.push(Line::of(vec![Span::strong(row_line(&widths, &HEADERS))]));
+    lines.push(Line::of(row_spans(
+        &widths,
+        &HEADERS.map(|header| (header, Tone::Strong)),
+    )));
     lines.push(Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]));
     for row in &rows {
-        let cells = row_cells(row);
-        let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
-        lines.push(Line::of(vec![Span::plain(row_line(&widths, &refs))]));
+        let cells = [
+            (row.provider.as_str(), Tone::Plain),
+            (row.account.as_str(), Tone::Plain),
+            (row.wallet.as_str(), Tone::Plain),
+            (row.balance.as_str(), Tone::Plain),
+            (row.expiry.as_str(), Tone::Plain),
+            (row.tracking.as_str(), row.tracking_tone),
+            (row.updated.as_str(), row.updated_tone),
+        ];
+        lines.push(Line::of(row_spans(&widths, &cells)));
     }
     lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
     lines
@@ -219,13 +282,15 @@ fn email_part(label: &str, domain: bool) -> Option<String> {
     }
 }
 
-fn row_cells(row: &BalanceRow) -> [String; 5] {
+fn row_cells(row: &BalanceRow) -> [String; 7] {
     [
         row.provider.clone(),
         row.account.clone(),
         row.wallet.clone(),
         row.balance.clone(),
         row.expiry.clone(),
+        row.tracking.clone(),
+        row.updated.clone(),
     ]
 }
 
@@ -235,10 +300,34 @@ fn total(widths: &[usize]) -> usize {
 
 fn shrink(widths: &mut [usize], columns: usize) {
     while total(widths) > columns {
-        let Some(index) = widths
+        if widths.get(2).copied().unwrap_or(0) > MIN_FLEXIBLE {
+            widths[2] -= 1;
+            continue;
+        }
+        if let Some(index) = widths
             .iter()
             .enumerate()
             .filter(|(index, width)| FLEXIBLE[*index] && **width > MIN_FLEXIBLE)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index)
+        {
+            widths[index] -= 1;
+            continue;
+        }
+        if let Some(index) = widths
+            .iter()
+            .enumerate()
+            .filter(|(index, width)| FLEXIBLE[*index] && **width > 1)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index)
+        {
+            widths[index] -= 1;
+            continue;
+        }
+        let Some(index) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > 1)
             .max_by_key(|(_, width)| **width)
             .map(|(index, _)| index)
         else {
@@ -260,19 +349,20 @@ fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
     out
 }
 
-fn row_line(widths: &[usize], cells: &[&str]) -> String {
-    let mut out = String::new();
+fn row_spans(widths: &[usize], cells: &[(&str, Tone)]) -> Vec<Span> {
+    let mut spans = Vec::new();
     for (index, width) in widths.iter().enumerate() {
-        out.push_str("│ ");
-        let cell = cells.get(index).copied().unwrap_or_default();
-        let shown = if FLEXIBLE[index] {
-            text::truncate(cell, *width)
-        } else {
-            cell.to_owned()
+        spans.push(Span::plain("│ "));
+        let (cell, tone) = cells.get(index).copied().unwrap_or(("", Tone::Plain));
+        let shown = text::truncate(cell, *width);
+        let padded = text::pad(&shown, *width);
+        let span = match tone {
+            Tone::Plain => Span::plain(padded),
+            other => Span::new(padded, other),
         };
-        out.push_str(&text::pad(&shown, *width));
-        out.push(' ');
+        spans.push(span);
+        spans.push(Span::plain(" "));
     }
-    out.push('│');
-    out
+    spans.push(Span::plain("│"));
+    spans
 }

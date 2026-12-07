@@ -61,6 +61,24 @@ impl AcquisitionMode {
         }
     }
 
+    pub const fn tracking_label(self) -> &'static str {
+        match self {
+            Self::PolledApi => "live",
+            Self::BrowserSession => "live (web)",
+            Self::ManualBrowserCapture => "manual",
+            Self::PushStatusLine => "hook",
+        }
+    }
+
+    pub const fn source_description(self) -> &'static str {
+        match self {
+            Self::PolledApi => "live API",
+            Self::BrowserSession => "live browser session",
+            Self::ManualBrowserCapture => "manual browser snapshot (not auto-refreshed)",
+            Self::PushStatusLine => "Antigravity status-line hook",
+        }
+    }
+
     pub const fn recovery_action(self, kind: FailureKind) -> RecoveryAction {
         match (self, kind) {
             (Self::PolledApi, FailureKind::Authentication) => RecoveryAction::Reconnect,

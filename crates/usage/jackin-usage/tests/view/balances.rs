@@ -73,11 +73,11 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
     let wide = text(&view, 120);
     let row = wide
         .lines()
-        .find(|line| line.contains("Prepaid · Acme"))
+        .find(|line| line.contains('│') && line.contains("1,234.50 USD"))
         .ok_or("missing prepaid row")?;
-    assert!(row.contains("1,234.50 USD"), "{wide}");
-    assert!(row.contains("(in 3d 0h)"), "{wide}");
-    assert!(!row.contains('…'), "{wide}");
+    let cells: Vec<&str> = row.split('│').map(str::trim).collect();
+    assert!(cells.contains(&"1,234.50 USD"), "{wide}");
+    assert!(cells.contains(&"27 Nov (in 3d 0h)"), "{wide}");
     Ok(())
 }
 
@@ -264,16 +264,19 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let mut fresh_balance = platform_account("OpenAI acct-a", "org-AAAAAAAAAAAAAAAAAAAA");
     fresh_balance.id = Uuid::from_u128(1);
+    fresh_balance.acquisition = AcquisitionMode::PolledApi;
     fresh_balance.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 60,
     };
     let mut stale_balance = platform_account("OpenAI acct-stale", "org-CCCCCCCCCCCCCCCCCCCC");
     stale_balance.id = Uuid::from_u128(3);
+    stale_balance.acquisition = AcquisitionMode::PolledApi;
     stale_balance.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 50_000,
     };
     let mut with_offer = platform_account("Google Cloud acct-b", "billing-bbbb");
     with_offer.id = Uuid::from_u128(2);
+    with_offer.acquisition = AcquisitionMode::PolledApi;
     with_offer.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 60,
     };
@@ -310,5 +313,197 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
     let details_120 = render::plain(&report(&view, &Ctx::new(120), Report::Details));
     assert!(details_120.contains("OpenAI Platform"), "{details_120}");
     assert!(details_120.contains("acct-a"), "{details_120}");
+    Ok(())
+}
+
+#[test]
+fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let mut live = platform_account("acct-live", "org-1111111111111111");
+    live.id = Uuid::from_u128(10);
+    live.acquisition = AcquisitionMode::PolledApi;
+    live.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 300,
+    };
+
+    let mut web = platform_account("acct-web", "org-2222222222222222");
+    web.id = Uuid::from_u128(11);
+    web.acquisition = AcquisitionMode::BrowserSession;
+    web.freshness = FreshnessState::Stale {
+        fetched_at: NOW.0 - 7_200,
+    };
+    if let Some(Note::Balance { expires_at, .. }) = web.notes.first_mut() {
+        *expires_at = Some(Timestamp(NOW.0 + 2 * 86_400));
+    }
+
+    let mut manual = platform_account("acct-manual", "org-3333333333333333");
+    manual.id = Uuid::from_u128(12);
+    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
+    manual.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 3_600,
+    };
+    manual.outcome = LastOutcome::Failed {
+        kind: jackin_usage::accounts::FailureKind::Authentication,
+        message: "sign-in required".to_owned(),
+        failed_at: Some(NOW.0 - 1_800),
+        retry_at: None,
+    };
+    if let Some(Note::Balance { expires_at, .. }) = manual.notes.first_mut() {
+        *expires_at = Some(Timestamp(NOW.0 + 3 * 86_400));
+    }
+
+    let mut hook = platform_account("acct-hook", "org-4444444444444444");
+    hook.id = Uuid::from_u128(13);
+    hook.acquisition = AcquisitionMode::PushStatusLine;
+    hook.freshness = FreshnessState::NeverRead;
+    if let Some(Note::Balance { expires_at, .. }) = hook.notes.first_mut() {
+        *expires_at = Some(Timestamp(NOW.0 + 4 * 86_400));
+    }
+
+    with_platform(&mut view, vec![live, web, manual, hook]);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].tracking, "live");
+    assert_eq!(rows[0].updated, "5m ago");
+    assert_eq!(rows[1].tracking, "live (web)");
+    assert_eq!(rows[1].updated, "stale 2h 0m");
+    assert_eq!(rows[2].tracking, "manual");
+    assert_eq!(rows[2].updated, "failed 1h 0m");
+    assert_eq!(rows[3].tracking, "hook");
+    assert_eq!(rows[3].updated, "never");
+
+    let rendered = text(&view, 120);
+    for header in ["Tracking", "Updated"] {
+        assert!(rendered.contains(header), "{rendered}");
+    }
+    for expected in [
+        "live (web)",
+        "manual",
+        "hook",
+        "5m ago",
+        "stale 2h 0m",
+        "failed 1h 0m",
+        "never",
+    ] {
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_accounts_under_24h_are_never_omitted_and_live_omission_shows_partial_heading()
+-> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let manual_id = Uuid::from_u128(20);
+    let mut manual = platform_account("OpenAI manual", "org-MMMMMMMMMMMMMMMM");
+    manual.id = manual_id;
+    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
+    manual.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 3_600,
+    };
+
+    let mut live_one = platform_account("OpenAI live-1", "org-LLLLLLLLLLLLLLLL");
+    live_one.id = Uuid::from_u128(21);
+    live_one.acquisition = AcquisitionMode::PolledApi;
+    live_one.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 120,
+    };
+
+    with_platform(&mut view, vec![manual.clone(), live_one.clone()]);
+    let two_accounts = text(&view, 120);
+    assert!(two_accounts.contains("1 of 2 accounts"), "{two_accounts}");
+    assert!(
+        two_accounts.contains("manual · org-MMMMMMMM…"),
+        "{two_accounts}"
+    );
+    assert!(
+        two_accounts.contains("manual · captured 1h 0m ago"),
+        "{two_accounts}"
+    );
+    assert!(
+        two_accounts.contains(&format!("run: jackin usage capture {manual_id} --login")),
+        "{two_accounts}"
+    );
+    assert!(two_accounts.contains("Manual"), "{two_accounts}");
+    assert!(!two_accounts.contains("Stale"), "{two_accounts}");
+    assert!(
+        !two_accounts.contains("jackin usage refresh"),
+        "{two_accounts}"
+    );
+
+    let mut live_two = platform_account("OpenAI live-2", "org-NNNNNNNNNNNNNNNN");
+    live_two.id = Uuid::from_u128(22);
+    live_two.acquisition = AcquisitionMode::PolledApi;
+    live_two.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 120,
+    };
+    view.groups.clear();
+    with_platform(&mut view, vec![manual, live_one, live_two]);
+    let three_accounts = text(&view, 120);
+    assert!(
+        three_accounts.contains("1 of 3 accounts"),
+        "{three_accounts}"
+    );
+    Ok(())
+}
+
+#[test]
+fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_failed() -> Result<()>
+{
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let mut row = platform_account(
+        "ChatGPT / Codex long-account-name",
+        "org-AAAAAAAAAAAAAAAAAAAA",
+    );
+    row.id = Uuid::from_u128(30);
+    row.acquisition = AcquisitionMode::BrowserSession;
+    row.freshness = FreshnessState::Stale {
+        fetched_at: NOW.0 - 50_220,
+    };
+    row.outcome = LastOutcome::Failed {
+        kind: jackin_usage::accounts::FailureKind::Network,
+        message: "timeout".to_owned(),
+        failed_at: Some(NOW.0 - 50_220),
+        retry_at: None,
+    };
+    row.notes = vec![Note::Balance {
+        key: "credits".to_owned(),
+        label: "Credits".to_owned(),
+        amount: 44_515.0,
+        unit: Unit::Credits,
+        approx: Some((1_780.60, Currency::USD)),
+        expires_at: Some(Timestamp(NOW.0 + 52 * 86_400)),
+    }];
+
+    let mut reset_row = platform_account("acct-reset", "org-BBBBBBBBBBBBBBBBBBBB");
+    reset_row.id = Uuid::from_u128(31);
+    reset_row.acquisition = AcquisitionMode::PolledApi;
+    reset_row.freshness = FreshnessState::PastReset {
+        fetched_at: NOW.0 - 600,
+        oldest_reset_at: NOW.0 - 60,
+    };
+
+    with_platform(&mut view, vec![row, reset_row]);
+    let rendered = text(&view, 120);
+    let table_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
+        .collect();
+    assert!(table_lines.len() >= 4, "{rendered}");
+    let width = table_lines[0].width();
+    assert!(width <= 120, "table width {width} > 120:\n{rendered}");
+    for line in &table_lines {
+        assert_eq!(line.width(), width, "{rendered}");
+    }
+    assert!(rendered.contains("reset 10m"), "{rendered}");
     Ok(())
 }

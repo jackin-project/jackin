@@ -8,7 +8,7 @@
  │  ▎› NEAR LIMIT · Muse · work@example.com     99% used · 5d 8h     Weekly                        99% used · 5d 8h   │ 
  │     NEAR LIMIT · Antigravity (Google AI) ·… >99% used · 1d 7h     resets in 5d 8h · Mon 07:00                      │ 
  │     DUPLICATE · Antigravity (Googl… duplicate · 2 connections     Plan · Muse Code Max Usage                       │ 
- │                                                                   fetched 13h 57m ago                              │ 
+ │                                                                   reset · fetched 13h 57m ago                      │ 
  │                                                                   7d window                                        │ 
  │                                                                   Weekly 99% used · resets in 5d 8h · Mon 07:00    │ 
  │                                                                                                                    │ 

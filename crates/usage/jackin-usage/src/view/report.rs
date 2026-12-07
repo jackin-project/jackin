@@ -12,6 +12,8 @@ const TAG_WIDTH: usize = 10;
 const DETAIL_INDENT: usize = 14;
 const BANNER: &str = "Saved readings only; no provider or credential access.";
 const STALE_TAG: &str = "Stale";
+const MANUAL_TAG: &str = "Manual";
+const HOOK_TAG: &str = "Hook";
 const TITLE_INDENT: usize = 2;
 const REFRESH_COMMAND: &str = "jackin usage refresh";
 
@@ -61,16 +63,18 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             .accounts
             .iter()
             .filter(|account| {
-                !omit_balance_only
-                    || !account.is_balance_only()
-                    || account.freshness.is_stale_with(&account.outcome)
+                !omit_balance_only || !account.is_balance_only() || !account.is_healthy_live()
             })
             .collect();
         if visible.is_empty() {
             continue;
         }
         lines.push(Line::blank());
-        lines.push(card::heading(group.name, visible.len(), ctx));
+        lines.push(if visible.len() == group.accounts.len() {
+            card::heading(group.name, visible.len(), ctx)
+        } else {
+            card::heading_partial(group.name, visible.len(), group.accounts.len(), ctx)
+        });
         for (position, account) in visible.iter().enumerate() {
             if position > 0 {
                 lines.push(Line::blank());
@@ -112,12 +116,18 @@ pub fn title(view: &UsageView, kind: Report, ctx: &Ctx) -> Vec<Line> {
     lines
 }
 
-pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let ages = view.stale_ages();
+fn age_range_banner(
+    tag: &str,
+    tone: Tone,
+    ages: &[i64],
+    total: usize,
+    verb: &str,
+    command: Option<&str>,
+    ctx: Ctx,
+) -> Vec<Line> {
     let (Some(youngest), Some(oldest)) = (ages.first(), ages.last()) else {
         return Vec::new();
     };
-    let total = view.account_count();
     let who = if ages.len() < total {
         format!("{} of {total} readings", ages.len())
     } else if total == 1 {
@@ -131,16 +141,72 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     } else {
         format!("{near} to {far}")
     };
-    let parts = [
-        Part::new(format!("{who}, fetched {range} ago"), Tone::Plain),
-        Part::new(REFRESH_COMMAND, Tone::Plain).atom(REFRESH_COMMAND),
-    ];
+    let mut parts = vec![Part::new(format!("{who}, {verb} {range} ago"), Tone::Plain)];
+    if let Some(cmd) = command {
+        parts.push(Part::new(cmd, Tone::Plain).atom(cmd));
+    }
     text::wrap(
-        vec![Span::new(STALE_TAG, Tone::Warn), Span::plain("  ")],
-        text::width(STALE_TAG) + 2,
+        vec![Span::new(tag, tone), Span::plain("  ")],
+        text::width(tag) + 2,
         &parts,
         ctx.columns(),
     )
+}
+
+pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    let mut lines = age_range_banner(
+        STALE_TAG,
+        Tone::Warn,
+        &view.refreshable_stale_ages(),
+        view.refreshable_count(),
+        "fetched",
+        Some(REFRESH_COMMAND),
+        *ctx,
+    );
+    let manual = view.manual_capture_ids();
+    if !manual.is_empty() {
+        let desc = if manual.len() == 1 {
+            "1 account requires browser sign-in (skipped by refresh)".to_owned()
+        } else {
+            format!(
+                "{} accounts require browser sign-in (skipped by refresh)",
+                manual.len()
+            )
+        };
+        let parts = if let [only] = manual.as_slice() {
+            let cmd = text::capture_login_command(*only, text::IdForm::Hyphenated);
+            vec![
+                Part::new(desc, Tone::Plain),
+                Part::new(cmd.clone(), Tone::Plain).atom(cmd),
+            ]
+        } else {
+            vec![
+                Part::new(desc, Tone::Plain),
+                Part::new("jackin usage capture <id> --login", Tone::Plain)
+                    .atom("jackin usage capture <id> --login"),
+            ]
+        };
+        lines.extend(text::wrap(
+            vec![Span::new(MANUAL_TAG, Tone::Warn), Span::plain("  ")],
+            text::width(MANUAL_TAG) + 2,
+            &parts,
+            ctx.columns(),
+        ));
+    }
+    let hook_total = view
+        .accounts()
+        .filter(|(_, account)| account.acquisition == crate::state::AcquisitionMode::PushStatusLine)
+        .count();
+    lines.extend(age_range_banner(
+        HOOK_TAG,
+        Tone::Dim,
+        &view.hook_stale_ages(),
+        hook_total,
+        "updated",
+        None,
+        *ctx,
+    ));
+    lines
 }
 
 pub fn attention_entries(view: &UsageView) -> impl Iterator<Item = AttentionText> + '_ {
