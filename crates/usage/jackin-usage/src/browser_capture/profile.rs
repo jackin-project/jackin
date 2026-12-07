@@ -191,12 +191,11 @@ fn map_private_error(error: ConnectionError) -> BrowserCaptureError {
 pub fn validate_proxy_url(proxy: &str) -> Result<String, BrowserCaptureError> {
     let parsed = Url::parse(proxy)
         .map_err(|_| BrowserCaptureError::Protocol("usage proxy URL is invalid".to_owned()))?;
-    if !matches!(
-        parsed.scheme(),
-        "http" | "https" | "socks4" | "socks5" | "socks5h"
-    ) {
-        return Err(BrowserCaptureError::UnsupportedProxy);
-    }
+    let scheme = match parsed.scheme() {
+        "http" | "https" | "socks4" | "socks5" => parsed.scheme(),
+        "socks5h" => "socks5",
+        _ => return Err(BrowserCaptureError::UnsupportedProxy),
+    };
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(BrowserCaptureError::UnsupportedProxy);
     }
@@ -206,8 +205,8 @@ pub fn validate_proxy_url(proxy: &str) -> Result<String, BrowserCaptureError> {
         ));
     };
     Ok(match parsed.port() {
-        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
-        None => format!("{}://{host}", parsed.scheme()),
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
     })
 }
 

@@ -2144,3 +2144,55 @@ async fn mismatch_note_and_error_sanitize_terminal_control_sequences() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn socks5h_proxy_is_normalized_to_socks5_for_chromium_argv() -> Result<()> {
+    assert_eq!(
+        jackin_usage::browser_capture::profile::validate_proxy_url("socks5h://127.0.0.1:9050")?,
+        "socks5://127.0.0.1:9050"
+    );
+    assert!(matches!(
+        jackin_usage::browser_capture::profile::validate_proxy_url(
+            "socks5h://user:pass@127.0.0.1:9050"
+        ),
+        Err(BrowserCaptureError::UnsupportedProxy)
+    ));
+
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-proxy",
+        10.0,
+    )])));
+    let (pipe, _) = spawn_fake_cdp_server(frames).await?;
+    let stub = write_chromium_stub(&pipe)?;
+    let service = make_login(&path, clock, vault, stub.launcher.clone());
+    let id = service
+        .with_registry(|mut db| {
+            let write = jackin_core::CriticalWrite::begin();
+            db.set_proxy(
+                &write,
+                Some(&jackin_core::SecretBytes::new(
+                    b"socks5h://127.0.0.1:9050".to_vec(),
+                )),
+            )?;
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Proxy", "org-proxy")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    let argv = std::fs::read_to_string(&stub.argv_log)?;
+    assert!(
+        argv.contains("--proxy-server=socks5://127.0.0.1:9050"),
+        "expected normalized socks5 proxy flag in argv: {argv}"
+    );
+    assert!(
+        !argv.contains("socks5h://"),
+        "socks5h scheme must not be passed to Chromium: {argv}"
+    );
+    Ok(())
+}
