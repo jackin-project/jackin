@@ -10,7 +10,10 @@ pub mod render;
 pub mod report;
 pub mod text;
 
-pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines};
+pub use balances::{
+    BALANCES_MIN_WIDTH, BalanceRow, PlatformLinkRow, balance_rows, balances_lines,
+    platform_link_rows,
+};
 pub use build::{ViewFilter, build};
 pub use card::card;
 pub use model::{
