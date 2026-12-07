@@ -556,49 +556,6 @@ fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
     assert_eq!(gcp_card["balance"]["available_minor"], 4200.0);
     assert!(gcp_card["balance"]["expires_at"].is_null());
 
-    for (snippet, expected_currency, expected_minor) in [
-        ("Credit balance\nEUR 1\u{202F}234,56\n", "EUR", 123_456.0),
-        ("Credit balance\nEUR 1\u{00A0}234,56\n", "EUR", 123_456.0),
-        ("Credit balance\nUSD 1 234.56\n", "USD", 123_456.0),
-        ("Credit balance\nUSD 1 234\n", "USD", 123_400.0),
-        ("Credit balance\n1\u{202F}234,56 EUR\n", "EUR", 123_456.0),
-    ] {
-        let grouped_page = PageSnapshot {
-            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
-            title: "Billing".to_owned(),
-            text: snippet.to_owned(),
-        };
-        let ExtractOutcome::Ready(grouped_bytes) =
-            extract_google_cloud_billing("012345-ABCDEF-678901", &grouped_page, &[], NOW)
-        else {
-            return Err(format!("expected grouped amount extraction for {snippet:?}").into());
-        };
-        let grouped: Value = serde_json::from_slice(&grouped_bytes)?;
-        assert_eq!(grouped["balance"]["currency"], expected_currency);
-        assert_eq!(grouped["balance"]["available_minor"], expected_minor);
-    }
-
-    for malformed in [
-        "Credit balance\nEUR 1 23\n",
-        "Credit balance\nEUR 1\u{202F}23\n",
-        "Credit balance\nUSD 0 500\n",
-        "Credit balance\nUSD 1 234.567\n",
-        "Credit balance\n1 23 EUR\n",
-    ] {
-        let bad_page = PageSnapshot {
-            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
-            title: "Billing".to_owned(),
-            text: malformed.to_owned(),
-        };
-        assert!(
-            matches!(
-                extract_google_cloud_billing("012345-ABCDEF-678901", &bad_page, &[], NOW),
-                ExtractOutcome::Pending | ExtractOutcome::ParseError(_)
-            ),
-            "malformed amount should not be truncated: {malformed:?}"
-        );
-    }
-
     let bare_dollar_page = PageSnapshot {
         url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
         title: "Billing".to_owned(),
@@ -653,6 +610,109 @@ fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
         }),
         AuthGate::LoginRequired(_)
     ));
+    Ok(())
+}
+
+#[test]
+fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
+    for (snippet, expected_currency, expected_minor) in [
+        ("Credit balance\nEUR 1\u{202F}234,56\n", "EUR", 123_456.0),
+        ("Credit balance\nEUR 1\u{00A0}234,56\n", "EUR", 123_456.0),
+        ("Credit balance\nUSD 1 234.56\n", "USD", 123_456.0),
+        ("Credit balance\nUSD 1 234\n", "USD", 123_400.0),
+        ("Credit balance\n1\u{202F}234,56 EUR\n", "EUR", 123_456.0),
+        (
+            "Free Trial credit remaining\nS$400\n120 days remaining",
+            "SGD",
+            40_000.0,
+        ),
+        (
+            "Credit balance\nUSD 300\n365 days remaining",
+            "USD",
+            30_000.0,
+        ),
+        (
+            "Credit balance\nUSD 1 234\n365 days remaining",
+            "USD",
+            123_400.0,
+        ),
+        (
+            "Free Trial credit remaining\nS$400\n30 days remaining",
+            "SGD",
+            40_000.0,
+        ),
+        ("Credit balance\nUSD 100\n2027-05-01", "USD", 10_000.0),
+        ("Credit balance\nUSD 100 2027", "USD", 10_000.0),
+        (
+            "Credit balance\nUSD 300 365 days remaining",
+            "USD",
+            30_000.0,
+        ),
+        (
+            "Credit balance\nExpires May 15, 2027\n300 EUR",
+            "EUR",
+            30_000.0,
+        ),
+        (
+            "Credit balance\nExpires 2027-05-15\n500 EUR",
+            "EUR",
+            50_000.0,
+        ),
+        (
+            "Credit balance\nExpires 15 Dec 2027\n100 USD",
+            "USD",
+            10_000.0,
+        ),
+    ] {
+        let grouped_page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: snippet.to_owned(),
+        };
+        let ExtractOutcome::Ready(grouped_bytes) =
+            extract_google_cloud_billing("012345-ABCDEF-678901", &grouped_page, &[], NOW)
+        else {
+            return Err(format!("expected grouped amount extraction for {snippet:?}").into());
+        };
+        let grouped: Value = serde_json::from_slice(&grouped_bytes)?;
+        assert_eq!(grouped["balance"]["currency"], expected_currency);
+        assert_eq!(grouped["balance"]["available_minor"], expected_minor);
+    }
+
+    let openai_int_days_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Organization org-days\nCredit balance\n$100\n30 days remaining".to_owned(),
+    };
+    let ExtractOutcome::Ready(openai_int_days_bytes) =
+        extract_openai_platform("org-days", &openai_int_days_page, &[], &[], NOW)
+    else {
+        return Err("expected OpenAI integer balance with days remaining".into());
+    };
+    let openai_int_days: Value = serde_json::from_slice(&openai_int_days_bytes)?;
+    assert_eq!(openai_int_days["balance"]["available_minor"], 10_000.0);
+
+    for malformed in [
+        "Credit balance\nEUR 1 23\n",
+        "Credit balance\nEUR 1\u{202F}23\n",
+        "Credit balance\nUSD 0 500\n",
+        "Credit balance\nUSD 1 234.567\n",
+        "Credit balance\n1 23 EUR\n",
+        "Credit balance\n100.50 2027 EUR\n",
+    ] {
+        let bad_page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: malformed.to_owned(),
+        };
+        assert!(
+            matches!(
+                extract_google_cloud_billing("012345-ABCDEF-678901", &bad_page, &[], NOW),
+                ExtractOutcome::Pending | ExtractOutcome::ParseError(_)
+            ),
+            "malformed amount should not be truncated: {malformed:?}"
+        );
+    }
     Ok(())
 }
 

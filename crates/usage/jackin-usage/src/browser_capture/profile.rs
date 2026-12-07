@@ -72,7 +72,7 @@ impl BrowserExecutable {
         }
     }
 
-    pub(crate) const fn program_path(self) -> &'static str {
+    const fn program_path(self) -> &'static str {
         match self {
             Self::MacOsChrome => "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             Self::MacOsChromeCanary => {
@@ -362,12 +362,15 @@ impl SystemBrowserLauncher {
         let tx_fd = OwnedFd::from(cmd_write);
         let rx_fd = OwnedFd::from(evt_read);
         if let Err(error) = set_nonblocking(&tx_fd).and_then(|()| set_nonblocking(&rx_fd)) {
+            drop(tx_fd);
+            drop(rx_fd);
             process.shutdown().await;
             return Err(error);
         }
         let tx = match Sender::from_owned_fd(tx_fd) {
             Ok(tx) => tx,
             Err(error) => {
+                drop(rx_fd);
                 process.shutdown().await;
                 return Err(BrowserCaptureError::Protocol(format!(
                     "failed to open command pipe: {error}"
@@ -377,6 +380,7 @@ impl SystemBrowserLauncher {
         let rx = match Receiver::from_owned_fd(rx_fd) {
             Ok(rx) => rx,
             Err(error) => {
+                drop(tx);
                 process.shutdown().await;
                 return Err(BrowserCaptureError::Protocol(format!(
                     "failed to open event pipe: {error}"
@@ -385,11 +389,15 @@ impl SystemBrowserLauncher {
         };
 
         if cancel.is_cancelled() {
+            drop(tx);
+            drop(rx);
             process.shutdown().await;
             return Err(BrowserCaptureError::Cancelled);
         }
         match process.child.try_wait() {
             Ok(Some(status)) => {
+                drop(tx);
+                drop(rx);
                 process.shutdown().await;
                 Err(BrowserCaptureError::Protocol(format!(
                     "browser exited before DevTools became ready ({status})"
@@ -402,6 +410,8 @@ impl SystemBrowserLauncher {
                 process,
             }),
             Err(error) => {
+                drop(tx);
+                drop(rx);
                 process.shutdown().await;
                 Err(BrowserCaptureError::Protocol(format!(
                     "failed to monitor browser process: {error}"

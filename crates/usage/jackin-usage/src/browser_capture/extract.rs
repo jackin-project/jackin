@@ -348,7 +348,7 @@ fn collect_bounded_window(lines: &[&str], idx: usize, max_lines: usize) -> Strin
         }
         window.push(*candidate);
     }
-    window.join(" ")
+    window.join("\n")
 }
 
 fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, String, Option<i64>)> {
@@ -865,6 +865,48 @@ fn normalize_number_token(token: &str) -> Option<String> {
     None
 }
 
+fn is_counter_unit_word(word: &str) -> bool {
+    matches!(
+        word,
+        "day"
+            | "days"
+            | "week"
+            | "weeks"
+            | "month"
+            | "months"
+            | "year"
+            | "years"
+            | "hour"
+            | "hours"
+            | "min"
+            | "mins"
+            | "minute"
+            | "minutes"
+    )
+}
+
+fn ascii_space_starts_separate_number(after_space: &str) -> bool {
+    let digit_len = after_space.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len == 4 {
+        return true;
+    }
+    let rest = &after_space[digit_len..];
+    if rest.starts_with('-') || rest.starts_with('/') {
+        return true;
+    }
+    if let Some(after_ws) = rest.strip_prefix(' ') {
+        let word = after_ws
+            .trim_start_matches(' ')
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        if is_counter_unit_word(&word.to_ascii_lowercase()) {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_number_prefix(s: &str) -> Option<f64> {
     let trimmed = s.trim_start();
     let mut end = 0;
@@ -881,6 +923,9 @@ fn parse_number_prefix(s: &str) -> Option<f64> {
             && is_group_space(ch)
             && iter.peek().is_some_and(|(_, next)| next.is_ascii_digit())
         {
+            if ch == ' ' && ascii_space_starts_separate_number(&trimmed[idx + 1..]) {
+                break;
+            }
             end = idx + ch.len_utf8();
         } else {
             break;
@@ -892,6 +937,31 @@ fn parse_number_prefix(s: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn extract_trailing_number_token(before: &str) -> Option<(usize, &str)> {
+    let trimmed = before.trim_end_matches(is_group_space);
+    if !trimmed.bytes().last().is_some_and(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut start = trimmed.len();
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let mut i = chars.len();
+    while i > 0 {
+        i -= 1;
+        let (c_idx, ch) = chars[i];
+        let prev_digit = i > 0 && chars[i - 1].1.is_ascii_digit();
+        let next_digit = i + 1 < chars.len() && chars[i + 1].1.is_ascii_digit();
+        let keep = ch.is_ascii_digit()
+            || ((ch == ',' || ch == '.') && prev_digit)
+            || (is_group_space(ch) && prev_digit && next_digit);
+        if keep {
+            start = c_idx;
+        } else {
+            break;
+        }
+    }
+    Some((start, &trimmed[start..]))
 }
 
 fn preceding_is_non_alpha(text: &str, idx: usize) -> bool {
@@ -965,20 +1035,12 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
             if let Some(amount) = parse_number_prefix(&text[after_idx..]) {
                 record(idx, iso.len(), amount, iso);
             }
-            let before = text[..idx].trim_end();
-            let mut start = before.len();
-            for (c_idx, ch) in before.char_indices().rev() {
-                if ch.is_ascii_digit() || ch == ',' || ch == '.' || is_group_space(ch) {
-                    start = c_idx;
-                } else {
-                    break;
-                }
-            }
-            let candidate = before[start..].trim_start();
-            if !candidate.is_empty()
-                && let Some(amount) = parse_number_prefix(candidate)
+            if let Some((pos, candidate)) = extract_trailing_number_token(&text[..idx])
+                && let Some(normalized) = normalize_number_token(candidate)
+                && let Ok(amount) = normalized.parse::<f64>()
+                && amount.is_finite()
+                && amount >= 0.0
             {
-                let pos = before.len() - candidate.len();
                 record(pos, iso.len(), amount, iso);
             }
         }
