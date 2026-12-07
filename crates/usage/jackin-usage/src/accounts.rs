@@ -53,7 +53,7 @@ WHEN OLD.provider='antigravity' AND OLD.kind='statusline' BEGIN
 END;
 CREATE TABLE IF NOT EXISTS refresh_failures (
     id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
-    retry_at INTEGER NOT NULL, message TEXT NOT NULL
+    retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
 );
 CREATE TRIGGER IF NOT EXISTS clear_removed_failure AFTER DELETE ON accounts BEGIN
     DELETE FROM refresh_failures WHERE id = OLD.id;
@@ -241,6 +241,17 @@ impl AccountRegistry {
         db.busy_timeout(Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        let has_failed_at: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_failed_at {
+            db.execute(
+                "ALTER TABLE refresh_failures ADD COLUMN failed_at INTEGER",
+                [],
+            )?;
+        }
         Ok(Self {
             db,
             directory,

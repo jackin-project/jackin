@@ -552,10 +552,10 @@ fn enrich_attention_reading(
                 let date_text = text::date(at, view.now, view.utc_offset_secs);
                 let relative = expiry_in(at);
                 reading.value = format!("{amount_text} · expires {date_text} ({relative})");
-                reading.inspector = vec![
-                    format!("{label} · {amount_text}"),
-                    format!("expires {date_text} ({relative})"),
-                ];
+                let mut inspector = reading.inspector.clone();
+                inspector.push(format!("{label} · {amount_text}"));
+                inspector.push(format!("expires {date_text} ({relative})"));
+                reading.inspector = inspector;
                 reading.details = vec![
                     detail.to_owned(),
                     format!("{label} · {amount_text}"),
@@ -591,10 +591,12 @@ fn enrich_attention_reading(
                     format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
                 }));
                 reading.value = value_parts.join(" · ");
-                let mut inspector = vec![match &amount_text {
+                let claim_line = match &amount_text {
                     Some(amount) => format!("{label} · {amount} · claimable"),
                     None => format!("{label} · claimable"),
-                }];
+                };
+                let mut inspector = reading.inspector.clone();
+                inspector.push(claim_line.clone());
                 inspector.extend(expires_at.map(|at| {
                     format!(
                         "expires {} ({})",
@@ -603,7 +605,7 @@ fn enrich_attention_reading(
                     )
                 }));
                 reading.inspector = inspector;
-                let mut details = vec![detail.to_owned(), reading.inspector[0].clone()];
+                let mut details = vec![detail.to_owned(), claim_line];
                 details.extend(expires_at.map(|at| {
                     format!(
                         "expires {}",
@@ -614,9 +616,12 @@ fn enrich_attention_reading(
             }
         }
         Attention::Failing { .. } => {
-            reading.value = match quota.fetched_at() {
-                Some(at) => format!("failed {} ago", text::rel(view.now.0.saturating_sub(at.0))),
-                None => "failed".to_owned(),
+            reading.value = match &quota.outcome {
+                LastOutcome::Failed {
+                    failed_at: Some(at),
+                    ..
+                } => format!("failed {} ago", text::rel(view.now.0.saturating_sub(*at))),
+                _ => "failed".to_owned(),
             };
             let mut inspector = vec![reading.value.clone()];
             inspector.extend(reading.inspector.iter().cloned());

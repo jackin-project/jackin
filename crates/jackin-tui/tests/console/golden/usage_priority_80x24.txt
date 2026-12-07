@@ -3,7 +3,7 @@
  ╭─ Priority ──────────────────────────────────────────────────── 4 readings ─╮ 
  │   All Usage    Providers    Refresh    Attention…    Details               │ 
  │  Reading                                                          Value    │ 
- │  ▎› FAILING · Antigravity (Google AI) · personal@exampl… failed 1d 5h ago  │ 
+ │  ▎› FAILING · Antigravity (Google AI) · personal@exampl… failed 1d 0h ago  │ 
  │     NEAR LIMIT · Muse · work@example.com · Muse          99% used · 5d 8h  │ 
  │     NEAR LIMIT · Antigravity (Google AI) · personal@ex… >99% used · 1d 7h  │ 
  │     DUPLICATE · Antigravity (Google AI) · pers… duplicate · 2 connections  │ 
@@ -16,7 +16,7 @@
  │                                                                            │ 
  │    FAILING · Antigravity (Google AI) · personal@example.com… Antigravity   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
- │    Refresh                                       failed 1d 5h ago          │ 
+ │    Refresh                                       failed 1d 0h ago          │ 
  │                                                                            │ 
  │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 

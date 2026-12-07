@@ -572,7 +572,7 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
                 provider: jackin_usage::accounts::UsageProvider::Claude,
                 label: "work@example.com",
                 identity: None,
-                fetched_at: USAGE_VIEW_NOW,
+                fetched_at: USAGE_VIEW_NOW - 2 * 86_400,
                 snapshot: serde_json::json!({
                     "resources": {
                         "prepaidCredits": {
@@ -591,7 +591,7 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
                 provider: jackin_usage::accounts::UsageProvider::ChatGpt,
                 label: "home@example.com",
                 identity: None,
-                fetched_at: USAGE_VIEW_NOW,
+                fetched_at: USAGE_VIEW_NOW - 2 * 86_400,
                 snapshot: serde_json::json!({
                     "resources": {
                         "bonus": {
@@ -606,6 +606,14 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
                     }
                 }),
                 failure: None,
+            },
+            SeedRow {
+                provider: jackin_usage::accounts::UsageProvider::Kimi,
+                label: "stale@example.com",
+                identity: None,
+                fetched_at: USAGE_VIEW_NOW - 3 * 86_400,
+                snapshot: serde_json::json!({ "resources": {} }),
+                failure: Some((FailureKind::Service, "boom", USAGE_VIEW_NOW - 3_600)),
             },
         ],
     )?;
@@ -628,6 +636,11 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
             .iter()
             .any(|line| line.contains("Bonus credits · 10 USD · claimable")),
         "{:?}",
+        offer.inspector
+    );
+    assert!(
+        offer.inspector.iter().any(|line| line.contains("2d 0h")),
+        "stale claimable inspector must keep freshness: {:?}",
         offer.inspector
     );
     let row = priority
@@ -657,6 +670,18 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
         "{:?}",
         row.inspector
     );
+    assert!(
+        row.inspector.iter().any(|line| line.contains("2d 0h")),
+        "stale expiring inspector must keep freshness: {:?}",
+        row.inspector
+    );
+    let failing = priority
+        .rows
+        .iter()
+        .find(|row| row.title.starts_with("FAILING"))
+        .ok_or("failing priority row")?;
+    assert_eq!(failing.value, "failed 1h 0m ago", "{}", failing.value);
+    assert!(!failing.value.contains("3d"), "{}", failing.value);
     assert!(
         row.details.iter().any(|line| line.contains("expires")),
         "{:?}",
