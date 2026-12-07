@@ -247,8 +247,12 @@ impl AccountRegistry {
             |row| row.get(0),
         )?;
         if !has_failed_at {
+            db.execute("DROP TABLE IF EXISTS refresh_failures", [])?;
             db.execute(
-                "ALTER TABLE refresh_failures ADD COLUMN failed_at INTEGER",
+                "CREATE TABLE IF NOT EXISTS refresh_failures (
+                    id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
+                    retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
+                )",
                 [],
             )?;
         }
