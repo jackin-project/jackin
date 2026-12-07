@@ -341,7 +341,7 @@ fn dormant_summary_line(dormant: &[&LocalProfile], ctx: Ctx) -> Line {
     ])
 }
 
-fn format_provider_linked(profile: &LocalProfile) -> String {
+pub(crate) fn format_provider_linked(profile: &LocalProfile) -> String {
     if let Some(linked) = &profile.linked {
         let pname = linked.provider.metric_group();
         return format!("{pname} · {}", jackin_core::plain(&linked.label));

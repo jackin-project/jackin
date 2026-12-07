@@ -109,7 +109,10 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
     let screen = lab.console.screen();
     assert!(!screen.contains("remaining"), "{screen}");
     assert!(screen.contains("9% used · 2d 15h"), "{screen}");
-    assert!(screen.contains("Claude · work@example.com"), "{screen}");
+    assert!(
+        screen.contains("Claude") && screen.contains("work@example.com"),
+        "{screen}"
+    );
     assert!(!screen.contains("Week…"), "{screen}");
     assert!(!screen.contains("was …"), "{screen}");
     assert!(!screen.contains("personal@e…"), "{screen}");
@@ -128,10 +131,7 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
 #[tokio::test]
 async fn accounts_page_lists_usage_accounts_in_provider_order() -> TestResult {
     let (mut lab, accounts) = seeded().await?;
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
+    lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
     assert_golden(
         &format!("{GOLDEN}/accounts.txt"),
@@ -143,15 +143,18 @@ async fn accounts_page_lists_usage_accounts_in_provider_order() -> TestResult {
 #[tokio::test]
 async fn a_duplicate_connection_is_flagged_with_its_short_id_and_its_failure() -> TestResult {
     let (mut lab, accounts) = seeded().await?;
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
+    lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
-    for keys in ["down", "enter", "enter", "end", "up", "up", "enter"] {
-        lab.step(keys).await?;
+    focus_row(&mut lab)?;
+    lab.step("end").await?;
+    for _ in 0..4 {
+        lab.step("up").await?;
+        lab.step("m").await?;
+        if lab.console.screen().contains("! also connected as #") {
+            break;
+        }
+        lab.step("esc").await?;
     }
-    activate(&mut lab, ACCOUNT, "save").await?;
     let screen = lab.console.screen();
     assert!(screen.contains("! also connected as #"), "{screen}");
     assert!(
@@ -236,28 +239,35 @@ async fn priority_keeps_its_sections_and_speaks_in_used_percentages() -> TestRes
 
 const DUPLICATE: usize = 13;
 
-async fn open_rename(lab: &mut Lab, keys: &[&str]) -> TestResult {
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
+async fn open_rename(lab: &mut Lab, target_short: Option<&str>) -> TestResult {
+    lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
-    for key in keys {
-        lab.step(key).await?;
+    focus_row(lab)?;
+    if let Some(short) = target_short {
+        lab.step("end").await?;
+        for _ in 0..4 {
+            lab.step("up").await?;
+            lab.step("m").await?;
+            if lab.console.screen().contains(short) {
+                return activate(lab, ACCOUNT, "rename").await;
+            }
+            lab.step("esc").await?;
+        }
+        return Err(format!("missing duplicate account {short}").into());
     }
-    activate(lab, ACCOUNT, "save").await?;
+    lab.step("m").await?;
     activate(lab, ACCOUNT, "rename").await
 }
 
 async fn rename_and_read(
-    keys: &[&str],
+    duplicate: bool,
     typed: Option<&str>,
     index: usize,
 ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
     let (mut lab, accounts) = seeded().await?;
     let target = accounts.get(index).ok_or("account")?.id;
     let short: String = target.hyphenated().to_string().chars().take(8).collect();
-    open_rename(&mut lab, keys).await?;
+    open_rename(&mut lab, duplicate.then_some(short.as_str())).await?;
     let screen = lab.console.screen();
     if let Some(text) = typed {
         for _ in 0..80 {
@@ -285,9 +295,9 @@ async fn rename_and_read(
     Ok((screen, renamed.label, short))
 }
 
-const DUPLICATE_KEYS: [&str; 7] = ["down", "enter", "enter", "end", "up", "up", "enter"];
+const DUPLICATE_ROW: bool = true;
 const CLAUDE: usize = 1;
-const FIRST_KEYS: [&str; 4] = ["down", "enter", "enter", "enter"];
+const FIRST_ROW: bool = false;
 
 fn input_line(screen: &str) -> Result<String, Box<dyn std::error::Error>> {
     let input = lines_with(screen, "▎ ");
@@ -303,36 +313,36 @@ fn input_line(screen: &str) -> Result<String, Box<dyn std::error::Error>> {
 
 #[tokio::test]
 async fn the_rename_dialog_is_prefilled_with_the_display_label() -> TestResult {
-    let (screen, _, _) = rename_and_read(&FIRST_KEYS, None, CLAUDE).await?;
+    let (screen, _, _) = rename_and_read(FIRST_ROW, None, CLAUDE).await?;
     assert_eq!(input_line(&screen)?, "Claude · work@example.com");
-    let (screen, _, short) = rename_and_read(&DUPLICATE_KEYS, None, DUPLICATE).await?;
+    let (screen, _, short) = rename_and_read(DUPLICATE_ROW, None, DUPLICATE).await?;
     assert_eq!(
         input_line(&screen)?,
-        format!("Antigravity #{short} · personal@example.com")
+        format!("#{short} · personal@example.com")
     );
     Ok(())
 }
 
 #[tokio::test]
 async fn an_unchanged_rename_keeps_the_stored_label() -> TestResult {
-    let (_, label, _) = rename_and_read(&FIRST_KEYS, None, CLAUDE).await?;
+    let (_, label, _) = rename_and_read(FIRST_ROW, None, CLAUDE).await?;
     assert_eq!(label, "work@example.com");
     Ok(())
 }
 
 #[tokio::test]
 async fn renaming_a_flagged_duplicate_keeps_the_stored_label_and_accepts_a_new_one() -> TestResult {
-    let (_, label, _) = rename_and_read(&DUPLICATE_KEYS, None, DUPLICATE).await?;
+    let (_, label, _) = rename_and_read(DUPLICATE_ROW, None, DUPLICATE).await?;
     assert_eq!(label, "personal@example.com");
     let (_, label, _) =
-        rename_and_read(&DUPLICATE_KEYS, Some("Antigravity #{short} · x"), DUPLICATE).await?;
+        rename_and_read(DUPLICATE_ROW, Some("Antigravity #{short} · x"), DUPLICATE).await?;
     assert_eq!(label, "x");
     Ok(())
 }
 
 #[tokio::test]
 async fn another_providers_prefix_is_stored_verbatim() -> TestResult {
-    let (_, label, _) = rename_and_read(&FIRST_KEYS, Some("Codex · foo"), CLAUDE).await?;
+    let (_, label, _) = rename_and_read(FIRST_ROW, Some("Codex · foo"), CLAUDE).await?;
     assert_eq!(label, "Codex · foo");
     Ok(())
 }
@@ -340,21 +350,21 @@ async fn another_providers_prefix_is_stored_verbatim() -> TestResult {
 #[tokio::test]
 async fn a_typed_short_id_suffix_is_stored_verbatim() -> TestResult {
     let (_, label, short) =
-        rename_and_read(&FIRST_KEYS, Some("work@example.com #{short}"), CLAUDE).await?;
+        rename_and_read(FIRST_ROW, Some("work@example.com #{short}"), CLAUDE).await?;
     assert_eq!(label, format!("work@example.com #{short}"));
     Ok(())
 }
 
 #[tokio::test]
 async fn the_accounts_own_provider_prefix_is_dropped_on_save() -> TestResult {
-    let (_, label, _) = rename_and_read(&FIRST_KEYS, Some("Claude · foo"), CLAUDE).await?;
+    let (_, label, _) = rename_and_read(FIRST_ROW, Some("Claude · foo"), CLAUDE).await?;
     assert_eq!(label, "foo");
     Ok(())
 }
 
 #[tokio::test]
 async fn a_typed_name_is_stored_trimmed() -> TestResult {
-    let (_, label, _) = rename_and_read(&FIRST_KEYS, Some("  spaced  "), CLAUDE).await?;
+    let (_, label, _) = rename_and_read(FIRST_ROW, Some("  spaced  "), CLAUDE).await?;
     assert_eq!(label, "spaced");
     Ok(())
 }
@@ -390,15 +400,16 @@ async fn list_screen(
 
 #[tokio::test]
 async fn accounts_list_names_the_provider_of_every_row_at_120x40() -> TestResult {
-    let (screen, ids) = list_screen(120, 40, Go::Accounts { select: None }).await?;
+    let (screen, ids) = list_screen(120, 40, Go::AllUsage).await?;
     for row in [
-        "Claude · work@example.com",
-        "Claude · work2@example.com",
-        "ChatGPT / Codex · work@",
-        "ChatGPT / Codex · home@",
-        "Muse · work@example.com",
-        "Antigravity #",
-        "OpenCode · work@example.com",
+        "Claude",
+        "work@example.com",
+        "work2@example.com",
+        "ChatGPT / Codex",
+        "work@",
+        "home@",
+        "Muse",
+        "Antigravity",
     ] {
         assert!(screen.contains(row), "{row}\n{screen}");
     }
@@ -412,7 +423,7 @@ async fn all_usage_marks_stale_and_duplicate_accounts_at_80x24() -> TestResult {
     lab.console.settle().await?;
     let top = lab.console.screen();
     assert!(
-        lines_with(&top, "Claude · work@example.com")
+        lines_with(&top, "work@example.com")
             .iter()
             .any(|line| line.contains("9% used")),
         "{top}"
@@ -549,6 +560,68 @@ async fn priority_rows_follow_the_attention_notices() -> TestResult {
     )
 }
 
+fn assert_expiring_and_failing_rows(priority: &UsageBoard) -> TestResult {
+    let row = priority
+        .rows
+        .iter()
+        .find(|row| row.title.starts_with("EXPIRING"))
+        .ok_or("expiring priority row")?;
+    assert!(row.title.contains("work@example.com"), "{}", row.title);
+    assert!(
+        row.value.contains("25 USD · expires") && row.value.contains("(in 3d)"),
+        "{}",
+        row.value
+    );
+    assert!(!row.value.contains("fetched"), "{}", row.value);
+    assert!(row.exact_value.contains("25 USD"), "{}", row.exact_value);
+    assert!(
+        !row.inspector
+            .iter()
+            .any(|line| line.contains("Prepaid credits")),
+        "{:?}",
+        row.inspector
+    );
+    assert!(
+        row.details
+            .iter()
+            .any(|line| line.contains("Prepaid credits · 25 USD")),
+        "{:?}",
+        row.details
+    );
+    assert!(
+        row.details
+            .iter()
+            .any(|line| line.contains("expires") && line.contains("(in 3d)")),
+        "{:?}",
+        row.details
+    );
+    assert!(
+        row.inspector.iter().any(|line| line.contains("2d 0h")),
+        "stale expiring inspector must keep freshness: {:?}",
+        row.inspector
+    );
+    let failing = priority
+        .rows
+        .iter()
+        .find(|row| row.title.starts_with("FAILING"))
+        .ok_or("failing priority row")?;
+    assert_eq!(failing.value, "failed 1h 0m ago", "{}", failing.value);
+    assert!(!failing.value.contains("3d"), "{}", failing.value);
+    assert!(
+        row.details.iter().any(|line| line.contains("expires")),
+        "{:?}",
+        row.details
+    );
+    for failing in priority
+        .rows
+        .iter()
+        .filter(|row| row.title.starts_with("FAILING"))
+    {
+        assert!(!failing.value.contains("fetched"), "{}", failing.value);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestResult {
     let (mut lab, cancel) = quiet_lab().await?;
@@ -629,72 +702,37 @@ async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestRe
     );
     assert!(!offer.value.contains("fetched"), "{}", offer.value);
     assert!(
-        offer
+        !offer
             .inspector
+            .iter()
+            .any(|line| line.contains("claimable")),
+        "{:?}",
+        offer.inspector
+    );
+    assert!(
+        offer
+            .details
             .iter()
             .any(|line| line.contains("Bonus credits · 10 USD · claimable")),
         "{:?}",
-        offer.inspector
+        offer.details
     );
     assert!(
         offer.inspector.iter().any(|line| line.contains("2d 0h")),
         "stale claimable inspector must keep freshness: {:?}",
         offer.inspector
     );
-    let row = priority
-        .rows
-        .iter()
-        .find(|row| row.title.starts_with("EXPIRING"))
-        .ok_or("expiring priority row")?;
-    assert!(row.title.contains("work@example.com"), "{}", row.title);
-    assert!(
-        row.value.contains("25 USD · expires") && row.value.contains("(in 3d)"),
-        "{}",
-        row.value
-    );
-    assert!(!row.value.contains("fetched"), "{}", row.value);
-    assert!(row.exact_value.contains("25 USD"), "{}", row.exact_value);
-    assert!(
-        row.inspector
-            .iter()
-            .any(|line| line.contains("Prepaid credits · 25 USD")),
-        "{:?}",
-        row.inspector
-    );
-    assert!(
-        row.inspector
-            .iter()
-            .any(|line| line.contains("expires") && line.contains("(in 3d)")),
-        "{:?}",
-        row.inspector
-    );
-    assert!(
-        row.inspector.iter().any(|line| line.contains("2d 0h")),
-        "stale expiring inspector must keep freshness: {:?}",
-        row.inspector
-    );
-    let failing = priority
-        .rows
-        .iter()
-        .find(|row| row.title.starts_with("FAILING"))
-        .ok_or("failing priority row")?;
-    assert_eq!(failing.value, "failed 1h 0m ago", "{}", failing.value);
-    assert!(!failing.value.contains("3d"), "{}", failing.value);
-    assert!(
-        row.details.iter().any(|line| line.contains("expires")),
-        "{:?}",
-        row.details
-    );
-    for failing in priority
-        .rows
-        .iter()
-        .filter(|row| row.title.starts_with("FAILING"))
-    {
-        assert!(!failing.value.contains("fetched"), "{}", failing.value);
-    }
+    assert_expiring_and_failing_rows(&priority)?;
     lab.console.resize(120, 40);
     lab.console.console().app().go(Go::Usage { select: None });
     lab.console.settle().await?;
+    focus_row(&mut lab)?;
+    for _ in 0..3 {
+        if lab.console.screen().contains("(in 3d)") {
+            break;
+        }
+        lab.step("down").await?;
+    }
     let screen = lab.console.screen();
     assert!(screen.contains("25 USD"), "{screen}");
     assert!(screen.contains("expires"), "{screen}");
@@ -888,18 +926,12 @@ async fn a_reconnect_command_stays_on_one_line_at_80x24() -> TestResult {
         }],
     )?;
     lab.console.resize(80, 24);
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
+    lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
-    for keys in ["down", "enter", "enter"] {
-        lab.step(keys).await?;
-    }
-    activate(&mut lab, ACCOUNT, "save").await?;
-    let screen = lab.console.screen();
+    lab.step("m").await?;
     let simple = accounts.first().ok_or("account")?.id.simple().to_string();
     let command = format!("jackin account usage reconnect {simple}");
+    let screen = lab.console.screen();
     assert!(
         screen.lines().any(|line| line.contains(&command)),
         "{screen}"

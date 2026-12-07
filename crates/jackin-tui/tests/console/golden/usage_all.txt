@@ -1,7 +1,9 @@
-  jackin❯    File   Go   Help          …  Usage › Overview  inside the sandbox  
+  jackin❯    File   Go   Help               …  Accounts & Usage › All Accounts  
                                                                                 
- ╭─ All Usage ────────────────────────────────────────────────── 14 accounts ─╮ 
- │   Priority    Providers    Refresh    Attention…    Metrics                │ 
+ ╭─ Accounts & Usage ─────────────────────────────────────────── 14 accounts ─╮ 
+ │   1/p Priority    2/a All Accounts    3/l Local Profiles    4/e Execution  │ 
+ │   Priority    Connect…    Providers    Refresh    Attention…    Manage     │ 
+ │   Readings                                                                 │ 
  │     Account                       Reading      Value                       │ 
  │     Claude                                                                 │ 
  │   ▎ Claude · work@example.com     Weekly       9% used · 2d 15h            │ 
@@ -12,8 +14,6 @@
  │     ChatGPT / Codex ·             Weekly       2% used · 4d 12h            │ 
  │     home@example.com                                                       │ 
  │     Muse                                                                   │ 
- │     Muse · work@example.com       Weekly       99% used · 5d 8h            │ 
- │     Grok                                                                   │ 
  │    Claude · work@example.com                                      Claude   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Weekly                          ━━──────────  9% used · 2d 15h          │ 
@@ -21,4 +21,4 @@
  │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
- p Priority  a All Usage  ↑↓ Move  Enter Open  r Refresh  Esc Back  …           
+ 1–4 Lens  ↑↓ Move  Enter Readings  m Manage  r Refresh  Esc Back  …            

@@ -246,51 +246,54 @@ pub(super) struct ProfileCandidate {
     pub shell_base_url: Option<String>,
 }
 
-pub async fn scan_local_profiles(
-    fs: &dyn FileSystem,
-    env: &EnvSnapshot,
-    home: &HostPath,
+pub fn scan_local_profiles<'a>(
+    fs: &'a dyn FileSystem,
+    env: &'a EnvSnapshot,
+    home: &'a HostPath,
     now: Timestamp,
     utc_offset_secs: i32,
     registry: Option<&AccountRegistry>,
     conceal_names: bool,
-) -> LocalInventory {
-    let candidates = discover::discover_candidates(fs, env, home).await;
+) -> impl Future<Output = LocalInventory> + Send + 'a {
     let link_index = link::LinkIndex::build(registry, conceal_names);
-    let mut profiles: Vec<LocalProfile> = stream::iter(candidates.into_iter().take(MAX_PROFILES))
-        .map(|candidate| {
-            let link_index = &link_index;
-            async move {
-                let extracted = tokio::time::timeout(
-                    PROFILE_DEADLINE,
-                    extract_candidate(fs, &candidate, now, utc_offset_secs),
-                )
-                .await
-                .unwrap_or_default();
-                build_profile(candidate, extracted, home, link_index)
+    async move {
+        let candidates = discover::discover_candidates(fs, env, home).await;
+        let mut profiles: Vec<LocalProfile> =
+            stream::iter(candidates.into_iter().take(MAX_PROFILES))
+                .map(|candidate| {
+                    let link_index = &link_index;
+                    async move {
+                        let extracted = tokio::time::timeout(
+                            PROFILE_DEADLINE,
+                            extract_candidate(fs, &candidate, now, utc_offset_secs),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        build_profile(candidate, extracted, home, link_index)
+                    }
+                })
+                .buffer_unordered(PROFILE_CONCURRENCY)
+                .collect()
+                .await;
+        profiles.sort_by(|a, b| {
+            a.tool
+                .cmp(&b.tool)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.display_path.cmp(&b.display_path))
+        });
+        if conceal_names {
+            for (idx, profile) in profiles.iter_mut().enumerate() {
+                let num = idx + 1;
+                profile.name = format!("profile-{num}");
+                profile.display_path = format!("~/{} #{num}", profile.tool.as_str());
+                profile.id = format!("{}:{}", profile.tool.as_str(), profile.name);
+                profile.aliases.clear();
             }
-        })
-        .buffer_unordered(PROFILE_CONCURRENCY)
-        .collect()
-        .await;
-    profiles.sort_by(|a, b| {
-        a.tool
-            .cmp(&b.tool)
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.display_path.cmp(&b.display_path))
-    });
-    if conceal_names {
-        for (idx, profile) in profiles.iter_mut().enumerate() {
-            let num = idx + 1;
-            profile.name = format!("profile-{num}");
-            profile.display_path = format!("~/{} #{num}", profile.tool.as_str());
-            profile.id = format!("{}:{}", profile.tool.as_str(), profile.name);
-            profile.aliases.clear();
         }
-    }
-    LocalInventory {
-        generated_at: now,
-        profiles,
+        LocalInventory {
+            generated_at: now,
+            profiles,
+        }
     }
 }
 

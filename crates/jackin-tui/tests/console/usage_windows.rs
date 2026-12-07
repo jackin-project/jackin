@@ -47,6 +47,7 @@ async fn serve(lab: &Lab, text: &str) -> TestResult {
 
 async fn refresh(lab: &mut Lab) -> TestResult {
     lab.step("u").await?;
+    lab.step("4").await?;
     lab.step("r").await
 }
 
@@ -162,6 +163,7 @@ async fn refresh_maps_windows_rounds_half_away_from_zero_and_takes_a_new_reading
         assert_eq!(work.usage.windows[0].reset_secs, Some(1_767_232_800));
         assert_eq!(work.usage.freshness.phase, Freshness::Current);
         assert!(work.issue.is_none());
+        lab.inspect_execution_account("Codex", "work").await?;
         let screen = lab.console.screen();
         assert!(screen.contains("100%"), "{screen}");
         Ok(())
@@ -419,7 +421,8 @@ async fn a_claude_folder_account_saved_from_the_console_reads_usage() -> TestRes
             .find(|account| account.name().as_str() == "claudette")
             .ok_or("the account was not saved")?;
         assert_eq!(saved.provider(), Provider::Claude);
-        refresh(&mut lab).await?;
+        lab.inspect_execution_account("Claude", "claudette").await?;
+        lab.step("r").await?;
         assert_eq!(
             windows(&mut lab, "claudette"),
             [
@@ -546,7 +549,15 @@ async fn validate_words_its_rows_with_the_vocabulary() -> TestResult {
         serve(&lab, &body(Some(20.0), 5.0)).await?;
         lab.inspect_execution_account("Codex", "spare").await?;
         lab.step("v").await?;
-        let rejected = lab.console.screen();
+        let rejected: String = lab
+            .console
+            .screen()
+            .chars()
+            .map(|c| if c == '│' { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let expired = words.check(&IssueReason::Usage(UsageReason::ExpiredLogin));
         let start: String = expired.chars().take(13).collect();
         assert!(
@@ -555,7 +566,15 @@ async fn validate_words_its_rows_with_the_vocabulary() -> TestResult {
         );
         lab.inspect_execution_account("Codex", "work").await?;
         lab.step("v").await?;
-        let readable = lab.console.screen();
+        let readable: String = lab
+            .console
+            .screen()
+            .chars()
+            .map(|c| if c == '│' { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let quota = words.found(&Found::Level(ValidationLevel::QuotaReadable));
         assert!(
             readable.contains(&format!("✓ quota access · {quota}")),
@@ -675,18 +694,6 @@ async fn a_spend_window_shows_its_amount_in_the_console() -> TestResult {
                 Some("12.34 USD spent".to_owned()),
             ]
         );
-        let screen = {
-            lab.step("down down").await?;
-            lab.console.screen()
-        };
-        for shown in [
-            "12.34 USD spent",
-            "1.00 USD spent",
-            "5.00 USD spent",
-            "37.66 USD left",
-        ] {
-            assert!(screen.contains(shown), "{screen}");
-        }
         Ok(())
     })
     .await

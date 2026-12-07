@@ -119,12 +119,7 @@ async fn concealed_account_keeps_its_alias_across_dashboard_and_management() -> 
         .ok_or("missing alias")?;
     let claude_alias = screen.find("Claude · Account 1").ok_or("missing alias")?;
     assert!(codex_alias < claude_alias, "{screen}");
-    lab.step("esc").await?;
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
-    lab.step("N").await?;
+    lab.step("m").await?;
     let screen = lab.console.screen_at(150, 65);
     assert!(
         screen.contains("Account 2 · ChatGPT / Codex") && !screen.contains("Secret Beta"),

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_console::usage_connections::{
-    BoardEdit, BoardMetric, BoardProvider, BoardSettings, MetricPreference, OrderingScope,
-    UsageBoard, UsageEntry,
+    BoardEdit, BoardMetric, BoardProvider, BoardSettings, LocalProfileRow, MetricPreference,
+    OrderingScope, UsageBoard, UsageEntry,
 };
 use jackin_core::plain;
 use jackin_usage::accounts::{
@@ -12,6 +12,7 @@ use jackin_usage::accounts::{
 use jackin_usage::dashboard::{
     Dashboard, DashboardMemory, DashboardRow, DashboardSettings, Section, Summary,
 };
+use jackin_usage::local::LocalInventory;
 use jackin_usage::onboarding::OwnedLogin;
 use jackin_usage::presentation::{Level, ReadingText};
 use jackin_usage::view::{self, AccountQuota, Note, ProviderGroup, UsageView, ViewFilter};
@@ -553,6 +554,7 @@ pub(super) fn load(
     edit: BoardEdit,
     memory: &mut DashboardMemory,
     now: i64,
+    local: &LocalInventory,
 ) -> Result<UsageBoard, ConnectionError> {
     let use_default = matches!(edit, BoardEdit::DefaultTab);
     let db = if matches!(
@@ -575,7 +577,7 @@ pub(super) fn load(
         priority
     };
     let share = data.redacted_export().to_string();
-    let accounts = super::entries(service)?;
+    let accounts = super::entries(service, Some(local))?;
     let registry = db.list()?;
     let view = view::build(
         &db,
@@ -644,6 +646,23 @@ pub(super) fn load(
             unavailable_reason: None,
         })
         .collect();
+    let local_profiles = display::local_profile_rows(local, &view)
+        .into_iter()
+        .map(|row| LocalProfileRow {
+            id: row.id,
+            tool: row.tool,
+            name: row.name,
+            path: row.path,
+            aliases: row.aliases,
+            active: row.active,
+            routing: row.routing,
+            linked_account: row.linked_account,
+            linked_label: row.linked_label,
+            value: row.value,
+            details: row.details,
+            tone: tone(row.level),
+        })
+        .collect();
     Ok(UsageBoard {
         providers,
         priority,
@@ -667,5 +686,6 @@ pub(super) fn load(
         rows,
         settings,
         share,
+        local_profiles,
     })
 }

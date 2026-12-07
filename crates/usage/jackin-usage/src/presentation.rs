@@ -3,6 +3,7 @@
 
 use crate::accounts::{ConnectedAccount, ConnectionError, StoredSnapshot};
 use crate::dashboard::{DashboardRow, DashboardSettings};
+use crate::local::{LocalAuthKind, LocalInventory, LocalProfile};
 use crate::onboarding::OwnedLogin;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use crate::view::{
@@ -239,13 +240,18 @@ pub fn bare_label(name: String, account: &ConnectedAccount) -> String {
         .find(|product| product.id == account.provider.as_str())
         .map_or("", |product| short_provider(product.name));
     let tagged = format!("{provider} #{} · ", short_id(account.id));
+    let short_tagged = format!("#{} · ", short_id(account.id));
     let plain = format!("{provider} · ");
     let own_plain = (!names_provider(&account.label, provider)).then_some(plain.as_str());
-    [Some(tagged.as_str()), own_plain]
-        .into_iter()
-        .flatten()
-        .find_map(|prefix| name.strip_prefix(prefix))
-        .map_or_else(|| name.clone(), str::to_owned)
+    [
+        Some(tagged.as_str()),
+        Some(short_tagged.as_str()),
+        own_plain,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|prefix| name.strip_prefix(prefix))
+    .map_or_else(|| name.clone(), str::to_owned)
 }
 
 fn plain_lines(lines: &[Line]) -> Vec<String> {
@@ -563,10 +569,6 @@ fn enrich_attention_reading(
                 let date_text = text::date(at, view.now, view.utc_offset_secs);
                 let relative = expiry_in(at);
                 reading.value = format!("{amount_text} · expires {date_text} ({relative})");
-                let mut inspector = reading.inspector.clone();
-                inspector.push(format!("{label} · {amount_text}"));
-                inspector.push(format!("expires {date_text} ({relative})"));
-                reading.inspector = inspector;
                 reading.details = vec![
                     detail.to_owned(),
                     format!("{label} · {amount_text}"),
@@ -604,11 +606,16 @@ fn enrich_attention_reading(
                     format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
                 }));
                 reading.value = value_parts.join(" · ");
-                let claim_line = match offer_detail
+                let trimmed_offer = offer_detail
                     .as_deref()
                     .map(str::trim)
-                    .filter(|d| !d.is_empty())
-                {
+                    .filter(|d| !d.is_empty());
+                if let Some(offer_detail) = trimmed_offer {
+                    let mut inspector = reading.inspector.clone();
+                    inspector.push(caption("Offer", offer_detail));
+                    reading.inspector = inspector;
+                }
+                let claim_line = match trimmed_offer {
                     Some(offer_detail) => match &amount_text {
                         Some(amount) if !offer_detail.contains(amount.as_str()) => {
                             format!("{label} · {offer_detail} · {amount}")
@@ -620,16 +627,6 @@ fn enrich_attention_reading(
                         None => format!("{label} · claimable"),
                     },
                 };
-                let mut inspector = reading.inspector.clone();
-                inspector.push(claim_line.clone());
-                inspector.extend(expires_at.map(|at| {
-                    format!(
-                        "expires {} ({})",
-                        text::date(at, view.now, view.utc_offset_secs),
-                        expiry_in(at)
-                    )
-                }));
-                reading.inspector = inspector;
                 let mut details = vec![detail.to_owned()];
                 if claim_line != detail {
                     details.push(claim_line);
@@ -651,9 +648,6 @@ fn enrich_attention_reading(
                 } => format!("failed {} ago", text::rel(view.now.0.saturating_sub(*at))),
                 _ => "failed".to_owned(),
             };
-            let mut inspector = vec![reading.value.clone()];
-            inspector.extend(reading.inspector.iter().cloned());
-            reading.inspector = inspector;
         }
         Attention::NearLimit { .. } | Attention::Duplicate { .. } => {}
     }
@@ -876,4 +870,185 @@ pub fn join_captions(parts: &[impl std::borrow::Borrow<str>]) -> String {
 
 pub fn waiting(label: &str) -> String {
     caption(label, "Waiting for usage")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresentedLocalProfile {
+    pub id: String,
+    pub tool: String,
+    pub name: String,
+    pub path: String,
+    pub aliases: Vec<String>,
+    pub active: bool,
+    pub routing: String,
+    pub linked_account: Option<String>,
+    pub linked_label: Option<String>,
+    pub value: String,
+    pub details: Vec<String>,
+    pub level: Level,
+}
+
+fn local_auth_label(kind: LocalAuthKind) -> &'static str {
+    match kind {
+        LocalAuthKind::OAuthSubscription => "OAuth",
+        LocalAuthKind::ApiKey => "API key",
+        LocalAuthKind::CustomEndpoint => "Custom endpoint",
+        LocalAuthKind::ShellInjected => "Shell env",
+        LocalAuthKind::Unauthenticated => "Unauthenticated",
+    }
+}
+
+fn local_routing_text(profile: &LocalProfile) -> String {
+    let mut parts = Vec::new();
+    if let Some(provider) = profile.routing.inferred_provider {
+        parts.push(provider.metric_group().to_owned());
+    }
+    if let Some(host) = &profile.routing.endpoint_host {
+        parts.push(plain(host));
+    }
+    parts.push(local_auth_label(profile.routing.auth_kind).to_owned());
+    parts.join(" · ")
+}
+
+fn local_activity_value(profile: &LocalProfile) -> String {
+    if let Some(tokens) = profile.metrics.tokens_30d.filter(|&t| t > 0) {
+        return format!("{} tok (30d)", text::number(tokens as f64));
+    }
+    if let Some(tokens) = profile.metrics.tokens_total.filter(|&t| t > 0) {
+        return format!("{} tok", text::number(tokens as f64));
+    }
+    if let Some(sessions) = profile.metrics.sessions_total.filter(|&s| s > 0) {
+        let noun = if sessions == 1 { "session" } else { "sessions" };
+        return format!("{sessions} {noun}");
+    }
+    "dormant".to_owned()
+}
+
+fn local_profile_details(profile: &LocalProfile, view: &UsageView) -> Vec<String> {
+    let mut details = Vec::new();
+    if let Some(model) = &profile.routing.default_model {
+        details.push(caption("Model", model));
+    }
+    if let Some(region) = &profile.routing.region {
+        details.push(caption("Region", region));
+    }
+    if let Some(sessions) = profile.metrics.sessions_total {
+        let mut activity = format!("{sessions} sessions");
+        if let Some(messages) = profile.metrics.messages_total {
+            activity.push_str(&format!(" · {messages} messages"));
+        }
+        details.push(caption("Activity", activity));
+    }
+    if let Some(last) = profile.metrics.last_active {
+        let ago = text::rel(view.now.0.saturating_sub(last.0).max(0));
+        details.push(caption("Last active", format!("{ago} ago")));
+    }
+    if let Some(breakdown) = &profile.metrics.breakdown_30d {
+        let mut parts = Vec::new();
+        if breakdown.input > 0 {
+            parts.push(format!("in {}", text::number(breakdown.input as f64)));
+        }
+        if breakdown.output > 0 {
+            parts.push(format!("out {}", text::number(breakdown.output as f64)));
+        }
+        if breakdown.cache_read > 0 {
+            parts.push(format!(
+                "cache read {}",
+                text::number(breakdown.cache_read as f64)
+            ));
+        }
+        if breakdown.cache_write > 0 {
+            parts.push(format!(
+                "cache write {}",
+                text::number(breakdown.cache_write as f64)
+            ));
+        }
+        if breakdown.reasoning > 0 {
+            parts.push(format!(
+                "reasoning {}",
+                text::number(breakdown.reasoning as f64)
+            ));
+        }
+        if !parts.is_empty() {
+            details.push(caption("30d tokens", parts.join(" · ")));
+        }
+    }
+    if !profile.metrics.top_models.is_empty() {
+        let models: Vec<String> = profile
+            .metrics
+            .top_models
+            .iter()
+            .take(3)
+            .map(|(m, count)| format!("{} ({})", plain(m), text::number(*count as f64)))
+            .collect();
+        details.push(caption("Top models", models.join(", ")));
+    }
+    details
+}
+
+pub fn local_profile_rows(
+    inventory: &LocalInventory,
+    view: &UsageView,
+) -> Vec<PresentedLocalProfile> {
+    inventory
+        .profiles
+        .iter()
+        .map(|profile| {
+            let linked_account = profile
+                .linked
+                .as_ref()
+                .map(|linked| linked.account_id.to_string());
+            let linked_label = profile
+                .linked
+                .as_ref()
+                .map(|_| view::local::format_provider_linked(profile));
+            PresentedLocalProfile {
+                id: profile.id.clone(),
+                tool: profile.tool.display_name().to_owned(),
+                name: plain(&profile.name),
+                path: plain(&profile.display_path),
+                aliases: profile.aliases.iter().map(plain).collect(),
+                active: profile.active_in_env,
+                routing: local_routing_text(profile),
+                linked_account,
+                linked_label,
+                value: local_activity_value(profile),
+                details: local_profile_details(profile, view),
+                level: Level::Normal,
+            }
+        })
+        .collect()
+}
+
+pub fn linked_profile_badges(inventory: &LocalInventory, account_id: uuid::Uuid) -> Vec<String> {
+    inventory
+        .profiles
+        .iter()
+        .filter(|profile| {
+            profile
+                .linked
+                .as_ref()
+                .is_some_and(|linked| linked.account_id == account_id)
+        })
+        .map(|profile| {
+            if profile.aliases.is_empty() {
+                format!(
+                    "{} ({})",
+                    plain(&profile.display_path),
+                    profile.tool.display_name()
+                )
+            } else {
+                format!(
+                    "{} ({})",
+                    plain(&profile.display_path),
+                    profile
+                        .aliases
+                        .iter()
+                        .map(plain)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        })
+        .collect()
 }

@@ -53,7 +53,6 @@ pub(super) async fn activate(lab: &mut Lab, dialog: &str, action: &str) -> TestR
 }
 
 pub(super) const BOARD: &str = "usage.connected_board";
-const ACCOUNT: &str = "accounts.usage_connection";
 
 pub(super) async fn select_reading(lab: &mut Lab, index: usize) -> TestResult {
     focus(lab, BOARD, "readings").await?;
@@ -109,20 +108,12 @@ pub(super) async fn journey(
         &SecretBytes::new(vec![1]),
         (lab.rig.world.clock.now().0, &snapshot),
     )?;
-    lab.console
-        .console()
-        .app()
-        .go(Go::Accounts { select: None });
-    lab.step("N").await?;
-    let list = lab.console.screen_at(180, 80);
-    let product = jackin_console::usage_connections::PRODUCTS
-        .iter()
-        .find(|(key, _)| *key == provider.as_str())
-        .ok_or("missing product label")?
-        .1;
-    assert!(list.contains(&format!("{label} · {product}")), "{list}");
-    activate(&mut lab, ACCOUNT, "save").await?;
-    activate(&mut lab, ACCOUNT, "save").await?;
+    lab.console.console().app().go(Go::AllUsage);
+    lab.console.settle().await?;
+    let overview = lab.console.screen_at(180, 120);
+    assert!(overview.contains("All Accounts"), "{overview}");
+    lab.step("m").await?;
+    lab.step("enter").await?;
     let account = lab.console.screen_at(180, 120);
     for text in expected.account {
         assert!(
@@ -130,12 +121,7 @@ pub(super) async fn journey(
             "missing account detail {text:?}\n{account}"
         );
     }
-    activate(&mut lab, ACCOUNT, "save").await?;
     lab.step("esc").await?;
-    lab.console.console().app().go(Go::AllUsage);
-    lab.console.settle().await?;
-    let overview = lab.console.screen_at(180, 120);
-    assert!(overview.contains("All Usage"), "{overview}");
     let fake = Arc::clone(&lab.rig.world.clock);
     let clock: Arc<dyn Clock> = fake;
     let endpoints = lab.rig.world.usage.get().await?.endpoints();
