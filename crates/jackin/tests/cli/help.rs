@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use clap::CommandFactory;
 use jackin::{Cli, ExitClass};
-use jackin_testkit::{TestResult, World, guard};
+use jackin_testkit::{TestResult, World, git_command, guard};
 use tempfile::TempDir;
 
 use super::support::{Failure, Harness};
@@ -130,13 +130,13 @@ fn clean_git(cmd: &mut Command) -> &mut Command {
             cmd.env_remove(name);
         }
     }
-    cmd
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
-    let mut cmd = Command::new("git");
-    clean_git(&mut cmd)
-        .arg("-C")
+    let mut cmd = git_command();
+    cmd.arg("-C")
         .arg(dir)
         .args(args)
         .stdout(Stdio::piped())
