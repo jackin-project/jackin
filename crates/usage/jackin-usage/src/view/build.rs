@@ -262,21 +262,27 @@ fn handle_matches_label(handle: &str, label: &str) -> bool {
         .is_some_and(|(local, _)| local == handle)
 }
 
-fn is_individual_org_segment(label: &str, segment: &str) -> bool {
+fn strip_individual_org_owner(segment: &str) -> Option<&str> {
     let trimmed = segment.trim();
-    if trimmed.eq_ignore_ascii_case("individual org") {
-        return true;
-    }
+    let lower = trimmed.to_ascii_lowercase();
     for suffix in ["'s individual org", "’s individual org"] {
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(prefix_len) = lower.strip_suffix(suffix).map(str::len) {
-            let handle = &trimmed[..prefix_len];
-            if handle_matches_label(handle, label) {
-                return true;
+        if let Some(prefix_len) = lower.strip_suffix(suffix).map(str::len)
+            && let Some(owner) = trimmed.get(..prefix_len)
+        {
+            let owner = owner.trim();
+            if !owner.is_empty() {
+                return Some(owner);
             }
         }
     }
-    false
+    None
+}
+
+fn is_individual_org_segment(label: &str, segment: &str) -> bool {
+    let trimmed = segment.trim();
+    trimmed.eq_ignore_ascii_case("individual org")
+        || strip_individual_org_owner(trimmed)
+            .is_some_and(|handle| handle_matches_label(handle, label))
 }
 
 pub fn compact_plan_label(label: &str, plan: &str) -> String {
@@ -286,6 +292,24 @@ pub fn compact_plan_label(label: &str, plan: &str) -> String {
         .filter(|segment| !segment.is_empty() && !is_individual_org_segment(label, segment))
         .collect();
     kept.join(" · ")
+}
+
+pub fn compact_balance_label(label: &str) -> String {
+    let kept: Vec<&str> = label
+        .split(" · ")
+        .map(str::trim)
+        .filter_map(|segment| {
+            if segment.is_empty() || segment.eq_ignore_ascii_case("individual org") {
+                return None;
+            }
+            Some(strip_individual_org_owner(segment).unwrap_or(segment))
+        })
+        .collect();
+    if kept.is_empty() {
+        label.trim().to_owned()
+    } else {
+        kept.join(" · ")
+    }
 }
 
 fn pick_main(meters: &[Meter], now: Timestamp) -> Option<usize> {
@@ -629,7 +653,7 @@ fn balance_label(key: &str, resource: &Value, unit: Unit) -> String {
         .as_str()
         .filter(|label| !label.trim().is_empty())
     {
-        return plain(label);
+        return compact_balance_label(&plain(label));
     }
     let named = match key.rsplit_once('/').map_or(key, |(_, field)| field) {
         "booster" => "Booster",

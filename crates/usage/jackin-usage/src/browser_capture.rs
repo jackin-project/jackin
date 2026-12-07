@@ -268,6 +268,8 @@ fn is_interesting_url(provider: UsageProvider, url: &str) -> bool {
                     || path.contains("data_sharing")
                     || path.contains("data_controls")
                     || path.contains("/organizations")
+                    || path.contains("/organization")
+                    || path.contains("/dashboard/billing")
                     || path.contains("/v1/me")
                     || path.contains("/onboarding/login")
             }),
@@ -304,6 +306,7 @@ struct SessionState {
     response_bytes: usize,
     observed_orgs: Vec<String>,
     noted_mismatches: BTreeSet<String>,
+    noted_status: BTreeSet<String>,
 }
 
 impl SessionState {
@@ -315,6 +318,7 @@ impl SessionState {
             response_bytes: 0,
             observed_orgs: Vec::new(),
             noted_mismatches: BTreeSet::new(),
+            noted_status: BTreeSet::new(),
         }
     }
 
@@ -481,11 +485,22 @@ pub async fn capture(
     client.close_browser().await;
     drop(client);
     process.shutdown().await;
-    result.map(|(payload_json, session)| BrowserCaptureOutput {
-        payload_json,
-        browser,
-        session,
-    })
+    result
+        .map(|(payload_json, session)| BrowserCaptureOutput {
+            payload_json,
+            browser,
+            session,
+        })
+        .map_err(|error| match (request.mode, error) {
+            (CaptureMode::InteractiveLogin, BrowserCaptureError::Protocol(message))
+                if message == "browser closed DevTools connection" =>
+            {
+                BrowserCaptureError::Protocol(
+                    "browser window was closed before sign-in finished".to_owned(),
+                )
+            }
+            (_, other) => other,
+        })
 }
 
 fn is_transient_nav_context_error(message: &str) -> bool {
@@ -633,6 +648,21 @@ async fn poll_until_ready(
             extract::ExtractOutcome::AuthRequired(reason) => {
                 if request.mode == CaptureMode::Headless {
                     return Err(BrowserCaptureError::AuthRequired(reason));
+                }
+                let on_billing_host = match request.provider {
+                    UsageProvider::OpenAiPlatform => {
+                        extract::parse_https_host(&page.url, "platform.openai.com").is_some()
+                    }
+                    UsageProvider::GoogleCloudBilling => {
+                        extract::parse_https_host(&page.url, "console.cloud.google.com").is_some()
+                    }
+                    _ => false,
+                };
+                if on_billing_host
+                    && state.noted_status.insert(reason.clone())
+                    && let Some(tx) = &notes
+                {
+                    let _sent = tx.send(reason).await;
                 }
             }
             extract::ExtractOutcome::IdentityMismatch { observed } => {

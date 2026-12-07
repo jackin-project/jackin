@@ -1355,6 +1355,91 @@ fn compact_account_and_plan_labels_strip_redundant_prefixes_and_individual_org()
         build::compact_plan_label("OpenAI acct-a", "Prepaid · Other's Individual Org"),
         "Prepaid · Other's Individual Org"
     );
+    assert_eq!(
+        build::compact_balance_label("Prepaid · acct-a's Individual Org"),
+        "Prepaid · acct-a"
+    );
+    assert_eq!(
+        build::compact_balance_label("Prepaid · Ali’s Individual Org"),
+        "Prepaid · Ali"
+    );
+    assert_eq!(
+        build::compact_balance_label("Prepaid · Individual Org"),
+        "Prepaid"
+    );
+    assert_eq!(
+        build::compact_balance_label("Prepaid credits"),
+        "Prepaid credits"
+    );
+}
+
+#[test]
+fn manual_browser_capture_failure_renders_capture_failed_and_login_command() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "OpenAI acct-a",
+        "org-manual-fail",
+    )?;
+    let version = registry.version(id)?;
+    registry.put_snapshot(
+        id,
+        version,
+        NOW.0 - 3600,
+        &serde_json::json!({
+            "resources": {
+                "platformCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "scale": 100,
+                    "available": 20000.0,
+                    "label": "API credit balance"
+                }
+            }
+        }),
+    )?;
+    registry.record_failure(
+        id,
+        version,
+        NOW.0 - 600,
+        FailureKind::Service,
+        None,
+        "browser window was closed before sign-in finished",
+    )?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(120),
+        jackin_usage::view::Report::Usage,
+    ));
+    let expected_cmd = format!("jackin usage capture {id} --login");
+    assert!(
+        rendered.contains("! capture failed: browser window was closed before sign-in finished"),
+        "{rendered}"
+    );
+    assert!(rendered.contains(&expected_cmd), "{rendered}");
+    assert!(!rendered.contains("refresh failed:"), "{rendered}");
+    assert!(!rendered.contains("retry due"), "{rendered}");
+    let (_, quota) = view.account(id).ok_or("missing account")?;
+    let summary = presentation::summary(&view, quota);
+    assert!(
+        summary
+            .iter()
+            .any(|line| line
+                == "! capture failed: browser window was closed before sign-in finished"),
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.contains(&format!("jackin usage capture {} --login", id.simple()))),
+        "{summary:?}"
+    );
+    Ok(())
 }
 
 #[test]

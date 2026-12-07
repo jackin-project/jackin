@@ -5,7 +5,7 @@ use crate::accounts::{ConnectedAccount, ConnectionError, StoredSnapshot};
 use crate::dashboard::{DashboardRow, DashboardSettings};
 use crate::local::{LocalAuthKind, LocalInventory, LocalProfile};
 use crate::onboarding::OwnedLogin;
-use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 use crate::view::{
     self, AccountQuota, Attention, Ctx, Depth, Line, Meter, Note, OfferState, UsageView, Used,
     ViewFilter, card, detail as extras, short_id, text,
@@ -296,31 +296,14 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
     } = &account.outcome
     {
         lines.push(if retry_at.is_some() {
-            format!("! refresh failed: {message}")
+            format!("{}: {message}", text::failure_prefix(account))
         } else {
             format!("! {message}")
         });
-        if retry_at.is_some() {
-            match account.recovery_action() {
-                Some(RecoveryAction::Recapture) => {
-                    let command = if matches!(
-                        account.outcome,
-                        LastOutcome::Failed {
-                            kind: crate::accounts::FailureKind::Authentication,
-                            ..
-                        }
-                    ) {
-                        text::capture_login_command(account.id, text::IdForm::Simple)
-                    } else {
-                        text::capture_command(account.id, text::IdForm::Simple)
-                    };
-                    lines.push(command);
-                }
-                Some(RecoveryAction::Reconnect) => {
-                    lines.push(text::reconnect_command(account.id, text::IdForm::Simple));
-                }
-                _ => {}
-            }
+        if retry_at.is_some()
+            && let Some(command) = text::failure_recovery_command(account, text::IdForm::Simple)
+        {
+            lines.push(command);
         }
     } else {
         match (account.acquisition, account.freshness) {

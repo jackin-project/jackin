@@ -300,7 +300,8 @@ pub(super) fn refreshed(
         columns,
     );
     for (group, quota) in view.accounts() {
-        let name = format!("{} · {}", group.name, quota.label);
+        let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
+        let name = format!("{} · {compact}", group.name);
         if let Some(reason) = outcome.skipped_reason(quota.id) {
             let text = match reason {
                 SkipReason::PushFeedOnly => {

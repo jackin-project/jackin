@@ -1380,3 +1380,63 @@ async fn refresh_json_emits_rate_limit_hold_as_skipped_not_failed() -> TestResul
     })
     .await
 }
+
+#[tokio::test]
+async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResult {
+    use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
+
+    guard(async {
+        let world = World::builder().build()?;
+        let mut cli = Harness::new(&world);
+        cli.env.push(("NO_COLOR".to_owned(), "1".to_owned()));
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+        db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI acct-a",
+            "org-compact-refresh",
+        )?;
+        db.add_browser_snapshot_account(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud acct-b",
+            "012345-6789AB-CDEF01",
+        )?;
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(120)?;
+        let tty = cli
+            .command(&["usage", "refresh"])
+            .terminal(terminal)
+            .run()
+            .await?;
+        assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+        assert!(
+            tty.stdout
+                .contains("OpenAI Platform · acct-a: browser sign-in required"),
+            "{}",
+            tty.stdout
+        );
+        assert!(
+            tty.stdout
+                .contains("Google Cloud · acct-b: browser sign-in required"),
+            "{}",
+            tty.stdout
+        );
+        assert!(
+            !tty.stdout.contains("OpenAI Platform · OpenAI acct-a"),
+            "{}",
+            tty.stdout
+        );
+        assert!(
+            !tty.stdout.contains("Google Cloud · Google Cloud acct-b"),
+            "{}",
+            tty.stdout
+        );
+        Ok(())
+    })
+    .await
+}
