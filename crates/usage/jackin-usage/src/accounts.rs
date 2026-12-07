@@ -7,7 +7,7 @@ mod claims;
 pub(crate) mod claude_budget;
 pub mod hubs;
 mod preferences;
-mod private;
+pub(crate) mod private;
 pub use preferences::{MetricEdit, MetricState};
 mod refresh;
 mod settings;
@@ -83,8 +83,16 @@ CREATE TABLE IF NOT EXISTS hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL
 CREATE TABLE IF NOT EXISTS mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login TEXT NOT NULL,auth_index TEXT NOT NULL,workspace TEXT, UNIQUE(hub,login));
 CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE FROM mirrors WHERE id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS browser_profiles (
+    id TEXT PRIMARY KEY,
+    signed_in_at INTEGER NOT NULL,
+    browser TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_removed_browser_profile AFTER DELETE ON accounts BEGIN
+    DELETE FROM browser_profiles WHERE id = OLD.id;
+END;
 ";
-const COLUMNS: &str = "id, provider, label, position, preferences, kind";
+const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, CASE WHEN accounts.kind='browser-snapshot' AND browser_profiles.id IS NOT NULL THEN 'browser-session' ELSE accounts.kind END";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -287,9 +295,44 @@ impl AccountRegistry {
 
     pub fn list(&self) -> Result<Vec<ConnectedAccount>, ConnectionError> {
         let mut stmt = self.db.prepare(&format!(
-            "SELECT {COLUMNS} FROM accounts ORDER BY position,id"
+            "SELECT {JOINED_COLUMNS} FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
         ))?;
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn browser_profile(&self, id: Uuid) -> Result<Option<(i64, String)>, ConnectionError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT signed_in_at, browser FROM browser_profiles WHERE id=?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn mark_browser_profile_ready(
+        &mut self,
+        id: Uuid,
+        signed_in_at: i64,
+        browser: &str,
+    ) -> Result<(), ConnectionError> {
+        self.version(id)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO browser_profiles(id, signed_in_at, browser) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), signed_in_at, browser],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_browser_profile(&mut self, id: Uuid) -> Result<(), ConnectionError> {
+        self.db
+            .execute("DELETE FROM browser_profiles WHERE id=?1", [id.to_string()])?;
+        Ok(())
     }
 
     pub fn identities(&self) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
@@ -350,24 +393,12 @@ impl AccountRegistry {
     }
 
     fn mutation_lock(&self, wait: Option<Duration>) -> Result<File, ConnectionError> {
-        let f = private::file(&self.directory.join("credentials.lock"))?;
-        let Some(wait) = wait else {
-            f.lock()?;
-            return Ok(f);
-        };
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            match f.try_lock() {
-                Ok(()) => return Ok(f),
-                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(ConnectionError::StoreBusy);
-                    }
-                    std::thread::park_timeout(LOCK_POLL);
-                }
-            }
-        }
+        lock_file(&self.directory.join("credentials.lock"), wait)
+    }
+
+    fn lock_renewal(&self, id: Uuid, wait: Option<Duration>) -> Result<File, ConnectionError> {
+        self.version(id)?;
+        lock_file(&self.directory.join(format!("renew-{id}.lock")), wait)
     }
 
     pub(crate) fn renewal_file(&self, id: Uuid) -> Result<File, ConnectionError> {
@@ -626,6 +657,28 @@ impl AccountRegistry {
         })
     }
 
+    pub fn store_browser_session(
+        &mut self,
+        write: &CriticalWrite,
+        id: Uuid,
+        expected: CredentialVersion,
+        secret: &SecretBytes,
+        reading: (i64, &Value),
+        profile: Option<(i64, &str)>,
+    ) -> Result<CredentialVersion, ConnectionError> {
+        self.install(write, secret, |tx, slot| {
+            replace_slot(tx, id, expected, slot)?;
+            write_snapshot(tx, id, CredentialVersion(slot), reading.0, reading.1)?;
+            if let Some((signed_in_at, browser)) = profile {
+                tx.execute(
+                    "INSERT OR REPLACE INTO browser_profiles(id, signed_in_at, browser) VALUES (?1, ?2, ?3)",
+                    params![id.to_string(), signed_in_at, browser],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     fn install(
         &mut self,
         write: &CriticalWrite,
@@ -710,6 +763,20 @@ impl AccountRegistry {
     }
 
     pub fn remove(&mut self, id: Uuid) -> Result<(), ConnectionError> {
+        let is_browser_snapshot: bool = self
+            .db
+            .query_row(
+                "SELECT kind = 'browser-snapshot' FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(ConnectionError::Changed)?;
+        let _lease = if is_browser_snapshot {
+            Some(self.lock_renewal(id, Some(self.lock_wait))?)
+        } else {
+            None
+        };
         let _lock = self.mutation_lock(Some(self.lock_wait))?;
         if self.hub_link(id)?.is_some() {
             return Err(ConnectionError::HubManaged);
@@ -719,7 +786,7 @@ impl AccountRegistry {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = id.to_string();
         let retire = tx.execute(
-            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind NOT IN ('statusline', 'browser-snapshot')",
+            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND (kind NOT IN ('statusline', 'browser-snapshot') OR EXISTS (SELECT 1 FROM browser_profiles WHERE id=accounts.id))",
             [&id],
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;
@@ -780,7 +847,7 @@ impl AccountRegistry {
 
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
         let mut stmt = self.db.prepare(&format!(
-            "SELECT {COLUMNS},fetched_at,snapshot FROM accounts ORDER BY position,id"
+            "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
         ))?;
         Ok(stmt
             .query_map([], |r| {
@@ -791,6 +858,27 @@ impl AccountRegistry {
                 Ok((account(r)?, r.get(6)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
+    }
+}
+
+fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionError> {
+    let f = private::file(path)?;
+    let Some(wait) = wait else {
+        f.lock()?;
+        return Ok(f);
+    };
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(ConnectionError::StoreBusy);
+                }
+                std::thread::park_timeout(LOCK_POLL);
+            }
+        }
     }
 }
 

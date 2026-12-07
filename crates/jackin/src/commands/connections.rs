@@ -165,7 +165,8 @@ fn service(app: &App) -> Result<OwnedLogin, CommandError> {
         app.deps.usage_endpoints.clone(),
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
-    );
+    )
+    .with_browser_launcher(app.deps.usage_browser_launcher.clone());
     Ok(login)
 }
 
@@ -368,31 +369,11 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
                 "Jackin · waiting for a connected Google account"
             })
         }
-        UsageCommand::Capture { account } => {
-            use std::io::{IsTerminal, Read};
-            if std::io::stdin().is_terminal() {
-                return Err(CommandError::Argument(
-                    "Pipe a browser-capture payload JSON on stdin; capture itself happens in your browser outside jackin.".into(),
-                ));
-            }
-            const LIMIT: u64 = 1024 * 1024;
-            let mut input = Vec::new();
-            std::io::stdin()
-                .lock()
-                .take(LIMIT + 1)
-                .read_to_end(&mut input)
-                .map_err(failure)?;
-            if input.len() as u64 > LIMIT {
-                return Err(CommandError::Argument(
-                    "browser-capture payload exceeds 1 MiB".into(),
-                ));
-            }
-            service(app)?
-                .import_browser_snapshot(account, &input)
-                .await
-                .map_err(failure)?;
-            app.io.line("snapshot imported")
-        }
+        UsageCommand::Capture {
+            account,
+            login,
+            headless,
+        } => capture(app, account, login, headless).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json),
         UsageCommand::Details { filter, json } => details::show(app, &filter, json),
@@ -401,6 +382,112 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         | UsageCommand::Share
         | UsageCommand::Proxy { .. } => Err(CommandError::Argument("choose a usage filter".into())),
         UsageCommand::Redeem { .. } => Err(CommandError::Argument("invalid reset action".into())),
+    }
+}
+
+async fn capture(
+    app: &mut App,
+    account: Uuid,
+    login: bool,
+    headless: bool,
+) -> Result<(), CommandError> {
+    use jackin_usage::browser_capture::CaptureMode;
+    use std::io::{IsTerminal, Read};
+
+    let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
+    if !has_tty {
+        if login || headless {
+            return Err(CommandError::Argument(
+                "cannot combine --login or --headless with piped stdin".into(),
+            ));
+        }
+        const LIMIT: u64 = 1024 * 1024;
+        let mut input = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(LIMIT + 1)
+            .read_to_end(&mut input)
+            .map_err(failure)?;
+        if input.len() as u64 > LIMIT {
+            return Err(CommandError::Argument(
+                "browser-capture payload exceeds 1 MiB".into(),
+            ));
+        }
+        service(app)?
+            .import_browser_snapshot(account, &input)
+            .await
+            .map_err(failure)?;
+        return app.io.line("snapshot imported");
+    }
+
+    let owned = service(app)?;
+    let row = owned
+        .with_registry(move |db| Ok(db.list()?.into_iter().find(|item| item.id == account)))
+        .await
+        .map_err(failure)?
+        .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
+
+    if row.provider == UsageProvider::Claude {
+        return Err(CommandError::Argument(if login || headless {
+            "automated browser capture is not supported for Claude; pipe JSON on stdin for Claude prepaid credits"
+                .into()
+        } else {
+            "pipe a browser-capture payload JSON on stdin for Claude prepaid credits".into()
+        }));
+    }
+    if !matches!(
+        row.provider,
+        UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+    ) {
+        return Err(CommandError::Argument(
+            "browser capture is only supported for OpenAI Platform, Google Cloud Billing, and Claude prepaid credits"
+                .into(),
+        ));
+    }
+
+    let mode = if login {
+        Some(CaptureMode::InteractiveLogin)
+    } else if headless {
+        Some(CaptureMode::Headless)
+    } else {
+        None
+    };
+
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = app.cancel.child_token();
+    let work = owned.capture_browser_account(account, mode, Some(tx), &cancel);
+    tokio::pin!(work);
+    let mut notes_open = true;
+    let resolved = loop {
+        tokio::select! {
+            biased;
+            result = &mut work => {
+                while let Ok(note) = rx.try_recv() {
+                    app.io.note(&note);
+                }
+                break result.map_err(|error| {
+                    if matches!(error, LoginError::Cancelled) {
+                        cancelled()
+                    } else {
+                        failure(error)
+                    }
+                })?;
+            }
+            note = rx.recv(), if notes_open => {
+                match note {
+                    Some(note) => app.io.note(&note),
+                    None => notes_open = false,
+                }
+            }
+        }
+    };
+
+    if resolved == CaptureMode::InteractiveLogin {
+        app.io.line(
+            "snapshot captured; jackin usage refresh will now update this account automatically",
+        )
+    } else {
+        app.io.line("snapshot captured")
     }
 }
 

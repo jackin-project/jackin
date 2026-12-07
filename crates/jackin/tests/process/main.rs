@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+mod capture;
 mod console;
 
 use std::path::Path;
@@ -30,6 +31,34 @@ async fn jackin(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    Ok(child.wait_with_output().await?)
+}
+
+pub(crate) async fn jackin_with_stdin(
+    home: &Path,
+    xdg: &Path,
+    args: &[&str],
+    stdin_bytes: &[u8],
+) -> Result<Output, Box<dyn std::error::Error>> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jackin"))
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", xdg)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(stdin_bytes).await?;
+        drop(stdin);
+    }
     Ok(child.wait_with_output().await?)
 }
 

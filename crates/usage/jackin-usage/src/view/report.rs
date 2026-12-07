@@ -197,7 +197,17 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             let mut command = None;
             let detail = match retry_at {
                 Some(_) if recovery == Some(RecoveryAction::Recapture) => {
-                    let run = text::capture_command(account.id, text::IdForm::Hyphenated);
+                    let run = if matches!(
+                        account.outcome,
+                        LastOutcome::Failed {
+                            kind: crate::accounts::FailureKind::Authentication,
+                            ..
+                        }
+                    ) {
+                        text::capture_login_command(account.id, text::IdForm::Hyphenated)
+                    } else {
+                        text::capture_command(account.id, text::IdForm::Hyphenated)
+                    };
                     let detail = format!("{message} · run: {run}");
                     command = Some(run);
                     detail

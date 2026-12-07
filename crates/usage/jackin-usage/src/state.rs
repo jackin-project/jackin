@@ -13,17 +13,20 @@ use crate::accounts::{ConnectionError, FailureKind, RefreshFailure, UsageProvide
 pub enum AcquisitionMode {
     PolledApi,
     PushStatusLine,
+    BrowserSession,
     ManualBrowserCapture,
 }
 
 impl AcquisitionMode {
     pub const POLLED_TTL_SECS: i64 = 600;
+    pub const BROWSER_SESSION_TTL_SECS: i64 = 3600;
     pub const BROWSER_CAPTURE_TTL_SECS: i64 = 86_400;
 
     pub fn from_account_kind(kind: &str) -> Result<Self, ConnectionError> {
         match kind {
             "oauth" | "key" | "hub" => Ok(Self::PolledApi),
             "statusline" => Ok(Self::PushStatusLine),
+            "browser-session" => Ok(Self::BrowserSession),
             "browser-snapshot" => Ok(Self::ManualBrowserCapture),
             _ => Err(ConnectionError::Invalid),
         }
@@ -33,24 +36,26 @@ impl AcquisitionMode {
         match self {
             Self::PolledApi => "polled_api",
             Self::PushStatusLine => "push_status_line",
+            Self::BrowserSession => "browser_session",
             Self::ManualBrowserCapture => "manual_browser_capture",
         }
     }
 
     pub const fn supports_active_refresh(self) -> bool {
-        matches!(self, Self::PolledApi)
+        matches!(self, Self::PolledApi | Self::BrowserSession)
     }
 
     pub const fn freshness_ttl_secs(self) -> i64 {
         match self {
             Self::PolledApi | Self::PushStatusLine => Self::POLLED_TTL_SECS,
+            Self::BrowserSession => Self::BROWSER_SESSION_TTL_SECS,
             Self::ManualBrowserCapture => Self::BROWSER_CAPTURE_TTL_SECS,
         }
     }
 
     pub const fn skip_reason(self) -> Option<SkipReason> {
         match self {
-            Self::PolledApi => None,
+            Self::PolledApi | Self::BrowserSession => None,
             Self::PushStatusLine => Some(SkipReason::PushFeedOnly),
             Self::ManualBrowserCapture => Some(SkipReason::CaptureRequired),
         }
@@ -59,9 +64,10 @@ impl AcquisitionMode {
     pub const fn recovery_action(self, kind: FailureKind) -> RecoveryAction {
         match (self, kind) {
             (Self::PolledApi, FailureKind::Authentication) => RecoveryAction::Reconnect,
-            (Self::ManualBrowserCapture, FailureKind::Parse | FailureKind::Authentication) => {
-                RecoveryAction::Recapture
-            }
+            (
+                Self::BrowserSession | Self::ManualBrowserCapture,
+                FailureKind::Parse | FailureKind::Authentication,
+            ) => RecoveryAction::Recapture,
             (Self::PushStatusLine, _) => RecoveryAction::WaitForStatusLine,
             _ => RecoveryAction::RetryOrWait,
         }

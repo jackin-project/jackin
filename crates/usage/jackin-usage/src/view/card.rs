@@ -491,7 +491,17 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
         ));
         match recovery {
             Some(RecoveryAction::Recapture) => {
-                let command = text::capture_command(account.id, text::IdForm::Hyphenated);
+                let command = if matches!(
+                    account.outcome,
+                    LastOutcome::Failed {
+                        kind: crate::accounts::FailureKind::Authentication,
+                        ..
+                    }
+                ) {
+                    text::capture_login_command(account.id, text::IdForm::Hyphenated)
+                } else {
+                    text::capture_command(account.id, text::IdForm::Hyphenated)
+                };
                 parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
             }
             Some(RecoveryAction::Reconnect) => {

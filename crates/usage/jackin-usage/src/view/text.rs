@@ -332,7 +332,9 @@ pub fn freshness(
             "waiting"
         } else {
             match acquisition {
-                AcquisitionMode::PolledApi => "waiting for first refresh",
+                AcquisitionMode::PolledApi | AcquisitionMode::BrowserSession => {
+                    "waiting for first refresh"
+                }
                 AcquisitionMode::PushStatusLine => "waiting for status-line hook",
                 AcquisitionMode::ManualBrowserCapture => "waiting for browser capture",
             }
@@ -385,6 +387,10 @@ pub fn reconnect_command(id: uuid::Uuid, form: IdForm) -> String {
 
 pub fn capture_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin usage capture {}", id_text(id, form))
+}
+
+pub fn capture_login_command(id: uuid::Uuid, form: IdForm) -> String {
+    format!("jackin usage capture {} --login", id_text(id, form))
 }
 
 pub fn remove_command(id: uuid::Uuid, form: IdForm) -> String {
