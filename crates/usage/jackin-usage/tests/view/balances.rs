@@ -3,9 +3,15 @@
 
 use jackin_core::Timestamp;
 use jackin_testkit::assert_golden;
+use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::render::{self, Ctx};
-use jackin_usage::view::{Currency, Note, Report, Unit, ViewFilter, balance_rows, report};
+use jackin_usage::view::{
+    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
+    platform_link_rows, report,
+};
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
+use uuid::Uuid;
 
 use super::{NOW, Result, Seeded};
 
@@ -115,6 +121,120 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     assert_eq!(wallets, ["Soon wallet", "Late wallet", "No expiry wallet"]);
     assert!(rows[0].expiry.contains("(in 1d 0h)"), "{rows:?}");
     assert_eq!(rows[2].expiry, "-");
+    Ok(())
+}
+
+fn platform_account(label: &str, org: &str) -> AccountQuota {
+    AccountQuota {
+        id: Uuid::nil(),
+        label: label.to_owned(),
+        identity: Some(org.to_owned()),
+        plan: None,
+        acquisition: AcquisitionMode::ManualBrowserCapture,
+        freshness: FreshnessState::NeverRead,
+        outcome: LastOutcome::Ok,
+        duplicates: Vec::new(),
+        main: None,
+        secondary: Vec::new(),
+        notes: vec![Note::Balance {
+            key: "platformCredits".to_owned(),
+            label: "API credit balance".to_owned(),
+            amount: 200.0,
+            unit: Unit::Money(Currency::USD),
+            approx: None,
+            expires_at: Some(Timestamp(NOW.0 + 86_400)),
+        }],
+        facts: Vec::new(),
+    }
+}
+
+fn with_platform(view: &mut jackin_usage::view::UsageView, accounts: Vec<AccountQuota>) {
+    view.groups.push(ProviderGroup {
+        provider: UsageProvider::OpenAiPlatform,
+        name: "OpenAI Platform billing",
+        accounts,
+    });
+}
+
+#[test]
+fn platform_link_rows_match_codex_by_domain_stem_then_local_part() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    for group in &mut view.groups {
+        if group.provider == UsageProvider::ChatGpt {
+            group.accounts[0].label = "alexey@chainargos.com".to_owned();
+            group.accounts[1].label = "alexey@zhokhov.com".to_owned();
+        }
+    }
+    with_platform(
+        &mut view,
+        vec![
+            platform_account("OpenAI alexey", "org-AAAAAAAAAAAAAAAAAAAA"),
+            platform_account("OpenAI zhokhov", "org-BBBBBBBBBBBBBBBBBBBB"),
+        ],
+    );
+    let rows = platform_link_rows(&view);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].codex.as_deref(), Some("alexey@chainargos.com"));
+    assert_eq!(rows[1].codex.as_deref(), Some("alexey@zhokhov.com"));
+    assert_eq!(rows[0].org, "org-AAAAAAAAAAAAAAAAAAAA");
+    assert_eq!(rows[0].balance, "200 USD");
+    let wide = text(&view, 160);
+    assert!(wide.contains("OpenAI Platform credits (2)"), "{wide}");
+    assert!(wide.contains("org-AAAAAAAA…"), "{wide}");
+    let balances = balance_rows(&view);
+    let wallet = balances
+        .iter()
+        .find(|row| row.account == "OpenAI alexey")
+        .map(|row| row.wallet.as_str())
+        .ok_or("missing platform balance row")?;
+    assert_eq!(wallet, "org-AAAAAAAA…");
+    Ok(())
+}
+
+#[test]
+fn platform_link_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    for group in &mut view.groups {
+        if group.provider == UsageProvider::ChatGpt {
+            group.accounts[0].label = "alexey@one.example".to_owned();
+            group.accounts[1].label = "alexey@two.example".to_owned();
+        }
+    }
+    with_platform(
+        &mut view,
+        vec![platform_account(
+            "OpenAI alexey",
+            "org-CCCCCCCCCCCCCCCCCCCC",
+        )],
+    );
+    let rows = platform_link_rows(&view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].codex, None);
+    Ok(())
+}
+
+#[test]
+fn platform_link_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    for group in &mut view.groups {
+        if group.provider == UsageProvider::ChatGpt {
+            group.accounts[0].label = "alexey@example.com".to_owned();
+            group.accounts.truncate(1);
+        }
+    }
+    with_platform(
+        &mut view,
+        vec![
+            platform_account("Personal alexey", "org-DDDDDDDDDDDDDDDDDDDD"),
+            platform_account("Work alexey", "org-EEEEEEEEEEEEEEEEEEEE"),
+        ],
+    );
+    let rows = platform_link_rows(&view);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.codex.is_none()), "{rows:?}");
     Ok(())
 }
 

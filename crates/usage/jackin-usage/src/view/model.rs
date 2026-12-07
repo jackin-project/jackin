@@ -31,6 +31,7 @@ pub struct ProviderGroup {
 pub struct AccountQuota {
     pub id: Uuid,
     pub label: String,
+    pub identity: Option<String>,
     pub plan: Option<String>,
     pub acquisition: AcquisitionMode,
     pub freshness: FreshnessState,
