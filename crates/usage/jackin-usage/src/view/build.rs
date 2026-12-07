@@ -184,6 +184,11 @@ fn quota(
         } else {
             plain(&source.account.label)
         },
+        identity: if settings.conceal_names {
+            None
+        } else {
+            source.identity.clone()
+        },
         plan: body
             .and_then(|body| body["plan"].as_str())
             .filter(|plan| !plan.trim().is_empty())

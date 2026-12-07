@@ -20,6 +20,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
     let account = AccountQuota {
         id: Uuid::nil(),
         label: "work".to_owned(),
+        identity: None,
         plan: None,
         acquisition: AcquisitionMode::PolledApi,
         freshness: FreshnessState::NeverRead,

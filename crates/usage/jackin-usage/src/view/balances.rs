@@ -3,6 +3,8 @@
 
 use jackin_core::Timestamp;
 
+use crate::accounts::UsageProvider;
+
 use super::model::{Note, Unit, UsageView};
 use super::render::{Ctx, Line, Span};
 use super::text;
@@ -23,6 +25,32 @@ pub struct BalanceRow {
     pub expires_at: Option<Timestamp>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlatformLinkRow {
+    pub codex: Option<String>,
+    pub platform: String,
+    pub org: String,
+    pub balance: String,
+    pub expiry: String,
+}
+
+fn org_id(account: &super::model::AccountQuota) -> Option<String> {
+    account
+        .identity
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| id.starts_with("org-") && id.len() > 4)
+        .map(str::to_owned)
+}
+
+fn short_org(org: &str) -> String {
+    if org.chars().count() > 12 {
+        format!("{}…", org.chars().take(12).collect::<String>())
+    } else {
+        org.to_owned()
+    }
+}
+
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
     let mut rows: Vec<BalanceRow> = view
         .accounts()
@@ -38,7 +66,11 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
                 } => Some(BalanceRow {
                     provider: group.name.to_owned(),
                     account: account.label.clone(),
-                    wallet: label.clone(),
+                    wallet: if group.provider == UsageProvider::OpenAiPlatform {
+                        org_id(account).map_or_else(|| label.clone(), |org| short_org(&org))
+                    } else {
+                        label.clone()
+                    },
                     balance: balance_text(*amount, *unit, *approx),
                     expiry: expiry_text(*expires_at, view),
                     expires_at: *expires_at,
@@ -106,6 +138,134 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     for row in &rows {
         let cells = row_cells(row);
         let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
+        lines.push(Line::of(vec![Span::plain(row_line(&widths, &refs))]));
+    }
+    lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
+    lines.extend(platform_link_lines(view, *ctx));
+    lines
+}
+
+const LINK_HEADERS: [&str; 5] = [
+    "ChatGPT / Codex",
+    "OpenAI Platform billing",
+    "Org ID",
+    "Balance",
+    "Expiry",
+];
+
+pub fn platform_link_rows(view: &UsageView) -> Vec<PlatformLinkRow> {
+    let codex: Vec<&str> = view
+        .groups
+        .iter()
+        .filter(|group| group.provider == UsageProvider::ChatGpt)
+        .flat_map(|group| group.accounts.iter().map(|account| account.label.as_str()))
+        .collect();
+    let mut platforms: Vec<PlatformLinkRow> = Vec::new();
+    for (group, account) in view.accounts() {
+        if group.provider != UsageProvider::OpenAiPlatform {
+            continue;
+        }
+        let Some(org) = org_id(account) else {
+            continue;
+        };
+        for note in &account.notes {
+            if let Note::Balance {
+                amount,
+                unit,
+                approx,
+                expires_at,
+                ..
+            } = note
+            {
+                platforms.push(PlatformLinkRow {
+                    codex: None,
+                    platform: account.label.clone(),
+                    org: org.clone(),
+                    balance: balance_text(*amount, *unit, *approx),
+                    expiry: expiry_text(*expires_at, view),
+                });
+            }
+        }
+    }
+    let mut used: Vec<bool> = vec![false; codex.len()];
+    for pass in 0..2 {
+        for row in &mut platforms {
+            if row.codex.is_some() {
+                continue;
+            }
+            let Some(token) = row
+                .platform
+                .split_whitespace()
+                .last()
+                .map(str::to_lowercase)
+            else {
+                continue;
+            };
+            let candidates: Vec<usize> = codex
+                .iter()
+                .enumerate()
+                .filter(|(index, label)| {
+                    !used[*index] && email_part(label, pass == 0).is_some_and(|part| part == token)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if candidates.len() == 1 {
+                used[candidates[0]] = true;
+                row.codex = Some(codex[candidates[0]].to_owned());
+            }
+        }
+    }
+    platforms
+}
+
+fn email_part(label: &str, domain: bool) -> Option<String> {
+    let (local, host) = label.rsplit_once('@')?;
+    if domain {
+        host.split('.').next().map(str::to_lowercase)
+    } else {
+        Some(local.to_lowercase())
+    }
+}
+
+fn platform_link_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let rows = platform_link_rows(view);
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let cells: Vec<[String; 5]> = rows
+        .iter()
+        .map(|row| {
+            [
+                row.codex.clone().unwrap_or_else(|| "-".to_owned()),
+                row.platform.clone(),
+                short_org(&row.org),
+                row.balance.clone(),
+                row.expiry.clone(),
+            ]
+        })
+        .collect();
+    let mut widths: Vec<usize> = LINK_HEADERS
+        .iter()
+        .map(|header| text::width(header))
+        .collect();
+    for row in &cells {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(text::width(cell));
+        }
+    }
+    shrink(&mut widths, ctx.columns());
+    let mut lines = vec![
+        Line::blank(),
+        Line::of(vec![Span::strong(format!(
+            "OpenAI Platform credits ({})",
+            rows.len()
+        ))]),
+        Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]),
+        Line::of(vec![Span::strong(row_line(&widths, &LINK_HEADERS))]),
+        Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]),
+    ];
+    for row in &cells {
+        let refs: Vec<&str> = row.iter().map(String::as_str).collect();
         lines.push(Line::of(vec![Span::plain(row_line(&widths, &refs))]));
     }
     lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
