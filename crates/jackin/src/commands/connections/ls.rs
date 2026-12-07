@@ -325,7 +325,17 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         .collect();
     if wide {
         for quota in &recapturing {
-            let command = text::capture_command(quota.id, text::IdForm::Hyphenated);
+            let command = if matches!(
+                quota.outcome,
+                LastOutcome::Failed {
+                    kind: jackin_usage::accounts::FailureKind::Authentication,
+                    ..
+                }
+            ) {
+                text::capture_login_command(quota.id, text::IdForm::Hyphenated)
+            } else {
+                text::capture_command(quota.id, text::IdForm::Hyphenated)
+            };
             lines.extend(flagged(
                 &format!("! {} needs capture: {command}", quota.label),
                 &[command],

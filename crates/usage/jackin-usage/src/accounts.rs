@@ -763,17 +763,15 @@ impl AccountRegistry {
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;
         tx.commit()?;
-        let profile_dir = self.directory.join("browser-profiles").join(&id);
-        match std::fs::remove_dir_all(&profile_dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        if retire == 0 {
-            return Ok(());
-        }
-        self.drain_retired()
-            .map_err(|_| ConnectionError::RemovedPendingCleanup)
+        let profile_cleanup = remove_browser_profile_dir(&self.directory, &id);
+        let retire_cleanup = if retire == 0 {
+            Ok(())
+        } else {
+            self.drain_retired()
+                .map_err(|_| ConnectionError::RemovedPendingCleanup)
+        };
+        retire_cleanup?;
+        profile_cleanup
     }
 
     fn clean_idle_slots(&self) -> Result<(), ConnectionError> {
@@ -841,6 +839,28 @@ impl AccountRegistry {
                 Ok((account(r)?, r.get(6)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
+    }
+}
+
+fn remove_browser_profile_dir(directory: &Path, id: &str) -> Result<(), ConnectionError> {
+    let profiles_root = directory.join("browser-profiles");
+    match std::fs::symlink_metadata(&profiles_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    private::check_directory(&profiles_root)?;
+    let profile_dir = profiles_root.join(id);
+    match std::fs::symlink_metadata(&profile_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(meta) if !meta.is_dir() => return Err(ConnectionError::Private),
+        Ok(_) => {}
+    }
+    match std::fs::remove_dir_all(&profile_dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

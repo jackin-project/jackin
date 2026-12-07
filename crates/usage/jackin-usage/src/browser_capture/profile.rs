@@ -176,10 +176,21 @@ impl BrowserExecutable {
     }
 }
 
+fn reject_non_dir_path(path: &Path) -> Result<(), BrowserCaptureError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_dir() => Err(BrowserCaptureError::PrivateProfile),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(BrowserCaptureError::Protocol(error.to_string())),
+    }
+}
+
 pub fn ensure_private_dir(profile_dir: &Path) -> Result<(), BrowserCaptureError> {
     let parent = profile_dir
         .parent()
         .ok_or(BrowserCaptureError::PrivateProfile)?;
+    reject_non_dir_path(parent)?;
+    reject_non_dir_path(profile_dir)?;
     crate::accounts::private::directory(parent).map_err(map_private_error)?;
     crate::accounts::private::directory(profile_dir).map_err(map_private_error)?;
     Ok(())
@@ -209,6 +220,12 @@ fn map_private_error(error: ConnectionError) -> BrowserCaptureError {
 pub fn validate_proxy_url(proxy: &str) -> Result<String, BrowserCaptureError> {
     let parsed = Url::parse(proxy)
         .map_err(|_| BrowserCaptureError::Protocol("usage proxy URL is invalid".to_owned()))?;
+    if !matches!(
+        parsed.scheme(),
+        "http" | "https" | "socks4" | "socks5" | "socks5h"
+    ) {
+        return Err(BrowserCaptureError::UnsupportedProxy);
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(BrowserCaptureError::UnsupportedProxy);
     }
@@ -230,7 +247,11 @@ fn parse_devtools_active_port(contents: &str) -> Option<Url> {
         return None;
     }
     let path = lines.next()?.trim();
-    if !path.starts_with('/') {
+    if !path.starts_with("/devtools/")
+        || path
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '?' || ch == '#')
+    {
         return None;
     }
     Url::parse(&format!("ws://127.0.0.1:{port}{path}")).ok()

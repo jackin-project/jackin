@@ -1025,3 +1025,203 @@ async fn system_browser_launcher_spawns_stub_validates_argv_and_handles_cancel_a
     }
     Ok(())
 }
+
+#[test]
+fn security_regressions_host_spoof_cross_org_currency_and_expiry_scan() -> Result<()> {
+    let openai_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Loading".to_owned(),
+    };
+    let evil_resp = CapturedResponse {
+        url: "https://api.openai.com.evil.example/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-alpha".to_owned()),
+        body: json!({"total_available": 999.0}).to_string(),
+    };
+    assert_eq!(
+        extract_openai_platform(
+            "org-alpha",
+            &openai_page,
+            &[evil_resp],
+            &["org-alpha".to_owned()],
+            NOW,
+        ),
+        ExtractOutcome::Pending
+    );
+
+    let wrong_org_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-wrong".to_owned()),
+        body: json!({"total_available": 10.0}).to_string(),
+    };
+    assert_eq!(
+        extract_openai_platform(
+            "org-right",
+            &openai_page,
+            &[wrong_org_resp],
+            &["org-wrong".to_owned(), "org-right".to_owned()],
+            NOW,
+        ),
+        ExtractOutcome::Pending
+    );
+
+    let switcher_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Switch org: org-alpha org-beta\nCredit balance\n$50.00".to_owned(),
+    };
+    assert!(matches!(
+        extract_openai_platform("org-alpha", &switcher_page, &[], &[], NOW),
+        ExtractOutcome::IdentityMismatch { .. }
+    ));
+
+    let cad_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Trial expires soon\nCloud credit balance CA$100.00\nExpires May 15, 2027".to_owned(),
+    };
+    let ExtractOutcome::Ready(cad_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &cad_page, &[], NOW)
+    else {
+        return Err("expected CA$ extraction".into());
+    };
+    let cad: Value = serde_json::from_slice(&cad_bytes)?;
+    assert_eq!(cad["balance"]["currency"], "CAD");
+    assert_eq!(cad["balance"]["available_minor"], 10000.0);
+    assert!(cad["balance"]["expires_at"].as_i64().is_some());
+
+    let aus_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Cloud credit balance AUS$250.00".to_owned(),
+    };
+    let ExtractOutcome::Ready(aus_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &aus_page, &[], NOW)
+    else {
+        return Err("expected AUS$ extraction".into());
+    };
+    let aus: Value = serde_json::from_slice(&aus_bytes)?;
+    assert_eq!(aus["balance"]["currency"], "AUD");
+    assert_eq!(aus["balance"]["available_minor"], 25000.0);
+
+    let gcp_valid = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"currencyCode": "USD", "units": "123", "nanos": 500_000_000}).to_string(),
+    };
+    let gcp_trailing_meta = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/alerts".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"alerts": []}).to_string(),
+    };
+    let ExtractOutcome::Ready(meta_bytes) = extract_google_cloud_billing(
+        "012345-ABCDEF-678901",
+        &cad_page,
+        &[gcp_valid, gcp_trailing_meta],
+        NOW,
+    ) else {
+        return Err("expected trailing metadata response to be skipped".into());
+    };
+    let meta: Value = serde_json::from_slice(&meta_bytes)?;
+    assert_eq!(meta["balance"]["currency"], "USD");
+    assert_eq!(meta["balance"]["available_minor"], 12350.0);
+
+    assert!(matches!(
+        jackin_usage::browser_capture::profile::validate_proxy_url("file://localhost/etc/passwd"),
+        Err(BrowserCaptureError::UnsupportedProxy)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_loopback_ws_symlink_identity_and_auth_failed_bare_capture_are_handled() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let ssrf_launcher = Arc::new(FakeCdpLauncher::new(Url::parse(
+        "ws://169.254.169.254:9222/devtools/browser/ssrf",
+    )?));
+    let ssrf_service = make_login(&path, Arc::clone(&clock), ssrf_launcher);
+    let ssrf_id = ssrf_service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "SSRF", "org-ssrf")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let ssrf_err = ssrf_service
+        .capture_browser_account(ssrf_id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        ssrf_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let bad_id = ssrf_service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::GoogleCloudBilling, "Bad", "../evil?x=1")
+        })
+        .await?;
+    let bad_err = ssrf_service
+        .capture_browser_account(bad_id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bad_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let sym_root = tempfile::tempdir()?;
+    let profiles_dir = sym_root.path().join("browser-profiles");
+    std::fs::create_dir_all(&profiles_dir)?;
+    std::fs::set_permissions(&profiles_dir, std::fs::Permissions::from_mode(0o700))?;
+    let dangling = profiles_dir.join("acct-symlink");
+    std::os::unix::fs::symlink(sym_root.path().join("nonexistent-target"), &dangling)?;
+    assert!(matches!(
+        jackin_usage::browser_capture::profile::ensure_private_dir(&dangling),
+        Err(BrowserCaptureError::PrivateProfile)
+    ));
+
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-reauth",
+        100.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let reauth_id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Reauth", "org-reauth")
+        })
+        .await?;
+    service
+        .capture_browser_account(
+            reauth_id,
+            Some(CaptureMode::InteractiveLogin),
+            None,
+            &cancel,
+        )
+        .await?;
+    let mut db = service.open_registry()?;
+    let ver = db.version(reauth_id)?;
+    db.record_failure(
+        reauth_id,
+        ver,
+        clock.now().0,
+        FailureKind::Authentication,
+        None,
+        "expired",
+    )?;
+    drop(db);
+
+    clock.advance(Duration::from_secs(45));
+    let mode = service
+        .capture_browser_account(reauth_id, None, None, &cancel)
+        .await?;
+    assert_eq!(mode, CaptureMode::InteractiveLogin);
+    Ok(())
+}

@@ -457,6 +457,7 @@ async fn capture(
     let cancel = app.cancel.child_token();
     let work = owned.capture_browser_account(account, mode, Some(tx), &cancel);
     tokio::pin!(work);
+    let mut notes_open = true;
     let resolved = loop {
         tokio::select! {
             biased;
@@ -472,9 +473,10 @@ async fn capture(
                     }
                 })?;
             }
-            note = rx.recv() => {
-                if let Some(note) = note {
-                    app.io.note(&note);
+            note = rx.recv(), if notes_open => {
+                match note {
+                    Some(note) => app.io.note(&note),
+                    None => notes_open = false,
                 }
             }
         }

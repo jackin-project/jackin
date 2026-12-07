@@ -1207,6 +1207,10 @@ async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> Tes
             failed.stdout
         );
 
+        let ls_wide = cli.run(&["account", "usage", "ls", "--wide"]).await?;
+        assert_eq!(ls_wide.exit, ExitClass::Ok, "{}", ls_wide.stderr);
+        assert!(ls_wide.stdout.contains(&expected_cmd), "{}", ls_wide.stdout);
+
         let claude_id = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,

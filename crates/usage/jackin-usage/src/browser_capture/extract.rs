@@ -40,6 +40,15 @@ pub enum ExtractOutcome {
     ParseError(String),
 }
 
+pub(crate) fn parse_https_host(url: &str, expected_host: &str) -> Option<Url> {
+    let parsed = Url::parse(url).ok()?;
+    (parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(expected_host)))
+    .then_some(parsed)
+}
+
 pub fn detect_auth_or_challenge(page: &PageSnapshot) -> AuthGate {
     let url_lower = page.url.to_ascii_lowercase();
     let title_lower = page.title.to_ascii_lowercase();
@@ -121,25 +130,25 @@ fn push_unique(ids: &mut Vec<String>, candidate: &str) {
     }
 }
 
-fn parse_openai_org_ids(
-    page: &PageSnapshot,
+fn parse_openai_api_org_ids(
     responses: &[CapturedResponse],
     observed_org_headers: &[String],
 ) -> Vec<String> {
     let mut ids = Vec::new();
-
     for header in observed_org_headers {
         push_unique(&mut ids, header);
     }
-
     for response in responses {
+        let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
+            continue;
+        };
         if let Some(header) = &response.request_org_header {
             push_unique(&mut ids, header);
         }
-        let lower_url = response.url.to_ascii_lowercase();
-        if !(lower_url.contains("/organizations")
-            || lower_url.contains("/v1/me")
-            || lower_url.contains("/onboarding/login"))
+        let path_lower = parsed_url.path().to_ascii_lowercase();
+        if !(path_lower.contains("/organizations")
+            || path_lower.contains("/v1/me")
+            || path_lower.contains("/onboarding/login"))
         {
             continue;
         }
@@ -170,40 +179,65 @@ fn parse_openai_org_ids(
             }
         }
     }
+    ids
+}
 
-    if ids.is_empty() && is_openai_billing_url(&page.url) {
-        for token in page
-            .text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-        {
-            if token.starts_with("org-") && token.len() > 6 {
-                push_unique(&mut ids, token);
-            }
+fn parse_openai_dom_org_ids(page: &PageSnapshot) -> Vec<String> {
+    let mut ids = Vec::new();
+    if !is_openai_billing_url(&page.url) {
+        return ids;
+    }
+    for token in page
+        .text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    {
+        if token.starts_with("org-") && token.len() > 6 {
+            push_unique(&mut ids, token);
         }
     }
-
     ids
 }
 
 fn is_openai_billing_url(url: &str) -> bool {
-    let Ok(parsed) = Url::parse(url) else {
-        return false;
-    };
-    parsed
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("platform.openai.com"))
-        && parsed
+    parse_https_host(url, "platform.openai.com").is_some_and(|parsed| {
+        parsed
             .path()
             .to_ascii_lowercase()
             .starts_with("/settings/organization/billing")
+    })
+}
+
+fn response_matches_org(
+    response: &CapturedResponse,
+    expected_org: &str,
+    any_other_org_seen: bool,
+) -> bool {
+    match response.request_org_header.as_deref().map(str::trim) {
+        Some(org) => org == expected_org,
+        None => !any_other_org_seen,
+    }
 }
 
 fn parse_openai_credit_grants(
+    expected_org: &str,
     responses: &[CapturedResponse],
+    any_other_org_seen: bool,
     now: i64,
 ) -> Option<(f64, String, Option<i64>)> {
     for response in responses.iter().rev() {
-        if response.status >= 400 || !response.url.to_ascii_lowercase().contains("credit_grants") {
+        if response.status >= 400
+            || !response_matches_org(response, expected_org, any_other_org_seen)
+        {
+            continue;
+        }
+        let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
+            continue;
+        };
+        if !parsed_url
+            .path()
+            .to_ascii_lowercase()
+            .contains("credit_grants")
+        {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
@@ -238,12 +272,22 @@ fn parse_openai_credit_grants(
     None
 }
 
-fn parse_openai_data_sharing(responses: &[CapturedResponse]) -> Option<Value> {
+fn parse_openai_data_sharing(
+    expected_org: &str,
+    responses: &[CapturedResponse],
+    any_other_org_seen: bool,
+) -> Option<Value> {
     for response in responses.iter().rev() {
-        let lower = response.url.to_ascii_lowercase();
         if response.status >= 400
-            || !(lower.contains("data_sharing") || lower.contains("data_controls"))
+            || !response_matches_org(response, expected_org, any_other_org_seen)
         {
+            continue;
+        }
+        let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
+            continue;
+        };
+        let path_lower = parsed_url.path().to_ascii_lowercase();
+        if !(path_lower.contains("data_sharing") || path_lower.contains("data_controls")) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
@@ -320,16 +364,46 @@ pub fn extract_openai_platform(
         }
     }
 
-    let observed_orgs = parse_openai_org_ids(page, responses, observed_org_headers);
-    let org_matched = observed_orgs.iter().any(|org| org == expected_org);
-    if !observed_orgs.is_empty() && !org_matched {
+    if let Some(latest_header) = observed_org_headers.last().map(|s| s.trim())
+        && !latest_header.is_empty()
+        && latest_header != expected_org
+    {
         return ExtractOutcome::IdentityMismatch {
-            observed: observed_orgs[0].clone(),
+            observed: latest_header.to_owned(),
         };
     }
 
-    let balance =
-        parse_openai_credit_grants(responses, now).or_else(|| parse_openai_dom_balance(page, now));
+    let api_orgs = parse_openai_api_org_ids(responses, observed_org_headers);
+    let any_other_org_seen = api_orgs.iter().any(|org| org != expected_org);
+    let api_matched = api_orgs.iter().any(|org| org == expected_org);
+    if !api_orgs.is_empty() && !api_matched {
+        return ExtractOutcome::IdentityMismatch {
+            observed: api_orgs[0].clone(),
+        };
+    }
+
+    let dom_orgs = if api_orgs.is_empty() {
+        parse_openai_dom_org_ids(page)
+    } else {
+        Vec::new()
+    };
+    let dom_matched = dom_orgs.len() == 1 && dom_orgs[0] == expected_org;
+    if api_orgs.is_empty() && !dom_orgs.is_empty() && !dom_matched {
+        let other = dom_orgs
+            .iter()
+            .find(|org| org.as_str() != expected_org)
+            .cloned()
+            .unwrap_or_else(|| dom_orgs[0].clone());
+        return ExtractOutcome::IdentityMismatch { observed: other };
+    }
+
+    let org_matched = api_matched || dom_matched;
+    let balance = parse_openai_credit_grants(expected_org, responses, any_other_org_seen, now)
+        .or_else(|| {
+            (!any_other_org_seen)
+                .then(|| parse_openai_dom_balance(page, now))
+                .flatten()
+        });
     let Some((available_minor, currency, expires_at)) = balance else {
         return ExtractOutcome::Pending;
     };
@@ -340,7 +414,7 @@ pub fn extract_openai_platform(
         );
     }
 
-    let offer = parse_openai_data_sharing(responses);
+    let offer = parse_openai_data_sharing(expected_org, responses, any_other_org_seen);
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -363,11 +437,7 @@ pub fn extract_openai_platform(
 }
 
 fn gcp_billing_account_from_url(url: &str) -> Option<Result<String, &'static str>> {
-    let parsed = Url::parse(url).ok()?;
-    let host = parsed.host_str()?;
-    if !host.eq_ignore_ascii_case("console.cloud.google.com") {
-        return None;
-    }
+    let parsed = parse_https_host(url, "console.cloud.google.com")?;
     let mut segments = parsed.path_segments()?;
     let first = segments.next()?;
     if !first.eq_ignore_ascii_case("billing") {
@@ -391,24 +461,35 @@ struct GcpReading {
     trial_active: bool,
 }
 
+fn is_gcp_billing_api_url(url: &str) -> bool {
+    parse_https_host(url, "console.cloud.google.com")
+        .is_some_and(|parsed| parsed.path().to_ascii_lowercase().starts_with("/m/billing"))
+        || parse_https_host(url, "cloudbilling.clients6.google.com").is_some()
+}
+
+fn parse_proto_units(value: &Value) -> Option<i64> {
+    value["units"]
+        .as_i64()
+        .or_else(|| value["units"].as_str().and_then(|s| s.trim().parse().ok()))
+}
+
 fn parse_gcp_network(responses: &[CapturedResponse]) -> Option<GcpReading> {
     for response in responses.iter().rev() {
-        let lower = response.url.to_ascii_lowercase();
-        if response.status >= 400
-            || !(lower.contains("console.cloud.google.com/m/billing")
-                || lower.contains("cloudbilling.clients6.google.com"))
-        {
+        if response.status >= 400 || !is_gcp_billing_api_url(&response.url) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        let currency = value["currencyCode"]
+        let Some(currency) = value["currencyCode"]
             .as_str()
             .or_else(|| value["currency"].as_str())
             .map(str::trim)
             .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map(str::to_ascii_uppercase)?;
+            .map(str::to_ascii_uppercase)
+        else {
+            continue;
+        };
         let available_minor = if let Some(minor) = value["available_minor"].as_f64() {
             minor
         } else if let Some(amount) = value["remainingAmount"]
@@ -416,7 +497,7 @@ fn parse_gcp_network(responses: &[CapturedResponse]) -> Option<GcpReading> {
             .or_else(|| value["available"].as_f64())
         {
             scale_to_minor(amount, &currency)
-        } else if let Some(units) = value["units"].as_i64() {
+        } else if let Some(units) = parse_proto_units(&value) {
             let nanos = value["nanos"].as_i64().unwrap_or(0);
             let major = (units as f64) + (nanos as f64) / 1_000_000_000.0;
             scale_to_minor(major, &currency)
@@ -456,6 +537,24 @@ fn corroborating_iso_currency(text: &str) -> Option<String> {
     None
 }
 
+fn gcp_balance_window(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(idx) = lines.iter().position(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("credit")
+            || lower.contains("remaining")
+            || lower.contains("free trial")
+            || lower.contains("balance")
+    }) {
+        return lines[idx..lines.len().min(idx + 5)].join(" ");
+    }
+    text.to_owned()
+}
+
 fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, String> {
     if page.text.trim().is_empty() {
         return Ok(None);
@@ -469,11 +568,15 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
         return Ok(None);
     }
 
-    let reading = if let Some((amount, currency)) = parse_amount_with_currency(&page.text, false) {
+    let focused = gcp_balance_window(&page.text);
+    let reading = if let Some((amount, currency)) = parse_amount_with_currency(&focused, false)
+        .or_else(|| parse_amount_with_currency(&page.text, false))
+    {
         Some((scale_to_minor(amount, &currency), currency))
-    } else if has_bare_dollar_amount(&page.text) {
+    } else if has_bare_dollar_amount(&focused) || has_bare_dollar_amount(&page.text) {
         if let Some(iso) = corroborating_iso_currency(&page.text) {
-            parse_amount_with_currency(&page.text, true)
+            parse_amount_with_currency(&focused, true)
+                .or_else(|| parse_amount_with_currency(&page.text, true))
                 .map(|(amount, _)| (scale_to_minor(amount, &iso), iso))
         } else {
             return Err(
@@ -586,76 +689,109 @@ fn parse_number_prefix(s: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
+fn preceding_is_non_alpha(text: &str, idx: usize) -> bool {
+    idx == 0 || !text.as_bytes()[idx - 1].is_ascii_alphabetic()
+}
+
 fn has_bare_dollar_amount(text: &str) -> bool {
     let bytes = text.as_bytes();
     for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'$' {
-            let prev_alpha = idx > 0 && bytes[idx - 1].is_ascii_alphabetic();
-            if !prev_alpha && parse_number_prefix(&text[idx + 1..]).is_some() {
-                return true;
-            }
+        if b == b'$'
+            && preceding_is_non_alpha(text, idx)
+            && parse_number_prefix(&text[idx + 1..]).is_some()
+        {
+            return true;
         }
     }
     false
 }
 
 fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f64, String)> {
-    const PREFIXES: [(&str, &str); 10] = [
-        ("US$", "USD"),
-        ("S$", "SGD"),
-        ("SG$", "SGD"),
-        ("A$", "AUD"),
+    const PREFIXES: [(&str, &str); 11] = [
+        ("AUS$", "AUD"),
         ("CA$", "CAD"),
-        ("NZ$", "NZD"),
         ("HK$", "HKD"),
+        ("NZ$", "NZD"),
+        ("SG$", "SGD"),
+        ("US$", "USD"),
+        ("A$", "AUD"),
+        ("S$", "SGD"),
         ("€", "EUR"),
         ("£", "GBP"),
         ("¥", "JPY"),
     ];
-    for (prefix, iso) in PREFIXES {
-        for (idx, _) in text.match_indices(prefix) {
-            if let Some(amount) = parse_number_prefix(&text[idx + prefix.len()..]) {
-                return Some((amount, iso.to_owned()));
-            }
-        }
-    }
-
     const ISO_CODES: [&str; 11] = [
         "USD", "SGD", "EUR", "GBP", "JPY", "AUD", "CAD", "NZD", "HKD", "CHF", "INR",
     ];
-    for iso in ISO_CODES {
-        for (idx, _) in text.match_indices(iso) {
-            let before_ok = idx == 0 || !text.as_bytes()[idx - 1].is_ascii_alphabetic();
-            let after_idx = idx + iso.len();
-            let after_ok =
-                after_idx == text.len() || !text.as_bytes()[after_idx].is_ascii_alphabetic();
-            if before_ok
-                && after_ok
-                && let Some(amount) = parse_number_prefix(&text[after_idx..])
-            {
-                return Some((amount, iso.to_owned()));
+
+    let mut best: Option<(usize, usize, f64, String)> = None;
+    let mut record = |pos: usize, specificity: usize, amount: f64, iso: &str| {
+        let replace = match &best {
+            None => true,
+            Some((best_pos, best_spec, _, _)) => {
+                pos < *best_pos || (pos == *best_pos && specificity > *best_spec)
+            }
+        };
+        if replace {
+            best = Some((pos, specificity, amount, iso.to_owned()));
+        }
+    };
+
+    for (prefix, iso) in PREFIXES {
+        let needs_alpha_boundary = prefix.as_bytes()[0].is_ascii_alphabetic();
+        for (idx, _) in text.match_indices(prefix) {
+            if needs_alpha_boundary && !preceding_is_non_alpha(text, idx) {
+                continue;
+            }
+            if let Some(amount) = parse_number_prefix(&text[idx + prefix.len()..]) {
+                record(idx, prefix.len(), amount, iso);
             }
         }
     }
 
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    for pair in tokens.windows(2) {
-        let code = pair[1].trim_matches(|c: char| !c.is_ascii_alphabetic());
-        if ISO_CODES.contains(&code)
-            && let Some(amount) = parse_number_prefix(pair[0])
-        {
-            return Some((amount, code.to_owned()));
+    for iso in ISO_CODES {
+        for (idx, _) in text.match_indices(iso) {
+            let after_idx = idx + iso.len();
+            let after_ok =
+                after_idx == text.len() || !text.as_bytes()[after_idx].is_ascii_alphabetic();
+            if preceding_is_non_alpha(text, idx)
+                && after_ok
+                && let Some(amount) = parse_number_prefix(&text[after_idx..])
+            {
+                record(idx, iso.len(), amount, iso);
+            }
+        }
+    }
+
+    let mut cursor = 0usize;
+    let mut prev_word: Option<(usize, &str)> = None;
+    for part in text.split_whitespace() {
+        if let Some(rel) = text[cursor..].find(part) {
+            let pos = cursor + rel;
+            cursor = pos + part.len();
+            if let Some((prev_pos, prev)) = prev_word {
+                let code = part.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                if ISO_CODES.contains(&code)
+                    && let Some(amount) = parse_number_prefix(prev)
+                {
+                    record(prev_pos, code.len(), amount, code);
+                }
+            }
+            prev_word = Some((pos, part));
         }
     }
 
     if allow_bare_dollar {
         for (idx, _) in text.match_indices('$') {
-            if let Some(amount) = parse_number_prefix(&text[idx + 1..]) {
-                return Some((amount, "USD".to_owned()));
+            if preceding_is_non_alpha(text, idx)
+                && let Some(amount) = parse_number_prefix(&text[idx + 1..])
+            {
+                record(idx, 1, amount, "USD");
             }
         }
     }
-    None
+
+    best.map(|(_, _, amount, iso)| (amount, iso))
 }
 
 fn parse_month(name: &str) -> Option<Month> {
@@ -735,7 +871,7 @@ fn parse_date_epoch(fragment: &str) -> Option<i64> {
 fn parse_expiry_from_text(text: &str, now: i64) -> Option<i64> {
     let lower = text.to_ascii_lowercase();
     for marker in ["expires on ", "expires "] {
-        if let Some(idx) = lower.find(marker) {
+        for (idx, _) in lower.match_indices(marker) {
             let after = &text[idx + marker.len()..];
             if let Some(epoch) = parse_date_epoch(after) {
                 return Some(epoch);

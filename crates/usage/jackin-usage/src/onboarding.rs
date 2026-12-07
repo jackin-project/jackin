@@ -829,6 +829,9 @@ impl OwnedLogin {
             .find(|(row, _, _)| row.id == id)
             .and_then(|(_, fetched, _)| fetched);
         let dir_exists = browser_capture::profile::validate_existing_dir(&profile_dir)?;
+        let auth_failed = db
+            .failure(id)?
+            .is_some_and(|failure| failure.kind == FailureKind::Authentication);
         let resolved_mode = match mode {
             Some(CaptureMode::InteractiveLogin) => CaptureMode::InteractiveLogin,
             Some(CaptureMode::Headless) => {
@@ -841,7 +844,7 @@ impl OwnedLogin {
                 CaptureMode::Headless
             }
             None => {
-                if stored_profile.is_some() && dir_exists {
+                if stored_profile.is_some() && dir_exists && !auth_failed {
                     CaptureMode::Headless
                 } else {
                     if stored_profile.is_some() && !dir_exists {
@@ -889,7 +892,6 @@ impl OwnedLogin {
         } else {
             None
         };
-        let now = self.clock.now().0;
         let request = BrowserCaptureRequest {
             account_id: id,
             provider: account.provider,
@@ -898,28 +900,32 @@ impl OwnedLogin {
             preferred_browser: stored_profile.map(|(_, browser)| browser),
             mode: resolved_mode,
             proxy_url,
-            now,
         };
-        let output =
-            match browser_capture::capture(self.browser_launcher.as_ref(), request, notes, cancel)
-                .await
-            {
-                Ok(output) => output,
-                Err(error) => {
-                    let login_err = LoginError::BrowserCapture(error);
-                    if let Some((kind, delay)) = login_err.failure_class() {
-                        let _recorded = db.record_failure(
-                            id,
-                            version,
-                            self.clock.now().0,
-                            kind,
-                            delay,
-                            &login_err.to_string(),
-                        );
-                    }
-                    return Err(login_err);
+        let output = match browser_capture::capture(
+            self.browser_launcher.as_ref(),
+            request,
+            self.clock.as_ref(),
+            notes,
+            cancel,
+        )
+        .await
+        {
+            Ok(output) => output,
+            Err(error) => {
+                let login_err = LoginError::BrowserCapture(error);
+                if let Some((kind, delay)) = login_err.failure_class() {
+                    let _recorded = db.record_failure(
+                        id,
+                        version,
+                        self.clock.now().0,
+                        kind,
+                        delay,
+                        &login_err.to_string(),
+                    );
                 }
-            };
+                return Err(login_err);
+            }
+        };
         let finish_now = self.clock.now().0;
         match crate::snapshot::build_snapshot(
             account.provider,
@@ -1237,7 +1243,6 @@ impl OwnedLogin {
                 .acquire_owned()
                 .await
                 .map_err(|_| LoginError::Worker)?;
-            let now = self.clock.now().0;
             let request = BrowserCaptureRequest {
                 account_id: id,
                 provider: account.provider,
@@ -1246,11 +1251,15 @@ impl OwnedLogin {
                 preferred_browser,
                 mode: CaptureMode::Headless,
                 proxy_url,
-                now,
             };
-            let output =
-                browser_capture::capture(self.browser_launcher.as_ref(), request, None, cancel)
-                    .await?;
+            let output = browser_capture::capture(
+                self.browser_launcher.as_ref(),
+                request,
+                self.clock.as_ref(),
+                None,
+                cancel,
+            )
+            .await?;
             Ok::<_, LoginError>(output)
         });
         let result = tokio::select! {

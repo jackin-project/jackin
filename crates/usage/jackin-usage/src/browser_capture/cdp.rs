@@ -9,9 +9,10 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
-use url::Url;
+use url::{Host, Url};
 
 use super::{BrowserCaptureError, CaptureMode};
 
@@ -19,12 +20,55 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RESOURCE_BUFFER_SIZE: usize = 2_097_152;
 const MAX_TOTAL_BUFFER_SIZE: usize = 8_388_608;
+const MAX_WS_MESSAGE_SIZE: usize = 8 * 1024 * 1024;
+const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
+const MAX_BUFFERED_EVENTS: usize = 512;
 
 #[derive(Clone, Debug)]
 pub(super) struct CdpEvent {
     pub(super) method: String,
     pub(super) params: Value,
     pub(super) session_id: Option<String>,
+}
+
+enum ReadOutcome {
+    Message(Value),
+    TimedOut,
+    Closed,
+}
+
+enum CallError {
+    Rpc(String),
+    Fatal(BrowserCaptureError),
+}
+
+impl From<CallError> for BrowserCaptureError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Rpc(message) => Self::Protocol(message),
+            CallError::Fatal(err) => err,
+        }
+    }
+}
+
+pub(super) fn validate_loopback_ws_url(ws_url: &Url) -> Result<(), BrowserCaptureError> {
+    if ws_url.scheme() != "ws" || !ws_url.username().is_empty() || ws_url.password().is_some() {
+        return Err(BrowserCaptureError::Protocol(
+            "CDP WebSocket URL must use plain ws:// without credentials".to_owned(),
+        ));
+    }
+    let is_loopback = match ws_url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if !is_loopback {
+        return Err(BrowserCaptureError::Protocol(
+            "CDP WebSocket URL must target loopback".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) struct CdpClient {
@@ -38,7 +82,12 @@ impl CdpClient {
         ws_url: &Url,
         cancel: &CancellationToken,
     ) -> Result<Self, BrowserCaptureError> {
-        let connect_fut = tokio_tungstenite::connect_async(ws_url.as_str());
+        validate_loopback_ws_url(ws_url)?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_WS_MESSAGE_SIZE))
+            .max_frame_size(Some(MAX_WS_FRAME_SIZE));
+        let connect_fut =
+            tokio_tungstenite::connect_async_with_config(ws_url.as_str(), Some(config), false);
         let (socket, _) = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
@@ -61,6 +110,23 @@ impl CdpClient {
         params: Value,
         cancel: &CancellationToken,
     ) -> Result<Value, BrowserCaptureError> {
+        self.call_within(session_id, method, params, CALL_TIMEOUT, cancel)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn call_within(
+        &mut self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Value, CallError> {
+        let timeout = timeout.min(CALL_TIMEOUT);
+        if timeout.is_zero() {
+            return Err(CallError::Fatal(BrowserCaptureError::Timeout));
+        }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let mut payload = json!({
@@ -72,24 +138,34 @@ impl CdpClient {
             payload["sessionId"] = json!(sid);
         }
         let text = payload.to_string();
+        let deadline = tokio::time::Instant::now() + timeout;
         tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
-            res = tokio::time::timeout(CALL_TIMEOUT, self.socket.send(Message::Text(text.into()))) => {
-                let inner = res.map_err(|_| BrowserCaptureError::Timeout)?;
-                inner.map_err(|error| BrowserCaptureError::Protocol(format!("CDP send failed: {error}")))?;
+            () = cancel.cancelled() => return Err(CallError::Fatal(BrowserCaptureError::Cancelled)),
+            res = tokio::time::timeout(timeout, self.socket.send(Message::Text(text.into()))) => {
+                let inner = res.map_err(|_| CallError::Fatal(BrowserCaptureError::Timeout))?;
+                inner.map_err(|error| CallError::Fatal(BrowserCaptureError::Protocol(format!("CDP send failed: {error}"))))?;
             }
         }
-        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(BrowserCaptureError::Timeout);
+                return Err(CallError::Fatal(BrowserCaptureError::Timeout));
             }
-            let Some(msg) = self.read_raw(remaining, cancel).await? else {
-                return Err(BrowserCaptureError::Protocol(
-                    "browser closed DevTools connection".to_owned(),
-                ));
+            let msg = match self
+                .read_raw(remaining, cancel)
+                .await
+                .map_err(CallError::Fatal)?
+            {
+                ReadOutcome::TimedOut => {
+                    return Err(CallError::Fatal(BrowserCaptureError::Timeout));
+                }
+                ReadOutcome::Closed => {
+                    return Err(CallError::Fatal(BrowserCaptureError::Protocol(
+                        "browser closed DevTools connection".to_owned(),
+                    )));
+                }
+                ReadOutcome::Message(msg) => msg,
             };
             if msg.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = msg.get("error") {
@@ -97,9 +173,7 @@ impl CdpClient {
                         .as_str()
                         .unwrap_or("unknown CDP error")
                         .to_owned();
-                    return Err(BrowserCaptureError::Protocol(format!(
-                        "{method}: {message}"
-                    )));
+                    return Err(CallError::Rpc(format!("{method}: {message}")));
                 }
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -115,11 +189,16 @@ impl CdpClient {
         if let Some(event) = self.events.pop_front() {
             return Ok(Some(event));
         }
-        let Some(msg) = self.read_raw(timeout, cancel).await? else {
-            return Ok(None);
-        };
-        self.push_if_event(msg);
-        Ok(self.events.pop_front())
+        match self.read_raw(timeout, cancel).await? {
+            ReadOutcome::Message(msg) => {
+                self.push_if_event(msg);
+                Ok(self.events.pop_front())
+            }
+            ReadOutcome::TimedOut => Ok(None),
+            ReadOutcome::Closed => Err(BrowserCaptureError::Protocol(
+                "browser closed DevTools connection".to_owned(),
+            )),
+        }
     }
 
     fn push_if_event(&mut self, msg: Value) {
@@ -129,6 +208,9 @@ impl CdpClient {
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            if self.events.len() >= MAX_BUFFERED_EVENTS {
+                let _dropped = self.events.pop_front();
+            }
             self.events.push_back(CdpEvent {
                 method: method.to_owned(),
                 params,
@@ -141,12 +223,12 @@ impl CdpClient {
         &mut self,
         timeout: Duration,
         cancel: &CancellationToken,
-    ) -> Result<Option<Value>, BrowserCaptureError> {
+    ) -> Result<ReadOutcome, BrowserCaptureError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Ok(None);
+                return Ok(ReadOutcome::TimedOut);
             }
             let frame = tokio::select! {
                 biased;
@@ -157,26 +239,31 @@ impl CdpClient {
                         Ok(Some(Err(error))) => {
                             return Err(BrowserCaptureError::Protocol(format!("CDP read failed: {error}")));
                         }
-                        Ok(None) => return Ok(None),
-                        Err(_) => return Ok(None),
+                        Ok(None) => return Ok(ReadOutcome::Closed),
+                        Err(_) => return Ok(ReadOutcome::TimedOut),
                     }
                 }
             };
             match frame {
                 Message::Text(text) => {
                     if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        return Ok(Some(value));
+                        return Ok(ReadOutcome::Message(value));
                     }
                 }
                 Message::Binary(bytes) => {
                     if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                        return Ok(Some(value));
+                        return Ok(ReadOutcome::Message(value));
                     }
                 }
                 Message::Ping(data) => {
-                    let _pong = self.socket.send(Message::Pong(data)).await;
+                    let pong_wait = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+                        _ = tokio::time::timeout(pong_wait, self.socket.send(Message::Pong(data))) => {}
+                    }
                 }
-                Message::Close(_) => return Ok(None),
+                Message::Close(_) => return Ok(ReadOutcome::Closed),
                 Message::Pong(_) | Message::Frame(_) => {}
             }
         }
@@ -281,18 +368,22 @@ impl CdpClient {
         &mut self,
         session_id: &str,
         request_id: &str,
+        timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, BrowserCaptureError> {
-        let Ok(result) = self
-            .call(
+        let result = match self
+            .call_within(
                 Some(session_id),
                 "Network.getResponseBody",
                 json!({ "requestId": request_id }),
+                timeout,
                 cancel,
             )
             .await
-        else {
-            return Ok(None);
+        {
+            Ok(result) => result,
+            Err(CallError::Rpc(_)) => return Ok(None),
+            Err(CallError::Fatal(error)) => return Err(error),
         };
         let Some(body) = result["body"].as_str() else {
             return Ok(None);
@@ -310,10 +401,11 @@ impl CdpClient {
         &mut self,
         session_id: &str,
         expression: &str,
+        timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Value, BrowserCaptureError> {
         let result = self
-            .call(
+            .call_within(
                 Some(session_id),
                 "Runtime.evaluate",
                 json!({
@@ -321,6 +413,7 @@ impl CdpClient {
                     "returnByValue": true,
                     "awaitPromise": false,
                 }),
+                timeout,
                 cancel,
             )
             .await?;
