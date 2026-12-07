@@ -40,6 +40,10 @@ struct CapturePayload {
     offer: Option<CaptureOffer>,
     #[serde(default)]
     trial_active: bool,
+    #[serde(default)]
+    grants_verified: Option<bool>,
+    #[serde(default)]
+    offer_probe: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +255,71 @@ pub fn build_snapshot(
         json!({
             "captured_at": parsed.captured_at,
             "source": "browser-snapshot",
+            "identity": identity,
+            "grants_verified": parsed.grants_verified.unwrap_or(false),
+            "offer_probe": parsed.offer_probe.as_deref().unwrap_or("inconclusive"),
             "resources": Value::Object(resources),
         }),
     ))
+}
+
+pub fn merge_browser_snapshot(
+    existing: Option<&Value>,
+    incoming: &Value,
+    now: i64,
+    grants_verified: bool,
+    offer_inconclusive: bool,
+) -> Value {
+    let mut merged = incoming.clone();
+    let Some(existing) = existing else {
+        return merged;
+    };
+    let identity_matches = incoming["identity"]
+        .as_str()
+        .is_some_and(|incoming_identity| {
+            existing["identity"]
+                .as_str()
+                .is_some_and(|existing_identity| existing_identity == incoming_identity)
+        });
+    if !identity_matches {
+        return merged;
+    }
+    let Some(incoming_resources) = merged["resources"].as_object_mut() else {
+        return merged;
+    };
+    if offer_inconclusive {
+        for key in ["dataSharing", "freeTrial"] {
+            if let Some(resource) = existing["resources"].get(key) {
+                incoming_resources.insert(key.to_owned(), resource.clone());
+            }
+        }
+    }
+    if !grants_verified {
+        for key in ["platformCredits", "cloudCredits"] {
+            let Some(incoming_balance) = incoming_resources.get_mut(key) else {
+                continue;
+            };
+            if !incoming_balance["expires_at"].is_null() {
+                continue;
+            }
+            let Some(existing_balance) = existing["resources"].get(key) else {
+                continue;
+            };
+            let Some(existing_expiry) = existing_balance["expires_at"].as_i64() else {
+                continue;
+            };
+            let incoming_available = incoming_balance["available"].as_f64();
+            let existing_available = existing_balance["available"].as_f64();
+            if existing_expiry > now
+                && incoming_available.zip(existing_available).is_some_and(
+                    |(incoming_available, existing_available)| {
+                        incoming_available <= existing_available
+                    },
+                )
+            {
+                incoming_balance["expires_at"] = json!(existing_expiry);
+            }
+        }
+    }
+    merged
 }

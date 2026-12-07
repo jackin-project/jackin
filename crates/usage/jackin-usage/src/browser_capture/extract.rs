@@ -8,6 +8,46 @@ use url::Url;
 
 const DAY_SECS: i64 = 86_400;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreditBalanceReading {
+    pub available_minor: f64,
+    pub currency: String,
+    pub expires_at: Option<i64>,
+    pub label: Option<String>,
+    pub grants_verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OfferReading {
+    pub state: String,
+    pub detail: String,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OfferProbe {
+    Pending,
+    Confirmed(Option<OfferReading>),
+    Inconclusive,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OpenAiAccumulator {
+    pub expected_org: String,
+    pub verified_org: bool,
+    pub balance: Option<CreditBalanceReading>,
+    pub data_sharing: OfferProbe,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GcpAccumulator {
+    pub expected_billing_id: String,
+    pub verified_account: bool,
+    pub balance: Option<CreditBalanceReading>,
+    pub trial_active: Option<bool>,
+    pub credits_page_visited: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PageSnapshot {
     pub url: String,
@@ -47,6 +87,41 @@ pub(crate) fn parse_https_host(url: &str, expected_host: &str) -> Option<Url> {
             .host_str()
             .is_some_and(|host| host.eq_ignore_ascii_case(expected_host)))
     .then_some(parsed)
+}
+
+pub(crate) fn parse_flexible_timestamp(value: &Value) -> Option<i64> {
+    if let Some(timestamp) = value.as_i64() {
+        return Some(timestamp);
+    }
+    if let Some(timestamp) = value.as_f64() {
+        return (timestamp.is_finite() && timestamp >= 0.0).then_some(timestamp.trunc() as i64);
+    }
+    if let Some(text) = value.as_str() {
+        let text = text.trim();
+        if let Ok(timestamp) = text.parse::<i64>() {
+            return Some(timestamp);
+        }
+        if let Ok(timestamp) = text.parse::<f64>()
+            && timestamp.is_finite()
+            && timestamp >= 0.0
+        {
+            return Some(timestamp.trunc() as i64);
+        }
+        return time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+            .ok()
+            .map(time::OffsetDateTime::unix_timestamp);
+    }
+    let year = value.get("year")?.as_i64()?;
+    let month = u8::try_from(value.get("month")?.as_i64()?).ok()?;
+    let day = u8::try_from(value.get("day")?.as_i64()?).ok()?;
+    let date =
+        Date::from_calendar_date(i32::try_from(year).ok()?, Month::try_from(month).ok()?, day)
+            .ok()?;
+    Some(
+        PrimitiveDateTime::new(date, Time::MIDNIGHT)
+            .assume_utc()
+            .unix_timestamp(),
+    )
 }
 
 pub fn detect_auth_or_challenge(page: &PageSnapshot) -> AuthGate {
@@ -286,7 +361,7 @@ fn parse_openai_credit_grants(
     responses: &[CapturedResponse],
     any_other_org_seen: bool,
     now: i64,
-) -> Option<(f64, String, Option<i64>)> {
+) -> Option<CreditBalanceReading> {
     for response in responses.iter().rev() {
         if response.status >= 400
             || !response_matches_org(response, expected_org, any_other_org_seen)
@@ -306,7 +381,7 @@ fn parse_openai_credit_grants(
         let Some(total_available) = value["total_available"].as_f64().or_else(|| {
             value["total_available"]
                 .as_str()
-                .and_then(|s| s.parse().ok())
+                .and_then(|s| s.trim().parse().ok())
         }) else {
             continue;
         };
@@ -319,28 +394,64 @@ fn parse_openai_credit_grants(
             .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
             .unwrap_or("USD")
             .to_ascii_uppercase();
-        let expires_at = value["grants"]["data"].as_array().and_then(|grants| {
+        let grants = value["grants"]["data"]
+            .as_array()
+            .or_else(|| value["grants"].as_array());
+        let expires_at = grants.and_then(|grants| {
             grants
                 .iter()
                 .filter_map(|grant| {
-                    let amount = grant["grant_amount"].as_f64().unwrap_or(0.0);
-                    let used = grant["used_amount"].as_f64().unwrap_or(0.0);
-                    let exp = grant["expires_at"].as_i64()?;
-                    (amount > used && exp > now).then_some(exp)
+                    let amount = flexible_number(&grant["grant_amount"]).unwrap_or(0.0);
+                    let used = flexible_number(&grant["used_amount"]).unwrap_or(0.0);
+                    let remaining = flexible_number(&grant["remaining_amount"]);
+                    let exp = parse_flexible_timestamp(&grant["expires_at"])?;
+                    ((amount > used || remaining.is_some_and(|remaining| remaining > 0.0))
+                        && exp > now)
+                        .then_some(exp)
                 })
                 .min()
         });
         let minor = scale_to_minor(total_available, &currency);
-        return Some((minor, currency, expires_at));
+        return Some(CreditBalanceReading {
+            available_minor: minor,
+            currency,
+            expires_at,
+            label: Some("API credit balance".to_owned()),
+            grants_verified: value["grants"]["data"].is_array()
+                || value["grants"].is_array()
+                || total_available == 0.0,
+        });
     }
     None
+}
+
+fn flexible_number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|value| value.trim().parse().ok()))
+        .filter(|value: &f64| value.is_finite())
+}
+
+fn first_nested_value<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    if let Some(found) = keys.iter().find_map(|key| value.get(*key)) {
+        return Some(found);
+    }
+    match value {
+        Value::Object(object) => object
+            .values()
+            .find_map(|nested| first_nested_value(nested, keys)),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|nested| first_nested_value(nested, keys)),
+        _ => None,
+    }
 }
 
 fn parse_openai_data_sharing(
     expected_org: &str,
     responses: &[CapturedResponse],
     any_other_org_seen: bool,
-) -> Option<Value> {
+) -> OfferProbe {
     for response in responses.iter().rev() {
         if response.status >= 400
             || !response_matches_org(response, expected_org, any_other_org_seen)
@@ -351,45 +462,64 @@ fn parse_openai_data_sharing(
             continue;
         };
         let path_lower = parsed_url.path().to_ascii_lowercase();
-        if !(path_lower.contains("data_sharing") || path_lower.contains("data_controls")) {
+        if !(path_lower.contains("data_sharing")
+            || path_lower.contains("data_controls")
+            || path_lower.contains("complimentary_tokens")
+            || path_lower.contains("/sharing"))
+        {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        let state = value["state"]
-            .as_str()
-            .filter(|s| matches!(*s, "eligible" | "enrolled" | "claimed"))
+        let state = first_nested_value(&value, &["state"])
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase);
+        let bool_value = |keys: &[&str]| first_nested_value(&value, keys).and_then(Value::as_bool);
+        let resolved_state = state
+            .as_deref()
+            .filter(|state| matches!(*state, "eligible" | "enrolled" | "claimed"))
             .or_else(|| {
-                if value["enrolled"].as_bool().unwrap_or(false)
-                    || value["enabled"].as_bool().unwrap_or(false)
-                {
+                if bool_value(&["enrolled", "enabled", "is_enrolled", "share_data"]) == Some(true) {
                     Some("enrolled")
-                } else if value["eligible"].as_bool().unwrap_or(false) {
+                } else if bool_value(&["eligible"]) == Some(true) {
                     Some("eligible")
                 } else {
                     None
                 }
-            })?;
-        let mut offer = json!({
-            "kind": "data-sharing",
-            "state": state,
-        });
-        if let Some(v) = value["value"].as_f64() {
-            offer["value"] = json!(v);
+            });
+        if let Some(state) = resolved_state {
+            return OfferProbe::Confirmed(Some(OfferReading {
+                state: state.to_owned(),
+                detail: first_nested_value(&value, &["detail", "description", "allowance"])
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                expires_at: first_nested_value(&value, &["expires_at", "expiresAt"])
+                    .and_then(parse_flexible_timestamp),
+            }));
         }
-        if let Some(u) = value["unit"].as_str() {
-            offer["unit"] = json!(u);
+        if state.as_deref().is_some_and(|state| {
+            matches!(
+                state,
+                "opted_out"
+                    | "opted-out"
+                    | "optedout"
+                    | "disabled"
+                    | "none"
+                    | "not_enrolled"
+                    | "not enrolled"
+                    | "not eligible"
+                    | "not_eligible"
+            )
+        }) || bool_value(&["enrolled", "enabled", "is_enrolled", "share_data"]) == Some(false)
+            || bool_value(&["eligible"]) == Some(false)
+        {
+            return OfferProbe::Confirmed(None);
         }
-        if let Some(exp) = value["expires_at"].as_i64() {
-            offer["expires_at"] = json!(exp);
-        }
-        if let Some(detail) = value["detail"].as_str() {
-            offer["detail"] = json!(detail);
-        }
-        return Some(offer);
+        return OfferProbe::Inconclusive;
     }
-    None
+    OfferProbe::Inconclusive
 }
 
 fn is_unrelated_billing_heading(lower: &str) -> bool {
@@ -438,6 +568,142 @@ fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, Strin
     None
 }
 
+fn is_openai_data_sharing_url(url: &str) -> bool {
+    parse_https_host(url, "platform.openai.com").is_some_and(|parsed| {
+        parsed
+            .path()
+            .eq_ignore_ascii_case("/settings/organization/data-controls/sharing")
+    })
+}
+
+pub(crate) fn parse_openai_data_sharing_dom(page: &PageSnapshot) -> OfferProbe {
+    if !is_openai_data_sharing_url(&page.url) {
+        return OfferProbe::Pending;
+    }
+    let text = page.text.trim();
+    let lower = text.to_ascii_lowercase();
+    if text.is_empty() || lower.contains("loading") || lower.contains("please wait") {
+        return OfferProbe::Pending;
+    }
+    let has_context = lower.contains("data sharing")
+        || lower.contains("share your data")
+        || lower.contains("sharing for free")
+        || lower.contains("complimentary tokens")
+        || lower.contains("prompts and completions");
+    if !has_context {
+        return OfferProbe::Inconclusive;
+    }
+    if [
+        "opted out",
+        "not enrolled",
+        "not eligible",
+        "not sharing",
+        "sharing is off",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return OfferProbe::Confirmed(None);
+    }
+    let state = if [
+        "you are enrolled",
+        "you're enrolled",
+        "currently enrolled",
+        "sharing is on",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        Some("enrolled")
+    } else if (lower.contains("eligible") && !lower.contains("not eligible"))
+        || lower.contains("can enroll")
+    {
+        Some("eligible")
+    } else {
+        None
+    };
+    state.map_or(OfferProbe::Inconclusive, |state| {
+        OfferProbe::Confirmed(Some(OfferReading {
+            state: state.to_owned(),
+            detail: text
+                .lines()
+                .map(str::trim)
+                .find(|line| {
+                    let line = line.to_ascii_lowercase();
+                    line.contains("allowance") || line.contains("tokens") || line.contains("up to")
+                })
+                .unwrap_or_default()
+                .to_owned(),
+            expires_at: parse_expiry_from_text(text, 0),
+        }))
+    })
+}
+
+fn is_openai_credit_grants_dom_url(url: &str) -> bool {
+    parse_https_host(url, "platform.openai.com").is_some_and(|parsed| {
+        parsed
+            .path()
+            .eq_ignore_ascii_case("/settings/organization/billing/credit-grants")
+    })
+}
+
+pub(crate) fn parse_openai_credit_grants_dom(
+    page: &PageSnapshot,
+    now: i64,
+) -> Option<CreditBalanceReading> {
+    if !is_openai_credit_grants_dom_url(&page.url) {
+        return None;
+    }
+    let lines: Vec<&str> = page
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let balance = lines.iter().enumerate().find_map(|(index, line)| {
+        let lower = line.to_ascii_lowercase();
+        if !(lower.contains("credit balance")
+            || lower.contains("available credits")
+            || lower.contains("total available"))
+        {
+            return None;
+        }
+        let window = collect_bounded_window(&lines, index, 8);
+        if window.to_ascii_lowercase().contains("payment method")
+            || window.to_ascii_lowercase().contains("card expires")
+        {
+            return None;
+        }
+        parse_amount_with_currency(&window, true)
+            .map(|(amount, currency)| (scale_to_minor(amount, &currency), currency))
+    })?;
+    let mut expiries = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if !(lower.contains("expires") || lower.contains("expiration")) {
+            continue;
+        }
+        let start = index.saturating_sub(4);
+        let window = lines[start..(index + 1).min(lines.len())].join("\n");
+        let window_lower = window.to_ascii_lowercase();
+        if window_lower.contains("payment method") || window_lower.contains("card expires") {
+            continue;
+        }
+        if let Some(expiry) = parse_expiry_from_text(&window, now)
+            && expiry > now
+        {
+            expiries.push(expiry);
+        }
+    }
+    Some(CreditBalanceReading {
+        available_minor: balance.0,
+        currency: balance.1,
+        expires_at: expiries.into_iter().min(),
+        label: Some("API credit balance".to_owned()),
+        grants_verified: true,
+    })
+}
+
 fn latest_billing_org_header(responses: &[CapturedResponse]) -> Option<&str> {
     responses.iter().rev().find_map(|response| {
         let parsed = parse_https_host(&response.url, "api.openai.com")?;
@@ -451,6 +717,108 @@ fn latest_billing_org_header(responses: &[CapturedResponse]) -> Option<&str> {
             .map(str::trim)
             .filter(|h| !h.is_empty())
     })
+}
+
+pub(crate) fn step_openai_accumulator(
+    accumulator: &mut OpenAiAccumulator,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    observed_org_headers: &[String],
+    now: i64,
+) {
+    let has_other_org = observed_org_headers
+        .iter()
+        .any(|header| !header.trim().is_empty() && header.trim() != accumulator.expected_org)
+        || responses.iter().any(|response| {
+            response
+                .request_org_header
+                .as_deref()
+                .is_some_and(|header| {
+                    !header.trim().is_empty() && header.trim() != accumulator.expected_org
+                })
+        });
+    let balance =
+        parse_openai_credit_grants(&accumulator.expected_org, responses, has_other_org, now)
+            .or_else(|| parse_openai_credit_grants_dom(page, now))
+            .or_else(|| {
+                parse_openai_dom_balance(page, now).map(
+                    |(available_minor, currency, expires_at)| CreditBalanceReading {
+                        available_minor,
+                        currency,
+                        expires_at,
+                        label: Some("API credit balance".to_owned()),
+                        grants_verified: false,
+                    },
+                )
+            });
+    if balance.is_some() {
+        accumulator.balance = balance;
+    }
+    let api_probe = parse_openai_data_sharing(&accumulator.expected_org, responses, has_other_org);
+    let probe = match api_probe {
+        OfferProbe::Confirmed(_) => api_probe,
+        OfferProbe::Pending | OfferProbe::Inconclusive => {
+            let dom_probe = parse_openai_data_sharing_dom(page);
+            if matches!(dom_probe, OfferProbe::Pending) {
+                api_probe
+            } else {
+                dom_probe
+            }
+        }
+    };
+    if matches!(probe, OfferProbe::Confirmed(_))
+        || !matches!(accumulator.data_sharing, OfferProbe::Confirmed(_))
+    {
+        accumulator.data_sharing = probe;
+    }
+}
+
+pub(crate) fn finalize_openai_accumulator(
+    accumulator: &OpenAiAccumulator,
+    now: i64,
+) -> ExtractOutcome {
+    let Some(balance) = &accumulator.balance else {
+        return ExtractOutcome::Pending;
+    };
+    if !accumulator.verified_org {
+        return ExtractOutcome::AuthRequired(
+            "OpenAI organization identity could not be verified for this billing page".to_owned(),
+        );
+    }
+    let mut payload = json!({
+        "source": "browser-snapshot",
+        "identity": accumulator.expected_org,
+        "captured_at": now,
+        "balance": {
+            "available_minor": balance.available_minor,
+            "currency": balance.currency,
+            "expires_at": balance.expires_at,
+            "label": balance.label.as_deref().unwrap_or("API credit balance"),
+        },
+        "trial_active": false,
+        "grants_verified": balance.grants_verified,
+        "offer_probe": match accumulator.data_sharing {
+            OfferProbe::Confirmed(_) => "confirmed",
+            OfferProbe::Pending | OfferProbe::Inconclusive => "inconclusive",
+        },
+    });
+    if let OfferProbe::Confirmed(Some(offer)) = &accumulator.data_sharing {
+        let mut json_offer = json!({
+            "kind": "data-sharing",
+            "state": offer.state,
+        });
+        if !offer.detail.is_empty() {
+            json_offer["detail"] = json!(offer.detail);
+        }
+        if let Some(expiry) = offer.expires_at {
+            json_offer["expires_at"] = json!(expiry);
+        }
+        payload["offer"] = json_offer;
+    }
+    match serde_json::to_vec(&payload) {
+        Ok(bytes) => ExtractOutcome::Ready(bytes),
+        Err(error) => ExtractOutcome::ParseError(error.to_string()),
+    }
 }
 
 pub fn extract_openai_platform(
@@ -543,47 +911,19 @@ pub fn extract_openai_platform(
             || default_org_match
             || explicit_active_match
             || dom_matched);
-    let balance = parse_openai_credit_grants(
-        expected_org,
-        responses,
-        !allow_headerless_fallback || any_other_org_header_seen,
-        now,
-    )
-    .or_else(|| {
-        allow_headerless_fallback
-            .then(|| parse_openai_dom_balance(page, now))
-            .flatten()
-    });
-    let Some((available_minor, currency, expires_at)) = balance else {
-        return ExtractOutcome::Pending;
+    let mut accumulator = OpenAiAccumulator {
+        expected_org: expected_org.to_owned(),
+        verified_org: org_matched,
+        balance: None,
+        data_sharing: OfferProbe::Inconclusive,
     };
-
-    if !org_matched {
-        return ExtractOutcome::AuthRequired(
-            "OpenAI organization identity could not be verified for this billing page".to_owned(),
-        );
+    if allow_headerless_fallback {
+        step_openai_accumulator(&mut accumulator, page, responses, observed_org_headers, now);
+    } else {
+        accumulator.balance = parse_openai_credit_grants(expected_org, responses, true, now);
+        accumulator.data_sharing = parse_openai_data_sharing(expected_org, responses, true);
     }
-
-    let offer = parse_openai_data_sharing(expected_org, responses, any_other_org_header_seen);
-    let mut payload = json!({
-        "source": "browser-snapshot",
-        "identity": expected_org,
-        "captured_at": now,
-        "balance": {
-            "available_minor": available_minor,
-            "currency": currency,
-            "expires_at": expires_at,
-            "label": "API credit balance",
-        },
-        "trial_active": false,
-    });
-    if let Some(offer) = offer {
-        payload["offer"] = offer;
-    }
-    match serde_json::to_vec(&payload) {
-        Ok(bytes) => ExtractOutcome::Ready(bytes),
-        Err(error) => ExtractOutcome::ParseError(error.to_string()),
-    }
+    finalize_openai_accumulator(&accumulator, now)
 }
 
 fn gcp_billing_account_from_url(url: &str) -> Option<Result<String, &'static str>> {
@@ -608,7 +948,8 @@ struct GcpReading {
     available_minor: f64,
     currency: String,
     expires_at: Option<i64>,
-    trial_active: bool,
+    trial_active: Option<bool>,
+    label: Option<String>,
 }
 
 fn is_gcp_billing_api_url(url: &str) -> bool {
@@ -809,16 +1150,6 @@ fn find_any_gcp_money(value: &Value, depth: usize) -> GcpMoneySearch {
     }
 }
 
-fn parse_gcp_timestamp(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| {
-        value.as_str().and_then(|s| {
-            time::OffsetDateTime::parse(s.trim(), &time::format_description::well_known::Rfc3339)
-                .ok()
-                .map(time::OffsetDateTime::unix_timestamp)
-        })
-    })
-}
-
 fn find_gcp_expiry(value: &Value, depth: usize) -> Option<i64> {
     if depth > 12 {
         return None;
@@ -831,7 +1162,7 @@ fn find_gcp_expiry(value: &Value, depth: usize) -> Option<i64> {
                 "expirationTime",
                 "expiration_time",
             ] {
-                if let Some(ts) = map.get(key).and_then(parse_gcp_timestamp) {
+                if let Some(ts) = map.get(key).and_then(parse_flexible_timestamp) {
                     return Some(ts);
                 }
             }
@@ -845,9 +1176,9 @@ fn find_gcp_expiry(value: &Value, depth: usize) -> Option<i64> {
     }
 }
 
-fn find_gcp_trial_active(value: &Value, depth: usize) -> bool {
+fn find_gcp_trial_active(value: &Value, depth: usize) -> Option<bool> {
     if depth > 12 {
-        return false;
+        return None;
     }
     match value {
         Value::Object(map) => {
@@ -858,13 +1189,16 @@ fn find_gcp_trial_active(value: &Value, depth: usize) -> bool {
                 "freeTrialActive",
             ] {
                 if let Some(active) = map.get(key).and_then(Value::as_bool) {
-                    return active;
+                    return Some(active);
                 }
             }
-            map.values().any(|v| find_gcp_trial_active(v, depth + 1))
+            map.values()
+                .find_map(|v| find_gcp_trial_active(v, depth + 1))
         }
-        Value::Array(items) => items.iter().any(|v| find_gcp_trial_active(v, depth + 1)),
-        _ => false,
+        Value::Array(items) => items
+            .iter()
+            .find_map(|v| find_gcp_trial_active(v, depth + 1)),
+        _ => None,
     }
 }
 
@@ -895,10 +1229,54 @@ fn gcp_response_matches_account(expected_billing_id: &str, response: &CapturedRe
     url_lower.contains(&expected) || body_lower.contains(&expected)
 }
 
+fn gcp_reading_from_response(response: &CapturedResponse) -> Option<GcpReading> {
+    let value = serde_json::from_str::<Value>(strip_xssi(&response.body)).ok()?;
+    let money = if let Some(flat) = parse_flat_gcp_money(&value) {
+        Some(flat)
+    } else {
+        match find_preferred_gcp_money(&value, 0) {
+            GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
+            GcpMoneySearch::Ambiguous => None,
+            GcpMoneySearch::NotFound => match find_any_gcp_money(&value, 0) {
+                GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
+                GcpMoneySearch::Ambiguous | GcpMoneySearch::NotFound => None,
+            },
+        }
+    };
+    let (available_minor, currency) = money?;
+    if !available_minor.is_finite() || available_minor < 0.0 {
+        return None;
+    }
+    let body_lower = response.body.to_ascii_lowercase();
+    let label = if body_lower.contains("welcome credit") {
+        Some("Welcome credit".to_owned())
+    } else if body_lower.contains("free trial credit") {
+        Some("Free Trial credit".to_owned())
+    } else {
+        None
+    };
+    Some(GcpReading {
+        available_minor,
+        currency,
+        expires_at: find_gcp_expiry(&value, 0),
+        trial_active: find_gcp_trial_active(&value, 0),
+        label,
+    })
+}
+
+fn is_gcp_credit_specific(response: &CapturedResponse) -> bool {
+    let url_lower = response.url.to_ascii_lowercase();
+    let body_lower = response.body.to_ascii_lowercase();
+    ["credit", "promotion", "trial", "benefit"]
+        .iter()
+        .any(|marker| url_lower.contains(marker) || body_lower.contains(marker))
+}
+
 fn parse_gcp_network(
     expected_billing_id: &str,
     responses: &[CapturedResponse],
-) -> Option<GcpReading> {
+) -> Vec<(bool, GcpReading)> {
+    let mut readings = Vec::new();
     for response in responses.iter().rev() {
         if response.status >= 400
             || !is_gcp_billing_api_url(&response.url)
@@ -906,37 +1284,12 @@ fn parse_gcp_network(
         {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
+        let Some(reading) = gcp_reading_from_response(response) else {
             continue;
         };
-        let money = if let Some(flat) = parse_flat_gcp_money(&value) {
-            Some(flat)
-        } else {
-            match find_preferred_gcp_money(&value, 0) {
-                GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
-                GcpMoneySearch::Ambiguous => None,
-                GcpMoneySearch::NotFound => match find_any_gcp_money(&value, 0) {
-                    GcpMoneySearch::Found(minor, currency) => Some((minor, currency)),
-                    GcpMoneySearch::Ambiguous | GcpMoneySearch::NotFound => None,
-                },
-            }
-        };
-        let Some((available_minor, currency)) = money else {
-            continue;
-        };
-        if !available_minor.is_finite() || available_minor < 0.0 {
-            continue;
-        }
-        let expires_at = find_gcp_expiry(&value, 0);
-        let trial_active = find_gcp_trial_active(&value, 0);
-        return Some(GcpReading {
-            available_minor,
-            currency,
-            expires_at,
-            trial_active,
-        });
+        readings.push((is_gcp_credit_specific(response), reading));
     }
-    None
+    readings
 }
 
 fn corroborating_iso_currency(text: &str) -> Option<String> {
@@ -965,7 +1318,7 @@ fn gcp_balance_windows(text: &str) -> Vec<String> {
         {
             continue;
         }
-        let joined = collect_bounded_window(&lines, idx, 4);
+        let joined = collect_bounded_window(&lines, idx, 8);
         if !joined.is_empty() {
             windows.push(joined);
         }
@@ -1017,16 +1370,203 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
     let Some((available_minor, currency)) = reading else {
         return Ok(None);
     };
-    let expires_at = selected_window.and_then(|window| parse_expiry_from_text(window, now));
-    let trial_active = lower.contains("free trial")
-        && !lower.contains("trial ended")
-        && !lower.contains("trial expired");
+    let expires_at = selected_window
+        .and_then(|window| parse_expiry_from_text(window, now))
+        .or_else(|| {
+            windows
+                .iter()
+                .filter_map(|window| parse_expiry_from_text(window, now))
+                .filter(|expiry| *expiry > now)
+                .min()
+        });
+    let trial_active = if lower.contains("trial ended") || lower.contains("trial expired") {
+        Some(false)
+    } else if lower.contains("free trial") {
+        Some(true)
+    } else {
+        None
+    };
+    let label = if lower.contains("welcome credit") {
+        Some("Welcome credit".to_owned())
+    } else if lower.contains("free trial credit") {
+        Some("Free Trial credit".to_owned())
+    } else {
+        None
+    };
     Ok(Some(GcpReading {
         available_minor,
         currency,
         expires_at,
         trial_active,
+        label,
     }))
+}
+
+fn merge_gcp_evidence(
+    expected_billing_id: &str,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    now: i64,
+) -> Result<Option<GcpReading>, String> {
+    let readings = parse_gcp_network(expected_billing_id, responses);
+    let preferred_money = readings
+        .iter()
+        .find(|(preferred, _)| *preferred)
+        .or_else(|| readings.first())
+        .map(|(_, reading)| (reading.available_minor, reading.currency.clone()));
+    let mut specific_expiries = Vec::new();
+    let mut generic_expiries = Vec::new();
+    let mut specific_trial = None;
+    let mut generic_trial = None;
+    let mut specific_label = None;
+    let mut generic_label = None;
+    for response in responses.iter().filter(|response| {
+        response.status < 400
+            && is_gcp_billing_api_url(&response.url)
+            && gcp_response_matches_account(expected_billing_id, response)
+    }) {
+        let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
+            continue;
+        };
+        let body_lower = response.body.to_ascii_lowercase();
+        let response_expiry = find_gcp_expiry(&value, 0).filter(|expiry| *expiry > now);
+        let credit_specific = is_gcp_credit_specific(response);
+        let expiries = if credit_specific {
+            &mut specific_expiries
+        } else {
+            &mut generic_expiries
+        };
+        if let Some(expiry) = response_expiry {
+            expiries.push(expiry);
+        }
+        let trial = find_gcp_trial_active(&value, 0);
+        if credit_specific && specific_trial.is_none() {
+            specific_trial = trial;
+        } else if !credit_specific && generic_trial.is_none() {
+            generic_trial = trial;
+        }
+        let response_label = if body_lower.contains("welcome credit") {
+            Some("Welcome credit".to_owned())
+        } else if body_lower.contains("free trial credit") {
+            Some("Free Trial credit".to_owned())
+        } else {
+            None
+        };
+        if credit_specific && specific_label.is_none() {
+            specific_label = response_label;
+        } else if !credit_specific && generic_label.is_none() {
+            generic_label = response_label;
+        }
+    }
+    let mut expiry = specific_expiries
+        .into_iter()
+        .min()
+        .or_else(|| generic_expiries.into_iter().min());
+    let mut trial_active = specific_trial.or(generic_trial);
+    let mut label = specific_label.or(generic_label);
+    let dom = match parse_gcp_dom(page, now) {
+        Ok(dom) => dom,
+        Err(error) if preferred_money.is_none() => return Err(error),
+        Err(_) => None,
+    };
+    if let Some(dom) = dom {
+        if expiry.is_none() {
+            expiry = dom.expires_at.filter(|expiry| *expiry > now);
+        }
+        if trial_active.is_none() {
+            trial_active = dom.trial_active;
+        }
+        if label.is_none() {
+            label = dom.label.clone();
+        }
+        if readings.iter().all(|(preferred, _)| !preferred)
+            && let Some((available_minor, currency)) = preferred_money
+        {
+            return Ok(Some(GcpReading {
+                available_minor,
+                currency,
+                expires_at: expiry,
+                trial_active,
+                label,
+            }));
+        }
+        if readings.is_empty() {
+            return Ok(Some(dom));
+        }
+    }
+    let Some((available_minor, currency)) = preferred_money else {
+        return Ok(None);
+    };
+    Ok(Some(GcpReading {
+        available_minor,
+        currency,
+        expires_at: expiry,
+        trial_active,
+        label,
+    }))
+}
+
+pub(crate) fn step_gcp_accumulator(
+    accumulator: &mut GcpAccumulator,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    now: i64,
+) -> Result<(), String> {
+    accumulator.credits_page_visited |= parse_https_host(&page.url, "console.cloud.google.com")
+        .is_some_and(|parsed| parsed.path().to_ascii_lowercase().contains("credits"));
+    let Some(reading) = merge_gcp_evidence(&accumulator.expected_billing_id, page, responses, now)?
+    else {
+        return Ok(());
+    };
+    accumulator.balance = Some(CreditBalanceReading {
+        available_minor: reading.available_minor,
+        currency: reading.currency,
+        expires_at: reading.expires_at,
+        label: reading
+            .label
+            .or_else(|| Some("Cloud credit balance".to_owned())),
+        grants_verified: reading.expires_at.is_some(),
+    });
+    if reading.trial_active.is_some() {
+        accumulator.trial_active = reading.trial_active;
+    }
+    Ok(())
+}
+
+pub(crate) fn finalize_gcp_accumulator(accumulator: &GcpAccumulator, now: i64) -> ExtractOutcome {
+    let Some(balance) = &accumulator.balance else {
+        return ExtractOutcome::Pending;
+    };
+    if !accumulator.verified_account {
+        return ExtractOutcome::AuthRequired(
+            "Google Cloud billing account identity could not be verified".to_owned(),
+        );
+    }
+    let trial_active = accumulator.trial_active.unwrap_or(false);
+    let mut payload = json!({
+        "source": "browser-snapshot",
+        "identity": accumulator.expected_billing_id,
+        "captured_at": now,
+        "balance": {
+            "available_minor": balance.available_minor,
+            "currency": balance.currency,
+            "expires_at": balance.expires_at,
+            "label": balance.label.as_deref().unwrap_or("Cloud credit balance"),
+        },
+        "trial_active": trial_active,
+        "grants_verified": balance.grants_verified,
+        "offer_probe": if accumulator.trial_active.is_some() { "confirmed" } else { "inconclusive" },
+    });
+    if trial_active {
+        payload["offer"] = json!({
+            "kind": "free-trial-upgrade",
+            "state": "eligible",
+        });
+    }
+    match serde_json::to_vec(&payload) {
+        Ok(bytes) => ExtractOutcome::Ready(bytes),
+        Err(error) => ExtractOutcome::ParseError(error.to_string()),
+    }
 }
 
 pub fn extract_google_cloud_billing(
@@ -1056,37 +1596,17 @@ pub fn extract_google_cloud_billing(
         }
     }
 
-    let reading = match parse_gcp_network(expected_billing_id, responses) {
-        Some(r) => r,
-        None => match parse_gcp_dom(page, now) {
-            Ok(Some(r)) => r,
-            Ok(None) => return ExtractOutcome::Pending,
-            Err(msg) => return ExtractOutcome::ParseError(msg),
-        },
+    let mut accumulator = GcpAccumulator {
+        expected_billing_id: expected_billing_id.to_owned(),
+        verified_account: true,
+        balance: None,
+        trial_active: None,
+        credits_page_visited: false,
     };
-
-    let mut payload = json!({
-        "source": "browser-snapshot",
-        "identity": expected_billing_id,
-        "captured_at": now,
-        "balance": {
-            "available_minor": reading.available_minor,
-            "currency": reading.currency,
-            "expires_at": reading.expires_at,
-            "label": "Cloud credit balance",
-        },
-        "trial_active": reading.trial_active,
-    });
-    if reading.trial_active {
-        payload["offer"] = json!({
-            "kind": "free-trial-upgrade",
-            "state": "eligible",
-        });
+    if let Err(error) = step_gcp_accumulator(&mut accumulator, page, responses, now) {
+        return ExtractOutcome::ParseError(error);
     }
-    match serde_json::to_vec(&payload) {
-        Ok(bytes) => ExtractOutcome::Ready(bytes),
-        Err(error) => ExtractOutcome::ParseError(error.to_string()),
-    }
+    finalize_gcp_accumulator(&accumulator, now)
 }
 
 fn valid_grouped_int(part: &str, sep: char) -> bool {
@@ -1572,9 +2092,19 @@ fn parse_date_epoch(fragment: &str) -> Option<i64> {
 
 fn parse_expiry_from_text(text: &str, now: i64) -> Option<i64> {
     let lower = text.to_ascii_lowercase();
-    for marker in ["expires on ", "expires "] {
+    for marker in [
+        "expires on",
+        "expiration date",
+        "valid until",
+        "end date",
+        "expiration",
+        "expires",
+    ] {
         for (idx, _) in lower.match_indices(marker) {
             let after = &text[idx + marker.len()..];
+            let after = after.trim_start_matches(|character: char| {
+                character.is_whitespace() || matches!(character, ':' | '-')
+            });
             if let Some(epoch) = parse_date_epoch(after) {
                 return Some(epoch);
             }

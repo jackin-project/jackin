@@ -106,6 +106,96 @@ fn openai_payload(captured_at: i64, expires_at: i64) -> Vec<u8> {
 }
 
 #[test]
+fn browser_snapshot_merge_preserves_inconclusive_offers_and_unverified_expiry() {
+    let existing = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 20000.0,
+                "expires_at": NOW + 30 * DAY
+            },
+            "dataSharing": {"kind": "offer", "state": "enrolled"},
+            "freeTrial": {"kind": "offer", "state": "eligible"}
+        }
+    });
+    let incoming = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 15000.0,
+                "expires_at": null
+            },
+            "dataSharing": {"kind": "offer", "state": "eligible"}
+        }
+    });
+    let merged = jackin_usage::snapshot::merge_browser_snapshot(
+        Some(&existing),
+        &incoming,
+        NOW,
+        false,
+        true,
+    );
+    assert_eq!(
+        merged["resources"]["platformCredits"]["expires_at"],
+        NOW + 30 * DAY
+    );
+    assert_eq!(merged["resources"]["dataSharing"]["state"], "enrolled");
+    assert_eq!(merged["resources"]["freeTrial"]["state"], "eligible");
+
+    let confirmed_none = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 15000.0,
+                "expires_at": null
+            }
+        }
+    });
+    let replaced = jackin_usage::snapshot::merge_browser_snapshot(
+        Some(&existing),
+        &confirmed_none,
+        NOW,
+        false,
+        false,
+    );
+    assert!(replaced["resources"].get("dataSharing").is_none());
+    assert!(replaced["resources"].get("freeTrial").is_none());
+
+    let top_up = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 25000.0,
+                "expires_at": null
+            }
+        }
+    });
+    let topped_up =
+        jackin_usage::snapshot::merge_browser_snapshot(Some(&existing), &top_up, NOW, false, false);
+    assert!(topped_up["resources"]["platformCredits"]["expires_at"].is_null());
+}
+
+#[test]
+fn browser_capture_merge_metadata_defaults_safely_when_omitted() -> Result<()> {
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::OpenAiPlatform,
+        "org-fixture",
+        &openai_payload(NOW, NOW + 30 * DAY),
+        NOW,
+        None,
+        None,
+    )?;
+    assert_eq!(snapshot["grants_verified"], false);
+    assert_eq!(snapshot["offer_probe"], "inconclusive");
+    assert_eq!(snapshot["identity"], "org-fixture");
+    Ok(())
+}
+
+#[test]
 fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");

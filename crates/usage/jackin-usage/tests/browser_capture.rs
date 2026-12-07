@@ -502,6 +502,299 @@ fn pure_extractors_handle_openai_positive_and_negative_cases() -> Result<()> {
 }
 
 #[test]
+fn openai_credit_grants_accept_flexible_expiry_values() -> Result<()> {
+    let page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: String::new(),
+    };
+    for (expires_at, expected) in [
+        (json!(1_799_280_000.0), 1_799_280_000),
+        (json!("1799280000"), 1_799_280_000),
+        (json!("1799280000.0"), 1_799_280_000),
+        (json!("2027-01-01T00:00:00Z"), 1_798_761_600),
+        (json!({"year": 2027, "month": 1, "day": 1}), 1_798_761_600),
+    ] {
+        let response = CapturedResponse {
+            url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+            status: 200,
+            request_org_header: Some("org-flex".to_owned()),
+            body: json!({
+                "total_available": "10.00",
+                "grants": {
+                    "data": [{
+                        "grant_amount": "10.00",
+                        "used_amount": "0",
+                        "expires_at": expires_at
+                    }]
+                }
+            })
+            .to_string(),
+        };
+        let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+            "org-flex",
+            &page,
+            &[response],
+            &["org-flex".to_owned()],
+            1_700_000_000,
+        ) else {
+            return Err("expected flexible OpenAI grant expiry".into());
+        };
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(payload["balance"]["expires_at"], expected);
+        assert_eq!(payload["grants_verified"], true);
+    }
+    let response = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-flex".to_owned()),
+        body: json!({
+            "total_available": 10,
+            "grants": [{
+                "remaining_amount": "10",
+                "expires_at": 1_799_280_000.0
+            }]
+        })
+        .to_string(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-flex",
+        &page,
+        &[response],
+        &["org-flex".to_owned()],
+        1_700_000_000,
+    ) else {
+        return Err("expected remaining-amount OpenAI grant expiry".into());
+    };
+    let payload: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(payload["balance"]["expires_at"], 1_799_280_000);
+
+    let response = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-flex".to_owned()),
+        body: json!({
+            "total_available": 10,
+            "grants": {"data": [{
+                "grant_amount": 10,
+                "used_amount": 0,
+                "expires_at": -1.0
+            }]}
+        })
+        .to_string(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-flex",
+        &page,
+        &[response],
+        &["org-flex".to_owned()],
+        1_700_000_000,
+    ) else {
+        return Err("expected OpenAI grant without a valid negative float expiry".into());
+    };
+    let payload: Value = serde_json::from_slice(&bytes)?;
+    assert!(payload["balance"]["expires_at"].is_null());
+    Ok(())
+}
+
+#[test]
+fn openai_data_sharing_dom_and_nested_json_states_are_distinguished() -> Result<()> {
+    let billing = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-sharing".to_owned()),
+        body: json!({
+            "total_available": 5,
+            "grants": {"data": []}
+        })
+        .to_string(),
+    };
+    let organization = CapturedResponse {
+        url: "https://api.openai.com/v1/organizations".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"orgs": {"data": [{"id": "org-sharing", "is_default": true}]}}).to_string(),
+    };
+    let nested = CapturedResponse {
+        url: "https://api.openai.com/v1/data_sharing/status".to_owned(),
+        status: 200,
+        request_org_header: Some("org-sharing".to_owned()),
+        body: json!({
+            "organization": {
+                "complimentary_tokens": {
+                    "is_enrolled": true,
+                    "allowance": "Up to 1,000 tokens"
+                }
+            }
+        })
+        .to_string(),
+    };
+    let page = |text: &str| PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/data-controls/sharing".to_owned(),
+        title: "Data sharing".to_owned(),
+        text: text.to_owned(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-sharing",
+        &page("Data sharing is enabled"),
+        &[billing.clone(), organization.clone(), nested],
+        &[],
+        NOW,
+    ) else {
+        return Err("expected nested sharing response".into());
+    };
+    let nested_payload: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(nested_payload["offer"]["state"], "enrolled");
+    assert!(
+        nested_payload["offer"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("1,000"))
+    );
+
+    for (sharing, expected_state) in [
+        (json!({"sharing": {"eligible": true}}), Some("eligible")),
+        (json!({"data_sharing": {"eligible": false}}), None),
+    ] {
+        let response = CapturedResponse {
+            url: "https://api.openai.com/v1/settings/sharing/status".to_owned(),
+            status: 200,
+            request_org_header: Some("org-sharing".to_owned()),
+            body: sharing.to_string(),
+        };
+        let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+            "org-sharing",
+            &page("Data sharing settings"),
+            &[billing.clone(), organization.clone(), response],
+            &[],
+            NOW,
+        ) else {
+            return Err("expected nested sharing state".into());
+        };
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(payload["offer_probe"], "confirmed");
+        match expected_state {
+            Some(state) => assert_eq!(payload["offer"]["state"], state),
+            None => assert!(payload.get("offer").is_none()),
+        }
+    }
+
+    for (text, expected_state) in [
+        (
+            "Data sharing\nYou are eligible to enroll. Up to 1,000 tokens.",
+            "eligible",
+        ),
+        (
+            "Data sharing\nYou are enrolled. Up to 1,000 tokens.",
+            "enrolled",
+        ),
+    ] {
+        let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+            "org-sharing",
+            &page(text),
+            &[billing.clone(), organization.clone()],
+            &[],
+            NOW,
+        ) else {
+            return Err("expected confirmed DOM data-sharing state".into());
+        };
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(payload["offer"]["state"], expected_state);
+        assert_eq!(payload["offer_probe"], "confirmed");
+    }
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-sharing",
+        &page("Data sharing\nYou have opted out."),
+        &[billing.clone(), organization.clone()],
+        &[],
+        NOW,
+    ) else {
+        return Err("expected confirmed data-sharing opt-out".into());
+    };
+    let opted_out: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(opted_out["offer_probe"], "confirmed");
+    assert!(opted_out.get("offer").is_none());
+
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-sharing",
+        &page("Loading data-sharing settings"),
+        &[billing, organization],
+        &[],
+        NOW,
+    ) else {
+        return Err("expected inconclusive data-sharing page".into());
+    };
+    let pending: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(pending["offer_probe"], "inconclusive");
+    Ok(())
+}
+
+#[test]
+fn openai_credit_grants_dom_uses_grant_expiry_and_ignores_card_expiry() -> Result<()> {
+    let page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/credit-grants".to_owned(),
+        title: "Credit grants".to_owned(),
+        text: "Organization org-grants\nCredit balance\n$120.00\nGrant 1\n$50.00\nExpires on 2028-01-01\nGrant 2\n$70.00\nExpires on 2028-02-01\nPayment method\nCard expires on 2030-01-01".to_owned(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform("org-grants", &page, &[], &[], NOW)
+    else {
+        return Err("expected credit-grants page extraction".into());
+    };
+    let payload: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(payload["balance"]["available_minor"], 12_000.0);
+    assert_eq!(payload["balance"]["expires_at"], 1_830_297_600);
+    assert_eq!(payload["grants_verified"], true);
+    Ok(())
+}
+
+#[test]
+fn gcp_merges_generic_money_with_credit_expiry_and_trial_metadata() -> Result<()> {
+    let page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Free Trial credit remaining\nS$500.00\nWelcome credit\nValid until 2028-01-01"
+            .to_owned(),
+    };
+    let generic_money = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/money".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "billingAccountId": "012345-ABCDEF-678901",
+            "currencyCode": "SGD",
+            "remainingAmount": 500.0
+        })
+        .to_string(),
+    };
+    let credit_metadata = CapturedResponse {
+        url: "https://cloudbilling.clients6.google.com/v1/billingAccounts/012345-ABCDEF-678901/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({
+            "billingAccountId": "012345-ABCDEF-678901",
+            "displayName": "Welcome credit",
+            "expiresAt": "2028-01-01T00:00:00Z",
+            "trialActive": true
+        })
+        .to_string(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_google_cloud_billing(
+        "012345-ABCDEF-678901",
+        &page,
+        &[generic_money, credit_metadata],
+        NOW,
+    ) else {
+        return Err("expected merged Google Cloud billing evidence".into());
+    };
+    let payload: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(payload["balance"]["available_minor"], 50_000.0);
+    assert_eq!(payload["balance"]["expires_at"], 1_830_297_600);
+    assert_eq!(payload["balance"]["label"], "Welcome credit");
+    assert_eq!(payload["trial_active"], true);
+    assert_eq!(payload["offer"]["kind"], "free-trial-upgrade");
+    Ok(())
+}
+
+#[test]
 fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
     let gcp_page = PageSnapshot {
         url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
