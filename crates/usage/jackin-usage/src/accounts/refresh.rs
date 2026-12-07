@@ -24,6 +24,7 @@ pub struct RefreshFailure {
     pub message: String,
     pub retry_at: i64,
     pub failures: u32,
+    pub failed_at: Option<i64>,
 }
 
 impl RefreshFailure {
@@ -37,18 +38,27 @@ impl AccountRegistry {
         let row = self
             .db
             .query_row(
-                "SELECT refresh_failures.kind,failures,retry_at,message FROM refresh_failures
+                "SELECT refresh_failures.kind,failures,retry_at,message,failed_at FROM refresh_failures
             JOIN accounts USING(id) WHERE id=?1 AND accounts.slot=refresh_failures.slot",
                 [id.to_string()],
-                |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        row.map(|(kind, failures, retry_at, message)| {
+        row.map(|(kind, failures, retry_at, message, failed_at)| {
             Ok(RefreshFailure {
                 kind: serde_json::from_str(&kind).map_err(|_| ConnectionError::Changed)?,
                 failures,
                 retry_at,
                 message,
+                failed_at,
             })
         })
         .transpose()
@@ -103,7 +113,7 @@ pub(super) fn write_failure(
     };
     let kind = serde_json::to_string(&kind).map_err(|_| ConnectionError::Changed)?;
     if tx.execute(
-        "INSERT OR REPLACE INTO refresh_failures SELECT id,slot,?3,?4,?5,?6 FROM accounts
+        "INSERT OR REPLACE INTO refresh_failures SELECT id,slot,?3,?4,?5,?6,?7 FROM accounts
             WHERE id=?1 AND slot=?2",
         params![
             id.to_string(),
@@ -111,7 +121,8 @@ pub(super) fn write_failure(
             kind,
             failures,
             now.saturating_add(wait),
-            message
+            message,
+            now
         ],
     )? == 0
     {

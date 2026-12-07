@@ -190,6 +190,7 @@ pub enum LastOutcome {
         kind: FailureKind,
         message: String,
         retry_at: Option<i64>,
+        failed_at: Option<i64>,
     },
     CaptureRequired,
     RefreshSkipped {
@@ -209,6 +210,7 @@ impl LastOutcome {
                 message: conceal_message
                     .map_or_else(|| jackin_core::plain(&f.message), str::to_owned),
                 retry_at: Some(f.retry_at),
+                failed_at: f.failed_at,
             };
         }
         if let Some(notice) = snapshot.and_then(|s| s["notice"].as_str()) {
@@ -216,6 +218,7 @@ impl LastOutcome {
                 kind: FailureKind::Limitation,
                 message: conceal_message.map_or_else(|| jackin_core::plain(notice), str::to_owned),
                 retry_at: None,
+                failed_at: None,
             };
         }
         Self::Ok

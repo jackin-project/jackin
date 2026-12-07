@@ -189,6 +189,7 @@ pub(super) fn emit(
                             kind: FailureKind::Service,
                             message: message.to_owned(),
                             retry_at: None,
+                            failed_at: Some(now),
                         }
                     } else {
                         LastOutcome::from_stored(None, payload.as_ref(), None)
