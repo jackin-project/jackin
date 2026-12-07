@@ -238,18 +238,31 @@ fn extract_hint(alias: &str, body: &str, home: &HostPath) -> Option<ZshProfileHi
 }
 
 fn parse_omp_profile_arg(arg: &str, next: Option<&String>) -> Option<String> {
-    if arg == "--profile" {
-        let name = next?;
-        if !name.starts_with('-') && !contains_secret_syntax(name) {
-            return Some(name.clone());
-        }
-        return None;
+    let raw = if arg == "--profile" {
+        next?.as_str()
+    } else {
+        arg.strip_prefix("--profile=")?
+    };
+    if is_single_profile_segment(raw) {
+        Some(raw.to_owned())
+    } else {
+        None
     }
-    let name = arg.strip_prefix("--profile=")?;
-    if !name.is_empty() && !contains_secret_syntax(name) {
-        return Some(name.to_owned());
+}
+
+fn is_single_profile_segment(name: &str) -> bool {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.contains('\\')
+        || contains_secret_syntax(name)
+    {
+        return false;
     }
-    None
+    let mut components = std::path::Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
 }
 
 fn is_secret_assignment(var: &str, val: &str) -> bool {
@@ -288,6 +301,7 @@ fn tokenize(input: &str) -> Vec<String> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    let mut brace_var_depth: usize = 0;
 
     for ch in input.chars() {
         if escaped {
@@ -299,9 +313,18 @@ fn tokenize(input: &str) -> Vec<String> {
             '\\' if !in_single => escaped = true,
             '\'' if !in_double => in_single = !in_single,
             '"' if !in_single => in_double = !in_double,
+            '{' if !in_single && !in_double && current.ends_with('$') => {
+                brace_var_depth += 1;
+                current.push(ch);
+            }
+            '}' if !in_single && !in_double && brace_var_depth > 0 => {
+                brace_var_depth -= 1;
+                current.push(ch);
+            }
             c if (c.is_whitespace() || c == ';' || c == '{' || c == '}')
                 && !in_single
-                && !in_double =>
+                && !in_double
+                && brace_var_depth == 0 =>
             {
                 if !current.is_empty() {
                     tokens.push(std::mem::take(&mut current));

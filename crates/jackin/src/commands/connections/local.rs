@@ -76,6 +76,7 @@ pub(super) async fn run(app: &mut App, args: &UsageLocalArgs) -> Result<(), Comm
             tool,
             provider,
             all: args.all,
+            utc_offset_secs: app.deps.host.clock.utc_offset_secs(),
         },
         &context(app),
     );

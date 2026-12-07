@@ -40,7 +40,7 @@ pub(super) async fn extract(
         let mut sessions_total: Option<u64> = None;
         let mut messages_total: Option<u64> = None;
         let mut last_active: Option<i64> = None;
-        let mut models = BTreeMap::new();
+        let mut models: BTreeMap<String, u64> = BTreeMap::new();
 
         if is_plain_table(conn, "conversation_summaries") {
             let (count, max_updated): (i64, Option<i64>) = conn.query_row(
@@ -59,7 +59,8 @@ pub(super) async fn extract(
                 let model: String = row.get(0)?;
                 let cnt: i64 = row.get(1)?;
                 if !model.trim().is_empty() && cnt > 0 {
-                    *models.entry(model).or_default() += cnt.max(0).cast_unsigned();
+                    let slot = models.entry(model).or_default();
+                    *slot = slot.saturating_add(cnt.max(0).cast_unsigned());
                 }
             }
         }

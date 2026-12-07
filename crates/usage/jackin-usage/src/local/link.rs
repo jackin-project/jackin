@@ -11,8 +11,8 @@ use crate::dashboard::concealed_label;
 
 pub(super) struct LinkIndex {
     accounts: Vec<IndexedAccount>,
-    by_identity: BTreeMap<String, usize>,
-    by_email: BTreeMap<String, usize>,
+    by_identity: BTreeMap<(UsageProviderKey, String), Option<usize>>,
+    by_email: BTreeMap<(UsageProviderKey, String), Option<usize>>,
     unique_by_provider: BTreeMap<UsageProviderKey, Option<usize>>,
 }
 
@@ -81,18 +81,18 @@ impl LinkIndex {
                 label: display_label,
             });
             let pkey = UsageProviderKey::of(provider);
-            index
-                .unique_by_provider
-                .entry(pkey)
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(idx));
+            insert_unique(&mut index.unique_by_provider, pkey, idx);
 
             if let Some(identity) = identities.get(&id) {
                 let trimmed = identity.trim();
                 if trimmed.contains('@') {
-                    index.by_email.insert(trimmed.to_ascii_lowercase(), idx);
+                    insert_unique(
+                        &mut index.by_email,
+                        (pkey, trimmed.to_ascii_lowercase()),
+                        idx,
+                    );
                 } else if !trimmed.is_empty() {
-                    index.by_identity.insert(trimmed.to_owned(), idx);
+                    insert_unique(&mut index.by_identity, (pkey, trimmed.to_owned()), idx);
                 }
             }
         }
@@ -104,24 +104,27 @@ impl LinkIndex {
         hints: &LinkHints,
         inferred_provider: Option<UsageProvider>,
     ) -> Option<LinkedAccount> {
+        let provider = inferred_provider?;
+        let pkey = UsageProviderKey::of(provider);
+
         if let Some(account_id) = hints.account_id.as_deref()
-            && let Some(&idx) = self.by_identity.get(account_id.trim())
+            && let Some(Some(idx)) = self.by_identity.get(&(pkey, account_id.trim().to_owned()))
         {
-            return Some(self.to_linked(idx, LinkMatchKind::AccountId));
+            return Some(self.to_linked(*idx, LinkMatchKind::AccountId));
         }
         if let Some(org_id) = hints.org_id.as_deref()
-            && let Some(&idx) = self.by_identity.get(org_id.trim())
+            && let Some(Some(idx)) = self.by_identity.get(&(pkey, org_id.trim().to_owned()))
         {
-            return Some(self.to_linked(idx, LinkMatchKind::OrgId));
+            return Some(self.to_linked(*idx, LinkMatchKind::OrgId));
         }
         if let Some(email) = hints.email.as_deref()
-            && let Some(&idx) = self.by_email.get(&email.trim().to_ascii_lowercase())
+            && let Some(Some(idx)) = self
+                .by_email
+                .get(&(pkey, email.trim().to_ascii_lowercase()))
         {
-            return Some(self.to_linked(idx, LinkMatchKind::Email));
+            return Some(self.to_linked(*idx, LinkMatchKind::Email));
         }
-        if let Some(provider) = inferred_provider
-            && let Some(Some(idx)) = self.unique_by_provider.get(&UsageProviderKey::of(provider))
-        {
+        if let Some(Some(idx)) = self.unique_by_provider.get(&pkey) {
             return Some(self.to_linked(*idx, LinkMatchKind::UniqueProvider));
         }
         None
@@ -136,4 +139,10 @@ impl LinkIndex {
             match_kind,
         }
     }
+}
+
+fn insert_unique<K: Ord>(map: &mut BTreeMap<K, Option<usize>>, key: K, idx: usize) {
+    map.entry(key)
+        .and_modify(|slot| *slot = None)
+        .or_insert(Some(idx));
 }

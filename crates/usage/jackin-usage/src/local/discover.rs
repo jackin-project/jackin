@@ -30,7 +30,8 @@ pub(super) async fn discover_candidates(
                 && let Ok(path) = HostPath::parse(&home.as_path().join(&entry.name))
             {
                 if tool == LocalTool::Omp {
-                    discover_omp_root(fs, &path, &mut by_key).await;
+                    discover_omp_root(fs, &path, &mut by_key, DiscoveryOrigin::HomeScan, false)
+                        .await;
                 } else {
                     insert_candidate(
                         fs,
@@ -80,17 +81,21 @@ pub(super) async fn discover_candidates(
         if let Some(path) = env_dir(env, var)
             && dir_exists(fs, &path).await
         {
-            let name = basename_or(&path, tool.as_str());
-            insert_candidate(
-                fs,
-                &mut by_key,
-                tool,
-                name,
-                path,
-                DiscoveryOrigin::ActiveEnv,
-                true,
-            )
-            .await;
+            if tool == LocalTool::Omp {
+                discover_omp_root(fs, &path, &mut by_key, DiscoveryOrigin::ActiveEnv, true).await;
+            } else {
+                let name = basename_or(&path, tool.as_str());
+                insert_candidate(
+                    fs,
+                    &mut by_key,
+                    tool,
+                    name,
+                    path,
+                    DiscoveryOrigin::ActiveEnv,
+                    true,
+                )
+                .await;
+            }
         }
     }
 
@@ -149,6 +154,8 @@ async fn discover_omp_root(
     fs: &dyn FileSystem,
     omp_root: &HostPath,
     by_key: &mut BTreeMap<DedupKey, ProfileCandidate>,
+    origin: DiscoveryOrigin,
+    active_in_env: bool,
 ) {
     if let Ok(agent_dir) = HostPath::parse(&omp_root.as_path().join("agent"))
         && dir_exists(fs, &agent_dir).await
@@ -159,8 +166,8 @@ async fn discover_omp_root(
             LocalTool::Omp,
             "default".to_owned(),
             omp_root.clone(),
-            DiscoveryOrigin::HomeScan,
-            false,
+            origin,
+            active_in_env,
         )
         .await;
     }
@@ -177,8 +184,8 @@ async fn discover_omp_root(
                     LocalTool::Omp,
                     entry.name,
                     profile_path,
-                    DiscoveryOrigin::HomeScan,
-                    false,
+                    origin,
+                    active_in_env,
                 )
                 .await;
             }

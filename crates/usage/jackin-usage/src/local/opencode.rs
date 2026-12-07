@@ -167,7 +167,8 @@ fn query_opencode_db(
             let model: String = row.get(0)?;
             let used: i64 = row.get(1)?;
             if !model.trim().is_empty() && used > 0 {
-                *stats.models.entry(model).or_default() += used.cast_unsigned();
+                let slot = stats.models.entry(model).or_default();
+                *slot = slot.saturating_add(used.cast_unsigned());
             }
         }
     }

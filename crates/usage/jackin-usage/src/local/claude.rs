@@ -8,7 +8,7 @@ use serde::Deserialize;
 use time::Date;
 
 use super::{
-    ExtractedProfile, LocalAuthKind, LocalMetrics, LocalTokenBreakdown, SECONDS_PER_DAY,
+    ExtractedProfile, LinkHints, LocalAuthKind, LocalMetrics, SECONDS_PER_DAY,
     classify_endpoint_url, day_windows, read_regular_text, top_models_from_map,
 };
 use crate::accounts::UsageProvider;
@@ -51,8 +51,6 @@ struct ClaudeModelUsage {
     cache_read_input_tokens: u64,
     #[serde(default)]
     cache_creation_input_tokens: u64,
-    #[serde(default, rename = "costUSD")]
-    cost_usd: f64,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +138,9 @@ pub(super) async fn extract(
         {
             out.routing.endpoint_host = Some(host);
             out.routing.inferred_provider = provider.or(out.routing.inferred_provider);
+            if provider.is_some_and(|p| p != UsageProvider::Claude) {
+                out.hints = LinkHints::default();
+            }
             if matches!(out.routing.auth_kind, LocalAuthKind::Unauthenticated) {
                 out.routing.auth_kind = LocalAuthKind::CustomEndpoint;
             }
@@ -164,7 +165,8 @@ fn metrics_from_stats(
 
     for activity in &stats.daily_activity {
         if let Some(ts) = parse_yyyy_mm_dd(&activity.date, utc_offset_secs) {
-            last_active = Some(last_active.map_or(ts, |prev| prev.max(ts)));
+            let clamped = ts.min(now);
+            last_active = Some(last_active.map_or(clamped, |prev| prev.max(clamped)));
         }
     }
 
@@ -172,44 +174,39 @@ fn metrics_from_stats(
         let Some(ts) = parse_yyyy_mm_dd(&entry.date, utc_offset_secs) else {
             continue;
         };
-        last_active = Some(last_active.map_or(ts, |prev| prev.max(ts)));
-        let day_sum: u64 = entry.tokens_by_model.values().copied().sum();
+        let clamped = ts.min(now);
+        last_active = Some(last_active.map_or(clamped, |prev| prev.max(clamped)));
+        let day_sum: u64 = entry
+            .tokens_by_model
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
         has_daily_tokens = true;
-        if ts.0 >= today_start {
+        if clamped.0 >= today_start {
             tokens_today = tokens_today.saturating_add(day_sum);
         }
-        if ts.0 >= week_start {
+        if clamped.0 >= week_start {
             tokens_7d = tokens_7d.saturating_add(day_sum);
         }
-        if ts.0 >= month_start {
+        if clamped.0 >= month_start {
             tokens_30d = tokens_30d.saturating_add(day_sum);
             for (model, count) in &entry.tokens_by_model {
-                *model_totals_30d.entry(model.clone()).or_default() += count;
+                let slot = model_totals_30d.entry(model.clone()).or_default();
+                *slot = slot.saturating_add(*count);
             }
         }
     }
 
-    let mut breakdown = LocalTokenBreakdown::default();
     let mut tokens_total: u64 = 0;
-    let mut cost_total: f64 = 0.0;
     let mut all_model_totals: BTreeMap<String, u64> = BTreeMap::new();
     let has_model_usage = !stats.model_usage.is_empty();
     for (model, usage) in stats.model_usage {
-        breakdown.input = breakdown.input.saturating_add(usage.input_tokens);
-        breakdown.output = breakdown.output.saturating_add(usage.output_tokens);
-        breakdown.cache_read = breakdown
-            .cache_read
-            .saturating_add(usage.cache_read_input_tokens);
-        breakdown.cache_write = breakdown
-            .cache_write
-            .saturating_add(usage.cache_creation_input_tokens);
         let total = usage
             .input_tokens
             .saturating_add(usage.output_tokens)
             .saturating_add(usage.cache_read_input_tokens)
             .saturating_add(usage.cache_creation_input_tokens);
         tokens_total = tokens_total.saturating_add(total);
-        cost_total += usage.cost_usd;
         all_model_totals.insert(model, total);
     }
 
@@ -226,8 +223,8 @@ fn metrics_from_stats(
         tokens_7d: has_daily_tokens.then_some(tokens_7d),
         tokens_30d: has_daily_tokens.then_some(tokens_30d),
         tokens_total: has_model_usage.then_some(tokens_total),
-        breakdown_30d: has_model_usage.then_some(breakdown),
-        cost_30d_usd: (has_model_usage && cost_total > 0.0).then_some(cost_total),
+        breakdown_30d: None,
+        cost_30d_usd: None,
         top_models,
         last_active,
     }

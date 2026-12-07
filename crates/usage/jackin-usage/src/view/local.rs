@@ -21,6 +21,7 @@ pub struct LocalReportFilter {
     pub tool: Option<LocalTool>,
     pub provider: Option<UsageProvider>,
     pub all: bool,
+    pub utc_offset_secs: i32,
 }
 
 pub fn overview_rollup_lines(inventory: &LocalInventory, ctx: &Ctx) -> Vec<Line> {
@@ -37,7 +38,7 @@ pub fn overview_rollup_lines(inventory: &LocalInventory, ctx: &Ctx) -> Vec<Line>
         .profiles
         .iter()
         .filter_map(|p| p.metrics.tokens_30d.or(p.metrics.tokens_total))
-        .sum();
+        .fold(0u64, u64::saturating_add);
     let mut parts = vec![
         Part::new(format!("{total} discovered"), Tone::Plain),
         Part::new(format!("{active_30d} active (30d)"), Tone::Plain),
@@ -81,11 +82,14 @@ pub fn linked_profiles_footer_lines(
             None => p.display_path.clone(),
         })
         .collect();
-    let sessions: u64 = linked.iter().filter_map(|p| p.metrics.sessions_total).sum();
+    let sessions: u64 = linked
+        .iter()
+        .filter_map(|p| p.metrics.sessions_total)
+        .fold(0u64, u64::saturating_add);
     let tokens_30d: u64 = linked
         .iter()
         .filter_map(|p| p.metrics.tokens_30d.or(p.metrics.tokens_total))
-        .sum();
+        .fold(0u64, u64::saturating_add);
     let mut summary = format!("local profiles {}", names.join(", "));
     if sessions > 0 {
         summary.push_str(&format!(" · {sessions} sessions"));
@@ -122,10 +126,19 @@ pub fn local_report(
         .collect();
 
     let mut lines = Vec::new();
+    let offset = text::offset_label(filter.utc_offset_secs);
     let stamp = format!(
-        "{} {}",
-        text::date(inventory.generated_at, inventory.generated_at, 0),
-        text::clock(inventory.generated_at, inventory.generated_at, 0),
+        "{} {} ({offset})",
+        text::date(
+            inventory.generated_at,
+            inventory.generated_at,
+            filter.utc_offset_secs
+        ),
+        text::clock(
+            inventory.generated_at,
+            inventory.generated_at,
+            filter.utc_offset_secs
+        ),
     );
     lines.push(Line::of(vec![
         Span::strong("Local profiles"),
@@ -210,7 +223,7 @@ fn render_table(profiles: &[&LocalProfile], now: Timestamp, ctx: Ctx) -> Vec<Lin
             .unwrap_or_else(|| "-".to_owned());
         let last_col = p.metrics.last_active.map_or_else(
             || "-".to_owned(),
-            |ts| format!("{} ago", text::rel(now.0 - ts.0)),
+            |ts| format!("{} ago", text::rel(now.0.saturating_sub(ts.0).max(0))),
         );
         rows.push([
             profile_col,
@@ -331,17 +344,17 @@ fn dormant_summary_line(dormant: &[&LocalProfile], ctx: Ctx) -> Line {
 fn format_provider_linked(profile: &LocalProfile) -> String {
     if let Some(linked) = &profile.linked {
         let pname = linked.provider.metric_group();
-        return format!("{pname} · {}", linked.label);
+        return format!("{pname} · {}", jackin_core::plain(&linked.label));
     }
     if let Some(provider) = profile.routing.inferred_provider {
         let pname = provider.metric_group();
         if let Some(host) = &profile.routing.endpoint_host {
-            return format!("{pname} · {host}");
+            return format!("{pname} · {}", jackin_core::plain(host));
         }
         return pname.to_owned();
     }
     if let Some(host) = &profile.routing.endpoint_host {
-        return host.clone();
+        return jackin_core::plain(host);
     }
     "-".to_owned()
 }

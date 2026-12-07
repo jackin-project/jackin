@@ -114,15 +114,15 @@ fn query_omp_db(
             "SELECT
                 COALESCE(SUM(requests), 0),
                 COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?1 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?2 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN input_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN output_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN cache_read_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN cache_write_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN recorded_at >= ?3 THEN cost_usd ELSE 0.0 END), 0.0),
-                MAX(recorded_at)
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?1 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?2 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN input_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN cache_read_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN cache_write_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN (CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END) >= ?3 THEN cost_usd ELSE 0.0 END), 0.0),
+                MAX(CASE WHEN recorded_at > 1000000000000 THEN recorded_at / 1000 ELSE recorded_at END)
              FROM client_usage",
             [today_start, week_start, month_start],
             |row| {
@@ -182,16 +182,18 @@ fn query_omp_db(
             if let Some(m) = model.filter(|s| !s.trim().is_empty())
                 && used > 0
             {
-                *stats.models.entry(m).or_default() += used.cast_unsigned();
+                let slot = stats.models.entry(m).or_default();
+                *slot = slot.saturating_add(used.cast_unsigned());
             }
         }
     }
 
     if is_plain_table(conn, "model_usage")
-        && let Ok(Some(max_used)) =
-            conn.query_row("SELECT MAX(last_used_at) FROM model_usage", [], |r| {
-                r.get::<_, Option<i64>>(0)
-            })
+        && let Ok(Some(max_used)) = conn.query_row(
+            "SELECT MAX(CASE WHEN last_used_at > 1000000000000 THEN last_used_at / 1000 ELSE last_used_at END) FROM model_usage",
+            [],
+            |r| r.get::<_, Option<i64>>(0),
+        )
     {
         stats.last_active = Some(
             stats

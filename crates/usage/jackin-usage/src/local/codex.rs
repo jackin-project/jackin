@@ -76,10 +76,10 @@ pub(super) async fn extract(
                 "SELECT
                     COUNT(*),
                     COALESCE(SUM(tokens_used), 0),
-                    MAX(updated_at),
-                    COALESCE(SUM(CASE WHEN updated_at >= ?1 THEN tokens_used ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN updated_at >= ?2 THEN tokens_used ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN updated_at >= ?3 THEN tokens_used ELSE 0 END), 0)
+                    MAX(CASE WHEN updated_at > 1000000000000 THEN updated_at / 1000 ELSE updated_at END),
+                    COALESCE(SUM(CASE WHEN (CASE WHEN updated_at > 1000000000000 THEN updated_at / 1000 ELSE updated_at END) >= ?1 THEN tokens_used ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN (CASE WHEN updated_at > 1000000000000 THEN updated_at / 1000 ELSE updated_at END) >= ?2 THEN tokens_used ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN (CASE WHEN updated_at > 1000000000000 THEN updated_at / 1000 ELSE updated_at END) >= ?3 THEN tokens_used ELSE 0 END), 0)
                  FROM threads",
                 [today_start, week_start, month_start],
                 |row| {
@@ -93,7 +93,7 @@ pub(super) async fn extract(
                     ))
                 },
             )?;
-            let mut models = BTreeMap::new();
+            let mut models: BTreeMap<String, u64> = BTreeMap::new();
             let mut stmt = conn.prepare(
                 "SELECT COALESCE(NULLIF(model, ''), model_provider), COALESCE(SUM(tokens_used), 0)
                  FROM threads
@@ -105,7 +105,8 @@ pub(super) async fn extract(
                 let model: String = row.get(0)?;
                 let used: i64 = row.get(1)?;
                 if !model.trim().is_empty() && used > 0 {
-                    *models.entry(model).or_default() += used.max(0).cast_unsigned();
+                    let slot = models.entry(model).or_default();
+                    *slot = slot.saturating_add(used.max(0).cast_unsigned());
                 }
             }
             Ok(Some((

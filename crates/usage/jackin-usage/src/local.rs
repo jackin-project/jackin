@@ -279,6 +279,15 @@ pub async fn scan_local_profiles(
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.display_path.cmp(&b.display_path))
     });
+    if conceal_names {
+        for (idx, profile) in profiles.iter_mut().enumerate() {
+            let num = idx + 1;
+            profile.name = format!("profile-{num}");
+            profile.display_path = format!("~/{} #{num}", profile.tool.as_str());
+            profile.id = format!("{}:{}", profile.tool.as_str(), profile.name);
+            profile.aliases.clear();
+        }
+    }
     LocalInventory {
         generated_at: now,
         profiles,
@@ -314,8 +323,11 @@ async fn extract_candidate(
         && let Some((host, provider)) = classify_endpoint_url(raw_url)
     {
         extracted.routing.endpoint_host = Some(host);
-        if extracted.routing.inferred_provider.is_none() {
-            extracted.routing.inferred_provider = provider;
+        if let Some(prov) = provider {
+            if candidate.tool == LocalTool::ClaudeCode && prov != UsageProvider::Claude {
+                extracted.hints = LinkHints::default();
+            }
+            extracted.routing.inferred_provider = Some(prov);
         }
         if matches!(extracted.routing.auth_kind, LocalAuthKind::Unauthenticated) {
             extracted.routing.auth_kind = LocalAuthKind::CustomEndpoint;
@@ -326,13 +338,29 @@ async fn extract_candidate(
 
 fn build_profile(
     candidate: ProfileCandidate,
-    extracted: ExtractedProfile,
+    mut extracted: ExtractedProfile,
     home: &HostPath,
     link_index: &link::LinkIndex,
 ) -> LocalProfile {
-    let display_path = format_display_path(&candidate.path, home);
-    let id = format!("{}:{}", candidate.tool.as_str(), display_path);
+    let display_path = jackin_core::plain(format_display_path(&candidate.path, home));
+    let name = jackin_core::plain(&candidate.name);
+    let id = format!("{}:{display_path}", candidate.tool.as_str());
     let linked = link_index.resolve(&extracted.hints, extracted.routing.inferred_provider);
+    extracted.routing.endpoint_host = extracted
+        .routing
+        .endpoint_host
+        .map(|s| jackin_core::plain(&s));
+    extracted.routing.default_model = extracted
+        .routing
+        .default_model
+        .map(|s| jackin_core::plain(&s));
+    extracted.routing.region = extracted.routing.region.map(|s| jackin_core::plain(&s));
+    extracted.metrics.top_models = extracted
+        .metrics
+        .top_models
+        .into_iter()
+        .map(|(m, c)| (jackin_core::plain(&m), c))
+        .collect();
     let mut origins = candidate.origins;
     origins.sort_by_key(|origin| match origin {
         DiscoveryOrigin::ActiveEnv => 0,
@@ -343,9 +371,13 @@ fn build_profile(
     LocalProfile {
         id,
         tool: candidate.tool,
-        name: candidate.name,
+        name,
         display_path,
-        aliases: candidate.aliases.into_iter().collect(),
+        aliases: candidate
+            .aliases
+            .into_iter()
+            .map(|a| jackin_core::plain(&a))
+            .collect(),
         origins,
         active_in_env: candidate.active_in_env,
         routing: extracted.routing,

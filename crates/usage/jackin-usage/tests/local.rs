@@ -401,11 +401,215 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
     let concealed_claude = concealed
         .profiles
         .iter()
-        .find(|p| p.display_path == "~/.claude")
-        .ok_or("missing ~/.claude")?;
+        .find(|p| p.tool == LocalTool::ClaudeCode && p.linked.is_some())
+        .ok_or("missing concealed claude profile")?;
+    assert!(!concealed_claude.display_path.contains(".claude"));
     assert_ne!(
         concealed_claude.linked.as_ref().map(|l| l.label.as_str()),
         Some("work-claude")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom_base_url()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join(DATABASE_PATH);
+    let mut reg = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+    let write = CriticalWrite::begin();
+    let secret = SecretBytes::new(b"{}".to_vec());
+    let claude_id = reg.add(
+        &write,
+        UsageProvider::Claude,
+        "claude-main",
+        &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
+        &secret,
+    )?;
+    let _chatgpt_id = reg.add(
+        &write,
+        UsageProvider::ChatGpt,
+        "codex-main",
+        &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
+        &secret,
+    )?;
+    let kimi_id = reg.add(
+        &write,
+        UsageProvider::Kimi,
+        "kimi-main",
+        &CandidateIdentity::OAuth(Some("kimi-user".to_owned())),
+        &secret,
+    )?;
+
+    let fs = MemFs::new();
+    let home = host("/Users/tester")?;
+    fs.create_dir_all(&home).await?;
+
+    write_mem(
+        &fs,
+        "/Users/tester/.claude/.claude.json",
+        br#"{"oauthAccount":{"emailAddress":"alice@example.com"}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.claude-kimi/.claude.json",
+        br#"{"oauthAccount":{"emailAddress":"alice@example.com"}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.claude-kimi/settings.json",
+        br#"{"env":{"ANTHROPIC_BASE_URL":"https://api.moonshot.ai/anthropic"}}"#,
+    )
+    .await?;
+
+    let inv = scan_local_profiles(
+        &fs,
+        &EnvSnapshot::default(),
+        &home,
+        NOW,
+        OFFSET,
+        Some(&reg),
+        false,
+    )
+    .await;
+
+    let claude = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude")
+        .ok_or("missing ~/.claude")?;
+    assert_eq!(
+        claude.linked.as_ref().map(|l| l.account_id),
+        Some(claude_id)
+    );
+
+    let claude_kimi = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude-kimi")
+        .ok_or("missing ~/.claude-kimi")?;
+    assert_eq!(
+        claude_kimi.linked.as_ref().map(|l| l.account_id),
+        Some(kimi_id)
+    );
+
+    let concealed = scan_local_profiles(
+        &fs,
+        &EnvSnapshot::default(),
+        &home,
+        NOW,
+        OFFSET,
+        Some(&reg),
+        true,
+    )
+    .await;
+    for p in &concealed.profiles {
+        assert!(!p.display_path.contains("kimi"));
+        assert!(!p.name.contains("kimi"));
+        assert!(p.aliases.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn clamps_today_claude_activity_handles_ms_epochs_sanitizes_ansi_and_blocks_omp_traversal()
+-> Result<()> {
+    let fs = MemFs::new();
+    let home = host("/Users/tester")?;
+    fs.create_dir_all(&home).await?;
+
+    let early_today = Timestamp(1_795_161_600);
+    write_mem(
+        &fs,
+        "/Users/tester/.claude/stats-cache.json",
+        br#"{"totalSessions": 1, "dailyActivity": [{"date": "2026-11-20"}], "dailyModelTokens": [{"date": "2026-11-20", "tokensByModel": {"\u001b[31mclaude-sonnet\u001b[0m": 500}}], "modelUsage": {"claude-sonnet": {"inputTokens": 999999, "outputTokens": 1, "costUSD": 42.0}}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.codex/state_5.sqlite",
+        &sqlite_bytes(
+            "CREATE TABLE threads (id TEXT, tokens_used INTEGER, updated_at INTEGER, model TEXT, model_provider TEXT);
+             INSERT INTO threads VALUES ('old', 9000, 1700000000000, 'o1', 'openai');",
+        )?,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.codex-corrupt/state_1.sqlite",
+        b"not a sqlite database",
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.omp-custom/profiles/team/agent/agent.db",
+        &sqlite_bytes(
+            "CREATE TABLE client_usage (requests INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost_usd REAL, recorded_at INTEGER, provider TEXT, model TEXT);
+             INSERT INTO client_usage VALUES (2, 100, 50, 0, 0, 0.01, 1700000000000, 'anthropic', 'claude');",
+        )?,
+    )
+    .await?;
+    write_mem(&fs, "/Users/tester/.claude-work/settings.json", b"{}").await?;
+    write_mem(&fs, "/Users/tester/outside/settings.json", b"{}").await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.zshrc",
+        br"
+alias work='CLAUDE_CONFIG_DIR=${HOME}/.claude-work claude'
+alias evil='omp --profile /Users/tester/outside'
+alias evil2='omp --profile ../outside'
+",
+    )
+    .await?;
+
+    let env = env_with(&[("OMP_HOME", "/Users/tester/.omp-custom")]);
+    let inv = scan_local_profiles(&fs, &env, &home, early_today, 0, None, false).await;
+
+    let claude = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude")
+        .ok_or("missing ~/.claude")?;
+    assert_eq!(claude.metrics.last_active, Some(early_today));
+    assert!(claude.metrics.breakdown_30d.is_none());
+    assert!(claude.metrics.cost_30d_usd.is_none());
+    assert!(
+        claude
+            .metrics
+            .top_models
+            .iter()
+            .all(|(m, _)| !m.contains('\u{1b}'))
+    );
+
+    let codex = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.codex")
+        .ok_or("missing ~/.codex")?;
+    assert_eq!(codex.metrics.tokens_total, Some(9000));
+    assert_eq!(codex.metrics.tokens_30d, Some(0));
+
+    let omp_team = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.omp-custom/profiles/team")
+        .ok_or("missing ~/.omp-custom/profiles/team")?;
+    assert!(omp_team.active_in_env);
+    assert_eq!(omp_team.metrics.tokens_30d, Some(0));
+
+    let work = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude-work")
+        .ok_or("missing ~/.claude-work")?;
+    assert_eq!(work.aliases, vec!["work"]);
+
+    assert!(
+        !inv.profiles
+            .iter()
+            .any(|p| p.display_path.contains("outside"))
     );
     Ok(())
 }
