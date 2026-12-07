@@ -583,30 +583,41 @@ async fn capture_rejects_non_increasing_captured_at_with_clear_parse_error() -> 
     service
         .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
         .await?;
-    for stale_at in [NOW, NOW - 1] {
-        let err = service
-            .import_browser_snapshot(id, &openai_payload(stale_at, NOW + 30 * DAY))
-            .await;
-        assert!(
-            matches!(
-                err,
-                Err(jackin_usage::onboarding::LoginError::Capture(ref msg))
-                    if msg.contains("captured_at")
-            ),
-            "{err:?}"
-        );
-        let db = registry(&path)?;
-        assert_eq!(
-            db.failure(id)?.expect("capture order failure").kind,
-            FailureKind::Parse
-        );
-        let (_, fetched, _) = db
-            .snapshots()?
-            .into_iter()
-            .find(|(row, _, _)| row.id == id)
-            .expect("snapshot kept");
-        assert_eq!(fetched, Some(NOW));
-    }
+    let err = service
+        .import_browser_snapshot(id, &openai_payload(NOW - 1, NOW + 30 * DAY))
+        .await;
+    assert!(
+        matches!(
+            err,
+            Err(jackin_usage::onboarding::LoginError::Capture(ref msg))
+                if msg.contains("captured_at")
+        ),
+        "{err:?}"
+    );
+    let db = registry(&path)?;
+    assert_eq!(
+        db.failure(id)?.expect("capture order failure").kind,
+        FailureKind::Parse
+    );
+    let (_, fetched, _) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("snapshot kept");
+    assert_eq!(fetched, Some(NOW));
+    drop(db);
+
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + 30 * DAY))
+        .await?;
+    let db = registry(&path)?;
+    let (_, fetched, _) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .expect("same-second snapshot accepted");
+    assert_eq!(fetched, Some(NOW));
+    drop(db);
     service
         .import_browser_snapshot(id, &openai_payload(NOW + 1, NOW + 30 * DAY))
         .await?;

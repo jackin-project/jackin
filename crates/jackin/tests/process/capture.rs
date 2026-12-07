@@ -102,25 +102,17 @@ async fn piped_stdin_capture_imports_json_and_rejects_browser_flags() -> TestRes
         );
         assert!(String::from_utf8_lossy(&claude_out.stdout).contains("snapshot imported"));
 
-        for flag in ["--login", "--headless"] {
-            let rejected = crate::jackin_with_stdin(
+        for flag in ["--headless", "--attach"] {
+            let result = crate::jackin_with_stdin(
                 home.path(),
                 xdg.path(),
                 &["usage", "capture", &openai_id.to_string(), flag],
-                &openai_payload,
+                &[],
             )
             .await?;
-            assert_eq!(
-                rejected.status.code(),
-                Some(2),
-                "{}",
-                String::from_utf8_lossy(&rejected.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&rejected.stderr).contains("piped stdin"),
-                "{}",
-                String::from_utf8_lossy(&rejected.stderr)
-            );
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{stderr}");
+            assert!(!stderr.contains("piped stdin"), "{stderr}");
         }
         Ok(())
     })

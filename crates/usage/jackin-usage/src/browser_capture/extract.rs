@@ -130,52 +130,56 @@ fn push_unique(ids: &mut Vec<String>, candidate: &str) {
     }
 }
 
-fn parse_openai_api_org_ids(
-    responses: &[CapturedResponse],
-    observed_org_headers: &[String],
-) -> Vec<String> {
+fn parse_openai_api_orgs(responses: &[CapturedResponse]) -> Vec<String> {
     let mut ids = Vec::new();
-    for header in observed_org_headers {
-        push_unique(&mut ids, header);
-    }
     for response in responses {
         let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
             continue;
         };
-        if let Some(header) = &response.request_org_header {
-            push_unique(&mut ids, header);
-        }
         let path_lower = parsed_url.path().to_ascii_lowercase();
-        if !(path_lower.contains("/organizations")
+        let is_org_endpoint = path_lower.contains("/organizations")
+            || path_lower.contains("/organization")
             || path_lower.contains("/v1/me")
-            || path_lower.contains("/onboarding/login"))
-        {
+            || path_lower.contains("/onboarding/login");
+        let is_billing_endpoint = path_lower.contains("/dashboard/billing");
+        if !(is_org_endpoint || is_billing_endpoint) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        for key in ["default_org", "org_id", "organization_id", "active_org_id"] {
+        for key in ["org_id", "organization_id", "active_org_id", "default_org"] {
             if let Some(org) = value.get(key).and_then(Value::as_str) {
                 push_unique(&mut ids, org);
             }
         }
-        if let Some(orgs) = value["orgs"]["data"]
-            .as_array()
-            .or_else(|| value["data"].as_array())
-        {
+        if is_org_endpoint {
+            if let Some(id) = value.get("id").and_then(Value::as_str)
+                && id.starts_with("org-")
+            {
+                push_unique(&mut ids, id);
+            }
+            if let Some(id) = value["organization"]["id"].as_str()
+                && id.starts_with("org-")
+            {
+                push_unique(&mut ids, id);
+            }
+        }
+        let org_arrays = [
+            value["orgs"]["data"].as_array(),
+            value["orgs"].as_array(),
+            value["organizations"]["data"].as_array(),
+            value["organizations"].as_array(),
+            is_org_endpoint.then(|| value["data"].as_array()).flatten(),
+        ];
+        for orgs in org_arrays.into_iter().flatten() {
             for org in orgs {
-                if org["is_default"].as_bool().unwrap_or(false)
-                    && let Some(id) = org["id"].as_str()
+                if let Some(id) = org["id"]
+                    .as_str()
+                    .or_else(|| org["organization_id"].as_str())
                 {
                     push_unique(&mut ids, id);
                 }
-            }
-            if ids.is_empty()
-                && orgs.len() == 1
-                && let Some(id) = orgs[0]["id"].as_str()
-            {
-                push_unique(&mut ids, id);
             }
         }
     }
@@ -218,6 +222,11 @@ fn response_matches_org(
     }
 }
 
+fn is_openai_credit_billing_path(path_lower: &str, value: &Value) -> bool {
+    path_lower.contains("credit_grants")
+        || (path_lower.contains("/dashboard/billing") && value.get("total_available").is_some())
+}
+
 fn parse_openai_credit_grants(
     expected_org: &str,
     responses: &[CapturedResponse],
@@ -233,17 +242,18 @@ fn parse_openai_credit_grants(
         let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
             continue;
         };
-        if !parsed_url
-            .path()
-            .to_ascii_lowercase()
-            .contains("credit_grants")
-        {
-            continue;
-        }
+        let path_lower = parsed_url.path().to_ascii_lowercase();
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        let Some(total_available) = value["total_available"].as_f64() else {
+        if !is_openai_credit_billing_path(&path_lower, &value) {
+            continue;
+        }
+        let Some(total_available) = value["total_available"].as_f64().or_else(|| {
+            value["total_available"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+        }) else {
             continue;
         };
         if !total_available.is_finite() || total_available < 0.0 {
@@ -374,6 +384,21 @@ fn parse_openai_dom_balance(page: &PageSnapshot, now: i64) -> Option<(f64, Strin
     None
 }
 
+fn latest_billing_org_header(responses: &[CapturedResponse]) -> Option<&str> {
+    responses.iter().rev().find_map(|response| {
+        let parsed = parse_https_host(&response.url, "api.openai.com")?;
+        let path_lower = parsed.path().to_ascii_lowercase();
+        if !(path_lower.contains("credit_grants") || path_lower.contains("/dashboard/billing")) {
+            return None;
+        }
+        response
+            .request_org_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+    })
+}
+
 pub fn extract_openai_platform(
     expected_org: &str,
     page: &PageSnapshot,
@@ -399,22 +424,47 @@ pub fn extract_openai_platform(
         };
     }
 
-    let api_orgs = parse_openai_api_org_ids(responses, observed_org_headers);
-    let any_other_org_seen = api_orgs.iter().any(|org| org != expected_org);
-    let api_matched = api_orgs.iter().any(|org| org == expected_org);
-    if !api_orgs.is_empty() && !api_matched {
+    if observed_org_headers.is_empty()
+        && let Some(billing_header) = latest_billing_org_header(responses)
+        && billing_header != expected_org
+    {
         return ExtractOutcome::IdentityMismatch {
-            observed: jackin_core::plain(&api_orgs[0]),
+            observed: jackin_core::plain(billing_header),
         };
     }
 
-    let dom_orgs = if api_orgs.is_empty() {
-        parse_openai_dom_org_ids(page)
-    } else {
+    let member_orgs = parse_openai_api_orgs(responses);
+    if !member_orgs.is_empty() && !member_orgs.iter().any(|org| org == expected_org) {
+        return ExtractOutcome::IdentityMismatch {
+            observed: jackin_core::plain(&member_orgs[0]),
+        };
+    }
+
+    let header_matched = observed_org_headers
+        .iter()
+        .any(|h| h.trim() == expected_org)
+        || responses.iter().any(|r| {
+            r.request_org_header
+                .as_deref()
+                .is_some_and(|h| h.trim() == expected_org)
+        });
+    let api_matched = member_orgs.iter().any(|org| org == expected_org) || header_matched;
+    let any_other_org_header_seen = observed_org_headers
+        .iter()
+        .any(|h| !h.trim().is_empty() && h.trim() != expected_org)
+        || responses.iter().any(|r| {
+            r.request_org_header
+                .as_deref()
+                .is_some_and(|h| !h.trim().is_empty() && h.trim() != expected_org)
+        });
+
+    let dom_orgs = if api_matched {
         Vec::new()
+    } else {
+        parse_openai_dom_org_ids(page)
     };
     let dom_matched = dom_orgs.len() == 1 && dom_orgs[0] == expected_org;
-    if api_orgs.is_empty() && !dom_orgs.is_empty() && !dom_matched {
+    if !api_matched && !dom_orgs.is_empty() && !dom_matched {
         let other = dom_orgs
             .iter()
             .find(|org| org.as_str() != expected_org)
@@ -426,12 +476,13 @@ pub fn extract_openai_platform(
     }
 
     let org_matched = api_matched || dom_matched;
-    let balance = parse_openai_credit_grants(expected_org, responses, any_other_org_seen, now)
-        .or_else(|| {
-            (!any_other_org_seen)
-                .then(|| parse_openai_dom_balance(page, now))
-                .flatten()
-        });
+    let balance =
+        parse_openai_credit_grants(expected_org, responses, any_other_org_header_seen, now)
+            .or_else(|| {
+                (!any_other_org_header_seen)
+                    .then(|| parse_openai_dom_balance(page, now))
+                    .flatten()
+            });
     let Some((available_minor, currency, expires_at)) = balance else {
         return ExtractOutcome::Pending;
     };
@@ -442,7 +493,7 @@ pub fn extract_openai_platform(
         );
     }
 
-    let offer = parse_openai_data_sharing(expected_org, responses, any_other_org_seen);
+    let offer = parse_openai_data_sharing(expected_org, responses, any_other_org_header_seen);
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -495,10 +546,238 @@ fn is_gcp_billing_api_url(url: &str) -> bool {
         || parse_https_host(url, "cloudbilling.clients6.google.com").is_some()
 }
 
-fn parse_proto_units(value: &Value) -> Option<i64> {
-    value["units"]
+fn parse_proto_i64(value: &Value) -> Option<i64> {
+    value
         .as_i64()
-        .or_else(|| value["units"].as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn parse_iso_currency(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase)
+}
+
+fn parse_proto_money(value: &Value) -> Option<(f64, String)> {
+    let obj = value.as_object()?;
+    let currency = obj
+        .get("currencyCode")
+        .or_else(|| obj.get("currency_code"))
+        .or_else(|| obj.get("currency"))
+        .and_then(parse_iso_currency)?;
+    let has_units = obj.get("units").is_some_and(|v| !v.is_null());
+    let has_nanos = obj.get("nanos").is_some_and(|v| !v.is_null());
+    if !has_units && !has_nanos {
+        return None;
+    }
+    let units = match obj.get("units") {
+        Some(v) if !v.is_null() => parse_proto_i64(v)?,
+        _ => 0,
+    };
+    let nanos = match obj.get("nanos") {
+        Some(v) if !v.is_null() => parse_proto_i64(v)?,
+        _ => 0,
+    };
+    if units < 0 || nanos < 0 {
+        return None;
+    }
+    let major = (units as f64) + (nanos as f64) / 1_000_000_000.0;
+    let minor = scale_to_minor(major, &currency);
+    (minor.is_finite() && minor >= 0.0).then_some((minor, currency))
+}
+
+fn normalized_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn is_preferred_gcp_balance_key(key: &str) -> bool {
+    matches!(
+        normalized_key(key).as_str(),
+        "remainingamount"
+            | "remainingbalance"
+            | "remainingcredit"
+            | "remainingcredits"
+            | "availableamount"
+            | "availablebalance"
+            | "availablecredit"
+            | "availablecredits"
+            | "creditbalance"
+            | "balance"
+            | "remaining"
+    )
+}
+
+fn is_excluded_gcp_money_key(key: &str) -> bool {
+    let norm = normalized_key(key);
+    norm.contains("used")
+        || norm.contains("spent")
+        || norm.contains("cost")
+        || norm.contains("original")
+        || norm.contains("initial")
+        || norm.contains("charge")
+        || norm.contains("tax")
+        || norm.contains("subtotal")
+        || norm.contains("discount")
+        || norm.contains("budget")
+        || norm.contains("threshold")
+}
+
+fn parse_flat_gcp_money(value: &Value) -> Option<(f64, String)> {
+    let currency = value
+        .get("currencyCode")
+        .or_else(|| value.get("currency_code"))
+        .or_else(|| value.get("currency"))
+        .and_then(parse_iso_currency)?;
+    let available_minor = if let Some(minor) = value["available_minor"].as_f64() {
+        minor
+    } else if let Some(amount) = value["remainingAmount"]
+        .as_f64()
+        .or_else(|| value["available"].as_f64())
+    {
+        scale_to_minor(amount, &currency)
+    } else {
+        return parse_proto_money(value);
+    };
+    (available_minor.is_finite() && available_minor >= 0.0).then_some((available_minor, currency))
+}
+
+fn find_preferred_gcp_money(value: &Value, depth: usize) -> Option<(f64, String)> {
+    if depth > 12 {
+        return None;
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if is_preferred_gcp_balance_key(k) {
+                    if let Some(money) = parse_proto_money(v) {
+                        return Some(money);
+                    }
+                    if let Some(money) = find_preferred_gcp_money(v, depth + 1) {
+                        return Some(money);
+                    }
+                }
+            }
+            for (k, v) in map {
+                if !is_preferred_gcp_balance_key(k)
+                    && !is_excluded_gcp_money_key(k)
+                    && let Some(money) = find_preferred_gcp_money(v, depth + 1)
+                {
+                    return Some(money);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            let mut sum_currency: Option<String> = None;
+            let mut sum_minor = 0.0_f64;
+            for item in items {
+                if let Some((minor, currency)) = find_preferred_gcp_money(item, depth + 1) {
+                    match &sum_currency {
+                        None => {
+                            sum_currency = Some(currency);
+                            sum_minor = minor;
+                        }
+                        Some(existing) if existing == &currency => {
+                            sum_minor += minor;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            sum_currency.map(|currency| (sum_minor, currency))
+        }
+        _ => None,
+    }
+}
+
+fn find_any_gcp_money(value: &Value, depth: usize) -> Option<(f64, String)> {
+    if depth > 12 {
+        return None;
+    }
+    if let Some(money) = parse_proto_money(value) {
+        return Some(money);
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if is_excluded_gcp_money_key(k) {
+                    continue;
+                }
+                if let Some(money) = find_any_gcp_money(v, depth + 1) {
+                    return Some(money);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| find_any_gcp_money(item, depth + 1)),
+        _ => None,
+    }
+}
+
+fn parse_gcp_timestamp(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value.as_str().and_then(|s| {
+            time::OffsetDateTime::parse(s.trim(), &time::format_description::well_known::Rfc3339)
+                .ok()
+                .map(time::OffsetDateTime::unix_timestamp)
+        })
+    })
+}
+
+fn find_gcp_expiry(value: &Value, depth: usize) -> Option<i64> {
+    if depth > 12 {
+        return None;
+    }
+    match value {
+        Value::Object(map) => {
+            for key in [
+                "expires_at",
+                "expiresAt",
+                "expirationTime",
+                "expiration_time",
+            ] {
+                if let Some(ts) = map.get(key).and_then(parse_gcp_timestamp) {
+                    return Some(ts);
+                }
+            }
+            map.values().find_map(|v| find_gcp_expiry(v, depth + 1))
+        }
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|v| find_gcp_expiry(v, depth + 1))
+            .min(),
+        _ => None,
+    }
+}
+
+fn find_gcp_trial_active(value: &Value, depth: usize) -> bool {
+    if depth > 12 {
+        return false;
+    }
+    match value {
+        Value::Object(map) => {
+            for key in [
+                "trial_active",
+                "trialActive",
+                "isFreeTrial",
+                "freeTrialActive",
+            ] {
+                if let Some(active) = map.get(key).and_then(Value::as_bool) {
+                    return active;
+                }
+            }
+            map.values().any(|v| find_gcp_trial_active(v, depth + 1))
+        }
+        Value::Array(items) => items.iter().any(|v| find_gcp_trial_active(v, depth + 1)),
+        _ => false,
+    }
 }
 
 fn gcp_response_matches_account(expected_billing_id: &str, response: &CapturedResponse) -> bool {
@@ -542,40 +821,17 @@ fn parse_gcp_network(
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        let Some(currency) = value["currencyCode"]
-            .as_str()
-            .or_else(|| value["currency"].as_str())
-            .map(str::trim)
-            .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map(str::to_ascii_uppercase)
+        let Some((available_minor, currency)) = parse_flat_gcp_money(&value)
+            .or_else(|| find_preferred_gcp_money(&value, 0))
+            .or_else(|| find_any_gcp_money(&value, 0))
         else {
-            continue;
-        };
-        let available_minor = if let Some(minor) = value["available_minor"].as_f64() {
-            minor
-        } else if let Some(amount) = value["remainingAmount"]
-            .as_f64()
-            .or_else(|| value["available"].as_f64())
-        {
-            scale_to_minor(amount, &currency)
-        } else if let Some(units) = parse_proto_units(&value) {
-            let nanos = value["nanos"].as_i64().unwrap_or(0);
-            let major = (units as f64) + (nanos as f64) / 1_000_000_000.0;
-            scale_to_minor(major, &currency)
-        } else {
             continue;
         };
         if !available_minor.is_finite() || available_minor < 0.0 {
             continue;
         }
-        let expires_at = value["expires_at"]
-            .as_i64()
-            .or_else(|| value["expiresAt"].as_i64());
-        let trial_active = value["trial_active"]
-            .as_bool()
-            .or_else(|| value["trialActive"].as_bool())
-            .or_else(|| value["isFreeTrial"].as_bool())
-            .unwrap_or(false);
+        let expires_at = find_gcp_expiry(&value, 0);
+        let trial_active = find_gcp_trial_active(&value, 0);
         return Some(GcpReading {
             available_minor,
             currency,

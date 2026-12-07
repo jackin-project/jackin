@@ -23,10 +23,11 @@ pub use profile::{BrowserExecutable, SystemBrowserLauncher};
 
 const HEADLESS_TIMEOUT: Duration = Duration::from_secs(60);
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(300);
+const GCP_REDIRECT_GRACE: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const EVENT_DRAIN_SLICE: Duration = Duration::from_millis(50);
-const MAX_EVENTS_PER_DRAIN: usize = 128;
-const MAX_TRACKED_REQUESTS: usize = 128;
+const MAX_EVENTS_PER_DRAIN: usize = 512;
+const MAX_TRACKED_REQUESTS: usize = 256;
 const MAX_STORED_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOCAL_STORAGE_BYTES: usize = 64 * 1024;
 
@@ -37,6 +38,7 @@ const HARVEST_STORAGE_JS: &str = "(() => { try { const entries = []; for (let i 
 pub enum CaptureMode {
     InteractiveLogin,
     Headless,
+    AttachExisting,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -161,14 +163,31 @@ fn domain_allowed(provider: UsageProvider, domain: &str) -> bool {
 }
 
 fn cookie_to_cdp_param(cookie: &CdpCookie) -> Value {
-    let mut obj = json!({
-        "name": cookie.name,
-        "value": cookie.value,
-        "domain": cookie.domain,
-        "path": cookie.path,
-        "httpOnly": cookie.http_only,
-        "secure": cookie.secure,
-    });
+    let mut obj = if cookie.name.starts_with("__Host-") {
+        let host = cookie.domain.trim().trim_start_matches('.');
+        let path = if cookie.path.starts_with('/') {
+            cookie.path.as_str()
+        } else {
+            "/"
+        };
+        json!({
+            "name": cookie.name,
+            "value": cookie.value,
+            "url": format!("https://{host}{path}"),
+            "path": path,
+            "httpOnly": cookie.http_only,
+            "secure": true,
+        })
+    } else {
+        json!({
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain,
+            "path": cookie.path,
+            "httpOnly": cookie.http_only,
+            "secure": cookie.secure,
+        })
+    };
     if let Some(expires) = cookie.expires
         && expires.is_finite()
         && expires > 0.0
@@ -224,14 +243,17 @@ fn filter_storage(provider: UsageProvider, raw: Value) -> Option<OriginStorage> 
     })
 }
 
-fn validate_identity_segment(expected_identity: &str) -> Result<(), BrowserCaptureError> {
+pub(crate) fn is_valid_identity_segment(expected_identity: &str) -> bool {
     let trimmed = expected_identity.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed
+    !trimmed.is_empty()
+        && !trimmed.contains("..")
+        && !trimmed
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#'))
-    {
+}
+
+fn validate_identity_segment(expected_identity: &str) -> Result<(), BrowserCaptureError> {
+    if !is_valid_identity_segment(expected_identity) {
         return Err(BrowserCaptureError::Protocol(
             "invalid account identity for browser capture".to_owned(),
         ));
@@ -282,6 +304,17 @@ fn is_interesting_url(provider: UsageProvider, url: &str) -> bool {
     }
 }
 
+fn is_gcp_redirect_url(provider: UsageProvider, url: &str) -> bool {
+    if provider != UsageProvider::GoogleCloudBilling {
+        return false;
+    }
+    let Some(parsed) = extract::parse_https_host(url, "console.cloud.google.com") else {
+        return false;
+    };
+    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    path == "/welcome" || path.starts_with("/welcome/") || path == "/billing"
+}
+
 struct TrackedRequest {
     url: String,
     status: u16,
@@ -300,8 +333,13 @@ fn extract_org_header(params: &Value) -> Option<String> {
 }
 
 struct SessionState {
+    root_session_id: String,
     main_frame_id: Option<String>,
-    requests: BTreeMap<String, TrackedRequest>,
+    tracked_targets: BTreeSet<String>,
+    target_to_session: BTreeMap<String, String>,
+    active_sessions: BTreeSet<String>,
+    child_iframe_sessions: BTreeSet<String>,
+    requests: BTreeMap<(String, String), TrackedRequest>,
     responses: VecDeque<extract::CapturedResponse>,
     response_bytes: usize,
     observed_orgs: Vec<String>,
@@ -310,9 +348,20 @@ struct SessionState {
 }
 
 impl SessionState {
-    fn new(main_frame_id: Option<String>) -> Self {
+    fn new(root_session_id: String, root_target_id: String, main_frame_id: Option<String>) -> Self {
+        let mut tracked_targets = BTreeSet::new();
+        tracked_targets.insert(root_target_id.clone());
+        let mut target_to_session = BTreeMap::new();
+        target_to_session.insert(root_target_id, root_session_id.clone());
+        let mut active_sessions = BTreeSet::new();
+        active_sessions.insert(root_session_id.clone());
         Self {
+            root_session_id,
             main_frame_id,
+            tracked_targets,
+            target_to_session,
+            active_sessions,
+            child_iframe_sessions: BTreeSet::new(),
             requests: BTreeMap::new(),
             responses: VecDeque::new(),
             response_bytes: 0,
@@ -344,6 +393,130 @@ impl SessionState {
         self.responses.push_back(response);
     }
 
+    async fn register_child_session(
+        &mut self,
+        client: &mut cdp::CdpClient,
+        child_session_id: String,
+        target_id: Option<&str>,
+        target_type: Option<&str>,
+        waiting_for_debugger: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        if let Some(tid) = target_id {
+            self.tracked_targets.insert(tid.to_owned());
+            self.target_to_session
+                .insert(tid.to_owned(), child_session_id.clone());
+        }
+        if !self.active_sessions.insert(child_session_id.clone()) {
+            return Ok(());
+        }
+        if target_type == Some("iframe") {
+            self.child_iframe_sessions.insert(child_session_id.clone());
+        }
+        client
+            .enable_child_domains(&child_session_id, cancel)
+            .await?;
+        if waiting_for_debugger {
+            client
+                .call_optional(
+                    Some(&child_session_id),
+                    "Runtime.runIfWaitingForDebugger",
+                    json!({}),
+                    cancel,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_target_attached(
+        &mut self,
+        client: &mut cdp::CdpClient,
+        parent_session_id: Option<&str>,
+        params: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        let Some(child_sid) = params["sessionId"].as_str() else {
+            return Ok(());
+        };
+        let target_info = &params["targetInfo"];
+        let target_id = target_info["targetId"].as_str();
+        let target_type = target_info["type"].as_str();
+        let opener_id = target_info["openerId"].as_str();
+        if let Some(kind) = target_type
+            && !matches!(kind, "page" | "iframe" | "webview")
+        {
+            return Ok(());
+        }
+        let from_tracked_session =
+            parent_session_id.is_some_and(|sid| self.active_sessions.contains(sid));
+        let from_tracked_opener = opener_id.is_some_and(|op| self.tracked_targets.contains(op));
+        let known_target = target_id.is_some_and(|tid| self.tracked_targets.contains(tid));
+        if !from_tracked_session && !from_tracked_opener && !known_target {
+            return Ok(());
+        }
+        let waiting = params["waitingForDebugger"].as_bool().unwrap_or(false);
+        self.register_child_session(
+            client,
+            child_sid.to_owned(),
+            target_id,
+            target_type,
+            waiting,
+            cancel,
+        )
+        .await
+    }
+
+    async fn handle_target_created(
+        &mut self,
+        client: &mut cdp::CdpClient,
+        params: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        let target_info = &params["targetInfo"];
+        let Some(target_id) = target_info["targetId"].as_str() else {
+            return Ok(());
+        };
+        let target_type = target_info["type"].as_str();
+        if let Some(kind) = target_type
+            && !matches!(kind, "page" | "iframe" | "webview")
+        {
+            return Ok(());
+        }
+        let opener_known = target_info["openerId"]
+            .as_str()
+            .is_some_and(|op| self.tracked_targets.contains(op));
+        if !opener_known || self.target_to_session.contains_key(target_id) {
+            return Ok(());
+        }
+        self.tracked_targets.insert(target_id.to_owned());
+        if let Some(child_sid) = client.attach_target_optional(target_id, cancel).await? {
+            self.register_child_session(
+                client,
+                child_sid,
+                Some(target_id),
+                target_type,
+                false,
+                cancel,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    fn handle_target_detached(&mut self, params: &Value) {
+        let Some(sid) = params["sessionId"].as_str() else {
+            return;
+        };
+        if sid == self.root_session_id {
+            return;
+        }
+        self.active_sessions.remove(sid);
+        self.child_iframe_sessions.remove(sid);
+        self.target_to_session.retain(|_, v| v != sid);
+        self.requests.retain(|(req_sid, _), _| req_sid != sid);
+    }
+
     async fn finish_request(
         &mut self,
         client: &mut cdp::CdpClient,
@@ -355,7 +528,10 @@ impl SessionState {
         let Some(req_id) = params["requestId"].as_str() else {
             return Ok(());
         };
-        let Some(tracked) = self.requests.remove(req_id) else {
+        let Some(tracked) = self
+            .requests
+            .remove(&(session_id.to_owned(), req_id.to_owned()))
+        else {
             return Ok(());
         };
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -373,10 +549,130 @@ impl SessionState {
         Ok(())
     }
 
+    async fn handle_event(
+        &mut self,
+        client: &mut cdp::CdpClient,
+        event: cdp::CdpEvent,
+        provider: UsageProvider,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        match event.method.as_str() {
+            "Target.attachedToTarget" => {
+                self.handle_target_attached(
+                    client,
+                    event.session_id.as_deref(),
+                    &event.params,
+                    cancel,
+                )
+                .await?;
+                return Ok(());
+            }
+            "Target.targetCreated" => {
+                self.handle_target_created(client, &event.params, cancel)
+                    .await?;
+                return Ok(());
+            }
+            "Target.detachedFromTarget" => {
+                self.handle_target_detached(&event.params);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some(sid) = event
+            .session_id
+            .as_deref()
+            .filter(|sid| self.active_sessions.contains(*sid))
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        match event.method.as_str() {
+            "Page.frameNavigated" => {
+                if sid == self.root_session_id && event.params["frame"]["parentId"].is_null() {
+                    self.main_frame_id = event.params["frame"]["id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| self.main_frame_id.take());
+                    self.reset_captured_state();
+                }
+            }
+            "Page.navigatedWithinDocument" => {
+                let is_main = sid == self.root_session_id
+                    && self
+                        .main_frame_id
+                        .as_deref()
+                        .is_none_or(|main| event.params["frameId"].as_str() == Some(main));
+                if is_main {
+                    self.reset_captured_state();
+                }
+            }
+            "Network.requestWillBeSent" => {
+                let Some(req_id) = event.params["requestId"].as_str() else {
+                    return Ok(());
+                };
+                let Some(url) = event.params["request"]["url"].as_str() else {
+                    return Ok(());
+                };
+                let org_header = extract_org_header(&event.params);
+                if let Some(org) = &org_header
+                    && extract::parse_https_host(url, "api.openai.com").is_some()
+                {
+                    self.observed_orgs.push(org.clone());
+                }
+                if is_interesting_url(provider, url) && self.requests.len() < MAX_TRACKED_REQUESTS {
+                    self.requests.insert(
+                        (sid, req_id.to_owned()),
+                        TrackedRequest {
+                            url: url.to_owned(),
+                            status: 200,
+                            org_header,
+                        },
+                    );
+                }
+            }
+            "Network.responseReceived" => {
+                if let Some(req_id) = event.params["requestId"].as_str()
+                    && let Some(tracked) = self.requests.get_mut(&(sid, req_id.to_owned()))
+                    && let Some(status) = event.params["response"]["status"].as_u64()
+                {
+                    tracked.status = u16::try_from(status).unwrap_or(200);
+                }
+            }
+            "Network.loadingFailed" => {
+                if let Some(req_id) = event.params["requestId"].as_str() {
+                    self.requests.remove(&(sid, req_id.to_owned()));
+                }
+            }
+            "Network.loadingFinished" => {
+                self.finish_request(client, &sid, &event.params, deadline, cancel)
+                    .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn drain_queued_events(
+        &mut self,
+        client: &mut cdp::CdpClient,
+        provider: UsageProvider,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
+            let Some(event) = client.next_queued_event() else {
+                break;
+            };
+            self.handle_event(client, event, provider, deadline, cancel)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn drain_events(
         &mut self,
         client: &mut cdp::CdpClient,
-        session_id: &str,
         provider: UsageProvider,
         deadline: tokio::time::Instant,
         cancel: &CancellationToken,
@@ -390,73 +686,8 @@ impl SessionState {
             let Some(event) = client.next_event(slice, cancel).await? else {
                 break;
             };
-            if event.session_id.as_deref() != Some(session_id) {
-                continue;
-            }
-            match event.method.as_str() {
-                "Page.frameNavigated" => {
-                    if event.params["frame"]["parentId"].is_null() {
-                        self.main_frame_id = event.params["frame"]["id"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| self.main_frame_id.take());
-                        self.reset_captured_state();
-                    }
-                }
-                "Page.navigatedWithinDocument" => {
-                    let is_main = self
-                        .main_frame_id
-                        .as_deref()
-                        .is_none_or(|main| event.params["frameId"].as_str() == Some(main));
-                    if is_main {
-                        self.reset_captured_state();
-                    }
-                }
-                "Network.requestWillBeSent" => {
-                    let Some(req_id) = event.params["requestId"].as_str() else {
-                        continue;
-                    };
-                    let Some(url) = event.params["request"]["url"].as_str() else {
-                        continue;
-                    };
-                    let org_header = extract_org_header(&event.params);
-                    if let Some(org) = &org_header
-                        && extract::parse_https_host(url, "api.openai.com").is_some()
-                    {
-                        self.observed_orgs.push(org.clone());
-                    }
-                    if is_interesting_url(provider, url)
-                        && self.requests.len() < MAX_TRACKED_REQUESTS
-                    {
-                        self.requests.insert(
-                            req_id.to_owned(),
-                            TrackedRequest {
-                                url: url.to_owned(),
-                                status: 200,
-                                org_header,
-                            },
-                        );
-                    }
-                }
-                "Network.responseReceived" => {
-                    if let Some(req_id) = event.params["requestId"].as_str()
-                        && let Some(tracked) = self.requests.get_mut(req_id)
-                        && let Some(status) = event.params["response"]["status"].as_u64()
-                    {
-                        tracked.status = u16::try_from(status).unwrap_or(200);
-                    }
-                }
-                "Network.loadingFailed" => {
-                    if let Some(req_id) = event.params["requestId"].as_str() {
-                        self.requests.remove(req_id);
-                    }
-                }
-                "Network.loadingFinished" => {
-                    self.finish_request(client, session_id, &event.params, deadline, cancel)
-                        .await?;
-                }
-                _ => {}
-            }
+            self.handle_event(client, event, provider, deadline, cancel)
+                .await?;
         }
         Ok(())
     }
@@ -470,6 +701,21 @@ pub async fn capture(
     cancel: &CancellationToken,
 ) -> Result<BrowserCaptureOutput, BrowserCaptureError> {
     let url = entry_url(request.provider, &request.expected_identity)?;
+    if request.mode == CaptureMode::AttachExisting {
+        let endpoint = launcher
+            .discover_attach_endpoint(request.preferred_browser.as_deref())
+            .await?;
+        let browser = endpoint.browser_name.to_owned();
+        let mut client = cdp::CdpClient::connect_websocket(&endpoint.ws_url, cancel).await?;
+        let result = poll_until_ready(&mut client, &url, &request, clock, notes, cancel).await;
+        client.close_attached_tab().await;
+        drop(client);
+        return result.map(|(payload_json, session)| BrowserCaptureOutput {
+            payload_json,
+            browser,
+            session,
+        });
+    }
     let launched = launcher
         .launch(
             request.mode,
@@ -485,21 +731,34 @@ pub async fn capture(
     client.close_browser().await;
     drop(client);
     process.shutdown().await;
+    let diag = match &result {
+        Err(BrowserCaptureError::Protocol(message))
+            if message == "browser closed DevTools connection" =>
+        {
+            Some(process.stderr_tail().await)
+        }
+        _ => None,
+    };
     result
         .map(|(payload_json, session)| BrowserCaptureOutput {
             payload_json,
             browser,
             session,
         })
-        .map_err(|error| match (request.mode, error) {
-            (CaptureMode::InteractiveLogin, BrowserCaptureError::Protocol(message))
+        .map_err(|error| match (request.mode, error, diag) {
+            (_, BrowserCaptureError::Protocol(_), Some(detail)) if !detail.is_empty() => {
+                BrowserCaptureError::Protocol(format!(
+                    "browser closed DevTools connection: {detail}"
+                ))
+            }
+            (CaptureMode::InteractiveLogin, BrowserCaptureError::Protocol(message), _)
                 if message == "browser closed DevTools connection" =>
             {
                 BrowserCaptureError::Protocol(
                     "browser window was closed before sign-in finished".to_owned(),
                 )
             }
-            (_, other) => other,
+            (_, other, _) => other,
         })
 }
 
@@ -561,6 +820,50 @@ async fn harvest_session(
     Ok(BrowserSessionState { cookies, storage })
 }
 
+async fn collect_child_iframe_text(
+    client: &mut cdp::CdpClient,
+    state: &SessionState,
+    page: &mut extract::PageSnapshot,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Result<(), BrowserCaptureError> {
+    let iframe_sessions: Vec<String> = state.child_iframe_sessions.iter().cloned().collect();
+    for iframe_sid in iframe_sessions {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(BrowserCaptureError::Timeout);
+        }
+        let Some(val) = client
+            .evaluate_json_optional(&iframe_sid, SNAPSHOT_JS, remaining, cancel)
+            .await?
+        else {
+            continue;
+        };
+        let child: extract::PageSnapshot = serde_json::from_value(val).unwrap_or_default();
+        if !child.text.trim().is_empty() {
+            if !page.text.is_empty() {
+                page.text.push('\n');
+            }
+            page.text.push_str(&child.text);
+        }
+    }
+    Ok(())
+}
+
+fn should_defer_gcp_redirect(
+    request: &BrowserCaptureRequest,
+    page: &extract::PageSnapshot,
+    started_at: tokio::time::Instant,
+) -> bool {
+    request.mode == CaptureMode::Headless
+        && started_at.elapsed() < GCP_REDIRECT_GRACE
+        && is_gcp_redirect_url(request.provider, &page.url)
+        && matches!(
+            extract::detect_auth_or_challenge(page),
+            extract::AuthGate::Clear
+        )
+}
+
 async fn poll_until_ready(
     client: &mut cdp::CdpClient,
     entry_url: &str,
@@ -569,7 +872,7 @@ async fn poll_until_ready(
     notes: Option<mpsc::Sender<String>>,
     cancel: &CancellationToken,
 ) -> Result<(Vec<u8>, BrowserSessionState), BrowserCaptureError> {
-    let session_id = client.attach_page(request.mode, cancel).await?;
+    let (session_id, target_id) = client.attach_page(request.mode, cancel).await?;
     client.enable_domains(&session_id, cancel).await?;
     if let Some(session) = &request.session {
         restore_session(client, &session_id, request.provider, session, cancel).await?;
@@ -578,17 +881,18 @@ async fn poll_until_ready(
 
     let timeout = match request.mode {
         CaptureMode::Headless => HEADLESS_TIMEOUT,
-        CaptureMode::InteractiveLogin => INTERACTIVE_TIMEOUT,
+        CaptureMode::InteractiveLogin | CaptureMode::AttachExisting => INTERACTIVE_TIMEOUT,
     };
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut state = SessionState::new(main_frame_id);
+    let started_at = tokio::time::Instant::now();
+    let deadline = started_at + timeout;
+    let mut state = SessionState::new(session_id.clone(), target_id, main_frame_id);
 
     loop {
         if cancel.is_cancelled() {
             return Err(BrowserCaptureError::Cancelled);
         }
         state
-            .drain_events(client, &session_id, request.provider, deadline, cancel)
+            .drain_events(client, request.provider, deadline, cancel)
             .await?;
 
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -613,7 +917,12 @@ async fn poll_until_ready(
             }
             Err(error) => return Err(error),
         };
-        let page: extract::PageSnapshot = serde_json::from_value(snapshot_val).unwrap_or_default();
+        let mut page: extract::PageSnapshot =
+            serde_json::from_value(snapshot_val).unwrap_or_default();
+        collect_child_iframe_text(client, &state, &mut page, deadline, cancel).await?;
+        state
+            .drain_queued_events(client, request.provider, deadline, cancel)
+            .await?;
         let responses: Vec<extract::CapturedResponse> = state.responses.iter().cloned().collect();
         let now = clock.now().0;
 
@@ -646,6 +955,16 @@ async fn poll_until_ready(
                 return Ok((bytes, harvested));
             }
             extract::ExtractOutcome::AuthRequired(reason) => {
+                if should_defer_gcp_redirect(request, &page, started_at)
+                    && tokio::time::Instant::now() < deadline
+                {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+                        () = tokio::time::sleep(POLL_INTERVAL) => {}
+                    }
+                    continue;
+                }
                 if request.mode == CaptureMode::Headless {
                     return Err(BrowserCaptureError::AuthRequired(reason));
                 }

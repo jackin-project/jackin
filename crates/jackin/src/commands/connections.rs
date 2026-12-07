@@ -374,7 +374,8 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
             account,
             login,
             headless,
-        } => capture(app, account, login, headless).await,
+            attach,
+        } => capture(app, account, login, headless, attach).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
         UsageCommand::Details { filter, json } => details::show(app, &filter, json).await,
@@ -392,17 +393,13 @@ async fn capture(
     account: Uuid,
     login: bool,
     headless: bool,
+    attach: bool,
 ) -> Result<(), CommandError> {
     use jackin_usage::browser_capture::CaptureMode;
     use std::io::{IsTerminal, Read};
 
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
-    if !has_tty {
-        if login || headless {
-            return Err(CommandError::Argument(
-                "cannot combine --login or --headless with piped stdin".into(),
-            ));
-        }
+    if !has_tty && !login && !headless && !attach {
         const LIMIT: u64 = 1024 * 1024;
         let mut input = Vec::new();
         std::io::stdin()
@@ -430,7 +427,7 @@ async fn capture(
         .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
 
     if row.provider == UsageProvider::Claude {
-        return Err(CommandError::Argument(if login || headless {
+        return Err(CommandError::Argument(if login || headless || attach {
             "automated browser capture is not supported for Claude; pipe JSON on stdin for Claude prepaid credits"
                 .into()
         } else {
@@ -451,6 +448,8 @@ async fn capture(
         Some(CaptureMode::InteractiveLogin)
     } else if headless {
         Some(CaptureMode::Headless)
+    } else if attach {
+        Some(CaptureMode::AttachExisting)
     } else {
         None
     };
@@ -484,7 +483,10 @@ async fn capture(
         }
     };
 
-    if resolved == CaptureMode::InteractiveLogin {
+    if matches!(
+        resolved,
+        CaptureMode::InteractiveLogin | CaptureMode::AttachExisting
+    ) {
         app.io.line(
             "snapshot captured; jackin usage refresh will now update this account automatically",
         )

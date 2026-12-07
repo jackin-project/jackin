@@ -165,7 +165,7 @@ pub fn build_snapshot(
             "capture payload captured_at is in the future; check the capture clock and re-run jackin usage capture",
         ));
     }
-    if last_fetched_at.is_some_and(|fetched_at| parsed.captured_at <= fetched_at) {
+    if last_fetched_at.is_some_and(|fetched_at| parsed.captured_at < fetched_at) {
         return Err(SnapshotImportError::parse(
             "capture payload captured_at is not newer than the existing snapshot; re-run jackin usage capture with a fresh capture",
         ));

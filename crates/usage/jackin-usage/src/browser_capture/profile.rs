@@ -1,18 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use jackin_core::plain;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
 };
+use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::{Receiver, Sender};
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
@@ -22,6 +27,9 @@ use crate::accounts::ConnectionError;
 
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const TERM_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(150);
+const MAX_STDERR_BYTES: usize = 4096;
+const MAX_ACTIVE_PORT_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserExecutable {
@@ -153,10 +161,18 @@ pub(crate) struct EphemeralProfileDir {
     path: PathBuf,
 }
 
+fn short_profile_root() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 impl EphemeralProfileDir {
     pub(crate) fn create() -> Result<Self, BrowserCaptureError> {
-        let path =
-            std::env::temp_dir().join(format!("jackin-browser-{}", Uuid::new_v4().hyphenated()));
+        let simple = Uuid::new_v4().simple().to_string();
+        let path = short_profile_root().join(format!("jb-{}", &simple[..12]));
         match std::fs::symlink_metadata(&path) {
             Ok(_) => return Err(BrowserCaptureError::PrivateProfile),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -225,15 +241,54 @@ fn leader_exited_without_reap(pgid: Pid) -> Result<bool, rustix::io::Errno> {
     .is_some())
 }
 
+fn push_stderr_chunk(sink: &Mutex<VecDeque<u8>>, bytes: &[u8]) {
+    let mut guard = sink
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for &byte in bytes {
+        if guard.len() >= MAX_STDERR_BYTES {
+            let _dropped = guard.pop_front();
+        }
+        guard.push_back(byte);
+    }
+}
+
+fn spawn_stderr_collector(
+    stderr: Option<ChildStderr>,
+) -> (Arc<Mutex<VecDeque<u8>>>, Option<JoinHandle<()>>) {
+    let buffer = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_BYTES)));
+    let Some(mut pipe) = stderr else {
+        return (buffer, None);
+    };
+    let sink = Arc::clone(&buffer);
+    let task = tokio::spawn(async move {
+        let mut chunk = [0_u8; 1024];
+        loop {
+            match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => push_stderr_chunk(&sink, &chunk[..n]),
+            }
+        }
+    });
+    (buffer, Some(task))
+}
+
 #[derive(Debug)]
 pub(crate) struct SystemBrowserProcess {
     child: Child,
     pgid: Option<Pid>,
     profile_dir: EphemeralProfileDir,
+    stderr_buf: Arc<Mutex<VecDeque<u8>>>,
+    stderr_task: Option<JoinHandle<()>>,
 }
 
 impl SystemBrowserProcess {
-    fn new(child: Child, profile_dir: EphemeralProfileDir) -> Self {
+    fn new(
+        child: Child,
+        profile_dir: EphemeralProfileDir,
+        stderr_buf: Arc<Mutex<VecDeque<u8>>>,
+        stderr_task: Option<JoinHandle<()>>,
+    ) -> Self {
         let pgid = child
             .id()
             .and_then(|raw| i32::try_from(raw).ok())
@@ -242,7 +297,24 @@ impl SystemBrowserProcess {
             child,
             pgid,
             profile_dir,
+            stderr_buf,
+            stderr_task,
         }
+    }
+
+    pub(crate) async fn stderr_tail(&mut self) -> String {
+        if let Some(task) = self.stderr_task.take()
+            && tokio::time::timeout(STDERR_DRAIN_TIMEOUT, task)
+                .await
+                .is_err()
+        {}
+        let mut guard = self
+            .stderr_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = guard.make_contiguous();
+        let text = String::from_utf8_lossy(bytes);
+        plain(&text).trim().to_owned()
     }
 
     pub(crate) async fn shutdown(&mut self) {
@@ -271,6 +343,9 @@ impl SystemBrowserProcess {
 
 impl Drop for SystemBrowserProcess {
     fn drop(&mut self) {
+        if let Some(task) = self.stderr_task.take() {
+            task.abort();
+        }
         if let Some(pgid) = self.pgid.take() {
             let _kill = kill_process_group(pgid, Signal::KILL);
         }
@@ -288,9 +363,100 @@ pub(crate) struct LaunchedBrowser {
     pub(crate) process: SystemBrowserProcess,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttachEndpoint {
+    pub(crate) ws_url: String,
+    pub(crate) browser_name: &'static str,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SystemBrowserLauncher {
     path_only: Option<PathBuf>,
+    devtools_active_port: Option<PathBuf>,
+}
+
+fn devtools_active_port_candidates(preferred: Option<&str>) -> Vec<(&'static str, PathBuf)> {
+    let mut entries: Vec<(&'static str, PathBuf)> = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        if let Some(home) = home {
+            let base = home.join("Library/Application Support");
+            entries.extend([
+                ("chrome", base.join("Google/Chrome/DevToolsActivePort")),
+                (
+                    "chrome-canary",
+                    base.join("Google/Chrome Canary/DevToolsActivePort"),
+                ),
+                ("chromium", base.join("Chromium/DevToolsActivePort")),
+                (
+                    "brave",
+                    base.join("BraveSoftware/Brave-Browser/DevToolsActivePort"),
+                ),
+                ("edge", base.join("Microsoft Edge/DevToolsActivePort")),
+            ]);
+        }
+    } else if cfg!(unix) {
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".config")));
+        if let Some(base) = config_dir {
+            entries.extend([
+                ("chrome", base.join("google-chrome/DevToolsActivePort")),
+                ("chrome", base.join("google-chrome-beta/DevToolsActivePort")),
+                ("chromium", base.join("chromium/DevToolsActivePort")),
+                (
+                    "brave",
+                    base.join("BraveSoftware/Brave-Browser/DevToolsActivePort"),
+                ),
+                ("edge", base.join("microsoft-edge/DevToolsActivePort")),
+            ]);
+        }
+    }
+    if let Some(pref) = preferred {
+        entries.sort_by_key(|(name, _)| usize::from(*name != pref));
+    }
+    entries
+}
+
+fn parse_devtools_active_port(raw: &str) -> Result<String, BrowserCaptureError> {
+    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(port_str) = lines.next() else {
+        return Err(BrowserCaptureError::Protocol(
+            "DevToolsActivePort file is empty".to_owned(),
+        ));
+    };
+    let port: u16 = port_str.parse().ok().filter(|&p| p > 0).ok_or_else(|| {
+        BrowserCaptureError::Protocol("DevToolsActivePort has an invalid port".to_owned())
+    })?;
+    let Some(ws_path) = lines.next() else {
+        return Err(BrowserCaptureError::Protocol(
+            "DevToolsActivePort is missing the WebSocket path".to_owned(),
+        ));
+    };
+    if !ws_path.starts_with('/')
+        || ws_path
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(BrowserCaptureError::Protocol(
+            "DevToolsActivePort has an invalid WebSocket path".to_owned(),
+        ));
+    }
+    Ok(format!("ws://127.0.0.1:{port}{ws_path}"))
+}
+
+async fn read_devtools_active_port_file(path: &Path) -> Result<String, BrowserCaptureError> {
+    let file = tokio::fs::File::open(path).await.map_err(|error| {
+        BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
+    })?;
+    let mut buf = String::new();
+    file.take(MAX_ACTIVE_PORT_BYTES)
+        .read_to_string(&mut buf)
+        .await
+        .map_err(|error| {
+            BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
+        })?;
+    parse_devtools_active_port(&buf)
 }
 
 impl SystemBrowserLauncher {
@@ -298,7 +464,62 @@ impl SystemBrowserLauncher {
     pub fn with_path_only(dir: PathBuf) -> Self {
         Self {
             path_only: Some(dir),
+            devtools_active_port: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_devtools_active_port(mut self, path: PathBuf) -> Self {
+        self.devtools_active_port = Some(path);
+        self
+    }
+
+    pub(crate) async fn discover_attach_endpoint(
+        &self,
+        preferred_browser: Option<&str>,
+    ) -> Result<AttachEndpoint, BrowserCaptureError> {
+        if let Some(explicit) = &self.devtools_active_port {
+            let ws_url = read_devtools_active_port_file(explicit).await?;
+            return Ok(AttachEndpoint {
+                ws_url,
+                browser_name: "chrome",
+            });
+        }
+        if let Some(dir) = &self.path_only {
+            let candidate = dir.join("DevToolsActivePort");
+            if tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+                let ws_url = read_devtools_active_port_file(&candidate).await?;
+                return Ok(AttachEndpoint {
+                    ws_url,
+                    browser_name: "chrome",
+                });
+            }
+            return Err(BrowserCaptureError::Protocol(
+                "no running Chrome remote debugging session found; enable chrome://inspect/#remote-debugging in Chrome".to_owned(),
+            ));
+        }
+        let mut last_error = None;
+        for (browser_name, candidate) in devtools_active_port_candidates(preferred_browser) {
+            if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+                continue;
+            }
+            match read_devtools_active_port_file(&candidate).await {
+                Ok(ws_url) => {
+                    return Ok(AttachEndpoint {
+                        ws_url,
+                        browser_name,
+                    });
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            BrowserCaptureError::Protocol(
+                "no running Chrome remote debugging session found; open chrome://inspect/#remote-debugging in Chrome and retry".to_owned(),
+            )
+        }))
     }
 
     pub(crate) async fn launch(
@@ -356,15 +577,16 @@ impl SystemBrowserLauncher {
         }
         cmd.stdin(Stdio::from(cmd_read))
             .stdout(Stdio::from(evt_write))
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
 
-        let child = cmd.spawn().map_err(|error| {
+        let mut child = cmd.spawn().map_err(|error| {
             BrowserCaptureError::Protocol(format!("failed to start browser: {error}"))
         })?;
         drop(cmd);
-        let mut process = SystemBrowserProcess::new(child, profile_dir);
+        let (stderr_buf, stderr_task) = spawn_stderr_collector(child.stderr.take());
+        let mut process = SystemBrowserProcess::new(child, profile_dir, stderr_buf, stderr_task);
 
         let tx_fd = OwnedFd::from(cmd_write);
         let rx_fd = OwnedFd::from(evt_read);
@@ -407,9 +629,13 @@ impl SystemBrowserLauncher {
                     drop(tx);
                     drop(rx);
                     process.shutdown().await;
-                    return Err(BrowserCaptureError::Protocol(
-                        "browser exited before DevTools became ready".to_owned(),
-                    ));
+                    let diag = process.stderr_tail().await;
+                    let message = if diag.is_empty() {
+                        "browser exited before DevTools became ready".to_owned()
+                    } else {
+                        format!("browser exited before DevTools became ready: {diag}")
+                    };
+                    return Err(BrowserCaptureError::Protocol(message));
                 }
                 Ok(false) => {}
                 Err(error) => {

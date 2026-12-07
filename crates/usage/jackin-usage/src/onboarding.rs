@@ -903,6 +903,7 @@ impl OwnedLogin {
         let ctx = self.load_browser_context(id).await?;
         let (resolved_mode, restored_session) = match mode {
             Some(CaptureMode::InteractiveLogin) => (CaptureMode::InteractiveLogin, None),
+            Some(CaptureMode::AttachExisting) => (CaptureMode::AttachExisting, None),
             Some(CaptureMode::Headless) => {
                 if ctx.stored_profile.is_none() {
                     return Err(LoginError::CaptureRequired);
@@ -946,6 +947,15 @@ impl OwnedLogin {
             let _sent = tx
                 .send(format!(
                     "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
+                    ctx.account.label
+                ))
+                .await;
+        } else if resolved_mode == CaptureMode::AttachExisting
+            && let Some(tx) = &notes
+        {
+            let _sent = tx
+                .send(format!(
+                    "Attached to running browser for {}. Waiting for billing capture.",
                     ctx.account.label
                 ))
                 .await;
