@@ -13,7 +13,7 @@ use futures::{SinkExt, StreamExt};
 use jackin_core::{Clock, Secret};
 use jackin_testkit::{FakeClock, MemoryVault};
 use jackin_usage::ProviderEndpoints;
-use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
+use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::browser_capture::extract::{
     AuthGate, CapturedResponse, ExtractOutcome, PageSnapshot, detect_auth_or_challenge,
     extract_google_cloud_billing, extract_openai_platform,
@@ -123,6 +123,14 @@ async fn serve_cdp_client(stream: tokio::net::TcpStream, frames: Arc<Mutex<VecDe
                     }
                 };
                 if let Some(frame) = frame {
+                    if frame.page.url == "cdp-error://eval" {
+                        let err = json!({
+                            "id": id,
+                            "error": {"code": -32000, "message": frame.page.title},
+                        });
+                        let _sent = ws.send(Message::Text(err.to_string().into())).await;
+                        continue;
+                    }
                     for (ev_method, ev_params) in &frame.events {
                         let ev = json!({
                             "method": ev_method,
@@ -335,7 +343,7 @@ fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
         text: "Free Trial credit remaining\nS$400.50\n30 days remaining".to_owned(),
     };
     let gcp_xssi = CapturedResponse {
-        url: "https://console.cloud.google.com/m/billing/credits".to_owned(),
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits".to_owned(),
         status: 200,
         request_org_header: None,
         body: format!(
@@ -790,7 +798,7 @@ async fn unsupported_proxy_fails_with_limitation_without_spawning() -> Result<()
 }
 
 #[tokio::test]
-async fn profile_dir_permissions_cleanup_reconciliation_and_legacy_ro_db() -> Result<()> {
+async fn profile_dir_permissions_cleanup_and_reconciliation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.sqlite3");
     let clock = clock_at(NOW);
@@ -860,33 +868,6 @@ async fn profile_dir_permissions_cleanup_reconciliation_and_legacy_ro_db() -> Re
     let mut db = service.open_registry()?;
     db.remove(id)?;
     assert!(!profile_dir.exists());
-
-    let legacy_temp = tempfile::tempdir()?;
-    let legacy_dir = legacy_temp.path().join("usage");
-    std::fs::create_dir_all(&legacy_dir)?;
-    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
-    let legacy_path = legacy_dir.join("accounts.sqlite3");
-    let raw = rusqlite::Connection::open(&legacy_path)?;
-    raw.execute_batch(
-        "CREATE TABLE accounts (
-            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
-            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
-            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
-        );",
-    )?;
-    let legacy_id = uuid::Uuid::new_v4();
-    raw.execute(
-        "INSERT INTO accounts(id, provider, label, kind, identity, slot, position)
-         VALUES (?1, 'openai-platform', 'Legacy', 'browser-snapshot', 'org-legacy', ?2, 0)",
-        rusqlite::params![legacy_id.to_string(), uuid::Uuid::new_v4().to_string()],
-    )?;
-    drop(raw);
-    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
-    let ro = AccountRegistry::open_read_only_with_vault(&legacy_path, MemoryVault::shared())?
-        .ok_or("missing ro db")?;
-    let listed = ro.list()?;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].acquisition, AcquisitionMode::ManualBrowserCapture);
     Ok(())
 }
 
@@ -1107,13 +1088,13 @@ fn security_regressions_host_spoof_cross_org_currency_and_expiry_scan() -> Resul
     assert_eq!(aus["balance"]["available_minor"], 25000.0);
 
     let gcp_valid = CapturedResponse {
-        url: "https://console.cloud.google.com/m/billing/credits".to_owned(),
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits".to_owned(),
         status: 200,
         request_org_header: None,
         body: json!({"currencyCode": "USD", "units": "123", "nanos": 500_000_000}).to_string(),
     };
     let gcp_trailing_meta = CapturedResponse {
-        url: "https://console.cloud.google.com/m/billing/alerts".to_owned(),
+        url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/alerts".to_owned(),
         status: 200,
         request_org_header: None,
         body: json!({"alerts": []}).to_string(),
@@ -1134,6 +1115,106 @@ fn security_regressions_host_spoof_cross_org_currency_and_expiry_scan() -> Resul
         jackin_usage::browser_capture::profile::validate_proxy_url("file://localhost/etc/passwd"),
         Err(BrowserCaptureError::UnsupportedProxy)
     ));
+    Ok(())
+}
+
+#[test]
+fn gcp_network_binding_localized_decimals_and_balance_window_scoping() -> Result<()> {
+    let empty_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\nLoading...\n\nBilling details\nCost this month\nUS$42.00".to_owned(),
+    };
+    let other_account_resp = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/999999-OTHER1-000000/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: json!({"currencyCode": "USD", "remainingAmount": 500.0}).to_string(),
+    };
+    assert_eq!(
+        extract_google_cloud_billing(
+            "012345-ABCDEF-678901",
+            &empty_page,
+            &[other_account_resp],
+            NOW,
+        ),
+        ExtractOutcome::Pending
+    );
+
+    let cases = [
+        ("Credit balance\nEUR 300,00", "EUR", 30000.0),
+        ("Credit balance\nEUR 1.234,56", "EUR", 123456.0),
+        ("Credit balance\nUS$1,234.56", "USD", 123456.0),
+    ];
+    for (text, expected_currency, expected_minor) in cases {
+        let page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: text.to_owned(),
+        };
+        let ExtractOutcome::Ready(bytes) =
+            extract_google_cloud_billing("012345-ABCDEF-678901", &page, &[], NOW)
+        else {
+            return Err(format!("expected Ready for {text}").into());
+        };
+        let parsed: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(parsed["balance"]["currency"], expected_currency, "{text}");
+        assert_eq!(
+            parsed["balance"]["available_minor"], expected_minor,
+            "{text}"
+        );
+    }
+
+    let malformed_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\nUS$1,234,56".to_owned(),
+    };
+    assert_eq!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &malformed_page, &[], NOW),
+        ExtractOutcome::Pending
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn transient_navigation_context_destruction_retries_and_succeeds() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        CdpFrame {
+            page: PageSnapshot {
+                url: "cdp-error://eval".to_owned(),
+                title: "Execution context was destroyed.".to_owned(),
+                text: String::new(),
+            },
+            events: Vec::new(),
+            bodies: Vec::new(),
+        },
+        openai_ready_frame("org-nav", 88.0),
+    ])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, clock, launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Nav", "org-nav")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let mode = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    assert_eq!(mode, CaptureMode::InteractiveLogin);
+    let snap = service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(snap["resources"]["platformCredits"]["available"], 8800.0);
     Ok(())
 }
 

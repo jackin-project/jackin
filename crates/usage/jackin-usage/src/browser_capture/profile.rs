@@ -375,8 +375,11 @@ impl BrowserLauncher for SystemBrowserLauncher {
             if let Some(proxy) = proxy {
                 cmd.arg(format!("--proxy-server={proxy}"));
             }
-            if let Some(dir) = &self.path_only {
-                cmd.env("PATH", dir);
+            if let Some(dir) = &self.path_only
+                && let Ok(joined) =
+                    std::env::join_paths([dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+            {
+                cmd.env("PATH", joined);
             }
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())

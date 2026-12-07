@@ -273,6 +273,9 @@ impl SessionState {
                         self.reset_captured_state();
                     }
                 }
+                "Page.navigatedWithinDocument" => {
+                    self.reset_captured_state();
+                }
                 "Network.requestWillBeSent" => {
                     let Some(req_id) = event.params["requestId"].as_str() else {
                         continue;
@@ -361,6 +364,12 @@ async fn drive_capture(
     result
 }
 
+fn is_transient_nav_context_error(message: &str) -> bool {
+    message.contains("Execution context was destroyed")
+        || message.contains("Cannot find context with specified id")
+        || message.contains("Inspected target navigated or closed")
+}
+
 async fn poll_until_ready(
     client: &mut cdp::CdpClient,
     entry_url: &str,
@@ -392,9 +401,24 @@ async fn poll_until_ready(
         if remaining.is_zero() {
             return Err(BrowserCaptureError::Timeout);
         }
-        let snapshot_val = client
+        let snapshot_val = match client
             .evaluate_json(&session_id, SNAPSHOT_JS, remaining, cancel)
-            .await?;
+            .await
+        {
+            Ok(value) => value,
+            Err(BrowserCaptureError::Protocol(message))
+                if is_transient_nav_context_error(&message) =>
+            {
+                let wait = POLL_INTERVAL.min(remaining);
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+                    () = tokio::time::sleep(wait) => {}
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let page: extract::PageSnapshot = serde_json::from_value(snapshot_val).unwrap_or_default();
         let responses: Vec<extract::CapturedResponse> = state.responses.iter().cloned().collect();
         let now = clock.now().0;

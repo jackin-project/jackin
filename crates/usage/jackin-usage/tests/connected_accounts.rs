@@ -935,7 +935,8 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     let raw = rusqlite::Connection::open(&delete_path)?;
     raw.execute_batch(
         "PRAGMA journal_mode=DELETE;
-         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);
+         CREATE TABLE browser_profiles (id TEXT PRIMARY KEY, signed_in_at INTEGER NOT NULL, browser TEXT NOT NULL);",
     )?;
     drop(raw);
     #[cfg(unix)]

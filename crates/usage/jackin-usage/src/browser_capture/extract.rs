@@ -473,9 +473,42 @@ fn parse_proto_units(value: &Value) -> Option<i64> {
         .or_else(|| value["units"].as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-fn parse_gcp_network(responses: &[CapturedResponse]) -> Option<GcpReading> {
+fn gcp_response_matches_account(expected_billing_id: &str, response: &CapturedResponse) -> bool {
+    let expected = expected_billing_id.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
+    let url_lower = response.url.to_ascii_lowercase();
+    let body_lower = response.body.to_ascii_lowercase();
+    if let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) {
+        for key in [
+            "billingAccountId",
+            "billing_account_id",
+            "billingAccountName",
+        ] {
+            if let Some(found) = value.get(key).and_then(Value::as_str) {
+                let normalized = found
+                    .trim()
+                    .strip_prefix("billingAccounts/")
+                    .unwrap_or(found.trim());
+                if !normalized.eq_ignore_ascii_case(&expected) {
+                    return false;
+                }
+            }
+        }
+    }
+    url_lower.contains(&expected) || body_lower.contains(&expected)
+}
+
+fn parse_gcp_network(
+    expected_billing_id: &str,
+    responses: &[CapturedResponse],
+) -> Option<GcpReading> {
     for response in responses.iter().rev() {
-        if response.status >= 400 || !is_gcp_billing_api_url(&response.url) {
+        if response.status >= 400
+            || !is_gcp_billing_api_url(&response.url)
+            || !gcp_response_matches_account(expected_billing_id, response)
+        {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
@@ -537,22 +570,30 @@ fn corroborating_iso_currency(text: &str) -> Option<String> {
     None
 }
 
-fn gcp_balance_window(text: &str) -> String {
+fn gcp_balance_window(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    if let Some(idx) = lines.iter().position(|line| {
+    let idx = lines.iter().position(|line| {
         let lower = line.to_ascii_lowercase();
-        lower.contains("credit")
-            || lower.contains("remaining")
-            || lower.contains("free trial")
-            || lower.contains("balance")
-    }) {
-        return lines[idx..lines.len().min(idx + 5)].join(" ");
+        lower.contains("credit") || lower.contains("free trial")
+    })?;
+    let mut window = Vec::new();
+    for line in lines.iter().skip(idx).take(3) {
+        let lower = line.to_ascii_lowercase();
+        if !window.is_empty()
+            && (lower.contains("cost this month")
+                || lower.contains("total cost")
+                || lower.contains("invoice")
+                || lower.contains("billing details"))
+        {
+            break;
+        }
+        window.push(*line);
     }
-    text.to_owned()
+    Some(window.join(" "))
 }
 
 fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, String> {
@@ -560,23 +601,17 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
         return Ok(None);
     }
     let lower = page.text.to_ascii_lowercase();
-    let has_billing_cue = lower.contains("credit")
-        || lower.contains("remaining")
-        || lower.contains("free trial")
-        || lower.contains("balance");
-    if !has_billing_cue {
+    let Some(focused) = gcp_balance_window(&page.text) else {
         return Ok(None);
-    }
+    };
 
-    let focused = gcp_balance_window(&page.text);
-    let reading = if let Some((amount, currency)) = parse_amount_with_currency(&focused, false)
-        .or_else(|| parse_amount_with_currency(&page.text, false))
-    {
+    let reading = if let Some((amount, currency)) = parse_amount_with_currency(&focused, false) {
         Some((scale_to_minor(amount, &currency), currency))
-    } else if has_bare_dollar_amount(&focused) || has_bare_dollar_amount(&page.text) {
-        if let Some(iso) = corroborating_iso_currency(&page.text) {
+    } else if has_bare_dollar_amount(&focused) {
+        if let Some(iso) =
+            corroborating_iso_currency(&focused).or_else(|| corroborating_iso_currency(&page.text))
+        {
             parse_amount_with_currency(&focused, true)
-                .or_else(|| parse_amount_with_currency(&page.text, true))
                 .map(|(amount, _)| (scale_to_minor(amount, &iso), iso))
         } else {
             return Err(
@@ -628,7 +663,7 @@ pub fn extract_google_cloud_billing(
         }
     }
 
-    let reading = match parse_gcp_network(responses) {
+    let reading = match parse_gcp_network(expected_billing_id, responses) {
         Some(r) => r,
         None => match parse_gcp_dom(page, now) {
             Ok(Some(r)) => r,
@@ -661,29 +696,92 @@ pub fn extract_google_cloud_billing(
     }
 }
 
+fn valid_grouped_int(part: &str, sep: char) -> bool {
+    let mut groups = part.split(sep);
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut count = 0usize;
+    for group in groups {
+        if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+fn valid_fraction(frac: &str) -> bool {
+    (1..=2).contains(&frac.len()) && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn normalize_number_token(token: &str) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    if token.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(token.to_owned());
+    }
+    let commas = token.matches(',').count();
+    let dots = token.matches('.').count();
+    if commas > 0 && dots > 0 {
+        if dots == 1
+            && let Some((int_part, frac)) = token.split_once('.')
+            && valid_grouped_int(int_part, ',')
+            && valid_fraction(frac)
+        {
+            return Some(format!("{}.{frac}", int_part.replace(',', "")));
+        }
+        if commas == 1
+            && let Some((int_part, frac)) = token.split_once(',')
+            && valid_grouped_int(int_part, '.')
+            && valid_fraction(frac)
+        {
+            return Some(format!("{}.{frac}", int_part.replace('.', "")));
+        }
+        return None;
+    }
+    if commas > 0 {
+        if commas == 1
+            && let Some((int_part, frac)) = token.split_once(',')
+            && !int_part.is_empty()
+            && int_part.bytes().all(|b| b.is_ascii_digit())
+            && valid_fraction(frac)
+        {
+            return Some(format!("{int_part}.{frac}"));
+        }
+        if valid_grouped_int(token, ',') {
+            return Some(token.replace(',', ""));
+        }
+        return None;
+    }
+    if dots == 1
+        && let Some((int_part, frac)) = token.split_once('.')
+        && !int_part.is_empty()
+        && int_part.bytes().all(|b| b.is_ascii_digit())
+        && valid_fraction(frac)
+    {
+        return Some(token.to_owned());
+    }
+    None
+}
+
 fn parse_number_prefix(s: &str) -> Option<f64> {
     let trimmed = s.trim_start();
     let mut end = 0;
-    let mut saw_digit = false;
-    let mut saw_dot = false;
     for (idx, ch) in trimmed.char_indices() {
-        if ch.is_ascii_digit() {
-            saw_digit = true;
-            end = idx + ch.len_utf8();
-        } else if ch == ',' && saw_digit && !saw_dot {
-            end = idx + ch.len_utf8();
-        } else if ch == '.' && !saw_dot {
-            saw_dot = true;
+        if ch.is_ascii_digit() || ch == ',' || ch == '.' {
             end = idx + ch.len_utf8();
         } else {
             break;
         }
     }
-    if !saw_digit {
-        return None;
-    }
-    let clean: String = trimmed[..end].chars().filter(|&c| c != ',').collect();
-    clean
+    let raw = trimmed[..end].trim_end_matches(['.', ',']);
+    let normalized = normalize_number_token(raw)?;
+    normalized
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)

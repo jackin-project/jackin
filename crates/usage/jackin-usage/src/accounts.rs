@@ -92,7 +92,6 @@ CREATE TRIGGER IF NOT EXISTS clear_removed_browser_profile AFTER DELETE ON accou
     DELETE FROM browser_profiles WHERE id = OLD.id;
 END;
 ";
-const COLUMNS: &str = "id, provider, label, position, preferences, kind";
 const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, CASE WHEN accounts.kind='browser-snapshot' AND browser_profiles.id IS NOT NULL THEN 'browser-session' ELSE accounts.kind END";
 
 #[derive(Debug, Error)]
@@ -151,7 +150,6 @@ pub struct AccountRegistry {
     directory: PathBuf,
     vault: Arc<dyn CredentialVault>,
     lock_wait: Duration,
-    has_browser_profiles: bool,
 }
 
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -219,17 +217,11 @@ impl AccountRegistry {
         if mode.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
             db.pragma_update(None, "journal_mode", "WAL")?;
         }
-        let has_browser_profiles: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
-            [],
-            |row| row.get(0),
-        )?;
         Ok(Some(Self {
             db,
             directory,
             vault,
             lock_wait: LOCK_WAIT,
-            has_browser_profiles,
         }))
     }
 
@@ -262,7 +254,6 @@ impl AccountRegistry {
             directory,
             vault,
             lock_wait: LOCK_WAIT,
-            has_browser_profiles: true,
         })
     }
 
@@ -273,14 +264,9 @@ impl AccountRegistry {
     }
 
     pub fn list(&self) -> Result<Vec<ConnectedAccount>, ConnectionError> {
-        let query = if self.has_browser_profiles {
-            format!(
-                "SELECT {JOINED_COLUMNS} FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
-            )
-        } else {
-            format!("SELECT {COLUMNS} FROM accounts ORDER BY position,id")
-        };
-        let mut stmt = self.db.prepare(&query)?;
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT {JOINED_COLUMNS} FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
+        ))?;
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
     }
 
@@ -291,9 +277,6 @@ impl AccountRegistry {
     }
 
     pub fn browser_profile(&self, id: Uuid) -> Result<Option<(i64, String)>, ConnectionError> {
-        if !self.has_browser_profiles {
-            return Ok(None);
-        }
         Ok(self
             .db
             .query_row(
@@ -323,9 +306,6 @@ impl AccountRegistry {
     }
 
     pub fn clear_browser_profile(&mut self, id: Uuid) -> Result<(), ConnectionError> {
-        if !self.has_browser_profiles {
-            return Ok(());
-        }
         self.db
             .execute("DELETE FROM browser_profiles WHERE id=?1", [id.to_string()])?;
         Ok(())
@@ -822,14 +802,9 @@ impl AccountRegistry {
     }
 
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
-        let query = if self.has_browser_profiles {
-            format!(
-                "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
-            )
-        } else {
-            format!("SELECT {COLUMNS},fetched_at,snapshot FROM accounts ORDER BY position,id")
-        };
-        let mut stmt = self.db.prepare(&query)?;
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
+        ))?;
         Ok(stmt
             .query_map([], |r| {
                 let raw: Option<String> = r.get(7)?;
