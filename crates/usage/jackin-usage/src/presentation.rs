@@ -297,7 +297,18 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
         if retry_at.is_some() {
             match account.recovery_action() {
                 Some(RecoveryAction::Recapture) => {
-                    lines.push(text::capture_command(account.id, text::IdForm::Simple));
+                    let command = if matches!(
+                        account.outcome,
+                        LastOutcome::Failed {
+                            kind: crate::accounts::FailureKind::Authentication,
+                            ..
+                        }
+                    ) {
+                        text::capture_login_command(account.id, text::IdForm::Simple)
+                    } else {
+                        text::capture_command(account.id, text::IdForm::Simple)
+                    };
+                    lines.push(command);
                 }
                 Some(RecoveryAction::Reconnect) => {
                     lines.push(text::reconnect_command(account.id, text::IdForm::Simple));

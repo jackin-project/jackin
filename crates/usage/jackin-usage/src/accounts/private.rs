@@ -7,12 +7,12 @@ use std::path::Path;
 
 use super::ConnectionError;
 
-pub(super) fn directory(path: &Path) -> Result<(), ConnectionError> {
+pub(crate) fn directory(path: &Path) -> Result<(), ConnectionError> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     check_directory(path)
 }
 
-pub(super) fn check_directory(path: &Path) -> Result<(), ConnectionError> {
+pub(crate) fn check_directory(path: &Path) -> Result<(), ConnectionError> {
     let meta = symlink_metadata(path)?;
     if !meta.is_dir()
         || meta.mode() & 0o077 != 0

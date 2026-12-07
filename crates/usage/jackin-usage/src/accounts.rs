@@ -7,7 +7,7 @@ mod claims;
 pub(crate) mod claude_budget;
 pub mod hubs;
 mod preferences;
-mod private;
+pub(crate) mod private;
 pub use preferences::{MetricEdit, MetricState};
 mod refresh;
 mod settings;
@@ -83,8 +83,17 @@ CREATE TABLE IF NOT EXISTS hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL
 CREATE TABLE IF NOT EXISTS mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login TEXT NOT NULL,auth_index TEXT NOT NULL,workspace TEXT, UNIQUE(hub,login));
 CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE FROM mirrors WHERE id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS browser_profiles (
+    id TEXT PRIMARY KEY,
+    signed_in_at INTEGER NOT NULL,
+    browser TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_removed_browser_profile AFTER DELETE ON accounts BEGIN
+    DELETE FROM browser_profiles WHERE id = OLD.id;
+END;
 ";
 const COLUMNS: &str = "id, provider, label, position, preferences, kind";
+const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, CASE WHEN accounts.kind='browser-snapshot' AND browser_profiles.id IS NOT NULL THEN 'browser-session' ELSE accounts.kind END";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -142,6 +151,7 @@ pub struct AccountRegistry {
     directory: PathBuf,
     vault: Arc<dyn CredentialVault>,
     lock_wait: Duration,
+    has_browser_profiles: bool,
 }
 
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -209,11 +219,17 @@ impl AccountRegistry {
         if mode.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
             db.pragma_update(None, "journal_mode", "WAL")?;
         }
+        let has_browser_profiles: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(Some(Self {
             db,
             directory,
             vault,
             lock_wait: LOCK_WAIT,
+            has_browser_profiles,
         }))
     }
 
@@ -246,6 +262,7 @@ impl AccountRegistry {
             directory,
             vault,
             lock_wait: LOCK_WAIT,
+            has_browser_profiles: true,
         })
     }
 
@@ -256,10 +273,62 @@ impl AccountRegistry {
     }
 
     pub fn list(&self) -> Result<Vec<ConnectedAccount>, ConnectionError> {
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT {COLUMNS} FROM accounts ORDER BY position,id"
-        ))?;
+        let query = if self.has_browser_profiles {
+            format!(
+                "SELECT {JOINED_COLUMNS} FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
+            )
+        } else {
+            format!("SELECT {COLUMNS} FROM accounts ORDER BY position,id")
+        };
+        let mut stmt = self.db.prepare(&query)?;
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn browser_profile_dir(&self, id: Uuid) -> PathBuf {
+        self.directory
+            .join("browser-profiles")
+            .join(id.hyphenated().to_string())
+    }
+
+    pub fn browser_profile(&self, id: Uuid) -> Result<Option<(i64, String)>, ConnectionError> {
+        if !self.has_browser_profiles {
+            return Ok(None);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT signed_in_at, browser FROM browser_profiles WHERE id=?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn mark_browser_profile_ready(
+        &mut self,
+        id: Uuid,
+        signed_in_at: i64,
+        browser: &str,
+    ) -> Result<(), ConnectionError> {
+        self.version(id)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO browser_profiles(id, signed_in_at, browser) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), signed_in_at, browser],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_browser_profile(&mut self, id: Uuid) -> Result<(), ConnectionError> {
+        if !self.has_browser_profiles {
+            return Ok(());
+        }
+        self.db
+            .execute("DELETE FROM browser_profiles WHERE id=?1", [id.to_string()])?;
+        Ok(())
     }
 
     pub fn identities(&self) -> Result<BTreeMap<Uuid, String>, ConnectionError> {
@@ -694,6 +763,12 @@ impl AccountRegistry {
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;
         tx.commit()?;
+        let profile_dir = self.directory.join("browser-profiles").join(&id);
+        match std::fs::remove_dir_all(&profile_dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         if retire == 0 {
             return Ok(());
         }
@@ -749,9 +824,14 @@ impl AccountRegistry {
     }
 
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT {COLUMNS},fetched_at,snapshot FROM accounts ORDER BY position,id"
-        ))?;
+        let query = if self.has_browser_profiles {
+            format!(
+                "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts LEFT JOIN browser_profiles ON browser_profiles.id = accounts.id ORDER BY accounts.position, accounts.id"
+            )
+        } else {
+            format!("SELECT {COLUMNS},fetched_at,snapshot FROM accounts ORDER BY position,id")
+        };
+        let mut stmt = self.db.prepare(&query)?;
         Ok(stmt
             .query_map([], |r| {
                 let raw: Option<String> = r.get(7)?;

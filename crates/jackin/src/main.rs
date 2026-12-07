@@ -75,6 +75,9 @@ async fn start() -> ExitClass {
         limits: launch_limits(),
         usage_endpoints: ProviderEndpoints::real(),
         usage_vault: jackin_usage::accounts::system_vault(),
+        usage_browser_launcher: Arc::new(
+            jackin_usage::browser_capture::SystemBrowserLauncher::default(),
+        ),
         console: Arc::new(TerminalConsole),
     };
     let run = jackin::run(

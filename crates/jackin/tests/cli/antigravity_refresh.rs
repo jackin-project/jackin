@@ -1065,7 +1065,7 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
             "capture_required"
         );
 
-        let expected_cmd = format!("jackin usage capture {id}");
+        let expected_cmd = format!("jackin usage capture {id} --login");
         for width in [60u16, 80u16] {
             let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(width)?;
             let tty = cli
@@ -1075,13 +1075,155 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
                 .await?;
             assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
             assert!(
-                tty.stdout.contains("manual browser capture required"),
+                tty.stdout.contains("browser sign-in required"),
                 "{}",
                 tty.stdout
             );
-            assert!(tty.stdout.contains(&expected_cmd), "{}", tty.stdout);
+            let normalized = tty.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(
+                normalized.matches(&expected_cmd).count(),
+                1,
+                "{}",
+                tty.stdout
+            );
+            if width >= 80 {
+                assert_eq!(
+                    tty.stdout.matches(&expected_cmd).count(),
+                    1,
+                    "{}",
+                    tty.stdout
+                );
+            }
+            assert_eq!(tty.stdout.matches("run:").count(), 1, "{}", tty.stdout);
             assert!(!tty.stdout.contains("status-line hook"), "{}", tty.stdout);
             assert_every_line_fits("refresh stdout", &tty.stdout, usize::from(width));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Debug)]
+struct FailingAuthLauncher;
+
+impl jackin_usage::browser_capture::BrowserLauncher for FailingAuthLauncher {
+    fn launch(
+        &self,
+        _spec: jackin_usage::browser_capture::LaunchSpec,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<
+            jackin_usage::browser_capture::LaunchedBrowser,
+            jackin_usage::browser_capture::BrowserCaptureError,
+        >,
+    > {
+        Box::pin(async {
+            Err(
+                jackin_usage::browser_capture::BrowserCaptureError::AuthRequired(
+                    "browser session is signed out; sign in again".to_owned(),
+                ),
+            )
+        })
+    }
+}
+
+#[tokio::test]
+async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> TestResult {
+    use jackin_core::SecretBytes;
+    use jackin_usage::accounts::{
+        AccountRegistry, CandidateIdentity, DATABASE_PATH, UsageProvider,
+    };
+
+    guard(async {
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let mut cli = Harness::new(&world);
+        cli.usage_browser_launcher = Arc::new(FailingAuthLauncher);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "Platform",
+            "org-browser",
+        )?;
+        let version = db.version(id)?;
+        db.put_snapshot(
+            id,
+            version,
+            now - 1000,
+            &serde_json::json!({
+                "source": "browser-snapshot",
+                "resources": {
+                    "platformCredits": {
+                        "kind": "balance",
+                        "unit": "usd",
+                        "currency": "USD",
+                        "available": 5000.0,
+                        "exponent": 2,
+                        "label": "API credit balance"
+                    }
+                }
+            }),
+        )?;
+        db.mark_browser_profile_ready(id, now - 1000, "chromium")?;
+        let profile_dir = db.browser_profile_dir(id);
+        jackin_usage::browser_capture::profile::ensure_private_dir(&profile_dir)?;
+
+        let ls = cli.run(&["account", "usage", "ls"]).await?;
+        assert_eq!(ls.exit, ExitClass::Ok, "{}", ls.stderr);
+        assert!(ls.stdout.contains("browser-session"), "{}", ls.stdout);
+        assert!(
+            !ls.stdout
+                .contains("browser-snapshot accounts update from imported captures"),
+            "{}",
+            ls.stdout
+        );
+
+        let expected_cmd = format!("jackin usage capture {id} --login");
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
+        let failed = cli
+            .command(&["usage", "refresh"])
+            .terminal(terminal)
+            .run()
+            .await?;
+        assert_eq!(failed.exit, ExitClass::Failure, "{}", failed.stderr);
+        assert!(failed.stdout.contains("failed"), "{}", failed.stdout);
+        assert_eq!(
+            failed.stdout.matches(&expected_cmd).count(),
+            1,
+            "{}",
+            failed.stdout
+        );
+        assert_eq!(
+            failed.stdout.matches("run: ").count(),
+            1,
+            "{}",
+            failed.stdout
+        );
+
+        let claude_id = db.add(
+            &jackin_core::CriticalWrite::begin(),
+            UsageProvider::Claude,
+            "Claude",
+            &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
+            &SecretBytes::new(b"{}".to_vec()),
+        )?;
+        let claude_arg = claude_id.to_string();
+        for flag in ["--login", "--headless"] {
+            let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
+            let rejected = cli
+                .command(&["usage", "capture", &claude_arg, flag])
+                .terminal(terminal)
+                .run()
+                .await?;
+            assert_eq!(rejected.exit, ExitClass::Usage, "{}", rejected.stderr);
+            assert!(rejected.stderr.contains("Claude"), "{}", rejected.stderr);
         }
         Ok(())
     })

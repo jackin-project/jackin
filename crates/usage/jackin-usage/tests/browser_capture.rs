@@ -1,0 +1,1027 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::VecDeque;
+use std::error::Error;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use futures::{SinkExt, StreamExt};
+use jackin_core::{Clock, Secret};
+use jackin_testkit::{FakeClock, MemoryVault};
+use jackin_usage::ProviderEndpoints;
+use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
+use jackin_usage::browser_capture::extract::{
+    AuthGate, CapturedResponse, ExtractOutcome, PageSnapshot, detect_auth_or_challenge,
+    extract_google_cloud_billing, extract_openai_platform,
+};
+use jackin_usage::browser_capture::{
+    BrowserCaptureError, BrowserLauncher, BrowserProcessHandle, CaptureMode, LaunchSpec,
+    LaunchedBrowser, SystemBrowserLauncher,
+};
+use jackin_usage::onboarding::{LoginError, OwnedLogin};
+use jackin_usage::{AcquisitionMode, RecoveryAction, SkipReason};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const NOW: i64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+
+#[derive(Clone, Debug)]
+struct CdpFrame {
+    page: PageSnapshot,
+    events: Vec<(String, Value)>,
+    bodies: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+struct NoopProcess;
+
+impl BrowserProcessHandle for NoopProcess {
+    fn shutdown(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[derive(Debug)]
+struct FakeCdpLauncher {
+    ws_url: Url,
+    launches: Arc<Mutex<Vec<LaunchSpec>>>,
+}
+
+impl FakeCdpLauncher {
+    fn new(ws_url: Url) -> Self {
+        Self {
+            ws_url,
+            launches: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl BrowserLauncher for FakeCdpLauncher {
+    fn launch(
+        &self,
+        spec: LaunchSpec,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, std::result::Result<LaunchedBrowser, BrowserCaptureError>> {
+        let ws_url = self.ws_url.clone();
+        let launches = Arc::clone(&self.launches);
+        Box::pin(async move {
+            jackin_usage::browser_capture::profile::ensure_private_dir(&spec.profile_dir)?;
+            if let Ok(mut guard) = launches.lock() {
+                guard.push(spec);
+            }
+            Ok(LaunchedBrowser {
+                ws_url,
+                browser_name: "chromium",
+                process: Box::new(NoopProcess),
+            })
+        })
+    }
+}
+
+async fn serve_cdp_client(stream: tokio::net::TcpStream, frames: Arc<Mutex<VecDeque<CdpFrame>>>) {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
+    let mut current_frame: Option<CdpFrame> = None;
+    while let Some(Ok(msg)) = ws.next().await {
+        let Message::Text(text) = msg else {
+            continue;
+        };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let id = req["id"].as_u64().unwrap_or(0);
+        let method = req["method"].as_str().unwrap_or_default();
+        let session_id = req["sessionId"].as_str().map(str::to_owned);
+        let result = match method {
+            "Target.getTargets" => json!({
+                "targetInfos": [{"targetId": "target-1", "type": "page"}]
+            }),
+            "Target.createTarget" => json!({"targetId": "target-1"}),
+            "Target.attachToTarget" => json!({"sessionId": "session-1"}),
+            "Page.enable" | "Network.enable" | "Runtime.enable" | "Page.navigate" => json!({}),
+            "Runtime.evaluate" => {
+                let frame = {
+                    let mut guard = frames
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.len() > 1 {
+                        guard.pop_front()
+                    } else {
+                        guard.front().cloned()
+                    }
+                };
+                if let Some(frame) = frame {
+                    for (ev_method, ev_params) in &frame.events {
+                        let ev = json!({
+                            "method": ev_method,
+                            "params": ev_params,
+                            "sessionId": session_id.as_deref().unwrap_or("session-1"),
+                        });
+                        let _sent = ws.send(Message::Text(ev.to_string().into())).await;
+                    }
+                    let page_val = json!({
+                        "url": frame.page.url,
+                        "title": frame.page.title,
+                        "text": frame.page.text,
+                    });
+                    current_frame = Some(frame);
+                    json!({"result": {"type": "object", "value": page_val}})
+                } else {
+                    json!({"result": {"type": "object", "value": {"url": "about:blank", "title": "", "text": ""}}})
+                }
+            }
+            "Network.getResponseBody" => {
+                let req_id = req["params"]["requestId"].as_str().unwrap_or_default();
+                let body = current_frame
+                    .as_ref()
+                    .and_then(|f| {
+                        f.bodies
+                            .iter()
+                            .find(|(k, _)| k == req_id)
+                            .map(|(_, v)| v.clone())
+                    })
+                    .unwrap_or_default();
+                json!({"body": body, "base64Encoded": false})
+            }
+            "Browser.close" => {
+                let resp = json!({"id": id, "result": {}});
+                let _sent = ws.send(Message::Text(resp.to_string().into())).await;
+                break;
+            }
+            _ => json!({}),
+        };
+        let resp = json!({"id": id, "result": result});
+        if ws
+            .send(Message::Text(resp.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+async fn spawn_fake_cdp_server(frames: Arc<Mutex<VecDeque<CdpFrame>>>) -> Result<Url> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(serve_cdp_client(stream, Arc::clone(&frames)));
+        }
+    });
+    Ok(Url::parse(&format!(
+        "ws://127.0.0.1:{port}/devtools/browser/test"
+    ))?)
+}
+
+fn openai_ready_frame(org: &str, available_dollars: f64) -> CdpFrame {
+    CdpFrame {
+        page: PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+            title: "Billing overview - OpenAI API".to_owned(),
+            text: format!("Organization {org}\nCredit balance\n${available_dollars:.2}\n"),
+        },
+        events: vec![
+            (
+                "Network.requestWillBeSent".to_owned(),
+                json!({
+                    "requestId": "req-1",
+                    "request": {
+                        "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+                        "headers": {"OpenAI-Organization": org}
+                    }
+                }),
+            ),
+            (
+                "Network.responseReceived".to_owned(),
+                json!({"requestId": "req-1", "response": {"status": 200}}),
+            ),
+            (
+                "Network.loadingFinished".to_owned(),
+                json!({"requestId": "req-1"}),
+            ),
+        ],
+        bodies: vec![(
+            "req-1".to_owned(),
+            json!({
+                "total_available": available_dollars,
+                "grants": {
+                    "data": [
+                        {"grant_amount": available_dollars, "used_amount": 0.0, "expires_at": NOW + 30 * DAY}
+                    ]
+                }
+            })
+            .to_string(),
+        )],
+    }
+}
+
+fn clock_at(epoch: i64) -> Arc<FakeClock> {
+    let clock = Arc::new(FakeClock::new());
+    let delta = u64::try_from(epoch - clock.now().0).unwrap_or_default();
+    clock.advance(Duration::from_secs(delta));
+    clock
+}
+
+fn make_login(
+    path: &Path,
+    clock: Arc<FakeClock>,
+    launcher: Arc<dyn BrowserLauncher>,
+) -> OwnedLogin {
+    OwnedLogin::new(
+        path.to_path_buf(),
+        ProviderEndpoints::real(),
+        clock,
+        MemoryVault::shared(),
+    )
+    .with_browser_launcher(launcher)
+}
+
+#[test]
+fn pure_extractors_handle_openai_and_gcp_positive_and_negative_cases() -> Result<()> {
+    let openai_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Credit balance\n$150.25\nExpires May 15, 2027".to_owned(),
+    };
+    let credit_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+        status: 200,
+        request_org_header: Some("org-alpha".to_owned()),
+        body: json!({
+            "total_available": 150.25,
+            "grants": {
+                "data": [
+                    {"grant_amount": 100.0, "used_amount": 100.0, "expires_at": NOW + 5 * DAY},
+                    {"grant_amount": 200.0, "used_amount": 49.75, "expires_at": NOW + 40 * DAY},
+                    {"grant_amount": 50.0, "used_amount": 0.0, "expires_at": NOW + 20 * DAY}
+                ]
+            }
+        })
+        .to_string(),
+    };
+    let sharing_resp = CapturedResponse {
+        url: "https://api.openai.com/v1/dashboard/data_sharing/status".to_owned(),
+        status: 200,
+        request_org_header: Some("org-alpha".to_owned()),
+        body: json!({"state": "eligible", "detail": "Share prompts for free tokens"}).to_string(),
+    };
+    let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+        "org-alpha",
+        &openai_page,
+        &[credit_resp.clone(), sharing_resp],
+        &["org-alpha".to_owned()],
+        NOW,
+    ) else {
+        return Err("expected ready OpenAI JSON extraction".into());
+    };
+    let parsed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(parsed["balance"]["available_minor"], 15025.0);
+    assert_eq!(parsed["balance"]["currency"], "USD");
+    assert_eq!(parsed["balance"]["expires_at"], NOW + 20 * DAY);
+    assert_eq!(parsed["offer"]["kind"], "data-sharing");
+    assert_eq!(parsed["offer"]["state"], "eligible");
+
+    let dom_only_page = PageSnapshot {
+        url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+        title: "Billing".to_owned(),
+        text: "org-alpha\nCredit balance\n$42.50\nExpires 2027-06-01".to_owned(),
+    };
+    let ExtractOutcome::Ready(dom_bytes) =
+        extract_openai_platform("org-alpha", &dom_only_page, &[], &[], NOW)
+    else {
+        return Err("expected OpenAI DOM fallback".into());
+    };
+    let dom_parsed: Value = serde_json::from_slice(&dom_bytes)?;
+    assert_eq!(dom_parsed["balance"]["available_minor"], 4250.0);
+
+    assert!(matches!(
+        extract_openai_platform("org-alpha", &openai_page, &[], &[], NOW),
+        ExtractOutcome::AuthRequired(_)
+    ));
+    let mut credit_resp_beta = credit_resp;
+    credit_resp_beta.request_org_header = Some("org-beta".to_owned());
+    assert!(matches!(
+        extract_openai_platform(
+            "org-alpha",
+            &openai_page,
+            &[credit_resp_beta],
+            &["org-beta".to_owned()],
+            NOW,
+        ),
+        ExtractOutcome::IdentityMismatch { .. }
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn pure_gcp_extractor_and_auth_gate_cases() -> Result<()> {
+    let gcp_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Free Trial credit remaining\nS$400.50\n30 days remaining".to_owned(),
+    };
+    let gcp_xssi = CapturedResponse {
+        url: "https://console.cloud.google.com/m/billing/credits".to_owned(),
+        status: 200,
+        request_org_header: None,
+        body: format!(
+            ")]}}'\n{}",
+            json!({
+                "currencyCode": "JPY",
+                "remainingAmount": 45000.0,
+                "expiresAt": NOW + 60 * DAY,
+                "trialActive": false
+            })
+        ),
+    };
+    let ExtractOutcome::Ready(gcp_json_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &gcp_page, &[gcp_xssi], NOW)
+    else {
+        return Err("expected GCP XSSI JSON extraction".into());
+    };
+    let gcp_json: Value = serde_json::from_slice(&gcp_json_bytes)?;
+    assert_eq!(gcp_json["balance"]["currency"], "JPY");
+    assert_eq!(gcp_json["balance"]["available_minor"], 45000.0);
+    assert_eq!(gcp_json["trial_active"], false);
+    assert!(gcp_json.get("offer").is_none());
+
+    let ExtractOutcome::Ready(gcp_dom_bytes) =
+        extract_google_cloud_billing("012345-ABCDEF-678901", &gcp_page, &[], NOW)
+    else {
+        return Err("expected GCP DOM fallback".into());
+    };
+    let gcp_dom: Value = serde_json::from_slice(&gcp_dom_bytes)?;
+    assert_eq!(gcp_dom["balance"]["currency"], "SGD");
+    assert_eq!(gcp_dom["balance"]["available_minor"], 40050.0);
+    assert_eq!(gcp_dom["balance"]["expires_at"], NOW + 30 * DAY);
+    assert_eq!(gcp_dom["trial_active"], true);
+    assert_eq!(gcp_dom["offer"]["kind"], "free-trial-upgrade");
+
+    let bare_dollar_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Cloud credit balance\n$300.00 remaining".to_owned(),
+    };
+    assert!(matches!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &bare_dollar_page, &[], NOW),
+        ExtractOutcome::ParseError(_)
+    ));
+
+    let wrong_id_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing/999999-OTHER-000000".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Cloud credit balance US$100.00".to_owned(),
+    };
+    assert!(matches!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &wrong_id_page, &[], NOW),
+        ExtractOutcome::IdentityMismatch { .. }
+    ));
+
+    let picker_page = PageSnapshot {
+        url: "https://console.cloud.google.com/billing".to_owned(),
+        title: "Billing".to_owned(),
+        text: "Select a billing account".to_owned(),
+    };
+    assert!(matches!(
+        extract_google_cloud_billing("012345-ABCDEF-678901", &picker_page, &[], NOW),
+        ExtractOutcome::AuthRequired(_)
+    ));
+
+    assert!(matches!(
+        detect_auth_or_challenge(&PageSnapshot {
+            url: "https://platform.openai.com/".to_owned(),
+            title: "Just a moment...".to_owned(),
+            text: "cf-turnstile".to_owned(),
+        }),
+        AuthGate::Challenge(_)
+    ));
+    assert!(matches!(
+        detect_auth_or_challenge(&PageSnapshot {
+            url: "https://accounts.google.com/ServiceLogin".to_owned(),
+            title: "Sign in".to_owned(),
+            text: String::new(),
+        }),
+        AuthGate::LoginRequired(_)
+    ));
+    assert!(matches!(
+        detect_auth_or_challenge(&PageSnapshot {
+            url: "https://auth.openai.com/u/login".to_owned(),
+            title: "Log in".to_owned(),
+            text: String::new(),
+        }),
+        AuthGate::LoginRequired(_)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_to_autonomous_refresh_lifecycle_and_cooldown() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        CdpFrame {
+            page: PageSnapshot {
+                url: "https://auth.openai.com/u/login".to_owned(),
+                title: "Sign in".to_owned(),
+                text: "Sign in".to_owned(),
+            },
+            events: Vec::new(),
+            bodies: Vec::new(),
+        },
+        openai_ready_frame("org-live", 120.0),
+    ])));
+    let ws_url = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-live")
+        })
+        .await?;
+
+    let cancel = CancellationToken::new();
+    let initial_account = service
+        .with_registry(|db| db.list())
+        .await?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("missing")?;
+    assert_eq!(
+        initial_account.acquisition,
+        AcquisitionMode::ManualBrowserCapture
+    );
+    assert_eq!(
+        service
+            .refresh_outcome(&initial_account, false, &cancel)
+            .await?,
+        Some(SkipReason::CaptureRequired)
+    );
+
+    let mode = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    assert_eq!(mode, CaptureMode::InteractiveLogin);
+
+    let ready_account = service
+        .with_registry(|db| db.list())
+        .await?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("missing")?;
+    assert_eq!(ready_account.acquisition, AcquisitionMode::BrowserSession);
+
+    clock.advance(Duration::from_secs(60));
+    {
+        let mut guard = frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clear();
+        guard.push_back(openai_ready_frame("org-live", 95.5));
+    }
+    assert_eq!(
+        service
+            .refresh_outcome(&ready_account, true, &cancel)
+            .await?,
+        None
+    );
+
+    let snapshot = service
+        .with_registry(|db| db.snapshots())
+        .await?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("missing snapshot")?;
+    assert_eq!(
+        snapshot["resources"]["platformCredits"]["available"],
+        9550.0
+    );
+
+    clock.advance(Duration::from_secs(300));
+    assert_eq!(
+        service
+            .refresh_outcome(&ready_account, false, &cancel)
+            .await?,
+        Some(SkipReason::WithinPollCooldown)
+    );
+
+    clock.advance(Duration::from_secs(601));
+    {
+        let mut guard = frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clear();
+        guard.push_back(openai_ready_frame("org-live", 80.0));
+    }
+    assert_eq!(
+        service
+            .refresh_outcome(&ready_account, false, &cancel)
+            .await?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn headless_auth_expiry_identity_mismatch_and_bare_dollar_preserve_prior_snapshot()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-a", 200.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Org A", "org-a")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+
+    let account = service
+        .with_registry(|db| db.list())
+        .await?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("missing")?;
+
+    clock.advance(Duration::from_secs(100));
+    {
+        let mut guard = frames.lock().unwrap();
+        guard.clear();
+        guard.push_back(CdpFrame {
+            page: PageSnapshot {
+                url: "https://platform.openai.com/".to_owned(),
+                title: "Just a moment...".to_owned(),
+                text: "cf-turnstile".to_owned(),
+            },
+            events: Vec::new(),
+            bodies: Vec::new(),
+        });
+    }
+    let err = service
+        .refresh_outcome(&account, true, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        LoginError::BrowserCapture(BrowserCaptureError::AuthRequired(_))
+    ));
+    let db = service.open_registry()?;
+    let fail = db.failure(id)?.ok_or("missing failure")?;
+    assert_eq!(fail.kind, FailureKind::Authentication);
+    assert_eq!(
+        account.acquisition.recovery_action(fail.kind),
+        RecoveryAction::Recapture
+    );
+    assert_eq!(fail.retry_at, clock.now().0 + 3600);
+    let snap = db
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("prior snapshot lost")?;
+    assert_eq!(snap["resources"]["platformCredits"]["available"], 20000.0);
+
+    assert!(matches!(
+        service.refresh_outcome(&account, false, &cancel).await?,
+        Some(SkipReason::RateLimitHold { .. })
+    ));
+
+    clock.advance(Duration::from_secs(100));
+    {
+        let mut guard = frames.lock().unwrap();
+        guard.clear();
+        guard.push_back(openai_ready_frame("org-b", 50.0));
+    }
+    let mismatch_err = service
+        .refresh_outcome(&account, true, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        mismatch_err,
+        LoginError::BrowserCapture(BrowserCaptureError::AuthRequired(_))
+    ));
+    let snap2 = service
+        .open_registry()?
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("prior snapshot lost")?;
+    assert_eq!(snap2["resources"]["platformCredits"]["available"], 20000.0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn headless_gcp_bare_dollar_refusal_records_parse_and_preserves_prior_snapshot() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([CdpFrame {
+        page: PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: "Cloud credit balance US$100.00".to_owned(),
+        },
+        events: Vec::new(),
+        bodies: Vec::new(),
+    }])));
+    let ws_url = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let cancel = CancellationToken::new();
+    let gcp_id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::GoogleCloudBilling,
+                "GCP",
+                "012345-ABCDEF-678901",
+            )
+        })
+        .await?;
+    service
+        .capture_browser_account(gcp_id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+    let gcp_account = service
+        .with_registry(|db| db.list())
+        .await?
+        .into_iter()
+        .find(|a| a.id == gcp_id)
+        .ok_or("missing")?;
+    clock.advance(Duration::from_secs(100));
+    {
+        let mut guard = frames.lock().unwrap();
+        guard.clear();
+        guard.push_back(CdpFrame {
+            page: PageSnapshot {
+                url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+                title: "Billing".to_owned(),
+                text: "Cloud credit balance $100.00".to_owned(),
+            },
+            events: Vec::new(),
+            bodies: Vec::new(),
+        });
+    }
+    let parse_err = service
+        .refresh_outcome(&gcp_account, true, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        parse_err,
+        LoginError::BrowserCapture(BrowserCaptureError::Parse(_))
+    ));
+    let db = service.open_registry()?;
+    assert_eq!(
+        db.failure(gcp_id)?.ok_or("missing")?.kind,
+        FailureKind::Parse
+    );
+    let gcp_snap = db
+        .snapshots()?
+        .into_iter()
+        .find(|(a, _, _)| a.id == gcp_id)
+        .and_then(|(_, _, v)| v)
+        .ok_or("prior gcp snapshot lost")?;
+    assert_eq!(gcp_snap["resources"]["cloudCredits"]["available"], 10000.0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interactive_login_notes_wrong_org_and_succeeds_after_switch() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        openai_ready_frame("org-wrong", 10.0),
+        openai_ready_frame("org-right", 75.0),
+    ])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Right Org", "org-right")
+        })
+        .await?;
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), Some(tx), &cancel)
+        .await?;
+    let mut notes = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        notes.push(note);
+    }
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("org-wrong") && n.contains("org-right")),
+        "{notes:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_proxy_fails_with_limitation_without_spawning() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-proxy",
+        50.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let launches = Arc::clone(&launcher.launches);
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                "Proxy Test",
+                "org-proxy",
+            )
+        })
+        .await?;
+    service
+        .configure_proxy(Some(&Secret::new(
+            "http://alice:supersecret@proxy.example:8080".to_owned(),
+        )))
+        .await?;
+    let cancel = CancellationToken::new();
+    let err = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        LoginError::BrowserCapture(BrowserCaptureError::UnsupportedProxy)
+    ));
+    assert!(launches.lock().unwrap().is_empty());
+    let fail = service
+        .open_registry()?
+        .failure(id)?
+        .ok_or("missing failure")?;
+    assert_eq!(fail.kind, FailureKind::Limitation);
+    assert!(!fail.message.contains("supersecret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_dir_permissions_cleanup_reconciliation_and_legacy_ro_db() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-perm", 25.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let launcher = Arc::new(FakeCdpLauncher::new(ws_url));
+    let service = make_login(&path, Arc::clone(&clock), launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Perm", "org-perm")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+
+    let db = service.open_registry()?;
+    let profile_dir = db.browser_profile_dir(id);
+    let parent_dir = profile_dir.parent().ok_or("parent")?;
+    assert_eq!(
+        std::fs::metadata(parent_dir)?.permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&profile_dir)?.permissions().mode() & 0o777,
+        0o700
+    );
+
+    std::fs::remove_dir_all(&profile_dir)?;
+    clock.advance(Duration::from_secs(901));
+    let ready_row = db
+        .list()?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("missing")?;
+    assert_eq!(ready_row.acquisition, AcquisitionMode::BrowserSession);
+    assert_eq!(
+        service.refresh_outcome(&ready_row, false, &cancel).await?,
+        Some(SkipReason::CaptureRequired)
+    );
+    let reconciled = service
+        .open_registry()?
+        .list()?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("missing")?;
+    assert_eq!(
+        reconciled.acquisition,
+        AcquisitionMode::ManualBrowserCapture
+    );
+
+    std::fs::create_dir_all(&profile_dir)?;
+    std::fs::set_permissions(&profile_dir, std::fs::Permissions::from_mode(0o755))?;
+    let perm_err = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        perm_err,
+        LoginError::BrowserCapture(BrowserCaptureError::PrivateProfile)
+    ));
+    std::fs::set_permissions(&profile_dir, std::fs::Permissions::from_mode(0o700))?;
+
+    let mut db = service.open_registry()?;
+    db.remove(id)?;
+    assert!(!profile_dir.exists());
+
+    let legacy_temp = tempfile::tempdir()?;
+    let legacy_dir = legacy_temp.path().join("usage");
+    std::fs::create_dir_all(&legacy_dir)?;
+    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
+    let legacy_path = legacy_dir.join("accounts.sqlite3");
+    let raw = rusqlite::Connection::open(&legacy_path)?;
+    raw.execute_batch(
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
+            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
+            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
+        );",
+    )?;
+    let legacy_id = uuid::Uuid::new_v4();
+    raw.execute(
+        "INSERT INTO accounts(id, provider, label, kind, identity, slot, position)
+         VALUES (?1, 'openai-platform', 'Legacy', 'browser-snapshot', 'org-legacy', ?2, 0)",
+        rusqlite::params![legacy_id.to_string(), uuid::Uuid::new_v4().to_string()],
+    )?;
+    drop(raw);
+    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
+    let ro = AccountRegistry::open_read_only_with_vault(&legacy_path, MemoryVault::shared())?
+        .ok_or("missing ro db")?;
+    let listed = ro.list()?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].acquisition, AcquisitionMode::ManualBrowserCapture);
+    Ok(())
+}
+
+#[tokio::test]
+async fn system_browser_launcher_spawns_stub_validates_argv_and_handles_cancel_and_crash()
+-> Result<()> {
+    let empty_bin = tempfile::tempdir()?;
+    let missing_launcher = SystemBrowserLauncher::with_path_only(empty_bin.path().to_path_buf());
+    let profile_root = tempfile::tempdir()?;
+    let profile_dir = profile_root.path().join("browser-profiles").join("acct-1");
+    let cancel = CancellationToken::new();
+    let missing_err = missing_launcher
+        .launch(
+            LaunchSpec {
+                profile_dir: profile_dir.clone(),
+                mode: CaptureMode::Headless,
+                preferred_browser: None,
+                proxy_url: None,
+            },
+            cancel.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_err, BrowserCaptureError::BrowserNotFound));
+
+    let crash_bin = tempfile::tempdir()?;
+    let crash_stub = crash_bin.path().join("chromium");
+    std::fs::write(&crash_stub, "#!/bin/sh\nexit 17\n")?;
+    std::fs::set_permissions(&crash_stub, std::fs::Permissions::from_mode(0o755))?;
+    let crash_launcher = SystemBrowserLauncher::with_path_only(crash_bin.path().to_path_buf());
+    let start = std::time::Instant::now();
+    let crash_err = crash_launcher
+        .launch(
+            LaunchSpec {
+                profile_dir: profile_dir.clone(),
+                mode: CaptureMode::Headless,
+                preferred_browser: None,
+                proxy_url: None,
+            },
+            cancel.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(crash_err, BrowserCaptureError::Protocol(_)));
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-stub", 10.0,
+    )])));
+    let ws_url = spawn_fake_cdp_server(frames).await?;
+    let port = ws_url.port().ok_or("port")?;
+    let ws_path = ws_url.path();
+    let good_bin = tempfile::tempdir()?;
+    let argv_dump = good_bin.path().join("argv.txt");
+    let pid_dump = good_bin.path().join("pid.txt");
+    let good_stub = good_bin.path().join("chromium");
+    std::fs::write(
+        &good_stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho $$ > \"{}\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --user-data-dir=*) dir=\"${{arg#--user-data-dir=}}\" ;;\n  esac\ndone\nprintf '%s\\n%s\\n' \"{port}\" \"{ws_path}\" > \"$dir/DevToolsActivePort\"\nsleep 30\n",
+            argv_dump.display(),
+            pid_dump.display()
+        ),
+    )?;
+    std::fs::set_permissions(&good_stub, std::fs::Permissions::from_mode(0o755))?;
+    let good_launcher = SystemBrowserLauncher::with_path_only(good_bin.path().to_path_buf());
+    let mut launched = good_launcher
+        .launch(
+            LaunchSpec {
+                profile_dir: profile_dir.clone(),
+                mode: CaptureMode::Headless,
+                preferred_browser: None,
+                proxy_url: None,
+            },
+            cancel.clone(),
+        )
+        .await?;
+    let argv = std::fs::read_to_string(&argv_dump)?;
+    assert!(argv.contains(&format!("--user-data-dir={}", profile_dir.display())));
+    assert!(argv.contains("--headless=new"));
+    assert!(argv.contains("--remote-debugging-port=0"));
+    assert!(argv.contains("--password-store=basic"));
+    if cfg!(target_os = "macos") {
+        assert!(argv.contains("--use-mock-keychain"));
+    }
+    assert!(!argv.contains("--disable-blink-features=AutomationControlled"));
+    assert_eq!(
+        std::fs::metadata(profile_dir.parent().ok_or("parent")?)?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&profile_dir)?.permissions().mode() & 0o777,
+        0o700
+    );
+    launched.process.shutdown().await;
+
+    let cancel_bin = tempfile::tempdir()?;
+    let cancel_pid = cancel_bin.path().join("cancel.pid");
+    let cancel_stub = cancel_bin.path().join("chromium");
+    std::fs::write(
+        &cancel_stub,
+        format!(
+            "#!/bin/sh\necho $$ > \"{}\"\nsleep 60\n",
+            cancel_pid.display()
+        ),
+    )?;
+    std::fs::set_permissions(&cancel_stub, std::fs::Permissions::from_mode(0o755))?;
+    let cancel_launcher = SystemBrowserLauncher::with_path_only(cancel_bin.path().to_path_buf());
+    let cancel_token = CancellationToken::new();
+    let cancel_trigger = cancel_token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel_trigger.cancel();
+    });
+    let cancel_err = cancel_launcher
+        .launch(
+            LaunchSpec {
+                profile_dir: profile_dir.clone(),
+                mode: CaptureMode::Headless,
+                preferred_browser: None,
+                proxy_url: None,
+            },
+            cancel_token,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(cancel_err, BrowserCaptureError::Cancelled));
+    if let Ok(pid_text) = std::fs::read_to_string(&cancel_pid)
+        && let Ok(raw_pid) = pid_text.trim().parse::<i32>()
+        && let Some(pid) = rustix::process::Pid::from_raw(raw_pid)
+    {
+        assert!(rustix::process::test_kill_process(pid).is_err());
+    }
+    Ok(())
+}

@@ -158,12 +158,24 @@ pub enum UsageCommand {
         json: bool,
     },
     #[command(
-        about = "Import a browser-capture snapshot from stdin for an OpenAI Platform billing or Google Cloud Billing account, or prepaid credits for a Claude organization",
-        long_about = "Import a browser-capture snapshot from stdin for an OpenAI Platform billing or Google Cloud Billing account, or prepaid credits for a Claude organization. Payload JSON: {source: browser-snapshot, identity: organization or billing account ID, captured_at: epoch seconds, balance: {available_minor, currency, expires_at, label}, offer: {kind: data-sharing or free-trial-upgrade, state: eligible, claimed or enrolled, value, unit, expires_at, detail}, trial_active: bool}. For OpenAI Platform and Google Cloud Billing the captured identity must match the account. For a Claude account, identity is the prepaid organization UUID: it need not match the account subscription organization, but it must be a UUID, and the balance merges into the account snapshot as that organization's prepaid credits without replacing other balances. Balance amounts are in minor currency units. Capture happens outside jackin in a user-present browser; jackin only imports the parsed payload."
+        about = "Capture or import a browser snapshot for an OpenAI Platform billing or Google Cloud Billing account, or prepaid credits for a Claude organization",
+        long_about = "Capture a browser snapshot with an isolated browser profile (--login or --headless) for an OpenAI Platform billing or Google Cloud Billing account, or import a browser-capture payload JSON from stdin (including prepaid credits for a Claude organization)."
     )]
     Capture {
         #[arg(help = "Stable usage account ID")]
         account: uuid::Uuid,
+        #[arg(
+            long,
+            conflicts_with = "headless",
+            help = "Open an isolated browser window to sign in and capture"
+        )]
+        login: bool,
+        #[arg(
+            long,
+            conflicts_with = "login",
+            help = "Run an automated headless capture using the saved browser profile"
+        )]
+        headless: bool,
     },
     #[command(about = "Refresh connected accounts from their providers")]
     Refresh {

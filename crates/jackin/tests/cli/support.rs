@@ -296,6 +296,7 @@ pub(crate) struct Harness {
     pub(crate) env: Vec<(String, String)>,
     pub(crate) usage_endpoints: ProviderEndpoints,
     pub(crate) usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
+    pub(crate) usage_browser_launcher: Arc<dyn jackin_usage::browser_capture::BrowserLauncher>,
     pub(crate) console: Arc<ScriptedConsole>,
     host: HostPorts,
     engine: Arc<dyn ImageEngine>,
@@ -328,6 +329,11 @@ impl Harness {
             )],
             usage_endpoints: closed_endpoints(),
             usage_vault: Arc::new(jackin_testkit::MemoryVault::default()),
+            usage_browser_launcher: Arc::new(
+                jackin_usage::browser_capture::SystemBrowserLauncher::with_path_only(
+                    std::path::PathBuf::new(),
+                ),
+            ),
             console: Arc::new(ScriptedConsole::default()),
             host: HostPorts {
                 clock,
@@ -349,6 +355,7 @@ impl Harness {
             env: self.env.clone(),
             usage_endpoints: self.usage_endpoints.clone(),
             usage_vault: Arc::clone(&self.usage_vault),
+            usage_browser_launcher: Arc::clone(&self.usage_browser_launcher),
             console: Arc::clone(&self.console),
             host: HostPorts {
                 clock: Arc::clone(&self.host.clock),
@@ -370,6 +377,7 @@ impl Harness {
             env: self.env.clone(),
             usage_endpoints: self.usage_endpoints.clone(),
             usage_vault: Arc::clone(&self.usage_vault),
+            usage_browser_launcher: Arc::clone(&self.usage_browser_launcher),
             console: Arc::clone(&self.console),
             host: HostPorts {
                 clock: Arc::clone(&self.host.clock),
@@ -500,6 +508,7 @@ impl Invocation<'_> {
             limits: default_limits(),
             usage_endpoints: harness.usage_endpoints.clone(),
             usage_vault: Arc::clone(&harness.usage_vault),
+            usage_browser_launcher: Arc::clone(&harness.usage_browser_launcher),
             console: Arc::<ScriptedConsole>::clone(&harness.console),
         };
         let exit = jackin::run(env, deps).await;

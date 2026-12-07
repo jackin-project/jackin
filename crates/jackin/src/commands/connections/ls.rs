@@ -138,6 +138,7 @@ fn flags(quota: &AccountQuota) -> Vec<Span> {
     match quota.acquisition {
         AcquisitionMode::PolledApi => {}
         AcquisitionMode::PushStatusLine => flags.push(Span::dim("status-line")),
+        AcquisitionMode::BrowserSession => flags.push(Span::dim("browser-session")),
         AcquisitionMode::ManualBrowserCapture => flags.push(Span::dim("browser-snapshot")),
     }
     let mut cell = Vec::new();

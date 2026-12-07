@@ -102,6 +102,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "hooks", "limits", "serialize"] }
 toml = { version = "1.2.0", default-features = false, features = ["display", "parse", "serde"] }
 tokio-stream = "0.1.19"
+tokio-tungstenite = { version = "0.26.2", default-features = false, features = ["connect"] }
 tokio-util = "0.7.20"
 tui-test = { package = "tuiscotti-tui-test", version = "=0.2.1" }
 tuiscotti = { git = "https://github.com/tailrocks/tuiscotti", rev = "92ef2d9ee082b35f68e066c5129fedbf07675a80", version = "0.4.0" }

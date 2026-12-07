@@ -33,9 +33,19 @@ fn account_kind_projects_to_acquisition_mode_and_rejects_unknown_kinds() -> Resu
         AcquisitionMode::PushStatusLine
     );
     assert_eq!(
+        AcquisitionMode::from_account_kind("browser-session")?,
+        AcquisitionMode::BrowserSession
+    );
+    assert_eq!(
         AcquisitionMode::from_account_kind("browser-snapshot")?,
         AcquisitionMode::ManualBrowserCapture
     );
+    assert_eq!(
+        serde_json::to_string(&AcquisitionMode::BrowserSession)?,
+        "\"browser_session\""
+    );
+    assert!(AcquisitionMode::BrowserSession.supports_active_refresh());
+    assert_eq!(AcquisitionMode::BrowserSession.skip_reason(), None);
     assert!(matches!(
         AcquisitionMode::from_account_kind("bogus"),
         Err(ConnectionError::Invalid)
@@ -201,6 +211,37 @@ fn freshness_ttl_and_past_reset_boundaries_match_acquisition_mode() {
 }
 
 #[test]
+fn browser_session_freshness_ttl_is_one_hour() {
+    let empty_snapshot = json!({"resources": {}});
+    assert_eq!(
+        FreshnessState::evaluate(
+            AcquisitionMode::BrowserSession,
+            UsageProvider::OpenAiPlatform,
+            Some(NOW - 3599),
+            Some(&empty_snapshot),
+            None,
+            NOW,
+        ),
+        FreshnessState::Fresh {
+            fetched_at: NOW - 3599
+        }
+    );
+    assert_eq!(
+        FreshnessState::evaluate(
+            AcquisitionMode::BrowserSession,
+            UsageProvider::OpenAiPlatform,
+            Some(NOW - 3600),
+            Some(&empty_snapshot),
+            None,
+            NOW,
+        ),
+        FreshnessState::Stale {
+            fetched_at: NOW - 3600
+        }
+    );
+}
+
+#[test]
 fn recovery_action_maps_by_acquisition_mode_and_failure_kind() {
     assert_eq!(
         AcquisitionMode::PolledApi.recovery_action(FailureKind::Authentication),
@@ -210,6 +251,25 @@ fn recovery_action_maps_by_acquisition_mode_and_failure_kind() {
         AcquisitionMode::PolledApi.recovery_action(FailureKind::Network),
         RecoveryAction::RetryOrWait
     );
+    assert_eq!(
+        AcquisitionMode::BrowserSession.recovery_action(FailureKind::Authentication),
+        RecoveryAction::Recapture
+    );
+    assert_eq!(
+        AcquisitionMode::BrowserSession.recovery_action(FailureKind::Parse),
+        RecoveryAction::Recapture
+    );
+    for kind in [
+        FailureKind::Network,
+        FailureKind::Timeout,
+        FailureKind::Service,
+        FailureKind::RateLimited,
+    ] {
+        assert_eq!(
+            AcquisitionMode::BrowserSession.recovery_action(kind),
+            RecoveryAction::RetryOrWait
+        );
+    }
     assert_eq!(
         AcquisitionMode::ManualBrowserCapture.recovery_action(FailureKind::Parse),
         RecoveryAction::Recapture

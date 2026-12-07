@@ -28,6 +28,10 @@ use crate::accounts::{
     FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
+use crate::browser_capture::{
+    self, BrowserCaptureError, BrowserCaptureRequest, BrowserLauncher, CaptureMode,
+    SystemBrowserLauncher,
+};
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
@@ -39,6 +43,8 @@ pub struct OwnedLogin {
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
+    browser_launcher: Arc<dyn BrowserLauncher>,
+    browser_slots: Arc<tokio::sync::Semaphore>,
     store_wait: std::time::Duration,
 }
 
@@ -62,6 +68,8 @@ pub enum LoginError {
     Provider(#[from] ProviderError),
     #[error(transparent)]
     Browser(#[from] BrowserError),
+    #[error(transparent)]
+    BrowserCapture(#[from] BrowserCaptureError),
     #[error(transparent)]
     Device(#[from] DeviceLoginError),
     #[error(transparent)]
@@ -330,8 +338,16 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
+            browser_launcher: Arc::new(SystemBrowserLauncher::default()),
+            browser_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             store_wait: std::time::Duration::from_secs(30),
         }
+    }
+
+    #[must_use]
+    pub fn with_browser_launcher(mut self, launcher: Arc<dyn BrowserLauncher>) -> Self {
+        self.browser_launcher = launcher;
+        self
     }
 
     #[must_use]
@@ -769,6 +785,163 @@ impl OwnedLogin {
         })
     }
 
+    async fn browser_proxy_url(&self) -> Result<Option<String>, LoginError> {
+        let Some(proxy) = self.with_registry(|db| db.proxy()).await? else {
+            return Ok(None);
+        };
+        let raw = std::str::from_utf8(proxy.expose()).map_err(|_| LoginError::Encoding)?;
+        let validated = browser_capture::profile::validate_proxy_url(raw)?;
+        Ok(Some(validated))
+    }
+
+    pub async fn capture_browser_account(
+        &self,
+        id: Uuid,
+        mode: Option<CaptureMode>,
+        notes: Option<mpsc::Sender<String>>,
+        cancel: &CancellationToken,
+    ) -> Result<CaptureMode, LoginError> {
+        let _lease = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            self.account_lease(id, cancel),
+        )
+        .await
+        .map_err(|_| LoginError::Timeout)??;
+        let mut db = self.with_registry(Ok).await?;
+        let account = db
+            .list()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or(ConnectionError::Changed)?;
+        if !matches!(
+            account.provider,
+            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+        ) {
+            return Err(ConnectionError::CredentialKind.into());
+        }
+        let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
+        let version = db.version(id)?;
+        let profile_dir = db.browser_profile_dir(id);
+        let stored_profile = db.browser_profile(id)?;
+        let last_fetched_at = db
+            .snapshots()?
+            .into_iter()
+            .find(|(row, _, _)| row.id == id)
+            .and_then(|(_, fetched, _)| fetched);
+        let dir_exists = browser_capture::profile::validate_existing_dir(&profile_dir)?;
+        let resolved_mode = match mode {
+            Some(CaptureMode::InteractiveLogin) => CaptureMode::InteractiveLogin,
+            Some(CaptureMode::Headless) => {
+                if stored_profile.is_none() || !dir_exists {
+                    if stored_profile.is_some() && !dir_exists {
+                        db.clear_browser_profile(id)?;
+                    }
+                    return Err(LoginError::CaptureRequired);
+                }
+                CaptureMode::Headless
+            }
+            None => {
+                if stored_profile.is_some() && dir_exists {
+                    CaptureMode::Headless
+                } else {
+                    if stored_profile.is_some() && !dir_exists {
+                        db.clear_browser_profile(id)?;
+                    }
+                    CaptureMode::InteractiveLogin
+                }
+            }
+        };
+        let proxy_url = match self.browser_proxy_url().await {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                if let Some((kind, delay)) = error.failure_class() {
+                    let _recorded = db.record_failure(
+                        id,
+                        version,
+                        self.clock.now().0,
+                        kind,
+                        delay,
+                        &error.to_string(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if resolved_mode == CaptureMode::InteractiveLogin {
+            browser_capture::profile::ensure_private_dir(&profile_dir)?;
+            if let Some(tx) = &notes {
+                let _sent = tx
+                    .send(format!(
+                        "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
+                        account.label
+                    ))
+                    .await;
+            }
+        }
+        let _permit = if resolved_mode == CaptureMode::Headless {
+            Some(tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(LoginError::Cancelled),
+                permit = Arc::clone(&self.browser_slots).acquire_owned() => {
+                    permit.map_err(|_| LoginError::Worker)?
+                }
+            })
+        } else {
+            None
+        };
+        let now = self.clock.now().0;
+        let request = BrowserCaptureRequest {
+            account_id: id,
+            provider: account.provider,
+            expected_identity: expected.clone(),
+            profile_dir,
+            preferred_browser: stored_profile.map(|(_, browser)| browser),
+            mode: resolved_mode,
+            proxy_url,
+            now,
+        };
+        let output =
+            match browser_capture::capture(self.browser_launcher.as_ref(), request, notes, cancel)
+                .await
+            {
+                Ok(output) => output,
+                Err(error) => {
+                    let login_err = LoginError::BrowserCapture(error);
+                    if let Some((kind, delay)) = login_err.failure_class() {
+                        let _recorded = db.record_failure(
+                            id,
+                            version,
+                            self.clock.now().0,
+                            kind,
+                            delay,
+                            &login_err.to_string(),
+                        );
+                    }
+                    return Err(login_err);
+                }
+            };
+        let finish_now = self.clock.now().0;
+        match crate::snapshot::build_snapshot(
+            account.provider,
+            &expected,
+            &output.payload_json,
+            finish_now,
+            last_fetched_at,
+            None,
+        ) {
+            Ok((captured_at, snapshot)) => {
+                db.put_snapshot(id, version, captured_at, &snapshot)?;
+                db.mark_browser_profile_ready(id, finish_now, &output.browser)?;
+                Ok(resolved_mode)
+            }
+            Err(error) => {
+                let _recorded =
+                    db.record_failure(id, version, finish_now, error.kind, None, &error.message);
+                Err(LoginError::Capture(error.message))
+            }
+        }
+    }
+
     pub async fn import_browser_snapshot(
         &self,
         id: Uuid,
@@ -941,15 +1114,24 @@ impl OwnedLogin {
                 }))
             };
         }
+        let poll_cooldown = if account.acquisition == AcquisitionMode::BrowserSession {
+            900
+        } else {
+            300
+        };
         if !manual
-            && db
-                .snapshots()?
-                .iter()
-                .any(|(row, at, _)| row.id == id && at.is_some_and(|t| now < t.saturating_add(300)))
+            && db.snapshots()?.iter().any(|(row, at, _)| {
+                row.id == id && at.is_some_and(|t| now < t.saturating_add(poll_cooldown))
+            })
         {
             return Ok(Some(SkipReason::WithinPollCooldown));
         }
         let mut version = db.version(id)?;
+        if account.acquisition == AcquisitionMode::BrowserSession {
+            return self
+                .refresh_browser_session(&mut db, account, version, manual, deadline, cancel)
+                .await;
+        }
         let attempt = tokio::time::timeout_at(deadline, async {
             let mut delays = [2, 4, 8, 16, 32].into_iter();
             loop {
@@ -989,6 +1171,127 @@ impl OwnedLogin {
             )?;
         }
         result.map(|()| None)
+    }
+
+    async fn refresh_browser_session(
+        &self,
+        db: &mut AccountRegistry,
+        account: &ConnectedAccount,
+        version: CredentialVersion,
+        manual: bool,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SkipReason>, LoginError> {
+        let id = account.id;
+        let profile_dir = db.browser_profile_dir(id);
+        match browser_capture::profile::validate_existing_dir(&profile_dir) {
+            Ok(false) => {
+                db.clear_browser_profile(id)?;
+                return if manual {
+                    Err(LoginError::CaptureRequired)
+                } else {
+                    Ok(Some(SkipReason::CaptureRequired))
+                };
+            }
+            Ok(true) => {}
+            Err(error) => {
+                let login_err = LoginError::BrowserCapture(error);
+                if let Some((kind, delay)) = login_err.failure_class() {
+                    db.record_failure(
+                        id,
+                        version,
+                        self.clock.now().0,
+                        kind,
+                        delay,
+                        &login_err.to_string(),
+                    )?;
+                }
+                return Err(login_err);
+            }
+        }
+        let proxy_url = match self.browser_proxy_url().await {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                if let Some((kind, delay)) = error.failure_class() {
+                    db.record_failure(
+                        id,
+                        version,
+                        self.clock.now().0,
+                        kind,
+                        delay,
+                        &error.to_string(),
+                    )?;
+                }
+                return Err(error);
+            }
+        };
+        let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
+        let preferred_browser = db.browser_profile(id)?.map(|(_, browser)| browser);
+        let last_fetched_at = db
+            .snapshots()?
+            .into_iter()
+            .find(|(row, _, _)| row.id == id)
+            .and_then(|(_, fetched, _)| fetched);
+        let attempt = tokio::time::timeout_at(deadline, async {
+            let _permit = Arc::clone(&self.browser_slots)
+                .acquire_owned()
+                .await
+                .map_err(|_| LoginError::Worker)?;
+            let now = self.clock.now().0;
+            let request = BrowserCaptureRequest {
+                account_id: id,
+                provider: account.provider,
+                expected_identity: expected.clone(),
+                profile_dir,
+                preferred_browser,
+                mode: CaptureMode::Headless,
+                proxy_url,
+                now,
+            };
+            let output =
+                browser_capture::capture(self.browser_launcher.as_ref(), request, None, cancel)
+                    .await?;
+            Ok::<_, LoginError>(output)
+        });
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(LoginError::Cancelled),
+            result = attempt => result.unwrap_or(Err(LoginError::Timeout)),
+        };
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                if let Some((kind, delay)) = error.failure_class() {
+                    db.record_failure(
+                        id,
+                        version,
+                        self.clock.now().0,
+                        kind,
+                        delay,
+                        &error.to_string(),
+                    )?;
+                }
+                return Err(error);
+            }
+        };
+        let finish_now = self.clock.now().0;
+        match crate::snapshot::build_snapshot(
+            account.provider,
+            &expected,
+            &output.payload_json,
+            finish_now,
+            last_fetched_at,
+            None,
+        ) {
+            Ok((captured_at, snapshot)) => {
+                db.put_snapshot(id, version, captured_at, &snapshot)?;
+                Ok(None)
+            }
+            Err(error) => {
+                db.record_failure(id, version, finish_now, error.kind, None, &error.message)?;
+                Err(LoginError::Capture(error.message))
+            }
+        }
     }
 
     async fn fetch_into(
@@ -1294,6 +1597,18 @@ impl LoginError {
             },
             Self::Store(ConnectionError::MissingCredential)
             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
+            Self::BrowserCapture(error) => match error {
+                BrowserCaptureError::AuthRequired(_) => FailureKind::Authentication,
+                BrowserCaptureError::Parse(_) => FailureKind::Parse,
+                BrowserCaptureError::Timeout => FailureKind::Timeout,
+                BrowserCaptureError::BrowserNotFound | BrowserCaptureError::UnsupportedProxy => {
+                    FailureKind::Limitation
+                }
+                BrowserCaptureError::Protocol(_) | BrowserCaptureError::PrivateProfile => {
+                    FailureKind::Service
+                }
+                BrowserCaptureError::Cancelled => return None,
+            },
             Self::Timeout
             | Self::CredentialStoreTimeout
             | Self::Store(ConnectionError::StoreBusy) => FailureKind::Timeout,

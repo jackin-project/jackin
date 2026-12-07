@@ -292,18 +292,12 @@ pub(super) fn refreshed(
     for (group, quota) in view.accounts() {
         let name = format!("{} · {}", group.name, quota.label);
         if let Some(reason) = outcome.skipped_reason(quota.id) {
-            let mut command = None;
             let text = match reason {
                 SkipReason::PushFeedOnly => {
                     "updated by the Antigravity status-line hook".to_owned()
                 }
-                SkipReason::CaptureRequired => {
-                    let cmd = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
-                    let msg = format!("manual browser capture required (run {cmd})");
-                    command = Some(cmd);
-                    msg
-                }
-                SkipReason::WithinPollCooldown => "within 5m poll cooldown".to_owned(),
+                SkipReason::CaptureRequired => "browser sign-in required".to_owned(),
+                SkipReason::WithinPollCooldown => "within poll cooldown".to_owned(),
                 SkipReason::RateLimitHold { retry_at } => format!(
                     "rate-limited until {}",
                     view::text::clock(
@@ -314,25 +308,20 @@ pub(super) fn refreshed(
                 ),
             };
             let full = format!("{name}: {text}");
-            let parts = match command {
-                Some(atom) => view::text::split_atomic(&full, Tone::Plain, &[atom]),
-                None => vec![view::text::Part::new(full, Tone::Plain)],
-            };
             lines.extend(view::text::wrap(
                 vec![Span::new("  skipped ", Tone::Warn)],
                 ENTRY_INDENT,
-                &parts,
+                &[view::text::Part::new(full, Tone::Plain)],
                 columns,
             ));
-            if matches!(
-                group.provider,
-                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-            ) {
-                let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
+            if reason == SkipReason::CaptureRequired {
+                let command =
+                    view::text::capture_login_command(quota.id, view::text::IdForm::Hyphenated);
                 lines.extend(view::text::wrap(
                     vec![Span::plain(" ".repeat(ENTRY_INDENT))],
                     ENTRY_INDENT,
-                    &[view::text::Part::new(format!("run: {command}"), Tone::Dim).atom(command)],
+                    &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
+                        .atom(quota.id.hyphenated().to_string())],
                     columns,
                 ));
             }
@@ -347,14 +336,38 @@ pub(super) fn refreshed(
                     &format!("{name}: {message}"),
                     columns,
                 ));
-                if quota.recovery_action() == Some(RecoveryAction::Reconnect) {
-                    let command =
-                        view::text::reconnect_command(quota.id, view::text::IdForm::Hyphenated);
+                let command = match quota.recovery_action() {
+                    Some(RecoveryAction::Reconnect) => Some(view::text::reconnect_command(
+                        quota.id,
+                        view::text::IdForm::Hyphenated,
+                    )),
+                    Some(RecoveryAction::Recapture) => {
+                        if matches!(
+                            quota.outcome,
+                            LastOutcome::Failed {
+                                kind: FailureKind::Authentication,
+                                ..
+                            }
+                        ) {
+                            Some(view::text::capture_login_command(
+                                quota.id,
+                                view::text::IdForm::Hyphenated,
+                            ))
+                        } else {
+                            Some(view::text::capture_command(
+                                quota.id,
+                                view::text::IdForm::Hyphenated,
+                            ))
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(command) = command {
                     lines.extend(view::text::wrap(
                         vec![Span::plain(" ".repeat(ENTRY_INDENT))],
                         ENTRY_INDENT,
                         &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
-                            .atom(command)],
+                            .atom(quota.id.hyphenated().to_string())],
                         columns,
                     ));
                 }
