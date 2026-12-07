@@ -15,7 +15,7 @@ Claude                                                                 1 account
       run: jackin account usage reconnect a0000001-0000-4000-8000-000000000001
 
 Antigravity (Google AI)                                               2 accounts
-  personal@example.com #a0000002 · Max                            fetched 2m ago
+  personal@example.com #a0000002 · Max                     live · fetched 2m ago
     ! also connected as #a0000003 (same provider and label)
 
   personal@example.com #a0000003 · Max                   failed · fetched 2m ago

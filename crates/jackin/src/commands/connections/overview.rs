@@ -6,7 +6,7 @@ use jackin_usage::export::{
     EXPORT_SCHEMA, RefreshSummaryExport, UsageExportReport, export_account,
 };
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
-use jackin_usage::{LastOutcome, RecoveryAction, SkipReason};
+use jackin_usage::{LastOutcome, SkipReason};
 use std::sync::Arc;
 
 use super::{RefreshOutcome, database, failure, local, providers, selected};
@@ -301,7 +301,11 @@ pub(super) fn refreshed(
     );
     for (group, quota) in view.accounts() {
         let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
-        let name = format!("{} · {compact}", group.name);
+        let name = if quota.is_duplicate() {
+            format!("{} · {compact} #{}", group.name, quota.short())
+        } else {
+            format!("{} · {compact}", group.name)
+        };
         if let Some(reason) = outcome.skipped_reason(quota.id) {
             let text = match reason {
                 SkipReason::PushFeedOnly => {
@@ -347,33 +351,9 @@ pub(super) fn refreshed(
                     &format!("{name}: {message}"),
                     columns,
                 ));
-                let command = match quota.recovery_action() {
-                    Some(RecoveryAction::Reconnect) => Some(view::text::reconnect_command(
-                        quota.id,
-                        view::text::IdForm::Hyphenated,
-                    )),
-                    Some(RecoveryAction::Recapture) => {
-                        if matches!(
-                            quota.outcome,
-                            LastOutcome::Failed {
-                                kind: FailureKind::Authentication,
-                                ..
-                            }
-                        ) {
-                            Some(view::text::capture_login_command(
-                                quota.id,
-                                view::text::IdForm::Hyphenated,
-                            ))
-                        } else {
-                            Some(view::text::capture_command(
-                                quota.id,
-                                view::text::IdForm::Hyphenated,
-                            ))
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(command) = command {
+                if let Some(command) =
+                    view::text::failure_recovery_command(quota, view::text::IdForm::Hyphenated)
+                {
                     lines.extend(view::text::wrap(
                         vec![Span::plain(" ".repeat(ENTRY_INDENT))],
                         ENTRY_INDENT,

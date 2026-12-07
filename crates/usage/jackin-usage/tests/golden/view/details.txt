@@ -3,7 +3,7 @@ Usage details · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 
 Claude                                                                2 accounts
-  work@example.com · Ultra                                   fetched 13h 57m ago
+  work@example.com · Ultra                           stale · fetched 13h 57m ago
     Weekly           █░░░░░░░   9% used  resets in 2d 15h · Fri 13:59
                      91% left · 7d window from Fri 20 Nov 13:59
       Fable weekly   ░░░░░░░░   0% used  resets in 2d 15h · Fri 14:00
@@ -13,10 +13,11 @@ Claude                                                                2 accounts
                      2  fable  ready       expires Tue 9 Mar 2027 14:59
                      3  fable  ready       expires Tue 9 Mar 2027 14:59
     id a0000002-0000-4000-8000-000000000002
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     redeem a reset: jackin usage redeem <id> <n>
 
-  work2@example.com · Ultra                                  fetched 13h 57m ago
+  work2@example.com · Ultra                          stale · fetched 13h 57m ago
     Weekly           █░░░░░░░   2% used  resets in 5d 3h · Mon 02:00
                      98% left · 7d window from Mon 23 Nov 02:00
       Fable weekly   █░░░░░░░   4% used  resets in 5d 3h · Mon 02:00
@@ -28,11 +29,12 @@ Claude                                                                2 accounts
                      1  weekly ready       expires Fri 11 Dec 2026 05:00
                      2  fable  ready       expires Tue 9 Mar 2027 14:59
     id a0000003-0000-4000-8000-000000000003
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     redeem a reset: jackin usage redeem <id> <n>
 
 ChatGPT / Codex                                                       2 accounts
-  work@example.com · Pro 200                                 fetched 13h 57m ago
+  work@example.com · Pro 200                         stale · fetched 13h 57m ago
     Weekly           █░░░░░░░   1% used  resets in 4d 6h · Sun 05:12
                      99% left · 7d window from Sun 22 Nov 05:12
       Credits        19,290 credits · ≈ 771.60 USD
@@ -48,10 +50,11 @@ ChatGPT / Codex                                                       2 accounts
                      gpt-5.6-luna 754 · gpt-6.1-sol 558 · +5 more
                      per-day counts: jackin usage details --json
     id a0000001-0000-4000-8000-000000000001
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     redeem a reset: jackin usage redeem <id> <n>
 
-  home@example.com · Pro 200                                 fetched 13h 57m ago
+  home@example.com · Pro 200                         stale · fetched 13h 57m ago
     Weekly           █░░░░░░░   2% used  resets in 4d 12h · Sun 11:35
                      98% left · 7d window from Sun 22 Nov 11:35
       Credits        44,515 credits · ≈ 1,780.60 USD
@@ -68,37 +71,41 @@ ChatGPT / Codex                                                       2 accounts
                      gpt-6-luna 154 · +6 more
                      per-day counts: jackin usage details --json
     id a0000004-0000-4000-8000-000000000004
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     redeem a reset: jackin usage redeem <id> <n>
 
 Muse                                                                   1 account
-  work@example.com · Muse Code Max Usage                     fetched 13h 57m ago
+  work@example.com · Muse Code Max Usage             reset · fetched 13h 57m ago
     Weekly           ███████░  99% used  resets in 5d 8h · Mon 07:00
                      1% left · 7d window from Mon 23 Nov 07:00
       Session        ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago · 11:10 · was 9%
                      was 9% at fetch · 5h window from Tue 24 Nov 06:10
     id a0000005-0000-4000-8000-000000000005
+    source live API
     fetched Tue 24 Nov 08:39 · stale
 
 Grok                                                                   1 account
-  Grok Account · SuperGrok Heavy                             fetched 13h 57m ago
+  Grok Account · SuperGrok Heavy                     reset · fetched 13h 57m ago
     Weekly           ╌╌╌╌╌╌╌╌    -       reset 1h 49m ago · 20:47 · was 55%
                      was 55% at fetch · 7d window from Tue 17 Nov 20:47
     id a0000007-0000-4000-8000-000000000007
+    source live API
     fetched Tue 24 Nov 08:39 · stale
 
 Kimi                                                                   1 account
-  Kimi Code                                                  fetched 13h 57m ago
+  Kimi Code                                          reset · fetched 13h 57m ago
     Weekly           █░░░░░░░  <1% used  resets in 5d 22h · Mon 21:33
                      >99% left · 7d window from Mon 23 Nov 21:33 · exact 0.04%
       Session        ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago · 12:33 · was 0%
                      was 0% at fetch · 5h window from Tue 24 Nov 07:33
     id a0000008-0000-4000-8000-000000000008
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     region Global · auth API key
 
 Z.AI                                                                   1 account
-  Z.ai Account · GLM Coding Max                              fetched 13h 57m ago
+  Z.ai Account · GLM Coding Max                      stale · fetched 13h 57m ago
     Weekly           ░░░░░░░░   0% used  resets in 5d 0h · Sun 22:49
                      100% left · 7d window from Sun 22 Nov 22:49
       Session        ░░░░░░░░   0% used  reset not reported
@@ -110,32 +117,35 @@ Z.AI                                                                   1 account
                      1  weekly ready       expires Tue 22 Dec 2026 22:59
                      2  weekly queued      expires Tue 22 Dec 2026 22:59
     id a0000009-0000-4000-8000-000000000009
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     redeem a reset: jackin usage redeem <id> <n>
 
 MiniMax                                                                1 account
-  MiniMax Token Plan                                         fetched 13h 57m ago
+  MiniMax Token Plan                                 reset · fetched 13h 57m ago
     General weekly   ███░░░░░  34% used  resets in 8h 27m · Wed 07:04
                      66% left · 7d window from Wed 18 Nov 07:04
       General 5h     ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago · 13:39 · was 0%
                      was 0% at fetch · 5h window from Tue 24 Nov 08:39
     id a0000010-0000-4000-8000-000000000010
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     region Global · auth API key
 
 MiMo                                                                   1 account
-  MiMo Token Plan · max                                      fetched 13h 57m ago
+  MiMo Token Plan · max                              stale · fetched 13h 57m ago
     Token Plan       ███░░░░░  38% used  resets in 17d 8h · 12 Dec 06:59
                      31.5B of 82B credits used · 50.5B left
                      62% left
                      exact 31,525,748,922 of 82,000,000,000 credits used
     id a0000011-0000-4000-8000-000000000011
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     region Singapore · auto-renew on · MiMo Claw off · auth API key
     period started Wed 11 Nov 21:27
 
 Antigravity (Google AI)                                               2 accounts
-  personal@example.com #a0000013 · Google AI Ultra             fetched 1d 7h ago
+  personal@example.com #a0000013 · Google AI Ultra     reset · fetched 1d 7h ago
     Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
                      <1% left · 7d window from Thu 19 Nov 06:19 · exact 99.72%
       Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
@@ -146,6 +156,7 @@ Antigravity (Google AI)                                               2 accounts
                      >99% left · 7d window from Sat 21 Nov 19:05 · exact 0.28%
     ! also connected as #a0000014 (same provider and label)
     id a0000013-0000-4000-8000-000000000013
+    source live API
     fetched Mon 23 Nov 14:53 · stale
 
   personal@example.com #a0000014 · Google AI Ultra    failed · fetched 1d 5h ago
@@ -160,11 +171,12 @@ Antigravity (Google AI)                                               2 accounts
     ! refresh failed: HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28
     ! also connected as #a0000013 (same provider and label)
     id a0000014-0000-4000-8000-000000000014
+    source live API
     fetched Mon 23 Nov 17:06 · stale
     Google project example-project
 
 OpenCode                                                               1 account
-  work@example.com · Go Plus                                 fetched 13h 57m ago
+  work@example.com · Go Plus                         reset · fetched 13h 57m ago
     Monthly          █░░░░░░░  11% used  resets in 13d 15h · 8 Dec 14:15
                      89% left · 30d window from Sun 8 Nov 14:15
       Session        ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago · 13:28 · was 0%
@@ -172,15 +184,17 @@ OpenCode                                                               1 account
       Weekly         █░░░░░░░   8% used  resets in 5d 8h · Mon 07:00
                      92% left · 7d window from Mon 23 Nov 07:00
     id a0000006-0000-4000-8000-000000000006
+    source live API
     fetched Tue 24 Nov 08:39 · stale
 
 OpenRouter                                                             1 account
-  OpenRouter Account · Pay-as-you-go                         fetched 13h 57m ago
+  OpenRouter Account · Pay-as-you-go                 stale · fetched 13h 57m ago
     Free requests    ░░░░░░░░   0% used  resets in 8h 23m · Wed 07:00
                      0 of 1,000 requests used · 1,000 left
                      100% left · 24h window from Tue 24 Nov 07:00
       Spend          today 0 USD · week 0 USD · month 0 USD
                      BYOK spend 0 USD in every period
     id a0000012-0000-4000-8000-000000000012
+    source live API
     fetched Tue 24 Nov 08:39 · stale
     standard key; workspace balance needs a management key

@@ -312,11 +312,20 @@ pub fn offset_label(utc_offset_secs: i32) -> String {
     }
 }
 
-fn acquisition_verb(acquisition: AcquisitionMode) -> &'static str {
+pub fn acquisition_verb(acquisition: AcquisitionMode) -> &'static str {
     match acquisition {
         AcquisitionMode::PolledApi | AcquisitionMode::BrowserSession => "fetched",
         AcquisitionMode::ManualBrowserCapture => "captured",
         AcquisitionMode::PushStatusLine => "updated",
+    }
+}
+
+pub fn short_identity(identity: &str) -> String {
+    let trimmed = identity.trim();
+    if trimmed.chars().count() > 12 {
+        format!("{}…", trimmed.chars().take(12).collect::<String>())
+    } else {
+        trimmed.to_owned()
     }
 }
 
@@ -388,20 +397,51 @@ pub fn freshness(
             }
         })],
         FreshnessState::Fresh { fetched_at } => {
-            let text = if narrow {
-                format!("{} ago", age(Timestamp(fetched_at)))
-            } else {
-                format!("{verb} {} ago", age(Timestamp(fetched_at)))
+            let shown_age = age(Timestamp(fetched_at));
+            let (tone, text) = match (acquisition, narrow) {
+                (AcquisitionMode::PolledApi, true) => (Tone::Dim, format!("live {shown_age}")),
+                (AcquisitionMode::PolledApi, false) => {
+                    (Tone::Dim, format!("live · {verb} {shown_age} ago"))
+                }
+                (AcquisitionMode::BrowserSession, true) => (Tone::Dim, format!("web {shown_age}")),
+                (AcquisitionMode::BrowserSession, false) => {
+                    (Tone::Dim, format!("live (web) · {verb} {shown_age} ago"))
+                }
+                (AcquisitionMode::ManualBrowserCapture, true) => {
+                    (Tone::Warn, format!("manual {shown_age}"))
+                }
+                (AcquisitionMode::ManualBrowserCapture, false) => {
+                    (Tone::Warn, format!("manual · {verb} {shown_age} ago"))
+                }
+                (AcquisitionMode::PushStatusLine, true) => (Tone::Dim, format!("hook {shown_age}")),
+                (AcquisitionMode::PushStatusLine, false) => {
+                    (Tone::Dim, format!("hook · {verb} {shown_age} ago"))
+                }
             };
-            vec![Span::dim(text)]
+            vec![Span::new(text, tone)]
         }
         FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
             let secs = now.0.saturating_sub(fetched_at);
-            let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
-            let text = if narrow {
-                format!("{} ago", age(Timestamp(fetched_at)))
+            let is_reset = matches!(freshness, FreshnessState::PastReset { .. });
+            let tone = if acquisition == AcquisitionMode::ManualBrowserCapture || secs > 3600 {
+                Tone::Warn
             } else {
-                format!("{verb} {} ago", age(Timestamp(fetched_at)))
+                Tone::Dim
+            };
+            let (narrow_prefix, wide_prefix) = match (acquisition, is_reset) {
+                (AcquisitionMode::ManualBrowserCapture, _) => ("manual stale", "manual · stale"),
+                (AcquisitionMode::PolledApi, true) => ("reset", "reset"),
+                (AcquisitionMode::PolledApi, false) => ("stale", "stale"),
+                (AcquisitionMode::BrowserSession, true) => ("reset (web)", "reset (web)"),
+                (AcquisitionMode::BrowserSession, false) => ("stale (web)", "stale (web)"),
+                (AcquisitionMode::PushStatusLine, true) => ("hook reset", "hook reset"),
+                (AcquisitionMode::PushStatusLine, false) => ("hook stale", "hook stale"),
+            };
+            let shown_age = age(Timestamp(fetched_at));
+            let text = if narrow {
+                format!("{narrow_prefix} {shown_age}")
+            } else {
+                format!("{wide_prefix} · {verb} {shown_age} ago")
             };
             vec![Span::new(text, tone)]
         }
@@ -455,20 +495,22 @@ pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
 pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<String> {
     match account.recovery_action() {
         Some(RecoveryAction::Recapture) => Some(
-            if matches!(
-                account.outcome,
-                LastOutcome::Failed {
-                    kind: FailureKind::Authentication,
-                    ..
-                }
-            ) {
+            if account.acquisition == AcquisitionMode::ManualBrowserCapture
+                || matches!(
+                    account.outcome,
+                    LastOutcome::Failed {
+                        kind: FailureKind::Authentication,
+                        ..
+                    }
+                )
+            {
                 capture_login_command(account.id, form)
             } else {
                 capture_command(account.id, form)
             },
         ),
         Some(RecoveryAction::Reconnect) => Some(reconnect_command(account.id, form)),
-        _ if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
+        Some(_) if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
             Some(capture_login_command(account.id, form))
         }
         _ => None,
@@ -487,13 +529,13 @@ pub fn status_line_note(at: Timestamp, now: Timestamp) -> String {
 }
 
 pub fn capture_note(id: uuid::Uuid, at: Option<Timestamp>, now: Timestamp) -> String {
-    let cmd = capture_command(id, IdForm::Hyphenated);
+    let cmd = capture_login_command(id, IdForm::Hyphenated);
     match at {
         Some(at) => format!(
-            "captured {} ago · import capture: {cmd}",
+            "manual snapshot, captured {} ago · run: {cmd}",
             rel(now.0.saturating_sub(at.0))
         ),
-        None => format!("import capture: {cmd}"),
+        None => format!("manual snapshot · run: {cmd}"),
     }
 }
 
