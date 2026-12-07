@@ -120,6 +120,54 @@ async fn all_usage_groups_main_limits_with_used_percent_reset_and_rolled_over_wi
 }
 
 #[tokio::test]
+async fn all_usage_board_exposes_a_provider_grouped_aligned_table() -> TestResult {
+    let (lab, _) = seeded().await?;
+    let all = board(&lab, false).await?;
+    let table = jackin_tui::all_usage_table(&all);
+    assert!(!table.groups.is_empty());
+    assert_eq!(table.groups[0].provider, "Claude");
+    for group in &table.groups {
+        assert!(!group.rows.is_empty(), "{}", group.provider);
+        for row in &group.rows {
+            assert!(!row.account_label.trim().is_empty(), "{row:?}");
+            assert!(!row.reading.trim().is_empty(), "{row:?}");
+            assert!(!row.value.contains('…'), "{row:?}");
+        }
+    }
+    let rendered = table.render(120);
+    assert!(rendered.iter().any(|line| line == "Claude"), "{rendered:?}");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Account") && line.contains("Reading")),
+        "{rendered:?}"
+    );
+    for provider in &all.providers {
+        let widths: Vec<usize> = provider
+            .accounts
+            .iter()
+            .map(|entry| jackin_usage::presentation::display_width(&entry.label))
+            .collect();
+        if widths.len() > 1 {
+            assert!(
+                widths.iter().all(|width| *width == widths[0]),
+                "{}: {widths:?}",
+                provider.id
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_usage_aligns_account_and_reading_columns_at_120x40() -> TestResult {
+    let (screen, ids) = list_screen(120, 40, Go::AllUsage).await?;
+    assert!(screen.contains("Weekly"), "{screen}");
+    assert!(!screen.contains("Week…"), "{screen}");
+    assert_golden(&format!("{GOLDEN}/usage_all_120x40.txt"), &screen, &ids)
+}
+
+#[tokio::test]
 async fn accounts_page_lists_usage_accounts_in_provider_order() -> TestResult {
     let (mut lab, accounts) = seeded().await?;
     lab.console
@@ -406,9 +454,9 @@ async fn all_usage_marks_stale_and_duplicate_accounts_at_80x24() -> TestResult {
     lab.console.settle().await?;
     let top = lab.console.screen();
     assert!(
-        lines_with(&top, "Claude · work@example.com · Weekly")
+        lines_with(&top, "Claude · work@example.com")
             .iter()
-            .any(|line| line.contains("9% used")),
+            .any(|line| line.contains("Weekly") && line.contains("9% used")),
         "{top}"
     );
     focus_row(&mut lab)?;

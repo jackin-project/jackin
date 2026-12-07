@@ -6,6 +6,7 @@ mod exact;
 mod model;
 mod render;
 mod rows;
+mod table;
 mod width;
 
 use std::error::Error;

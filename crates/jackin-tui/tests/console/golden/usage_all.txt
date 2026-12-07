@@ -3,7 +3,7 @@
  ╭─ All Usage ────────────────────────────────────────────────── 14 accounts ─╮ 
  │   Priority    Providers    Refresh    Attention…    Metrics                │ 
  │  Account / reading                                                Value    │ 
- │  ▎› Claude · work@example.com · Weekly                  9% used · 2d 15h ┃ │ 
+ │  ▎› Claude · work@example.com  · Weekly                 9% used · 2d 15h ┃ │ 
  │     Claude · work2@example.com · Weekly                  2% used · 5d 3h ┃ │ 
  │     ChatGPT / Codex · work@example.com · Weekly          1% used · 4d 6h ┃ │ 
  │     ChatGPT / Codex · home@example.com · Weekly         2% used · 4d 12h ┃ │ 

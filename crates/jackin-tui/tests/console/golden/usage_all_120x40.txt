@@ -1,0 +1,40 @@
+  jackin❯    File   Go   Help                                       Usage › Overview  inside the sandbox  no instances  
+                                                                                                                        
+ ╭─ All Usage ────────────────────────────────────────────────────────────────────────────────────────── 14 accounts ─╮ 
+ │   Priority    Providers    Refresh    Attention…    Metrics                                                        │ 
+ │  Account / reading                                    Value       Claude · work@example.com               Claude   │ 
+ │  ▎› Claude · work@example.com  · Weekly    … 9% used · 2d 15h     ──────────────────────────────────────────────   │ 
+ │     Claude · work2@example.com · Weekly       2% used · 5d 3h     Weekly           9% used · 2d 15h                │ 
+ │     ChatGPT / Codex · work@example.com · Wee… 1% used · 4d 6h     Fable weekly     0% used · 2d 15h                │ 
+ │     ChatGPT / Codex · home@example.com · We… 2% used · 4d 12h     Limit resets     3 ready · next expires 11 Dec   │ 
+ │     Muse · work@example.com · Weekly         99% used · 5d 8h                                                      │ 
+ │     Grok Account · Weekly          reset 1h 49m ago · was 55%                                                      │ 
+ │     Kimi Code · Weekly                      <1% used · 5d 22h                                                      │ 
+ │     Z.ai Account · Weekly                     0% used · 5d 0h                                                      │ 
+ │     MiniMax Token Plan · General weekly     34% used · 8h 27m                                                      │ 
+ │     MiMo Token Plan · Token Plan            38% used · 17d 8h                                                      │ 
+ │     #a0000013 · personal@example.com · Cla… >99% used · 1d 7h                                                      │ 
+ │     #a0000014 · personal@example.com · Cla… >99% used · 1d 7h                                                      │ 
+ │     OpenCode · work@example.com · Monthly  11% used · 13d 15h                                                      │ 
+ │     OpenRouter Account · Free requests       0% used · 8h 23m                                                      │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ │                                                                                                                    │ 
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ 
+                                                                                                                        
+ p Priority  → Full text  a All Usage  ↑↓ Move  Enter Open  r Refresh  m Accounts  Esc Back  R Roles  D Doctor          

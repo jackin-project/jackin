@@ -468,6 +468,12 @@ pub async fn reload_usage_board(
         .collect())
 }
 
+pub fn all_usage_table(
+    board: &jackin_console::usage_connections::UsageBoard,
+) -> jackin_usage::presentation::AllUsageTable {
+    board::all_table(&board.rows, &board.providers)
+}
+
 pub fn read_usage_board(
     service: &OwnedLogin,
     priority: bool,

@@ -547,6 +547,83 @@ fn attention(view: &UsageView, accounts: &[UsageEntry]) -> Vec<UsageEntry> {
         .collect()
 }
 
+pub(crate) fn all_table(
+    rows: &[BoardMetric],
+    providers: &[BoardProvider],
+) -> display::AllUsageTable {
+    display::AllUsageTable::new(rows.iter().map(|row| {
+        let account_label = row
+            .account
+            .as_ref()
+            .and_then(|id| {
+                providers
+                    .iter()
+                    .find(|provider| provider.id == row.provider)
+                    .and_then(|provider| provider.accounts.iter().find(|entry| &entry.id == id))
+                    .map(|entry| entry.label.trim_end().to_owned())
+            })
+            .unwrap_or_else(|| {
+                row.title
+                    .strip_suffix(&format!(" · {}", row.label))
+                    .map_or_else(|| row.title.clone(), str::to_owned)
+            });
+        display::AllUsageRow {
+            provider: row.group.clone(),
+            account_label,
+            reading: row.label.clone(),
+            value: row.value.clone(),
+        }
+    }))
+}
+
+fn align_all(rows: &mut [BoardMetric], providers: &mut [BoardProvider]) {
+    let mut provider_ids: Vec<String> = Vec::new();
+    for row in rows.iter() {
+        if !provider_ids.contains(&row.provider) {
+            provider_ids.push(row.provider.clone());
+        }
+    }
+    for id in &provider_ids {
+        let Some(provider) = providers.iter_mut().find(|provider| &provider.id == id) else {
+            continue;
+        };
+        let total = provider
+            .accounts
+            .iter()
+            .map(|entry| display::display_width(&entry.label))
+            .max()
+            .unwrap_or(0);
+        let segment = provider
+            .accounts
+            .iter()
+            .map(|entry| {
+                display::display_width(entry.label.split(" · ").next().unwrap_or_default())
+            })
+            .max()
+            .unwrap_or(0);
+        for entry in &mut provider.accounts {
+            let label = entry.label.clone();
+            entry.label = match label.split_once(" · ") {
+                Some((first, rest)) => format!(
+                    "{} · {}",
+                    display::pad_display(first, segment),
+                    display::pad_display(rest, total.saturating_sub(segment + 3))
+                ),
+                None => display::pad_display(&label, total),
+            };
+        }
+        let reading_w = rows
+            .iter()
+            .filter(|row| &row.provider == id)
+            .map(|row| display::display_width(&row.label))
+            .max()
+            .unwrap_or(0);
+        for row in rows.iter_mut().filter(|row| &row.provider == id) {
+            row.label = display::pad_display(&row.label, reading_w);
+        }
+    }
+}
+
 pub(super) fn load(
     service: &OwnedLogin,
     priority: bool,
@@ -583,7 +660,7 @@ pub(super) fn load(
         jackin_core::Timestamp(now),
         service.utc_offset_secs(),
     )?;
-    let rows: Vec<BoardMetric> = if priority {
+    let mut rows: Vec<BoardMetric> = if priority {
         priority_rows(&view, &data, &accounts, &registry)
     } else {
         all_rows(&view, &data, &accounts, &registry)
@@ -628,7 +705,7 @@ pub(super) fn load(
         warning: data.settings.warning,
         critical: data.settings.critical,
     };
-    let providers = jackin_usage::catalog::providers()
+    let mut providers = jackin_usage::catalog::providers()
         .map(|product| BoardProvider {
             id: product.id.into(),
             name: product.name.into(),
@@ -643,7 +720,10 @@ pub(super) fn load(
                 .collect(),
             unavailable_reason: None,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if !priority {
+        align_all(&mut rows, &mut providers);
+    }
     Ok(UsageBoard {
         providers,
         priority,

@@ -849,3 +849,139 @@ pub fn join_captions(parts: &[impl std::borrow::Borrow<str>]) -> String {
 pub fn waiting(label: &str) -> String {
     caption(label, "Waiting for usage")
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllUsageRow {
+    pub provider: String,
+    pub account_label: String,
+    pub reading: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllUsageGroup {
+    pub provider: String,
+    pub rows: Vec<AllUsageRow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AllUsageTable {
+    pub groups: Vec<AllUsageGroup>,
+}
+
+pub fn display_width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+pub fn pad_display(text: &str, width: usize) -> String {
+    let missing = width.saturating_sub(display_width(text));
+    format!("{text}{}", " ".repeat(missing))
+}
+
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    if width == 0 || display_width(text) <= width {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        line.push(ch);
+        used += w;
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+impl AllUsageTable {
+    pub fn new(rows: impl IntoIterator<Item = AllUsageRow>) -> Self {
+        let mut groups: Vec<AllUsageGroup> = Vec::new();
+        for row in rows {
+            match groups
+                .iter_mut()
+                .find(|group| group.provider == row.provider)
+            {
+                Some(group) => group.rows.push(row),
+                None => groups.push(AllUsageGroup {
+                    provider: row.provider.clone(),
+                    rows: vec![row],
+                }),
+            }
+        }
+        Self { groups }
+    }
+
+    pub fn account_width(&self) -> usize {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| display_width(&row.account_label))
+            .max()
+            .unwrap_or(0)
+            .max(display_width("Account"))
+    }
+
+    pub fn reading_width(&self) -> usize {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| display_width(&row.reading))
+            .max()
+            .unwrap_or(0)
+            .max(display_width("Reading"))
+    }
+
+    pub fn render(&self, width: usize) -> Vec<String> {
+        let reading_w = self.reading_width();
+        let value_w = self
+            .groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| display_width(&row.value))
+            .max()
+            .unwrap_or(0)
+            .max(display_width("Value"));
+        let account_w = if width == 0 {
+            self.account_width()
+        } else {
+            self.account_width()
+                .min(width.saturating_sub(reading_w + value_w + 6).max(1))
+        };
+        let mut lines = Vec::new();
+        for group in &self.groups {
+            lines.push(group.provider.clone());
+            lines.push(format!(
+                "  {}  {}  Value",
+                pad_display("Account", account_w),
+                pad_display("Reading", reading_w)
+            ));
+            for row in &group.rows {
+                render_row(&mut lines, row, account_w, reading_w);
+            }
+        }
+        lines
+    }
+}
+
+fn render_row(lines: &mut Vec<String>, row: &AllUsageRow, account_w: usize, reading_w: usize) {
+    let chunks = wrapped(&row.account_label, account_w);
+    for (index, chunk) in chunks.iter().enumerate() {
+        if index == 0 {
+            lines.push(format!(
+                "  {}  {}  {}",
+                pad_display(chunk, account_w),
+                pad_display(&row.reading, reading_w),
+                row.value
+            ));
+        } else {
+            lines.push(format!("  {}", pad_display(chunk, account_w)));
+        }
+    }
+}
