@@ -38,6 +38,7 @@ mod signals;
 mod support;
 mod usage;
 mod usage_details;
+mod usage_local;
 mod usage_ls;
 mod usage_only;
 mod usage_openrouter;
