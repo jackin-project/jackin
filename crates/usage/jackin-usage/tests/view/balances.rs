@@ -262,10 +262,21 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
 {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
-    let mut only_balance = platform_account("OpenAI acct-a", "org-AAAAAAAAAAAAAAAAAAAA");
-    only_balance.id = Uuid::from_u128(1);
+    let mut fresh_balance = platform_account("OpenAI acct-a", "org-AAAAAAAAAAAAAAAAAAAA");
+    fresh_balance.id = Uuid::from_u128(1);
+    fresh_balance.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 60,
+    };
+    let mut stale_balance = platform_account("OpenAI acct-stale", "org-CCCCCCCCCCCCCCCCCCCC");
+    stale_balance.id = Uuid::from_u128(3);
+    stale_balance.freshness = FreshnessState::Stale {
+        fetched_at: NOW.0 - 50_000,
+    };
     let mut with_offer = platform_account("Google Cloud acct-b", "billing-bbbb");
     with_offer.id = Uuid::from_u128(2);
+    with_offer.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 60,
+    };
     with_offer.notes.push(Note::Offer {
         key: "trial".to_owned(),
         label: "Free trial upgrade".to_owned(),
@@ -275,7 +286,7 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
         expires_at: None,
         detail: Some("Upgrade to a full account".to_owned()),
     });
-    with_platform(&mut view, vec![only_balance]);
+    with_platform(&mut view, vec![fresh_balance, stale_balance]);
     view.groups.push(ProviderGroup {
         provider: UsageProvider::GoogleCloudBilling,
         name: "Google Cloud",
@@ -284,8 +295,12 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
     let summary_120 = text(&view, 120);
     assert!(summary_120.contains("Balances ("), "{summary_120}");
     assert!(
-        !summary_120.contains("OpenAI Platform               "),
-        "{summary_120}"
+        !summary_120.contains("  acct-a "),
+        "fresh balance-only card should be omitted at 120 cols:\n{summary_120}"
+    );
+    assert!(
+        summary_120.contains("  acct-stale "),
+        "stale balance-only card should remain visible at 120 cols:\n{summary_120}"
     );
     assert!(summary_120.contains("Free trial upgrade"), "{summary_120}");
     let summary_80 = text(&view, 80);

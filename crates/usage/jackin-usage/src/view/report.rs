@@ -60,7 +60,11 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         let visible: Vec<&AccountQuota> = group
             .accounts
             .iter()
-            .filter(|account| !omit_balance_only || !account.is_balance_only())
+            .filter(|account| {
+                !omit_balance_only
+                    || !account.is_balance_only()
+                    || account.freshness.is_stale_with(&account.outcome)
+            })
             .collect();
         if visible.is_empty() {
             continue;
