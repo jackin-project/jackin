@@ -395,7 +395,7 @@ pub fn extract_openai_platform(
         && latest_header != expected_org
     {
         return ExtractOutcome::IdentityMismatch {
-            observed: latest_header.to_owned(),
+            observed: jackin_core::plain(latest_header),
         };
     }
 
@@ -404,7 +404,7 @@ pub fn extract_openai_platform(
     let api_matched = api_orgs.iter().any(|org| org == expected_org);
     if !api_orgs.is_empty() && !api_matched {
         return ExtractOutcome::IdentityMismatch {
-            observed: api_orgs[0].clone(),
+            observed: jackin_core::plain(&api_orgs[0]),
         };
     }
 
@@ -420,7 +420,9 @@ pub fn extract_openai_platform(
             .find(|org| org.as_str() != expected_org)
             .cloned()
             .unwrap_or_else(|| dom_orgs[0].clone());
-        return ExtractOutcome::IdentityMismatch { observed: other };
+        return ExtractOutcome::IdentityMismatch {
+            observed: jackin_core::plain(&other),
+        };
     }
 
     let org_matched = api_matched || dom_matched;
@@ -694,7 +696,9 @@ pub fn extract_google_cloud_billing(
         Some(Err(reason)) => return ExtractOutcome::AuthRequired(reason.to_owned()),
         Some(Ok(observed)) => {
             if !observed.eq_ignore_ascii_case(expected_billing_id) {
-                return ExtractOutcome::IdentityMismatch { observed };
+                return ExtractOutcome::IdentityMismatch {
+                    observed: jackin_core::plain(&observed),
+                };
             }
         }
     }
@@ -907,8 +911,9 @@ fn ascii_space_starts_separate_number(after_space: &str) -> bool {
     false
 }
 
-fn parse_number_prefix(s: &str) -> Option<f64> {
+fn parse_number_prefix_span(s: &str) -> Option<(f64, usize)> {
     let trimmed = s.trim_start();
+    let leading = s.len() - trimmed.len();
     let mut end = 0;
     let mut seen_sep = false;
     let mut iter = trimmed.char_indices().peekable();
@@ -933,10 +938,54 @@ fn parse_number_prefix(s: &str) -> Option<f64> {
     }
     let raw = trimmed[..end].trim_end_matches(['.', ',']);
     let normalized = normalize_number_token(raw)?;
-    normalized
+    let amount = normalized
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
+    Some((amount, leading + raw.len()))
+}
+
+fn is_minus_sign(ch: char) -> bool {
+    matches!(ch, '-' | '\u{2212}')
+}
+
+fn has_leading_negative_sign(text: &str, start: usize) -> bool {
+    let before = &text[..start];
+    let Some(last) = before.chars().next_back() else {
+        return false;
+    };
+    if is_minus_sign(last) {
+        return true;
+    }
+    if is_group_space(last) {
+        let without_spaces = before.trim_end_matches(is_group_space);
+        if let Some(sign) = without_spaces.chars().next_back()
+            && is_minus_sign(sign)
+        {
+            let before_sign = &without_spaces[..without_spaces.len() - sign.len_utf8()];
+            let preceded_by_word = before_sign
+                .trim_end_matches(is_group_space)
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            return !preceded_by_word;
+        }
+    }
+    false
+}
+
+fn is_accounting_parenthesized(text: &str, start: usize, end: usize) -> bool {
+    let before_paren = text[..start]
+        .trim_end_matches(is_group_space)
+        .ends_with('(');
+    let after_paren = text[end..]
+        .trim_start_matches(is_group_space)
+        .starts_with(')');
+    before_paren && after_paren
+}
+
+fn is_negative_or_parenthesized(text: &str, start: usize, end: usize) -> bool {
+    has_leading_negative_sign(text, start) || is_accounting_parenthesized(text, start, end)
 }
 
 fn extract_trailing_number_token(before: &str) -> Option<(usize, &str)> {
@@ -973,7 +1022,8 @@ fn has_bare_dollar_amount(text: &str) -> bool {
     for (idx, &b) in bytes.iter().enumerate() {
         if b == b'$'
             && preceding_is_non_alpha(text, idx)
-            && parse_number_prefix(&text[idx + 1..]).is_some()
+            && let Some((_, span)) = parse_number_prefix_span(&text[idx + 1..])
+            && !is_negative_or_parenthesized(text, idx, idx + 1 + span)
         {
             return true;
         }
@@ -1018,7 +1068,10 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
             if needs_alpha_boundary && !preceding_is_non_alpha(text, idx) {
                 continue;
             }
-            if let Some(amount) = parse_number_prefix(&text[idx + prefix.len()..]) {
+            let after_idx = idx + prefix.len();
+            if let Some((amount, span)) = parse_number_prefix_span(&text[after_idx..])
+                && !is_negative_or_parenthesized(text, idx, after_idx + span)
+            {
                 record(idx, prefix.len(), amount, iso);
             }
         }
@@ -1032,10 +1085,13 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
             if !preceding_is_non_alpha(text, idx) || !after_ok {
                 continue;
             }
-            if let Some(amount) = parse_number_prefix(&text[after_idx..]) {
+            if let Some((amount, span)) = parse_number_prefix_span(&text[after_idx..])
+                && !is_negative_or_parenthesized(text, idx, after_idx + span)
+            {
                 record(idx, iso.len(), amount, iso);
             }
             if let Some((pos, candidate)) = extract_trailing_number_token(&text[..idx])
+                && !is_negative_or_parenthesized(text, pos, after_idx)
                 && let Some(normalized) = normalize_number_token(candidate)
                 && let Ok(amount) = normalized.parse::<f64>()
                 && amount.is_finite()
@@ -1049,7 +1105,8 @@ fn parse_amount_with_currency(text: &str, allow_bare_dollar: bool) -> Option<(f6
     if allow_bare_dollar {
         for (idx, _) in text.match_indices('$') {
             if preceding_is_non_alpha(text, idx)
-                && let Some(amount) = parse_number_prefix(&text[idx + 1..])
+                && let Some((amount, span)) = parse_number_prefix_span(&text[idx + 1..])
+                && !is_negative_or_parenthesized(text, idx, idx + 1 + span)
             {
                 record(idx, 1, amount, "USD");
             }

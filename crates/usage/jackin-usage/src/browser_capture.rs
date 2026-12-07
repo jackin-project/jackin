@@ -636,21 +636,21 @@ async fn poll_until_ready(
                 }
             }
             extract::ExtractOutcome::IdentityMismatch { observed } => {
+                let safe_observed = plain(&observed);
+                let safe_expected = plain(&request.expected_identity);
                 if request.mode == CaptureMode::Headless {
                     return Err(BrowserCaptureError::AuthRequired(format!(
-                        "profile is signed in to {observed} instead of {}; run jackin usage capture {} --login and switch account",
-                        request.expected_identity,
+                        "profile is signed in to {safe_observed} instead of {safe_expected}; run jackin usage capture {} --login and switch account",
                         request.account_id.hyphenated()
                     )));
                 }
                 state.reset_captured_state();
-                if state.noted_mismatches.insert(observed.clone())
+                if state.noted_mismatches.insert(safe_observed.clone())
                     && let Some(tx) = &notes
                 {
                     let _sent = tx
                         .send(format!(
-                            "Browser is showing {observed}; switch to {} to finish setup.",
-                            request.expected_identity
+                            "Browser is showing {safe_observed}; switch to {safe_expected} to finish setup."
                         ))
                         .await;
                 }

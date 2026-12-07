@@ -663,6 +663,7 @@ fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
             "USD",
             10_000.0,
         ),
+        ("Total - Credit balance\nUS$42.00", "USD", 4_200.0),
     ] {
         let grouped_page = PageSnapshot {
             url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
@@ -699,6 +700,13 @@ fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
         "Credit balance\nUSD 1 234.567\n",
         "Credit balance\n1 23 EUR\n",
         "Credit balance\n100.50 2027 EUR\n",
+        "Credit balance\n-US$42.00\n",
+        "Credit balance\n\u{2212}US$42.00\n",
+        "Credit balance\n-42.00 USD\n",
+        "Credit balance\n-$42.00\n",
+        "Credit balance\nUS$-42.00\n",
+        "Credit balance\n(US$42.00)\n",
+        "Credit balance\n(42.00 USD)\n",
     ] {
         let bad_page = PageSnapshot {
             url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
@@ -711,6 +719,25 @@ fn pure_space_grouped_and_line_boundary_amount_cases() -> Result<()> {
                 ExtractOutcome::Pending | ExtractOutcome::ParseError(_)
             ),
             "malformed amount should not be truncated: {malformed:?}"
+        );
+    }
+
+    for neg_openai in [
+        "Organization org-neg\nCredit balance\n-$42.00\n",
+        "Organization org-neg\nCredit balance\n($42.00)\n",
+        "Organization org-neg\nCredit balance\n$-42.00\n",
+    ] {
+        let page = PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+            title: "Billing".to_owned(),
+            text: neg_openai.to_owned(),
+        };
+        assert!(
+            matches!(
+                extract_openai_platform("org-neg", &page, &[], &[], NOW),
+                ExtractOutcome::Pending | ExtractOutcome::ParseError(_)
+            ),
+            "negative OpenAI balance must be rejected: {neg_openai:?}"
         );
     }
     Ok(())
@@ -1969,5 +1996,117 @@ async fn failed_store_browser_session_leaves_no_orphaned_vault_secret_or_profile
     assert_eq!(vault.slot_count(), 0);
     assert!(db.browser_profile(id)?.is_none());
     assert_eq!(db.version(id)?, initial_version);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_terminates_surviving_grandchild_in_process_group() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let bin_dir = TempDir::new()?;
+    let pid_file = bin_dir.path().join("grandchild.pid");
+    let stub = bin_dir.path().join("chromium");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1 3<&- 4>&- &\nprintf '%s' \"$!\" > \"{}\"\nexit 17\n",
+            pid_file.display()
+        ),
+    )?;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
+    let launcher = SystemBrowserLauncher::with_path_only(bin_dir.path().to_path_buf());
+    let service = make_login(&path, clock, vault, launcher);
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Pgrp", "org-pgrp")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let err = service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        LoginError::BrowserCapture(BrowserCaptureError::Protocol(_))
+    ));
+
+    let pid_raw: i32 = std::fs::read_to_string(&pid_file)?.trim().parse()?;
+    let grandchild = rustix::process::Pid::from_raw(pid_raw).ok_or("invalid grandchild pid")?;
+    assert!(
+        rustix::process::test_kill_process(grandchild).is_err(),
+        "grandchild pid {pid_raw} survived browser process-group shutdown"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatch_note_and_error_sanitize_terminal_control_sequences() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = MemoryVault::shared();
+
+    let evil_org = "org-evil\x1b]52;c;AAAA\x07";
+    let mismatch_frame = CdpFrame {
+        page: PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+            title: "Billing".to_owned(),
+            text: "Credit balance\n$50.00\n".to_owned(),
+        },
+        events: vec![(
+            "Network.requestWillBeSent".to_owned(),
+            json!({
+                "requestId": "req-evil",
+                "request": {
+                    "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+                    "headers": {"OpenAI-Organization": evil_org}
+                }
+            }),
+        )],
+        bodies: Vec::new(),
+    };
+    let frames = Arc::new(Mutex::new(VecDeque::from([
+        mismatch_frame,
+        openai_ready_frame("org-expected", 50.0),
+    ])));
+    let (pipe, _) = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let stub = write_chromium_stub(&pipe)?;
+    let service = make_login(&path, clock, vault, stub.launcher.clone());
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                "Sanitize",
+                "org-expected",
+            )
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    let (notes_tx, mut notes_rx) = mpsc::channel(16);
+    service
+        .capture_browser_account(
+            id,
+            Some(CaptureMode::InteractiveLogin),
+            Some(notes_tx),
+            &cancel,
+        )
+        .await?;
+
+    let mut notes = Vec::new();
+    while let Ok(note) = notes_rx.try_recv() {
+        notes.push(note);
+    }
+    let mismatch_note = notes
+        .iter()
+        .find(|n| n.contains("org-evil"))
+        .ok_or("missing mismatch note")?;
+    assert!(
+        !mismatch_note.chars().any(|c| c.is_control() && c != '\n'),
+        "control sequence leaked into mismatch note: {mismatch_note:?}"
+    );
     Ok(())
 }

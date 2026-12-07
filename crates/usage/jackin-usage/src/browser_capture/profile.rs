@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tokio::net::unix::pipe::{Receiver, Sender};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
@@ -236,39 +236,46 @@ impl SystemBrowserProcess {
         }
     }
 
-    fn signal_group(&self, signal: Signal) {
-        if let Some(pgid) = self.pgid {
-            let _sent = kill_process_group(pgid, signal);
+    async fn wait_group_exit(&mut self, pgid: Pid, timeout: Duration, leader_reaped: &mut bool) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while tokio::time::Instant::now() < deadline {
+            if !*leader_reaped && self.child.try_wait().ok().flatten().is_some() {
+                *leader_reaped = true;
+            }
+            if *leader_reaped && test_kill_process_group(pgid).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
     pub(crate) async fn shutdown(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none()
-            && tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, self.child.wait())
-                .await
-                .is_err()
-        {
-            self.signal_group(Signal::TERM);
-            if tokio::time::timeout(TERM_EXIT_TIMEOUT, self.child.wait())
-                .await
-                .is_err()
-            {
-                self.signal_group(Signal::KILL);
+        if let Some(pgid) = self.pgid.take() {
+            let _term = kill_process_group(pgid, Signal::TERM);
+            let mut leader_reaped = false;
+            self.wait_group_exit(pgid, GRACEFUL_EXIT_TIMEOUT, &mut leader_reaped)
+                .await;
+            if test_kill_process_group(pgid).is_ok() {
+                let _kill = kill_process_group(pgid, Signal::KILL);
+                self.wait_group_exit(pgid, TERM_EXIT_TIMEOUT, &mut leader_reaped)
+                    .await;
+            }
+            if !leader_reaped {
                 let _killed = self.child.kill().await;
                 let _reaped = self.child.wait().await;
             }
         }
-        self.pgid = None;
         self.profile_dir.cleanup();
     }
 }
 
 impl Drop for SystemBrowserProcess {
     fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            self.signal_group(Signal::TERM);
-            self.signal_group(Signal::KILL);
+        if let Some(pgid) = self.pgid.take() {
+            let _kill = kill_process_group(pgid, Signal::KILL);
         }
+        let _started = self.child.start_kill();
+        let _reaped = self.child.try_wait();
         self.profile_dir.cleanup();
     }
 }
