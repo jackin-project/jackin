@@ -44,6 +44,7 @@ fn needing_sign_in(seeded: &Seeded) -> Result<UsageView> {
                         kind,
                         message,
                         retry_at,
+                        ..
                     },
                     _,
                 ) => {

@@ -265,6 +265,7 @@ fn readings_distinguish_fresh_stale_failed_and_report_the_retry() -> Result<()> 
             kind: FailureKind::Service,
             message: "HTTP 403 SERVICE_DISABLED".to_owned(),
             retry_at: Some(1_795_447_730),
+            failed_at: Some(1_795_447_430),
         }
     );
     assert_eq!(view.stale_ages().len(), 14);

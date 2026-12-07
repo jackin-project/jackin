@@ -86,6 +86,7 @@ impl OutcomeExport {
                 kind,
                 message,
                 retry_at,
+                ..
             } => Self::Failed {
                 kind,
                 message,

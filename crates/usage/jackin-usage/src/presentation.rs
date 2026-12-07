@@ -6,8 +6,8 @@ use crate::dashboard::{DashboardRow, DashboardSettings};
 use crate::onboarding::OwnedLogin;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use crate::view::{
-    self, AccountQuota, Attention, Ctx, Depth, Line, Meter, Note, UsageView, Used, ViewFilter,
-    card, detail as extras, short_id, text,
+    self, AccountQuota, Attention, Ctx, Depth, Line, Meter, Note, OfferState, UsageView, Used,
+    ViewFilter, card, detail as extras, short_id, text,
 };
 use jackin_core::plain;
 use serde_json::Value;
@@ -518,6 +518,119 @@ pub fn attention_rows(view: &UsageView) -> Vec<AttentionRow> {
         .collect()
 }
 
+fn enrich_attention_reading(
+    view: &UsageView,
+    quota: &AccountQuota,
+    item: &Attention,
+    detail: &str,
+    reading: &mut ReadingText,
+) {
+    let expiry_in = |at: jackin_core::Timestamp| {
+        let days = at.0.saturating_sub(view.now.0) / 86_400;
+        if days >= 1 {
+            format!("in {days}d")
+        } else {
+            "in <1d".to_owned()
+        }
+    };
+    match item {
+        Attention::ExpiringBalance { key, .. } => {
+            if let Some((label, amount, unit, at)) =
+                quota.notes.iter().find_map(|note| match note {
+                    Note::Balance {
+                        key: known,
+                        label,
+                        amount,
+                        unit,
+                        expires_at: Some(at),
+                        ..
+                    } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                    _ => None,
+                })
+            {
+                let amount_text = text::amount(amount, unit);
+                let date_text = text::date(at, view.now, view.utc_offset_secs);
+                let relative = expiry_in(at);
+                reading.value = format!("{amount_text} · expires {date_text} ({relative})");
+                let mut inspector = reading.inspector.clone();
+                inspector.push(format!("{label} · {amount_text}"));
+                inspector.push(format!("expires {date_text} ({relative})"));
+                reading.inspector = inspector;
+                reading.details = vec![
+                    detail.to_owned(),
+                    format!("{label} · {amount_text}"),
+                    format!(
+                        "expires {} ({relative})",
+                        text::full_date(at, view.now, view.utc_offset_secs, true)
+                    ),
+                ];
+            }
+        }
+        Attention::Claimable { meter, .. } => {
+            if let Some((label, amount, unit, expires_at)) =
+                quota.notes.iter().find_map(|note| match note {
+                    Note::Offer {
+                        key,
+                        label,
+                        state: OfferState::Eligible,
+                        amount,
+                        unit,
+                        expires_at,
+                        ..
+                    } if key == meter => Some((label.clone(), *amount, *unit, *expires_at)),
+                    _ => None,
+                })
+            {
+                let amount_text = amount.map(|value| match unit {
+                    Some(unit) => text::amount(value, unit),
+                    None => text::number(value),
+                });
+                let mut value_parts = vec!["claimable".to_owned()];
+                value_parts.extend(amount_text.clone());
+                value_parts.extend(expires_at.map(|at| {
+                    format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
+                }));
+                reading.value = value_parts.join(" · ");
+                let claim_line = match &amount_text {
+                    Some(amount) => format!("{label} · {amount} · claimable"),
+                    None => format!("{label} · claimable"),
+                };
+                let mut inspector = reading.inspector.clone();
+                inspector.push(claim_line.clone());
+                inspector.extend(expires_at.map(|at| {
+                    format!(
+                        "expires {} ({})",
+                        text::date(at, view.now, view.utc_offset_secs),
+                        expiry_in(at)
+                    )
+                }));
+                reading.inspector = inspector;
+                let mut details = vec![detail.to_owned(), claim_line];
+                details.extend(expires_at.map(|at| {
+                    format!(
+                        "expires {}",
+                        text::full_date(at, view.now, view.utc_offset_secs, true)
+                    )
+                }));
+                reading.details = details;
+            }
+        }
+        Attention::Failing { .. } => {
+            reading.value = match &quota.outcome {
+                LastOutcome::Failed {
+                    failed_at: Some(at),
+                    ..
+                } => format!("failed {} ago", text::rel(view.now.0.saturating_sub(*at))),
+                _ => "failed".to_owned(),
+            };
+            let mut inspector = vec![reading.value.clone()];
+            inspector.extend(reading.inspector.iter().cloned());
+            reading.inspector = inspector;
+        }
+        Attention::NearLimit { .. } | Attention::Duplicate { .. } => {}
+    }
+}
+
 fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
     let text = view::report::attention_text(view, item)?;
     let (kind, accounts, level) = match item {
@@ -529,11 +642,7 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
     };
     let first = *accounts.first()?;
     let (group, quota) = view.account(first)?;
-    let subject = if accounts.len() == 1 {
-        entry_label(quota)
-    } else {
-        quota.label.clone()
-    };
+    let subject = text.subject.clone();
     let near = match item {
         Attention::NearLimit { meter, .. } => quota.meters().find(|found| &found.name == meter),
         Attention::Failing { .. }
@@ -555,12 +664,12 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
     };
     reading.level = level;
     reading.exact = text.detail.clone();
+    enrich_attention_reading(view, quota, item, &text.detail, &mut reading);
     reading.details = match item {
         Attention::Failing { .. } => summary(view, quota),
-        Attention::NearLimit { .. }
-        | Attention::ExpiringBalance { .. }
-        | Attention::Claimable { .. } => {
-            vec![text.detail.clone()]
+        Attention::NearLimit { .. } => vec![text.detail.clone()],
+        Attention::ExpiringBalance { .. } | Attention::Claimable { .. } => {
+            std::mem::take(&mut reading.details)
         }
         Attention::Duplicate { accounts, .. } => {
             let mut lines = vec![format!(
@@ -577,16 +686,10 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
             lines
         }
     };
-    if near.is_none() {
-        reading.value = match item {
-            Attention::Duplicate { accounts, .. } => {
-                format!("duplicate · {} connections", accounts.len())
-            }
-            Attention::Failing { .. }
-            | Attention::NearLimit { .. }
-            | Attention::ExpiringBalance { .. }
-            | Attention::Claimable { .. } => freshness_text(quota, view),
-        };
+    if let Attention::Duplicate { accounts, .. } = item {
+        reading.value = format!("duplicate · {} connections", accounts.len());
+    } else if near.is_none() && reading.value.is_empty() {
+        reading.value = text.detail.clone();
     }
     let key = match item {
         Attention::NearLimit { meter, .. } => format!("{kind}:{}:{meter}", first.hyphenated()),
@@ -606,8 +709,24 @@ fn attention_row(view: &UsageView, item: &Attention) -> Option<AttentionRow> {
         label: match (item, near) {
             (_, Some(meter)) => meter.name.clone(),
             (Attention::Duplicate { .. }, None) => "Connections".to_owned(),
-            (Attention::ExpiringBalance { .. }, None) => "Balance".to_owned(),
-            (Attention::Claimable { .. }, None) => "Offer".to_owned(),
+            (Attention::ExpiringBalance { key, .. }, None) => quota
+                .notes
+                .iter()
+                .find_map(|note| match note {
+                    Note::Balance {
+                        key: known, label, ..
+                    } if known == key => Some(label.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Balance".to_owned()),
+            (Attention::Claimable { meter, .. }, None) => quota
+                .notes
+                .iter()
+                .find_map(|note| match note {
+                    Note::Offer { key, label, .. } if key == meter => Some(label.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Offer".to_owned()),
             (_, None) => "Refresh".to_owned(),
         },
         reading,

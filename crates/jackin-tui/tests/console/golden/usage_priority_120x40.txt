@@ -2,11 +2,11 @@
                                                                                                                         
  ╭─ Priority ──────────────────────────────────────────────────────────────────────────────────────────── 4 readings ─╮ 
  │   All Usage    Providers    Refresh    Attention…    Details                                                       │ 
- │  Reading                                              Value       NEAR LIMIT · work@example.com             Muse   │ 
- │     FAILING · personal@example.co… failed · fetched 1d 5h ago     ──────────────────────────────────────────────   │ 
- │  ▎› NEAR LIMIT · work@example.com · Muse     99% used · 5d 8h     Weekly                        99% used · 5d 8h   │ 
- │     NEAR LIMIT · personal@example.com · An… >99% used · 1d 7h     resets in 5d 8h · Mon 07:00                      │ 
- │     DUPLICATE · personal@example.c… duplicate · 2 connections     Plan · Muse Code Max Usage                       │ 
+ │  Reading                                              Value       NEAR LIMIT · Muse · work@example.com      Muse   │ 
+ │     FAILING · Antigravity (Google AI) · per… failed 1d 0h ago     ──────────────────────────────────────────────   │ 
+ │  ▎› NEAR LIMIT · Muse · work@example.com · … 99% used · 5d 8h     Weekly                        99% used · 5d 8h   │ 
+ │     NEAR LIMIT · Antigravity (Google AI) ·… >99% used · 1d 7h     resets in 5d 8h · Mon 07:00                      │ 
+ │     DUPLICATE · Antigravity (Googl… duplicate · 2 connections     Plan · Muse Code Max Usage                       │ 
  │                                                                   13h 57m                                          │ 
  │                                                                   7d window                                        │ 
  │                                                                                                                    │ 
@@ -37,4 +37,4 @@
  │                                                                                                                    │ 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ 
                                                                                                                         
- p Priority  a All Usage  ↑↓ Move  Enter Open  r Refresh  m Accounts  Esc Back  R Roles  D Doctor                       
+ p Priority  → Full text  a All Usage  ↑↓ Move  Enter Open  r Refresh  m Accounts  Esc Back  R Roles  D Doctor          
