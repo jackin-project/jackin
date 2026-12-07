@@ -3,10 +3,10 @@
  ╭─ Priority ──────────────────────────────────────────────────── 4 readings ─╮ 
  │   All Usage    Providers    Refresh    Attention…    Details               │ 
  │  Reading                                                          Value    │ 
- │  ▎› FAILING · personal@example.com #a0000014 … failed · fetched 1d 5h ago  │ 
- │     NEAR LIMIT · work@example.com · Muse                 99% used · 5d 8h  │ 
- │     NEAR LIMIT · personal@example.com · Antigravity     >99% used · 1d 7h  │ 
- │     DUPLICATE · personal@example.com · Antigra… duplicate · 2 connections  │ 
+ │  ▎› FAILING · Antigravity (Google AI) · personal@exampl… failed 1d 5h ago  │ 
+ │     NEAR LIMIT · Muse · work@example.com · Muse          99% used · 5d 8h  │ 
+ │     NEAR LIMIT · Antigravity (Google AI) · personal@ex… >99% used · 1d 7h  │ 
+ │     DUPLICATE · Antigravity (Google AI) · pers… duplicate · 2 connections  │ 
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
@@ -14,9 +14,9 @@
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
- │    FAILING · personal@example.com #a0000014                  Antigravity   │ 
+ │    FAILING · Antigravity (Google AI) · personal@example.com… Antigravity   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
- │    Refresh                                    failed · fetched 1d 5h ago   │ 
+ │    Refresh                                       failed 1d 5h ago          │ 
  │                                                                            │ 
  │                                                                            │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 

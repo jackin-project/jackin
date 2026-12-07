@@ -507,7 +507,7 @@ async fn priority_lists_the_cli_attention_entries_at_120x40() -> TestResult {
         assert!(screen.contains(tag), "{tag}\n{screen}");
     }
     assert!(
-        screen.contains("NEAR LIMIT · work@example.com · Muse"),
+        screen.contains("NEAR LIMIT · Muse · work@example.com"),
         "{screen}"
     );
     assert!(screen.contains("99% used · 5d 8h"), "{screen}");
@@ -549,6 +549,134 @@ async fn priority_rows_follow_the_attention_notices() -> TestResult {
         &dump(&priority),
         &ids(&accounts),
     )
+}
+
+#[tokio::test]
+async fn priority_expiring_balance_shows_amount_and_expiry_at_120x40() -> TestResult {
+    let (mut lab, cancel) = quiet_lab().await?;
+    pin_usage_view_clock(&lab.rig.world.clock);
+    lab.console.settle().await?;
+    cancel.cancel();
+    let path = lab
+        .console
+        .config()
+        .path()
+        .as_path()
+        .parent()
+        .ok_or("config dir")?
+        .join(DATABASE_PATH);
+    seed_usage_rows(
+        &path,
+        vec![
+            SeedRow {
+                provider: jackin_usage::accounts::UsageProvider::Claude,
+                label: "work@example.com",
+                identity: None,
+                fetched_at: USAGE_VIEW_NOW,
+                snapshot: serde_json::json!({
+                    "resources": {
+                        "prepaidCredits": {
+                            "kind": "balance",
+                            "label": "Prepaid credits",
+                            "available": 2500,
+                            "exponent": 2,
+                            "currency": "USD",
+                            "expires_at": USAGE_VIEW_NOW + 3 * 86_400
+                        }
+                    }
+                }),
+                failure: None,
+            },
+            SeedRow {
+                provider: jackin_usage::accounts::UsageProvider::ChatGpt,
+                label: "home@example.com",
+                identity: None,
+                fetched_at: USAGE_VIEW_NOW,
+                snapshot: serde_json::json!({
+                    "resources": {
+                        "bonus": {
+                            "kind": "offer",
+                            "label": "Bonus credits",
+                            "state": "eligible",
+                            "value": 1000,
+                            "exponent": 2,
+                            "currency": "USD",
+                            "expires_at": USAGE_VIEW_NOW + 5 * 86_400
+                        }
+                    }
+                }),
+                failure: None,
+            },
+        ],
+    )?;
+    let priority = board(&lab, true).await?;
+    let offer = priority
+        .rows
+        .iter()
+        .find(|row| row.title.starts_with("CLAIMABLE"))
+        .ok_or("claimable priority row")?;
+    assert!(offer.title.contains("home@example.com"), "{}", offer.title);
+    assert!(
+        offer.value.contains("claimable") && offer.value.contains("10 USD"),
+        "{}",
+        offer.value
+    );
+    assert!(!offer.value.contains("fetched"), "{}", offer.value);
+    assert!(
+        offer
+            .inspector
+            .iter()
+            .any(|line| line.contains("Bonus credits · 10 USD · claimable")),
+        "{:?}",
+        offer.inspector
+    );
+    let row = priority
+        .rows
+        .iter()
+        .find(|row| row.title.starts_with("EXPIRING"))
+        .ok_or("expiring priority row")?;
+    assert!(row.title.contains("work@example.com"), "{}", row.title);
+    assert!(
+        row.value.contains("25 USD · expires") && row.value.contains("(in 3d)"),
+        "{}",
+        row.value
+    );
+    assert!(!row.value.contains("fetched"), "{}", row.value);
+    assert!(row.exact_value.contains("25 USD"), "{}", row.exact_value);
+    assert!(
+        row.inspector
+            .iter()
+            .any(|line| line.contains("Prepaid credits · 25 USD")),
+        "{:?}",
+        row.inspector
+    );
+    assert!(
+        row.inspector
+            .iter()
+            .any(|line| line.contains("expires") && line.contains("(in 3d)")),
+        "{:?}",
+        row.inspector
+    );
+    assert!(
+        row.details.iter().any(|line| line.contains("expires")),
+        "{:?}",
+        row.details
+    );
+    for failing in priority
+        .rows
+        .iter()
+        .filter(|row| row.title.starts_with("FAILING"))
+    {
+        assert!(!failing.value.contains("fetched"), "{}", failing.value);
+    }
+    lab.console.resize(120, 40);
+    lab.console.console().app().go(Go::Usage { select: None });
+    lab.console.settle().await?;
+    let screen = lab.console.screen();
+    assert!(screen.contains("25 USD"), "{screen}");
+    assert!(screen.contains("expires"), "{screen}");
+    assert!(screen.contains("(in 3d)"), "{screen}");
+    Ok(())
 }
 
 #[tokio::test]
