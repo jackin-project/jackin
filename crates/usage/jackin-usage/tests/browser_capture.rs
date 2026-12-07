@@ -1634,3 +1634,190 @@ async fn invalid_identity_and_auth_failed_bare_capture_are_handled() -> Result<(
     assert_eq!(mode, CaptureMode::InteractiveLogin);
     Ok(())
 }
+
+#[derive(Debug)]
+struct StallingVault {
+    inner: MemoryVault,
+    slots: Mutex<std::collections::BTreeSet<uuid::Uuid>>,
+    stall_reads: Mutex<bool>,
+    release: std::sync::Condvar,
+}
+
+impl StallingVault {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemoryVault::default(),
+            slots: Mutex::new(std::collections::BTreeSet::new()),
+            stall_reads: Mutex::new(false),
+            release: std::sync::Condvar::new(),
+        })
+    }
+
+    fn set_stall_reads(&self, stall: bool) {
+        if let Ok(mut guard) = self.stall_reads.lock() {
+            *guard = stall;
+            if !stall {
+                self.release.notify_all();
+            }
+        }
+    }
+
+    fn slot_count(&self) -> usize {
+        self.slots.lock().map_or(0, |guard| guard.len())
+    }
+}
+
+impl CredentialVault for StallingVault {
+    fn store(
+        &self,
+        slot: uuid::Uuid,
+        secret: &jackin_core::SecretBytes,
+    ) -> std::result::Result<(), ConnectionError> {
+        self.inner.store(slot, secret)?;
+        if let Ok(mut guard) = self.slots.lock() {
+            guard.insert(slot);
+        }
+        Ok(())
+    }
+
+    fn load(
+        &self,
+        slot: uuid::Uuid,
+    ) -> std::result::Result<jackin_core::SecretBytes, ConnectionError> {
+        if let Ok(mut guard) = self.stall_reads.lock() {
+            let started = std::time::Instant::now();
+            while *guard && started.elapsed() < Duration::from_secs(5) {
+                let (next, _) = self
+                    .release
+                    .wait_timeout(guard, Duration::from_millis(50))
+                    .map_err(|_| ConnectionError::StoreBusy)?;
+                guard = next;
+            }
+        }
+        self.inner.load(slot)
+    }
+
+    fn delete(&self, slot: uuid::Uuid) -> std::result::Result<(), ConnectionError> {
+        self.inner.delete(slot)?;
+        if let Ok(mut guard) = self.slots.lock() {
+            guard.remove(&slot);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stalled_vault_read_times_out_browser_refresh_and_records_timeout_failure() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let clock = clock_at(NOW);
+    let vault = StallingVault::new();
+    let frames = Arc::new(Mutex::new(VecDeque::from([openai_ready_frame(
+        "org-stall",
+        42.0,
+    )])));
+    let (ws_url, _) = spawn_fake_cdp_server(Arc::clone(&frames)).await?;
+    let stub = write_chromium_stub(&ws_url)?;
+    let vault_arc = Arc::clone(&vault);
+    let vault_trait: Arc<dyn CredentialVault> = vault_arc;
+    let service = make_login(
+        &path,
+        Arc::clone(&clock),
+        vault_trait,
+        stub.launcher.clone(),
+    )
+    .with_store_wait(Duration::from_millis(80));
+
+    let id = service
+        .with_registry(|mut db| {
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Stall", "org-stall")
+        })
+        .await?;
+    let cancel = CancellationToken::new();
+    service
+        .capture_browser_account(id, Some(CaptureMode::InteractiveLogin), None, &cancel)
+        .await?;
+
+    let account = service
+        .open_registry()?
+        .list()?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or("missing account")?;
+    assert_eq!(account.acquisition, AcquisitionMode::BrowserSession);
+
+    vault.set_stall_reads(true);
+    clock.advance(Duration::from_secs(901));
+
+    let ticker = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        true
+    });
+    let err = service
+        .refresh_outcome(&account, true, &cancel)
+        .await
+        .unwrap_err();
+    assert!(ticker.await?);
+    vault.set_stall_reads(false);
+
+    assert!(matches!(err, LoginError::CredentialStoreTimeout));
+    let failure = service
+        .open_registry()?
+        .failure(id)?
+        .ok_or("missing timeout failure")?;
+    assert_eq!(failure.kind, FailureKind::Timeout);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_store_browser_session_leaves_no_orphaned_vault_secret_or_profile() -> Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let vault = StallingVault::new();
+    let vault_arc = Arc::clone(&vault);
+    let vault_trait: Arc<dyn CredentialVault> = vault_arc;
+    let mut db = jackin_usage::accounts::AccountRegistry::with_vault(&path, vault_trait)?;
+
+    let id =
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Atomic", "org-atomic")?;
+    let other_id =
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Other", "org-other")?;
+    let initial_version = db.version(id)?;
+    let stale_version = db.version(other_id)?;
+
+    let secret = jackin_core::SecretBytes::new(br#"{"cookies":[],"storage":[]}"#.to_vec());
+    let snap = json!({"provider": "openai-platform", "balance": {"remaining": 10.0}});
+    let write = jackin_core::CriticalWrite::begin();
+
+    let err = db
+        .store_browser_session(
+            &write,
+            id,
+            stale_version,
+            &secret,
+            (NOW, &snap),
+            Some((NOW, "chromium")),
+        )
+        .unwrap_err();
+    assert!(matches!(err, ConnectionError::Changed));
+    assert_eq!(vault.slot_count(), 0);
+    assert!(db.browser_profile(id)?.is_none());
+    assert_eq!(db.version(id)?, initial_version);
+
+    db.put_snapshot(id, initial_version, NOW + 100, &snap)?;
+    let err = db
+        .store_browser_session(
+            &write,
+            id,
+            initial_version,
+            &secret,
+            (NOW, &snap),
+            Some((NOW, "chromium")),
+        )
+        .unwrap_err();
+    assert!(matches!(err, ConnectionError::Changed));
+    assert_eq!(vault.slot_count(), 0);
+    assert!(db.browser_profile(id)?.is_none());
+    assert_eq!(db.version(id)?, initial_version);
+    Ok(())
+}

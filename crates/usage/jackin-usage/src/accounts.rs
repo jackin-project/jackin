@@ -627,6 +627,28 @@ impl AccountRegistry {
         })
     }
 
+    pub fn store_browser_session(
+        &mut self,
+        write: &CriticalWrite,
+        id: Uuid,
+        expected: CredentialVersion,
+        secret: &SecretBytes,
+        reading: (i64, &Value),
+        profile: Option<(i64, &str)>,
+    ) -> Result<CredentialVersion, ConnectionError> {
+        self.install(write, secret, |tx, slot| {
+            replace_slot(tx, id, expected, slot)?;
+            write_snapshot(tx, id, CredentialVersion(slot), reading.0, reading.1)?;
+            if let Some((signed_in_at, browser)) = profile {
+                tx.execute(
+                    "INSERT OR REPLACE INTO browser_profiles(id, signed_in_at, browser) VALUES (?1, ?2, ?3)",
+                    params![id.to_string(), signed_in_at, browser],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     fn install(
         &mut self,
         write: &CriticalWrite,

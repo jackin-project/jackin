@@ -794,18 +794,97 @@ impl OwnedLogin {
         Ok(Some(validated))
     }
 
-    fn load_browser_session(
-        db: &mut AccountRegistry,
+    async fn load_browser_session(
+        &self,
         id: Uuid,
     ) -> Result<Option<BrowserSessionState>, LoginError> {
-        match db.credential(id) {
+        match self.read_credential(id).await {
             Ok((_, bytes)) => Ok(Some(decode_browser_session(&bytes)?)),
-            Err(ConnectionError::MissingCredential) => {
-                db.clear_browser_profile(id)?;
+            Err(LoginError::Store(ConnectionError::MissingCredential)) => {
+                self.with_registry(move |mut db| db.clear_browser_profile(id))
+                    .await?;
                 Ok(None)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         }
+    }
+
+    async fn load_browser_context(&self, id: Uuid) -> Result<BrowserAccountContext, LoginError> {
+        self.with_registry(move |db| {
+            let account = db
+                .list()?
+                .into_iter()
+                .find(|row| row.id == id)
+                .ok_or(ConnectionError::Changed)?;
+            if !matches!(
+                account.provider,
+                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+            ) {
+                return Err(ConnectionError::CredentialKind);
+            }
+            let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
+            let version = db.version(id)?;
+            let stored_profile = db.browser_profile(id)?;
+            let last_fetched_at = db
+                .snapshots()?
+                .into_iter()
+                .find(|(row, _, _)| row.id == id)
+                .and_then(|(_, fetched, _)| fetched);
+            let auth_failed = db
+                .failure(id)?
+                .is_some_and(|failure| failure.kind == FailureKind::Authentication);
+            Ok(BrowserAccountContext {
+                account,
+                expected,
+                version,
+                stored_profile,
+                last_fetched_at,
+                auth_failed,
+            })
+        })
+        .await
+    }
+
+    async fn record_browser_failure(
+        &self,
+        id: Uuid,
+        version: CredentialVersion,
+        error: &LoginError,
+    ) -> Result<(), LoginError> {
+        let Some((kind, delay)) = error.failure_class() else {
+            return Ok(());
+        };
+        let now = self.clock.now().0;
+        let message = error.to_string();
+        self.with_registry(move |mut db| db.record_failure(id, version, now, kind, delay, &message))
+            .await
+    }
+
+    async fn store_browser_session(
+        &self,
+        id: Uuid,
+        expected: CredentialVersion,
+        material: SecretBytes,
+        reading: (i64, Value),
+        profile: Option<(i64, String)>,
+        lease: &std::fs::File,
+    ) -> Result<CredentialVersion, LoginError> {
+        let guard = lease.try_clone().map_err(ConnectionError::from)?;
+        let write = CriticalWrite::begin();
+        self.with_registry(move |mut db| {
+            let _lease = guard;
+            db.store_browser_session(
+                &write,
+                id,
+                expected,
+                &material,
+                (reading.0, &reading.1),
+                profile
+                    .as_ref()
+                    .map(|(at, browser)| (*at, browser.as_str())),
+            )
+        })
+        .await
     }
 
     pub async fn capture_browser_account(
@@ -815,52 +894,40 @@ impl OwnedLogin {
         notes: Option<mpsc::Sender<String>>,
         cancel: &CancellationToken,
     ) -> Result<CaptureMode, LoginError> {
-        let _lease = tokio::time::timeout(
+        let lease = tokio::time::timeout(
             std::time::Duration::from_secs(120),
             self.account_lease(id, cancel),
         )
         .await
         .map_err(|_| LoginError::Timeout)??;
-        let mut db = self.with_registry(Ok).await?;
-        let account = db
-            .list()?
-            .into_iter()
-            .find(|row| row.id == id)
-            .ok_or(ConnectionError::Changed)?;
-        if !matches!(
-            account.provider,
-            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-        ) {
-            return Err(ConnectionError::CredentialKind.into());
-        }
-        let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
-        let version = db.version(id)?;
-        let stored_profile = db.browser_profile(id)?;
-        let last_fetched_at = db
-            .snapshots()?
-            .into_iter()
-            .find(|(row, _, _)| row.id == id)
-            .and_then(|(_, fetched, _)| fetched);
-        let auth_failed = db
-            .failure(id)?
-            .is_some_and(|failure| failure.kind == FailureKind::Authentication);
+        let ctx = self.load_browser_context(id).await?;
         let (resolved_mode, restored_session) = match mode {
             Some(CaptureMode::InteractiveLogin) => (CaptureMode::InteractiveLogin, None),
             Some(CaptureMode::Headless) => {
-                if stored_profile.is_none() {
+                if ctx.stored_profile.is_none() {
                     return Err(LoginError::CaptureRequired);
                 }
-                let Some(session) = Self::load_browser_session(&mut db, id)? else {
-                    return Err(LoginError::CaptureRequired);
+                let session = match self.load_browser_session(id).await {
+                    Ok(Some(session)) => session,
+                    Ok(None) => return Err(LoginError::CaptureRequired),
+                    Err(error) => {
+                        let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
+                        return Err(error);
+                    }
                 };
                 (CaptureMode::Headless, Some(session))
             }
             None => {
-                if stored_profile.is_some()
-                    && !auth_failed
-                    && let Some(session) = Self::load_browser_session(&mut db, id)?
-                {
-                    (CaptureMode::Headless, Some(session))
+                if ctx.stored_profile.is_some() && !ctx.auth_failed {
+                    match self.load_browser_session(id).await {
+                        Ok(Some(session)) => (CaptureMode::Headless, Some(session)),
+                        Ok(None) => (CaptureMode::InteractiveLogin, None),
+                        Err(error) => {
+                            let _recorded =
+                                self.record_browser_failure(id, ctx.version, &error).await;
+                            return Err(error);
+                        }
+                    }
                 } else {
                     (CaptureMode::InteractiveLogin, None)
                 }
@@ -869,16 +936,7 @@ impl OwnedLogin {
         let proxy_url = match self.browser_proxy_url().await {
             Ok(proxy) => proxy,
             Err(error) => {
-                if let Some((kind, delay)) = error.failure_class() {
-                    let _recorded = db.record_failure(
-                        id,
-                        version,
-                        self.clock.now().0,
-                        kind,
-                        delay,
-                        &error.to_string(),
-                    );
-                }
+                let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
                 return Err(error);
             }
         };
@@ -888,7 +946,7 @@ impl OwnedLogin {
             let _sent = tx
                 .send(format!(
                     "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
-                    account.label
+                    ctx.account.label
                 ))
                 .await;
         }
@@ -905,9 +963,9 @@ impl OwnedLogin {
         };
         let request = BrowserCaptureRequest {
             account_id: id,
-            provider: account.provider,
-            expected_identity: expected.clone(),
-            preferred_browser: stored_profile.map(|(_, browser)| browser),
+            provider: ctx.account.provider,
+            expected_identity: ctx.expected.clone(),
+            preferred_browser: ctx.stored_profile.map(|(_, browser)| browser),
             mode: resolved_mode,
             proxy_url,
             session: restored_session,
@@ -924,39 +982,47 @@ impl OwnedLogin {
             Ok(output) => output,
             Err(error) => {
                 let login_err = LoginError::BrowserCapture(error);
-                if let Some((kind, delay)) = login_err.failure_class() {
-                    let _recorded = db.record_failure(
-                        id,
-                        version,
-                        self.clock.now().0,
-                        kind,
-                        delay,
-                        &login_err.to_string(),
-                    );
-                }
+                let _recorded = self
+                    .record_browser_failure(id, ctx.version, &login_err)
+                    .await;
                 return Err(login_err);
             }
         };
         let finish_now = self.clock.now().0;
         match crate::snapshot::build_snapshot(
-            account.provider,
-            &expected,
+            ctx.account.provider,
+            &ctx.expected,
             &output.payload_json,
             finish_now,
-            last_fetched_at,
+            ctx.last_fetched_at,
             None,
         ) {
             Ok((captured_at, snapshot)) => {
                 let session_secret = encode_browser_session(&output.session)?;
-                let write = CriticalWrite::begin();
-                let new_version = db.rotate(&write, id, version, &session_secret)?;
-                db.put_snapshot(id, new_version, captured_at, &snapshot)?;
-                db.mark_browser_profile_ready(id, finish_now, &output.browser)?;
+                if let Err(error) = self
+                    .store_browser_session(
+                        id,
+                        ctx.version,
+                        session_secret,
+                        (captured_at, snapshot),
+                        Some((finish_now, output.browser)),
+                        &lease,
+                    )
+                    .await
+                {
+                    let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
+                    return Err(error);
+                }
                 Ok(resolved_mode)
             }
             Err(error) => {
-                let _recorded =
-                    db.record_failure(id, version, finish_now, error.kind, None, &error.message);
+                let message = error.message.clone();
+                let kind = error.kind;
+                let _recorded = self
+                    .with_registry(move |mut db| {
+                        db.record_failure(id, ctx.version, finish_now, kind, None, &message)
+                    })
+                    .await;
                 Err(LoginError::Capture(error.message))
             }
         }
@@ -1148,8 +1214,9 @@ impl OwnedLogin {
         }
         let mut version = db.version(id)?;
         if account.acquisition == AcquisitionMode::BrowserSession {
+            drop(db);
             return self
-                .refresh_browser_session(&mut db, account, version, manual, deadline, cancel)
+                .refresh_browser_session(account, version, manual, deadline, &lease, cancel)
                 .await;
         }
         let attempt = tokio::time::timeout_at(deadline, async {
@@ -1195,15 +1262,28 @@ impl OwnedLogin {
 
     async fn refresh_browser_session(
         &self,
-        db: &mut AccountRegistry,
         account: &ConnectedAccount,
         version: CredentialVersion,
         manual: bool,
         deadline: tokio::time::Instant,
+        lease: &std::fs::File,
         cancel: &CancellationToken,
     ) -> Result<Option<SkipReason>, LoginError> {
         let id = account.id;
-        let Some(restored_session) = Self::load_browser_session(db, id)? else {
+        let loaded = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(LoginError::Cancelled),
+            result = tokio::time::timeout_at(deadline, self.load_browser_session(id)) => {
+                result.unwrap_or(Err(LoginError::Timeout))
+            }
+        };
+        let Some(restored_session) = (match loaded {
+            Ok(session) => session,
+            Err(error) => {
+                self.record_browser_failure(id, version, &error).await?;
+                return Err(error);
+            }
+        }) else {
             return if manual {
                 Err(LoginError::CaptureRequired)
             } else {
@@ -1213,26 +1293,11 @@ impl OwnedLogin {
         let proxy_url = match self.browser_proxy_url().await {
             Ok(proxy) => proxy,
             Err(error) => {
-                if let Some((kind, delay)) = error.failure_class() {
-                    db.record_failure(
-                        id,
-                        version,
-                        self.clock.now().0,
-                        kind,
-                        delay,
-                        &error.to_string(),
-                    )?;
-                }
+                self.record_browser_failure(id, version, &error).await?;
                 return Err(error);
             }
         };
-        let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
-        let preferred_browser = db.browser_profile(id)?.map(|(_, browser)| browser);
-        let last_fetched_at = db
-            .snapshots()?
-            .into_iter()
-            .find(|(row, _, _)| row.id == id)
-            .and_then(|(_, fetched, _)| fetched);
+        let ctx = self.load_browser_context(id).await?;
         let attempt = tokio::time::timeout_at(deadline, async {
             let _permit = Arc::clone(&self.browser_slots)
                 .acquire_owned()
@@ -1241,8 +1306,8 @@ impl OwnedLogin {
             let request = BrowserCaptureRequest {
                 account_id: id,
                 provider: account.provider,
-                expected_identity: expected.clone(),
-                preferred_browser,
+                expected_identity: ctx.expected.clone(),
+                preferred_browser: ctx.stored_profile.map(|(_, browser)| browser),
                 mode: CaptureMode::Headless,
                 proxy_url,
                 session: Some(restored_session),
@@ -1265,37 +1330,44 @@ impl OwnedLogin {
         let output = match result {
             Ok(output) => output,
             Err(error) => {
-                if let Some((kind, delay)) = error.failure_class() {
-                    db.record_failure(
-                        id,
-                        version,
-                        self.clock.now().0,
-                        kind,
-                        delay,
-                        &error.to_string(),
-                    )?;
-                }
+                self.record_browser_failure(id, version, &error).await?;
                 return Err(error);
             }
         };
         let finish_now = self.clock.now().0;
         match crate::snapshot::build_snapshot(
             account.provider,
-            &expected,
+            &ctx.expected,
             &output.payload_json,
             finish_now,
-            last_fetched_at,
+            ctx.last_fetched_at,
             None,
         ) {
             Ok((captured_at, snapshot)) => {
                 let session_secret = encode_browser_session(&output.session)?;
-                let write = CriticalWrite::begin();
-                let new_version = db.rotate(&write, id, version, &session_secret)?;
-                db.put_snapshot(id, new_version, captured_at, &snapshot)?;
+                if let Err(error) = self
+                    .store_browser_session(
+                        id,
+                        version,
+                        session_secret,
+                        (captured_at, snapshot),
+                        None,
+                        lease,
+                    )
+                    .await
+                {
+                    self.record_browser_failure(id, version, &error).await?;
+                    return Err(error);
+                }
                 Ok(None)
             }
             Err(error) => {
-                db.record_failure(id, version, finish_now, error.kind, None, &error.message)?;
+                let message = error.message.clone();
+                let kind = error.kind;
+                self.with_registry(move |mut db| {
+                    db.record_failure(id, version, finish_now, kind, None, &message)
+                })
+                .await?;
                 Err(LoginError::Capture(error.message))
             }
         }
@@ -1633,6 +1705,15 @@ impl LoginError {
         };
         Some((kind, None))
     }
+}
+
+struct BrowserAccountContext {
+    account: ConnectedAccount,
+    expected: String,
+    version: CredentialVersion,
+    stored_profile: Option<(i64, String)>,
+    last_fetched_at: Option<i64>,
+    auth_failed: bool,
 }
 
 async fn renew_tokens(
