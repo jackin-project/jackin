@@ -315,7 +315,7 @@ async fn account_summary_surfaces_a_limiting_fourth_window_and_counts_visible_ex
     assert_eq!(
         entry.summary,
         [
-            "updated <1m ago",
+            "hook · updated <1m ago",
             "Claude Weekly >99% used · reset not reported",
         ]
     );

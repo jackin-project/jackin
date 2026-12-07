@@ -295,17 +295,12 @@ fn long_account_labels_wrap_instead_of_truncating_at_narrow_widths() -> Result<(
     for width in [40u16, 50, 60] {
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
-        assert!(
-            shown.contains("Work Account With A Very"),
-            "{width}: {shown}"
-        );
+        assert!(shown.contains("Work Account With A"), "{width}: {shown}");
+        assert!(shown.contains("Very"), "{width}: {shown}");
         assert!(shown.contains("Long"), "{width}: {shown}");
         assert!(shown.contains("Display"), "{width}: {shown}");
         assert!(shown.contains("Name"), "{width}: {shown}");
-        assert!(
-            !shown.contains("Work Account With A Very…"),
-            "{width}: {shown}"
-        );
+        assert!(!shown.contains("Work Account With A…"), "{width}: {shown}");
     }
     Ok(())
 }
@@ -505,8 +500,8 @@ fn a_long_prose_token_is_still_truncated() {
 }
 
 #[test]
-fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_hide_stale_capture_hints()
--> Result<()> {
+fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_show_capture_hints() -> Result<()>
+{
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let account = &mut view.groups[0].accounts[0];
@@ -529,8 +524,10 @@ fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_hide_stale_capt
             .any(|line| line.contains("API credit balance") && line.contains("11.83 USD")),
         "{summary}"
     );
-    assert!(!summary.contains("import capture:"), "{summary}");
+    assert!(summary.contains("manual snapshot, captured"), "{summary}");
+    assert!(summary.contains("run: jackin usage capture"), "{summary}");
     let details = text(&view, 110, Report::Details);
-    assert!(details.contains("import capture:"), "{details}");
+    assert!(details.contains("run: jackin usage capture"), "{details}");
+    assert!(details.contains("--login"), "{details}");
     Ok(())
 }

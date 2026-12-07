@@ -100,6 +100,30 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
     let ctx = *ctx;
     let id = account.id.hyphenated().to_string();
     let mut lines = foot(format!("id {id}"), &[id], ctx);
+    let provider = view.account(account.id).map(|(group, _)| group.provider);
+    if provider.is_some_and(|p| {
+        matches!(
+            p,
+            crate::accounts::UsageProvider::OpenAiPlatform
+                | crate::accounts::UsageProvider::GoogleCloudBilling
+        )
+    }) && let Some(identity) = account
+        .identity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.extend(foot(
+            format!("identity {identity}"),
+            &[identity.to_owned()],
+            ctx,
+        ));
+    }
+    lines.extend(foot(
+        format!("source {}", account.acquisition.source_description()),
+        &[],
+        ctx,
+    ));
     lines.extend(foot(fetched_text(account, view), &[], ctx));
     let redeemable = account.notes.iter().any(
         |note| matches!(note, Note::Resets(credits) if credits.iter().any(|credit| credit.status == ResetStatus::Ready)),
@@ -122,21 +146,10 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
                 &[],
                 ctx,
             )),
-            (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => {
-                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
+            (AcquisitionMode::ManualBrowserCapture, _) => {
+                let cmd = text::capture_login_command(account.id, text::IdForm::Hyphenated);
                 lines.extend(foot(
-                    text::capture_note(account.id, None, view.now),
-                    &[cmd],
-                    ctx,
-                ));
-            }
-            (
-                AcquisitionMode::ManualBrowserCapture,
-                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
-            ) => {
-                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
-                lines.extend(foot(
-                    text::capture_note(account.id, Some(Timestamp(fetched_at)), view.now),
+                    text::capture_note(account.id, account.fetched_at(), view.now),
                     &[cmd],
                     ctx,
                 ));
@@ -457,12 +470,16 @@ fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {
     let Some(at) = account.fetched_at() else {
         return UNKNOWN_FETCH.to_owned();
     };
+    let verb = text::acquisition_verb(account.acquisition);
     let fetched = text::full_date(at, view.now, view.utc_offset_secs, false);
+    if account.acquisition == AcquisitionMode::ManualBrowserCapture {
+        return format!("{verb} {fetched} · manual snapshot");
+    }
     if account.freshness.is_stale_with(&account.outcome) {
-        return format!("fetched {fetched} · stale");
+        return format!("{verb} {fetched} · stale");
     }
     format!(
-        "fetched {fetched} · fresh until {}",
+        "{verb} {fetched} · fresh until {}",
         text::clock(
             Timestamp(at.0.saturating_add(account.acquisition.freshness_ttl_secs())),
             view.now,

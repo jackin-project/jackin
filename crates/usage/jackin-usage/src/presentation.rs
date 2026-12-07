@@ -316,16 +316,10 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
                     view.now,
                 ));
             }
-            (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => {
-                lines.push(text::capture_note(account.id, None, view.now));
-            }
-            (
-                AcquisitionMode::ManualBrowserCapture,
-                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
-            ) => {
+            (AcquisitionMode::ManualBrowserCapture, _) => {
                 lines.push(text::capture_note(
                     account.id,
-                    Some(jackin_core::Timestamp(fetched_at)),
+                    account.fetched_at(),
                     view.now,
                 ));
             }
@@ -398,6 +392,8 @@ fn inspector(view: &UsageView, account: &AccountQuota, window: Option<u32>) -> V
 fn marks(account: &AccountQuota) -> Option<String> {
     let state = if matches!(account.outcome, LastOutcome::Failed { .. }) {
         Some("failed")
+    } else if account.acquisition == AcquisitionMode::ManualBrowserCapture {
+        Some("manual")
     } else if matches!(
         account.freshness,
         FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }

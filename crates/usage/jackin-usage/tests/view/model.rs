@@ -1502,3 +1502,52 @@ fn claimable_attention_includes_offer_label_and_detail() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn manual_browser_capture_under_24h_triggers_manual_banner_not_stale_banner() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "alexey@example.com",
+        "org-AAAAAAAAAAAAAAAAAAAA",
+    )?;
+    let version = registry.version(id)?;
+    registry.put_snapshot(
+        id,
+        version,
+        NOW.0 - 3_600,
+        &json!({
+            "resources": {
+                "platformCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "scale": 100,
+                    "available": 12500.0,
+                    "label": "API credit balance"
+                }
+            }
+        }),
+    )?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(120),
+        jackin_usage::view::Report::Usage,
+    ));
+    assert!(rendered.contains("Manual"), "{rendered}");
+    assert!(
+        rendered.contains("manual · captured 1h 0m ago"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("run: jackin usage capture {id} --login")),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("Stale"), "{rendered}");
+    assert!(!rendered.contains("jackin usage refresh"), "{rendered}");
+    Ok(())
+}

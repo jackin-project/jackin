@@ -9,7 +9,7 @@ use super::model::{
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
-use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
+use crate::state::{AcquisitionMode, LastOutcome};
 
 const MAIN_INDENT: usize = 4;
 const MAIN_NAME: usize = 16;
@@ -85,6 +85,14 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
     } else {
         format!("{accounts} accounts")
     };
+    heading_with_count(name, count, *ctx)
+}
+
+pub fn heading_partial(name: &str, visible: usize, total: usize, ctx: &Ctx) -> Line {
+    heading_with_count(name, format!("{visible} of {total} accounts"), *ctx)
+}
+
+fn heading_with_count(name: &str, count: String, ctx: Ctx) -> Line {
     let gap = ctx
         .columns()
         .saturating_sub(text::width(name) + text::width(&count))
@@ -97,10 +105,33 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
 }
 
 fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let display_label = view.account(account.id).map_or_else(
-        || account.label.clone(),
-        |(group, _)| text::compact_account_label(group.provider, group.name, &account.label),
+    let (provider, display_label) = view.account(account.id).map_or_else(
+        || (None, account.label.clone()),
+        |(group, _)| {
+            (
+                Some(group.provider),
+                text::compact_account_label(group.provider, group.name, &account.label),
+            )
+        },
     );
+    let shown_identity = provider
+        .filter(|p| {
+            matches!(
+                p,
+                crate::accounts::UsageProvider::OpenAiPlatform
+                    | crate::accounts::UsageProvider::GoogleCloudBilling
+            )
+        })
+        .and(account.identity.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(text::short_identity);
+    let subtitle = match (account.plan.as_deref(), shown_identity.as_deref()) {
+        (Some(plan), Some(id)) => Some(format!("{plan} · {id}")),
+        (Some(plan), None) => Some(plan.to_owned()),
+        (None, Some(id)) => Some(id.to_owned()),
+        (None, None) => None,
+    };
     let right = text::freshness(
         account.acquisition,
         account.freshness,
@@ -154,7 +185,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         }
         lines
     };
-    if let Some(plan) = &account.plan {
+    if let Some(plan) = &subtitle {
         let fits = 2 + text::width(&display_label) + short_width + 3 + text::width(plan) <= room;
         if fits {
             return vec![build(display_label, Some(plan))];
@@ -551,10 +582,13 @@ fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) 
         return Vec::new();
     }
     match (account.acquisition, account.freshness) {
-        (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => text::wrap(
+        (AcquisitionMode::ManualBrowserCapture, _) => text::wrap(
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
-            &text::split_parts(&text::capture_note(account.id, None, view.now), Tone::Dim),
+            &text::split_parts(
+                &text::capture_note(account.id, account.fetched_at(), view.now),
+                Tone::Dim,
+            ),
             ctx.columns(),
         ),
         _ => Vec::new(),
