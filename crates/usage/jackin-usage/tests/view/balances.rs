@@ -6,8 +6,7 @@ use jackin_testkit::assert_golden;
 use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::render::{self, Ctx};
 use jackin_usage::view::{
-    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
-    platform_link_rows, report,
+    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows, report,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
@@ -151,13 +150,13 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
 fn with_platform(view: &mut jackin_usage::view::UsageView, accounts: Vec<AccountQuota>) {
     view.groups.push(ProviderGroup {
         provider: UsageProvider::OpenAiPlatform,
-        name: "OpenAI Platform billing",
+        name: "OpenAI Platform",
         accounts,
     });
 }
 
 #[test]
-fn platform_link_rows_match_codex_by_domain_stem_then_local_part() -> Result<()> {
+fn balance_rows_match_codex_by_domain_stem_then_local_part() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
@@ -173,27 +172,27 @@ fn platform_link_rows_match_codex_by_domain_stem_then_local_part() -> Result<()>
             platform_account("OpenAI zhokhov", "org-BBBBBBBBBBBBBBBBBBBB"),
         ],
     );
-    let rows = platform_link_rows(&view);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].codex.as_deref(), Some("alexey@chainargos.com"));
-    assert_eq!(rows[1].codex.as_deref(), Some("alexey@zhokhov.com"));
-    assert_eq!(rows[0].org, "org-AAAAAAAAAAAAAAAAAAAA");
-    assert_eq!(rows[0].balance, "200 USD");
-    let wide = text(&view, 160);
-    assert!(wide.contains("OpenAI Platform credits (2)"), "{wide}");
-    assert!(wide.contains("org-AAAAAAAA…"), "{wide}");
     let balances = balance_rows(&view);
-    let wallet = balances
+    let alexey_wallet = balances
         .iter()
-        .find(|row| row.account == "OpenAI alexey")
+        .find(|row| row.account == "alexey")
         .map(|row| row.wallet.as_str())
-        .ok_or("missing platform balance row")?;
-    assert_eq!(wallet, "org-AAAAAAAA…");
+        .ok_or("missing alexey platform balance row")?;
+    let zhokhov_wallet = balances
+        .iter()
+        .find(|row| row.account == "zhokhov")
+        .map(|row| row.wallet.as_str())
+        .ok_or("missing zhokhov platform balance row")?;
+    assert_eq!(alexey_wallet, "alexey@chainargos.com · org-AAAAAAAA…");
+    assert_eq!(zhokhov_wallet, "alexey@zhokhov.com · org-BBBBBBBB…");
+    let wide = text(&view, 160);
+    assert!(!wide.contains("OpenAI Platform credits"), "{wide}");
+    assert!(wide.contains("org-AAAAAAAA…"), "{wide}");
     Ok(())
 }
 
 #[test]
-fn platform_link_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
+fn balance_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
@@ -209,14 +208,18 @@ fn platform_link_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
             "org-CCCCCCCCCCCCCCCCCCCC",
         )],
     );
-    let rows = platform_link_rows(&view);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].codex, None);
+    let balances = balance_rows(&view);
+    let wallet = balances
+        .iter()
+        .find(|row| row.account == "alexey")
+        .map(|row| row.wallet.as_str())
+        .ok_or("missing platform balance row")?;
+    assert_eq!(wallet, "org-CCCCCCCC…");
     Ok(())
 }
 
 #[test]
-fn platform_link_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
+fn balance_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
@@ -232,9 +235,19 @@ fn platform_link_rows_leave_competing_platform_matches_unlinked() -> Result<()> 
             platform_account("Work alexey", "org-EEEEEEEEEEEEEEEEEEEE"),
         ],
     );
-    let rows = platform_link_rows(&view);
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row.codex.is_none()), "{rows:?}");
+    let balances = balance_rows(&view);
+    let personal = balances
+        .iter()
+        .find(|row| row.account == "Personal alexey")
+        .map(|row| row.wallet.as_str())
+        .ok_or("missing personal platform balance row")?;
+    let work = balances
+        .iter()
+        .find(|row| row.account == "Work alexey")
+        .map(|row| row.wallet.as_str())
+        .ok_or("missing work platform balance row")?;
+    assert_eq!(personal, "org-DDDDDDDD…");
+    assert_eq!(work, "org-EEEEEEEE…");
     Ok(())
 }
 
@@ -244,5 +257,51 @@ fn balances_table_threshold_is_120_columns() -> Result<()> {
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     assert!(!text(&view, 119).contains("Balances ("));
     assert!(text(&view, 120).contains("Balances ("));
+    Ok(())
+}
+
+#[test]
+fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_shown() -> Result<()>
+{
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let mut only_balance = platform_account("OpenAI acct-a", "org-AAAAAAAAAAAAAAAAAAAA");
+    only_balance.id = Uuid::from_u128(1);
+    let mut with_offer = platform_account("Google Cloud acct-b", "billing-bbbb");
+    with_offer.id = Uuid::from_u128(2);
+    with_offer.notes.push(Note::Offer {
+        key: "trial".to_owned(),
+        label: "Free trial upgrade".to_owned(),
+        state: jackin_usage::view::OfferState::Eligible,
+        amount: None,
+        unit: None,
+        expires_at: None,
+        detail: Some("Upgrade to a full account".to_owned()),
+    });
+    with_platform(&mut view, vec![only_balance]);
+    view.groups.push(ProviderGroup {
+        provider: UsageProvider::GoogleCloudBilling,
+        name: "Google Cloud",
+        accounts: vec![with_offer],
+    });
+    let summary_120 = text(&view, 120);
+    assert!(summary_120.contains("Balances ("), "{summary_120}");
+    assert!(
+        !summary_120.contains("OpenAI Platform               "),
+        "{summary_120}"
+    );
+    assert!(
+        summary_120
+            .contains("Google Cloud                                                   1 account")
+            || summary_120.contains("Free trial upgrade"),
+        "{summary_120}"
+    );
+    let summary_80 = text(&view, 80);
+    assert!(!summary_80.contains("Balances ("), "{summary_80}");
+    assert!(summary_80.contains("OpenAI Platform"), "{summary_80}");
+    assert!(summary_80.contains("acct-a"), "{summary_80}");
+    let details_120 = render::plain(&report(&view, &Ctx::new(120), Report::Details));
+    assert!(details_120.contains("OpenAI Platform"), "{details_120}");
+    assert!(details_120.contains("acct-a"), "{details_120}");
     Ok(())
 }

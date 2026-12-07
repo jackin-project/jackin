@@ -419,16 +419,10 @@ fn eligible_offer_yields_note_and_claimable_attention() -> Result<()> {
             meter: "creditOffer".to_owned()
         }]
     );
-    assert!(presentation::attention_notices(&view).iter().any(
-        |notice| notice.contains("CLAIMABLE")
-            && notice.contains("Claim ")
-            && notice.contains("before it expires")
-    ));
-    assert!(
-        !presentation::attention_notices(&view)
-            .iter()
-            .any(|notice| notice.contains("Welcome credit") || notice.contains("claimable"))
-    );
+    assert!(presentation::attention_notices(&view).iter().any(|notice| {
+        notice.contains("CLAIMABLE")
+            && notice.contains("Welcome credit · New account credit · 200 USD · expires ")
+    }));
     let (name, parts) = card::note_parts(&account.notes[0], &view);
     assert_eq!(name, "Welcome credit");
     assert!(parts.iter().any(|part| part.contains("expires")));
@@ -1256,6 +1250,117 @@ fn past_reset_meter_is_omitted_from_near_limit_attention() -> Result<()> {
             .any(|item| matches!(item, Attention::NearLimit { .. })),
         "{:?}",
         view.attention
+    );
+    Ok(())
+}
+
+#[test]
+fn compact_account_and_plan_labels_strip_redundant_prefixes_and_individual_org() {
+    use jackin_usage::view::{build, text};
+
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI acct-a"
+        ),
+        "acct-a"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI Platform billing acct-a"
+        ),
+        "acct-a"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud",
+            "Google Cloud Billing acct-b"
+        ),
+        "acct-b"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI Account"
+        ),
+        "OpenAI Account"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud",
+            "Google Cloud Code"
+        ),
+        "Google Cloud Code"
+    );
+
+    assert_eq!(
+        build::compact_plan_label("OpenAI acct-a", "Prepaid · acct-a's Individual Org"),
+        "Prepaid"
+    );
+    assert_eq!(
+        build::compact_plan_label("acct-a@example.com", "acct-a's Individual Org"),
+        ""
+    );
+    assert_eq!(
+        build::compact_plan_label("OpenAI acct-a", "Prepaid · Other's Individual Org"),
+        "Prepaid · Other's Individual Org"
+    );
+}
+
+#[test]
+fn claimable_attention_includes_offer_label_and_detail() -> Result<()> {
+    let (view, _) = crafted_view(
+        UsageProvider::Claude,
+        serde_json::json!({
+            "resources": {
+                "trialUpgrade": {
+                    "kind": "offer",
+                    "label": "Free trial upgrade",
+                    "state": "eligible",
+                    "detail": "Upgrade to a full account to keep using remaining credit"
+                }
+            }
+        }),
+        &[],
+    )?;
+    let notices = presentation::attention_notices(&view);
+    assert!(
+        notices.iter().any(|notice| notice.contains("CLAIMABLE")
+            && notice.contains(
+                "Free trial upgrade · Upgrade to a full account to keep using remaining credit"
+            )),
+        "{notices:?}"
+    );
+    let expires = NOW.0 + 10 * 86_400;
+    let (no_detail, _) = crafted_view(
+        UsageProvider::Claude,
+        serde_json::json!({
+            "resources": {
+                "trialUpgrade": {
+                    "kind": "offer",
+                    "label": "Welcome credit",
+                    "state": "eligible",
+                    "value": 5000,
+                    "unit": "usd",
+                    "exponent": 2,
+                    "expires_at": expires
+                }
+            }
+        }),
+        &[],
+    )?;
+    let no_detail_notices = presentation::attention_notices(&no_detail);
+    assert!(
+        no_detail_notices.iter().any(|notice| {
+            notice.contains("CLAIMABLE") && notice.contains("Welcome credit · claim 50 USD before ")
+        }),
+        "{no_detail_notices:?}"
     );
     Ok(())
 }

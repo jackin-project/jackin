@@ -12,8 +12,8 @@ MiMo                     mimo                  not connected
 Antigravity (Google AI)  antigravity           not connected
 OpenCode                 opencode              not connected
 OpenRouter               openrouter            not connected
-OpenAI Platform billing  openai-platform       not connected
-Google Cloud Billing     google-cloud-billing  not connected
+OpenAI Platform          openai-platform       not connected
+Google Cloud             google-cloud-billing  not connected
 
 Info  Gemini app (web): chat limits are not tracked; there is no usage source.
       Google AI plan quotas appear under Antigravity (Google AI).

@@ -296,9 +296,10 @@ fn long_account_labels_wrap_instead_of_truncating_at_narrow_widths() -> Result<(
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
         assert!(
-            shown.contains("Work Account With A Very Long"),
+            shown.contains("Work Account With A Very"),
             "{width}: {shown}"
         );
+        assert!(shown.contains("Long"), "{width}: {shown}");
         assert!(shown.contains("Display"), "{width}: {shown}");
         assert!(shown.contains("Name"), "{width}: {shown}");
         assert!(
@@ -501,4 +502,35 @@ fn a_long_prose_token_is_still_truncated() {
     for line in shown.lines() {
         assert!(line.width() <= 60, "{line}");
     }
+}
+
+#[test]
+fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_hide_stale_capture_hints()
+-> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let account = &mut view.groups[0].accounts[0];
+    account.acquisition = AcquisitionMode::ManualBrowserCapture;
+    account.freshness = FreshnessState::Stale {
+        fetched_at: NOW.0 - 50_000,
+    };
+    account.notes.push(Note::Balance {
+        key: "prepaid".to_owned(),
+        label: "API credit balance".to_owned(),
+        amount: 11.83,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: None,
+    });
+    let summary = text(&view, 110, Report::Usage);
+    assert!(
+        summary
+            .lines()
+            .any(|line| line.contains("API credit balance") && line.contains("11.83 USD")),
+        "{summary}"
+    );
+    assert!(!summary.contains("import capture:"), "{summary}");
+    let details = text(&view, 110, Report::Details);
+    assert!(details.contains("import capture:"), "{details}");
+    Ok(())
 }

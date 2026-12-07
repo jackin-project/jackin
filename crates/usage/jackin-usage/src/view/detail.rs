@@ -9,6 +9,7 @@ use super::model::{
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const SUB_INDENT: usize = 21;
 const NESTED_INDENT: usize = 23;
@@ -101,6 +102,38 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
         ));
     }
     lines.extend(fact_lines(&account.facts, view, ctx));
+    if matches!(account.outcome, LastOutcome::Ok) {
+        match (account.acquisition, account.freshness) {
+            (
+                AcquisitionMode::PushStatusLine,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => lines.extend(foot(
+                text::status_line_note(Timestamp(fetched_at), view.now),
+                &[],
+                ctx,
+            )),
+            (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => {
+                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
+                lines.extend(foot(
+                    text::capture_note(account.id, None, view.now),
+                    &[cmd],
+                    ctx,
+                ));
+            }
+            (
+                AcquisitionMode::ManualBrowserCapture,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => {
+                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
+                lines.extend(foot(
+                    text::capture_note(account.id, Some(Timestamp(fetched_at)), view.now),
+                    &[cmd],
+                    ctx,
+                ));
+            }
+            _ => {}
+        }
+    }
     lines
 }
 

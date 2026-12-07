@@ -19,12 +19,12 @@ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago
        jackin usage refresh
 
 Claude                                            2 accounts
-  work@example.com · Ultra                           13h 57m
+  work@example.com · Ultra                       13h 57m ago
     Weekly           █░░░░░░░   9% used  resets in 2d 15h
       Fable weekly   ░░░░░░░░   0% used  resets in 2d 15h
       Limit resets   3 ready · next expires 11 Dec
 
-  work2@example.com · Ultra                          13h 57m
+  work2@example.com · Ultra                      13h 57m ago
     Weekly           █░░░░░░░   2% used  resets in 5d 3h
       Fable weekly   █░░░░░░░   4% used  resets in 5d 3h
       Extra usage    ░░░░░░░░   0% used  reset not reported
@@ -32,14 +32,14 @@ Claude                                            2 accounts
       Limit resets   2 ready · next expires 11 Dec
 
 ChatGPT / Codex                                   2 accounts
-  work@example.com · Pro 200                         13h 57m
+  work@example.com · Pro 200                     13h 57m ago
     Weekly           █░░░░░░░   1% used  resets in 4d 6h
       Credits        19,290 credits · ≈ 771.60 USD
       Limit resets   1 ready · next expires 13 Dec
       Tokens         today n/a · yesterday 420K
                      30 days 96.7B
 
-  home@example.com · Pro 200                         13h 57m
+  home@example.com · Pro 200                     13h 57m ago
     Weekly           █░░░░░░░   2% used  resets in 4d 12h
       Credits        44,515 credits · ≈ 1,780.60 USD
       Limit resets   2 ready · next expires 2 Dec
@@ -47,21 +47,21 @@ ChatGPT / Codex                                   2 accounts
                      30 days 60.8B
 
 Muse                                               1 account
-  work@example.com · Muse Code Max Usage             13h 57m
+  work@example.com · Muse Code Max Usage         13h 57m ago
     Weekly           ███████░  99% used  resets in 5d 8h
       Session        ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago
 
 Grok                                               1 account
-  Grok Account · SuperGrok Heavy                     13h 57m
+  Grok Account · SuperGrok Heavy                 13h 57m ago
     Weekly           ╌╌╌╌╌╌╌╌    -       reset 1h 49m ago
 
 Kimi                                               1 account
-  Kimi Code                                          13h 57m
+  Kimi Code                                      13h 57m ago
     Weekly           █░░░░░░░  <1% used  resets in 5d 22h
       Session        ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago
 
 Z.AI                                               1 account
-  Z.ai Account · GLM Coding Max                      13h 57m
+  Z.ai Account · GLM Coding Max                  13h 57m ago
     Weekly           ░░░░░░░░   0% used  resets in 5d 0h
       Session        ░░░░░░░░   0% used  reset not reported
       Web searches   █░░░░░░░  <1% used  resets in 7d 1h
@@ -69,23 +69,22 @@ Z.AI                                               1 account
       Limit resets   1 ready, 1 queued · next expires 22 Dec
 
 MiniMax                                            1 account
-  MiniMax Token Plan                                 13h 57m
+  MiniMax Token Plan                             13h 57m ago
     General weekly   ███░░░░░  34% used  resets in 8h 27m
       General 5h     ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago
 
 MiMo                                               1 account
-  MiMo Token Plan · max                              13h 57m
+  MiMo Token Plan · max                          13h 57m ago
     Token Plan       ███░░░░░  38% used  resets in 17d 8h
                      31.5B of 82B credits used · 50.5B left
 
 Antigravity (Google AI)                           2 accounts
-  personal@example.com #a0000013 · Google AI Ultra     1d 7h
+  personal@example.com #a0000013                   1d 7h ago
+    Google AI Ultra
     Claude Weekly    ███████░ >99% used  resets in 1d 7h
       Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
       Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
       Weekly         █░░░░░░░  <1% used  resets in 3d 20h
-    updated by the Antigravity status-line hook
-    last update 1d 7h ago
     ! also connected as #a0000014 (same provider and label)
 
   personal@example.com #a0000014                failed 1d 5h
@@ -101,13 +100,13 @@ Antigravity (Google AI)                           2 accounts
     ! also connected as #a0000013 (same provider and label)
 
 OpenCode                                           1 account
-  work@example.com · Go Plus                         13h 57m
+  work@example.com · Go Plus                     13h 57m ago
     Monthly          █░░░░░░░  11% used  resets in 13d 15h
       Session        ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago
       Weekly         █░░░░░░░   8% used  resets in 5d 8h
 
 OpenRouter                                         1 account
-  OpenRouter Account · Pay-as-you-go                 13h 57m
+  OpenRouter Account · Pay-as-you-go             13h 57m ago
     Free requests    ░░░░░░░░   0% used  resets in 8h 23m
                      0 of 1,000 requests used · 1,000 left
       Spend          today 0 USD · week 0 USD · month 0 USD

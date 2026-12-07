@@ -12,8 +12,8 @@ MiMo                     mimo                              1
 Antigravity (Google AI)  antigravity                       2  same account connected twice
 OpenCode                 opencode                          1
 OpenRouter               openrouter                        1
-OpenAI Platform billing  openai-platform       not connected
-Google Cloud Billing     google-cloud-billing  not connected
+OpenAI Platform          openai-platform       not connected
+Google Cloud             google-cloud-billing  not connected
 
 Info  Gemini app (web):
       chat limits are not tracked; there is no usage source.

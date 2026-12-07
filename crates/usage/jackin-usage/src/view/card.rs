@@ -15,12 +15,14 @@ const MAIN_INDENT: usize = 4;
 const MAIN_NAME: usize = 16;
 const SIDE_INDENT: usize = 6;
 const SIDE_NAME: usize = 14;
+const MAX_SIDE_NAME: usize = 22;
 const SUB_INDENT: usize = 21;
 const MIN_GAP: usize = 2;
 const FAILURE_INDENT: usize = 6;
 
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
+    let side_name = card_side_name_width(account, view, ctx);
     let mut lines = header(account, view, ctx);
     if let Some(main) = &account.main {
         lines.extend(meter_block(
@@ -43,18 +45,31 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
         ));
     }
     for note in &account.notes {
-        lines.extend(note_block(note, view, ctx));
+        lines.extend(note_block(note, view, side_name, ctx));
         if depth == Depth::Full {
             lines.extend(detail::note_lines(account, note, view, &ctx));
         }
     }
     lines.extend(failure_lines(account, view, ctx));
-    lines.extend(feed_lines(account, view, ctx));
+    lines.extend(feed_lines(account, view, ctx, depth));
     lines.extend(duplicate_lines(account, ctx));
     if depth == Depth::Full {
         lines.extend(detail::footer(account, view, &ctx));
     }
     lines
+}
+
+fn card_side_name_width(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> usize {
+    if ctx.narrow() {
+        return SIDE_NAME;
+    }
+    account
+        .notes
+        .iter()
+        .map(|note| text::width(&note_parts(note, view).0))
+        .max()
+        .unwrap_or(0)
+        .clamp(SIDE_NAME, MAX_SIDE_NAME)
 }
 
 pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
@@ -75,6 +90,10 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
 }
 
 fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let display_label = view.account(account.id).map_or_else(
+        || account.label.clone(),
+        |(group, _)| text::compact_account_label(group.provider, group.name, &account.label),
+    );
     let right = text::freshness(
         account.acquisition,
         account.freshness,
@@ -129,11 +148,11 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         lines
     };
     if let Some(plan) = &account.plan {
-        let fits = 2 + text::width(&account.label) + short_width + 3 + text::width(plan) <= room;
+        let fits = 2 + text::width(&display_label) + short_width + 3 + text::width(plan) <= room;
         if fits {
-            return vec![build(account.label.clone(), Some(plan))];
+            return vec![build(display_label, Some(plan))];
         }
-        let mut lines = wrapped_label(&account.label);
+        let mut lines = wrapped_label(&display_label);
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
@@ -142,10 +161,10 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         ));
         return lines;
     }
-    if 2 + text::width(&account.label) + short_width <= room {
-        return vec![build(account.label.clone(), None)];
+    if 2 + text::width(&display_label) + short_width <= room {
+        return vec![build(display_label, None)];
     }
-    wrapped_label(&account.label)
+    wrapped_label(&display_label)
 }
 
 fn meter_block(
@@ -269,13 +288,15 @@ fn reset_spans(meter: &Meter, view: &UsageView, with_clock: bool, with_was: bool
     }
 }
 
-fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let (name, parts) = note_parts(note, view);
-    let parts: Vec<Part> = parts
+fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> Vec<Line> {
+    let sub_indent = SIDE_INDENT + side_name + 1;
+    let (name, raw_parts) = note_parts(note, view);
+    let first_width = raw_parts.first().map_or(0, |part| text::width(part));
+    let parts: Vec<Part> = raw_parts
         .into_iter()
         .map(|part| Part::new(part, Tone::Plain))
         .collect();
-    if text::width(&name) > SIDE_NAME {
+    if text::width(&name) > side_name || sub_indent + first_width > ctx.columns() {
         let mut lines = text::wrap(
             vec![Span::plain(" ".repeat(SIDE_INDENT))],
             SIDE_INDENT,
@@ -291,10 +312,11 @@ fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         return lines;
     }
     let prefix = vec![Span::plain(format!(
-        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
-        ""
+        "{:SIDE_INDENT$}{} ",
+        "",
+        text::pad(&name, side_name)
     ))];
-    text::wrap(prefix, SUB_INDENT, &parts, ctx.columns())
+    text::wrap(prefix, sub_indent, &parts, ctx.columns())
 }
 
 pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
@@ -529,39 +551,15 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
     text::wrap(Vec::new(), FAILURE_INDENT, &parts, ctx.columns())
 }
 
-fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    if !matches!(account.outcome, LastOutcome::Ok) {
+fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) -> Vec<Line> {
+    if !matches!(account.outcome, LastOutcome::Ok) || depth == Depth::Full {
         return Vec::new();
     }
     match (account.acquisition, account.freshness) {
-        (
-            AcquisitionMode::PushStatusLine,
-            FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
-        ) => text::wrap(
-            vec![Span::plain(" ".repeat(MAIN_INDENT))],
-            MAIN_INDENT,
-            &text::split_parts(
-                &text::status_line_note(Timestamp(fetched_at), view.now),
-                Tone::Dim,
-            ),
-            ctx.columns(),
-        ),
         (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => text::wrap(
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
             &text::split_parts(&text::capture_note(account.id, None, view.now), Tone::Dim),
-            ctx.columns(),
-        ),
-        (
-            AcquisitionMode::ManualBrowserCapture,
-            FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
-        ) => text::wrap(
-            vec![Span::plain(" ".repeat(MAIN_INDENT))],
-            MAIN_INDENT,
-            &text::split_parts(
-                &text::capture_note(account.id, Some(Timestamp(fetched_at)), view.now),
-                Tone::Dim,
-            ),
             ctx.columns(),
         ),
         _ => Vec::new(),
