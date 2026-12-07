@@ -9,6 +9,7 @@ use super::model::{
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const SUB_INDENT: usize = 21;
 const NESTED_INDENT: usize = 23;
@@ -48,7 +49,17 @@ pub fn meter_lines(
     lines
 }
 
-pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+pub fn note_lines(account: &AccountQuota, note: &Note, view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    note_lines_at(account, note, view, SUB_INDENT, ctx)
+}
+
+pub fn note_lines_at(
+    _account: &AccountQuota,
+    note: &Note,
+    view: &UsageView,
+    indent: usize,
+    ctx: &Ctx,
+) -> Vec<Line> {
     let ctx = *ctx;
     match note {
         Note::RemainingQuota { .. } => Vec::new(),
@@ -58,26 +69,26 @@ pub fn note_lines(_account: &AccountQuota, note: &Note, view: &UsageView, ctx: &
             approx,
             expires_at,
             ..
-        } => balance_lines(*amount, *unit, *approx, *expires_at, view, ctx),
-        Note::Resets(credits) => reset_lines(credits, view, ctx),
+        } => balance_lines(*amount, *unit, *approx, *expires_at, view, indent, ctx),
+        Note::Resets(credits) => reset_lines(credits, view, indent, ctx),
         Note::Tokens {
             yesterday, last30, ..
-        } => token_lines(yesterday.as_ref(), last30.as_ref(), ctx),
+        } => token_lines(yesterday.as_ref(), last30.as_ref(), indent, ctx),
         Note::Spend {
             today,
             week,
             month,
             byok,
             currency,
-        } => spend_lines([*today, *week, *month], *byok, *currency, ctx),
-        Note::Daily { lines, .. } => daily_lines(lines, ctx),
+        } => spend_lines([*today, *week, *month], *byok, *currency, indent, ctx),
+        Note::Daily { lines, .. } => daily_lines(lines, indent, ctx),
         Note::Offer { expires_at, .. } => match expires_at {
             Some(at) => sub(
                 &[format!(
                     "expires {}",
                     text::full_date(*at, view.now, view.utc_offset_secs, true)
                 )],
-                SUB_INDENT,
+                indent,
                 ctx,
             ),
             None => Vec::new(),
@@ -101,6 +112,38 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
         ));
     }
     lines.extend(fact_lines(&account.facts, view, ctx));
+    if matches!(account.outcome, LastOutcome::Ok) {
+        match (account.acquisition, account.freshness) {
+            (
+                AcquisitionMode::PushStatusLine,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => lines.extend(foot(
+                text::status_line_note(Timestamp(fetched_at), view.now),
+                &[],
+                ctx,
+            )),
+            (AcquisitionMode::ManualBrowserCapture, FreshnessState::NeverRead) => {
+                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
+                lines.extend(foot(
+                    text::capture_note(account.id, None, view.now),
+                    &[cmd],
+                    ctx,
+                ));
+            }
+            (
+                AcquisitionMode::ManualBrowserCapture,
+                FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. },
+            ) => {
+                let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
+                lines.extend(foot(
+                    text::capture_note(account.id, Some(Timestamp(fetched_at)), view.now),
+                    &[cmd],
+                    ctx,
+                ));
+            }
+            _ => {}
+        }
+    }
     lines
 }
 
@@ -241,10 +284,10 @@ fn fitted((first, second): (impl AsRef<str>, impl AsRef<str>), ctx: Ctx) -> Vec<
     }
 }
 
-fn command_note((lead, command): (&str, &str), ctx: Ctx) -> Vec<Line> {
+fn command_note((lead, command): (&str, &str), indent: usize, ctx: Ctx) -> Vec<Line> {
     text::wrap(
-        vec![Span::plain(" ".repeat(SUB_INDENT))],
-        SUB_INDENT,
+        vec![Span::plain(" ".repeat(indent))],
+        indent,
         &[Part::new(format!("{lead} {command}"), Tone::Dim).atom(command)],
         ctx.columns(),
     )
@@ -256,6 +299,7 @@ fn balance_lines(
     approx: Option<(f64, Currency)>,
     expires_at: Option<Timestamp>,
     view: &UsageView,
+    indent: usize,
     ctx: Ctx,
 ) -> Vec<Line> {
     let exact = exact_amount(amount, unit);
@@ -270,10 +314,10 @@ fn balance_lines(
             text::full_date(at, view.now, view.utc_offset_secs, true)
         )
     }));
-    sub(&parts, SUB_INDENT, ctx)
+    sub(&parts, indent, ctx)
 }
 
-fn reset_lines(credits: &[ResetCredit], view: &UsageView, ctx: Ctx) -> Vec<Line> {
+fn reset_lines(credits: &[ResetCredit], view: &UsageView, indent: usize, ctx: Ctx) -> Vec<Line> {
     let index_width = credits
         .iter()
         .map(|credit| credit.number().to_string().len())
@@ -307,11 +351,11 @@ fn reset_lines(credits: &[ResetCredit], view: &UsageView, ctx: Ctx) -> Vec<Line>
                 credit.number(),
                 text::pad(&credit.kind, kind_width),
             );
-            if SUB_INDENT + text::width(&aligned) <= ctx.columns() {
-                sub(&[aligned], SUB_INDENT, ctx)
+            if indent + text::width(&aligned) <= ctx.columns() {
+                sub(&[aligned], indent, ctx)
             } else {
                 let head = format!("{} {} {status}", credit.number(), credit.kind);
-                sub(&[head, expiry], SUB_INDENT, ctx)
+                sub(&[head, expiry], indent, ctx)
             }
         })
         .collect()
@@ -333,7 +377,13 @@ fn breakdown(activity: &Activity) -> Vec<String> {
     ]
 }
 
-fn token_lines(yesterday: Option<&Activity>, last30: Option<&Activity>, ctx: Ctx) -> Vec<Line> {
+fn token_lines(
+    yesterday: Option<&Activity>,
+    last30: Option<&Activity>,
+    indent: usize,
+    ctx: Ctx,
+) -> Vec<Line> {
+    let nested = indent + (NESTED_INDENT - SUB_INDENT);
     let mut lines = Vec::new();
     if let Some(activity) = yesterday {
         lines.extend(sub(
@@ -341,10 +391,10 @@ fn token_lines(yesterday: Option<&Activity>, last30: Option<&Activity>, ctx: Ctx
                 format!("yesterday: {}", plural(activity.tokens, "token")),
                 plural(activity.turns, "turn"),
             ],
-            SUB_INDENT,
+            indent,
             ctx,
         ));
-        lines.extend(sub(&breakdown(activity), NESTED_INDENT, ctx));
+        lines.extend(sub(&breakdown(activity), nested, ctx));
     }
     if let Some(activity) = last30 {
         let mut parts = vec![
@@ -355,8 +405,8 @@ fn token_lines(yesterday: Option<&Activity>, last30: Option<&Activity>, ctx: Ctx
         if expected > 0 {
             parts.push(format!("{seen}/{expected} days"));
         }
-        lines.extend(sub(&parts, SUB_INDENT, ctx));
-        lines.extend(sub(&breakdown(activity), NESTED_INDENT, ctx));
+        lines.extend(sub(&parts, indent, ctx));
+        lines.extend(sub(&breakdown(activity), nested, ctx));
         if !activity.models.is_empty() {
             let mut parts = vec!["models, 30 days (turns)".to_owned()];
             parts.extend(
@@ -370,18 +420,18 @@ fn token_lines(yesterday: Option<&Activity>, last30: Option<&Activity>, ctx: Ctx
             if rest > 0 {
                 parts.push(format!("+{rest} more"));
             }
-            lines.extend(sub(&parts, SUB_INDENT, ctx));
+            lines.extend(sub(&parts, indent, ctx));
         }
     }
-    lines.extend(command_note(DETAILS_JSON, ctx));
+    lines.extend(command_note(DETAILS_JSON, indent, ctx));
     lines
 }
 
-fn daily_lines(lines: &[String], ctx: Ctx) -> Vec<Line> {
+fn daily_lines(lines: &[String], indent: usize, ctx: Ctx) -> Vec<Line> {
     lines
         .iter()
         .skip(1)
-        .flat_map(|line| sub(std::slice::from_ref(line), SUB_INDENT, ctx))
+        .flat_map(|line| sub(std::slice::from_ref(line), indent, ctx))
         .collect()
 }
 
@@ -389,6 +439,7 @@ fn spend_lines(
     periods: [Option<f64>; 3],
     byok: Option<f64>,
     currency: Currency,
+    indent: usize,
     ctx: Ctx,
 ) -> Vec<Line> {
     let Some(byok) = byok else {
@@ -399,7 +450,7 @@ fn spend_lines(
     } else {
         format!("BYOK spend {} this month", text::money(byok, currency))
     };
-    sub(&[line], SUB_INDENT, ctx)
+    sub(&[line], indent, ctx)
 }
 
 fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {

@@ -640,11 +640,17 @@ async fn a_status_line_reading_that_went_stale_says_which_hook_feeds_it() -> Tes
         world.clock.advance(Duration::from_hours(25));
         let usage = cli.run(&["usage"]).await?;
         assert!(
-            usage
+            usage.stdout.contains("updated 1d 1h ago"),
+            "{}",
+            usage.stdout
+        );
+        let details = cli.run(&["usage", "details"]).await?;
+        assert!(
+            details
                 .stdout
                 .contains("updated by the Antigravity status-line hook · last update 1d 1h ago"),
             "{}",
-            usage.stdout
+            details.stdout
         );
         let listed = cli.run(&["account", "usage", "ls"]).await?;
         let row = listed

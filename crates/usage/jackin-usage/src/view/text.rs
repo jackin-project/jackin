@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::model::{Currency, Unit, UsedFraction};
 use super::render::{Line, Span, Tone};
+use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 pub const BAR_CELLS: usize = 8;
@@ -311,6 +312,51 @@ pub fn offset_label(utc_offset_secs: i32) -> String {
     }
 }
 
+fn acquisition_verb(acquisition: AcquisitionMode) -> &'static str {
+    match acquisition {
+        AcquisitionMode::PolledApi | AcquisitionMode::BrowserSession => "fetched",
+        AcquisitionMode::ManualBrowserCapture => "captured",
+        AcquisitionMode::PushStatusLine => "updated",
+    }
+}
+
+pub fn compact_account_label(provider: UsageProvider, provider_name: &str, label: &str) -> String {
+    let trimmed = label.trim();
+    let mut prefixes: Vec<&str> = match provider {
+        UsageProvider::OpenAiPlatform => {
+            vec!["OpenAI Platform billing", "OpenAI Platform", "OpenAI"]
+        }
+        UsageProvider::GoogleCloudBilling => vec!["Google Cloud Billing", "Google Cloud"],
+        _ => Vec::new(),
+    };
+    if !provider_name.is_empty() && !prefixes.contains(&provider_name) {
+        prefixes.push(provider_name);
+    }
+    prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in prefixes {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        if lower == prefix_lower {
+            return label.to_owned();
+        }
+        if let Some(rest_lower) = lower.strip_prefix(&prefix_lower)
+            && rest_lower.starts_with(char::is_whitespace)
+        {
+            let suffix = trimmed[prefix.len()..].trim();
+            if suffix.is_empty()
+                || matches!(
+                    suffix.to_ascii_lowercase().as_str(),
+                    "account" | "code" | "token plan" | "balance" | "billing"
+                )
+            {
+                return label.to_owned();
+            }
+            return suffix.to_owned();
+        }
+    }
+    label.to_owned()
+}
+
 pub fn freshness(
     acquisition: AcquisitionMode,
     freshness: FreshnessState,
@@ -319,10 +365,12 @@ pub fn freshness(
     narrow: bool,
 ) -> Vec<Span> {
     let age = |at: Timestamp| rel(now.0.saturating_sub(at.0));
+    let verb = acquisition_verb(acquisition);
     if matches!(outcome, LastOutcome::Failed { .. }) {
         return marked(
             "failed",
             Tone::Crit,
+            verb,
             freshness.fetched_at().map(Timestamp).map(age),
             narrow,
         );
@@ -339,31 +387,35 @@ pub fn freshness(
                 AcquisitionMode::ManualBrowserCapture => "waiting for browser capture",
             }
         })],
-        FreshnessState::Fresh { fetched_at } if narrow => {
-            vec![Span::dim(format!("fresh {}", age(Timestamp(fetched_at))))]
-        }
         FreshnessState::Fresh { fetched_at } => {
-            vec![Span::dim(format!(
-                "fetched {} ago",
-                age(Timestamp(fetched_at))
-            ))]
+            let text = if narrow {
+                format!("{} ago", age(Timestamp(fetched_at)))
+            } else {
+                format!("{verb} {} ago", age(Timestamp(fetched_at)))
+            };
+            vec![Span::dim(text)]
         }
         FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
             let secs = now.0.saturating_sub(fetched_at);
             let tone = if secs > 3600 { Tone::Warn } else { Tone::Dim };
-            vec![Span::new(age(Timestamp(fetched_at)), tone)]
+            let text = if narrow {
+                format!("{} ago", age(Timestamp(fetched_at)))
+            } else {
+                format!("{verb} {} ago", age(Timestamp(fetched_at)))
+            };
+            vec![Span::new(text, tone)]
         }
     }
 }
 
-fn marked(word: &str, tone: Tone, age: Option<String>, narrow: bool) -> Vec<Span> {
+fn marked(word: &str, tone: Tone, verb: &str, age: Option<String>, narrow: bool) -> Vec<Span> {
     match (age, narrow) {
         (None, _) => vec![Span::new(word, tone)],
         (Some(age), true) => vec![Span::new(word, tone), Span::dim(format!(" {age}"))],
         (Some(age), false) => vec![
             Span::new(word, tone),
             Span::plain(" · "),
-            Span::dim(format!("fetched {age} ago")),
+            Span::dim(format!("{verb} {age} ago")),
         ],
     }
 }

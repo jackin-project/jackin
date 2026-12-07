@@ -310,6 +310,18 @@ impl AccountQuota {
     pub fn is_duplicate(&self) -> bool {
         !self.duplicates.is_empty()
     }
+
+    pub fn is_balance_only(&self) -> bool {
+        self.main.is_none()
+            && self.secondary.is_empty()
+            && matches!(self.outcome, LastOutcome::Ok)
+            && !self.is_duplicate()
+            && !self.notes.is_empty()
+            && self
+                .notes
+                .iter()
+                .all(|note| matches!(note, Note::Balance { .. }))
+    }
 }
 
 impl UsageView {

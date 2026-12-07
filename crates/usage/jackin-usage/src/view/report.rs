@@ -55,10 +55,23 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             lines.extend(table);
         }
     }
+    let omit_balance_only = kind != Report::Details && ctx.width >= balances::BALANCES_MIN_WIDTH;
     for group in &view.groups {
+        let visible: Vec<&AccountQuota> = group
+            .accounts
+            .iter()
+            .filter(|account| {
+                !omit_balance_only
+                    || !account.is_balance_only()
+                    || account.freshness.is_stale_with(&account.outcome)
+            })
+            .collect();
+        if visible.is_empty() {
+            continue;
+        }
         lines.push(Line::blank());
-        lines.push(card::heading(group.name, group.accounts.len(), ctx));
-        for (position, account) in group.accounts.iter().enumerate() {
+        lines.push(card::heading(group.name, visible.len(), ctx));
+        for (position, account) in visible.iter().enumerate() {
             if position > 0 {
                 lines.push(Line::blank());
             }
@@ -169,8 +182,14 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     lines
 }
 
-fn subject(provider: &str, account: &AccountQuota, shorts: &[String]) -> String {
-    let mut subject = format!("{provider} · {}", account.label);
+fn subject(
+    provider: crate::accounts::UsageProvider,
+    provider_name: &str,
+    account: &AccountQuota,
+    shorts: &[String],
+) -> String {
+    let label = text::compact_account_label(provider, provider_name, &account.label);
+    let mut subject = format!("{provider_name} · {label}");
     for short in shorts {
         subject.push_str(" #");
         subject.push_str(short);
@@ -228,7 +247,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "FAILING",
                 tone: Tone::Crit,
-                subject: subject(group.name, account, &shorts),
+                subject: subject(group.provider, group.name, account, &shorts),
                 detail,
                 command,
             })
@@ -244,7 +263,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "NEAR LIMIT",
                 tone: Tone::Crit,
-                subject: subject(group.name, first, &shorts),
+                subject: subject(group.provider, group.name, first, &shorts),
                 detail: format!(
                     "{} {} used · {}",
                     found.name,
@@ -282,7 +301,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
-                subject: subject(group.name, account, &shorts),
+                subject: subject(group.provider, group.name, account, &shorts),
                 detail: format!(
                     "{label} {} · expires {} ({relative})",
                     text::amount(amount, unit),
@@ -299,7 +318,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "DUPLICATE",
                 tone: Tone::Warn,
-                subject: subject(group.name, first, &shorts),
+                subject: subject(group.provider, group.name, first, &shorts),
                 detail: command.clone(),
                 command: Some(command),
             })
@@ -321,7 +340,7 @@ fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Opt
         } if key == meter => Some((label.clone(), *amount, *unit, *expires_at, detail.clone())),
         _ => None,
     })?;
-    let (_, amount, unit, expires_at, _) = note;
+    let (label, amount, unit, expires_at, detail) = note;
     let shorts: Vec<String> = if account.is_duplicate() {
         accounts.iter().copied().map(short_id).collect()
     } else {
@@ -331,22 +350,31 @@ fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Opt
         Some(unit) => text::amount(value, unit),
         None => text::number(value),
     });
-    let detail_text = match (amount_text, expires_at) {
-        (Some(amount), Some(at)) => format!(
-            "Claim {amount} before it expires {}.",
-            text::date(at, view.now, view.utc_offset_secs)
-        ),
-        (Some(amount), None) => format!("Claim {amount}."),
-        (None, Some(at)) => format!(
-            "Claim this offer before it expires {}.",
-            text::date(at, view.now, view.utc_offset_secs)
-        ),
-        (None, None) => "Claim this offer.".to_owned(),
+    let date = expires_at.map(|at| text::date(at, view.now, view.utc_offset_secs));
+    let detail_text = match detail.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(detail) => {
+            let mut parts = vec![label, detail.to_owned()];
+            if let Some(amount) = &amount_text
+                && !detail.contains(amount.as_str())
+            {
+                parts.push(amount.clone());
+            }
+            if let Some(date) = date {
+                parts.push(format!("expires {date}"));
+            }
+            parts.join(" · ")
+        }
+        None => match (amount_text, date) {
+            (Some(amount), Some(date)) => format!("{label} · claim {amount} before {date}"),
+            (Some(amount), None) => format!("{label} · claim {amount}"),
+            (None, Some(date)) => format!("{label} · claim before {date}"),
+            (None, None) => format!("{label} · claimable"),
+        },
     };
     Some(AttentionText {
         tag: "CLAIMABLE",
         tone: Tone::Warn,
-        subject: subject(group.name, account, &shorts),
+        subject: subject(group.provider, group.name, account, &shorts),
         detail: detail_text,
         command: None,
     })

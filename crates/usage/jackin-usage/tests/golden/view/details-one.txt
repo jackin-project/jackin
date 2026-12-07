@@ -3,7 +3,7 @@ Usage details · Tue 24 Nov 2026 22:37 (+07) · 1 account · 1 provider
 Stale  the reading, fetched 13h 57m ago · jackin usage refresh
 
 ChatGPT / Codex                                                        1 account
-  work@example.com · Pro 200                                             13h 57m
+  work@example.com · Pro 200                                 fetched 13h 57m ago
     Weekly           █░░░░░░░   1% used  resets in 4d 6h · Sun 05:12
                      99% left · 7d window from Sun 22 Nov 05:12
       Credits        19,290 credits · ≈ 771.60 USD

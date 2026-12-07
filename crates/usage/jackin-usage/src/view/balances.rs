@@ -25,15 +25,6 @@ pub struct BalanceRow {
     pub expires_at: Option<Timestamp>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlatformLinkRow {
-    pub codex: Option<String>,
-    pub platform: String,
-    pub org: String,
-    pub balance: String,
-    pub expiry: String,
-}
-
 fn org_id(account: &super::model::AccountQuota) -> Option<String> {
     account
         .identity
@@ -51,10 +42,76 @@ fn short_org(org: &str) -> String {
     }
 }
 
+fn platform_codex_links(
+    view: &UsageView,
+) -> std::collections::HashMap<(uuid::Uuid, String), String> {
+    let codex: Vec<&str> = view
+        .groups
+        .iter()
+        .filter(|group| group.provider == UsageProvider::ChatGpt)
+        .flat_map(|group| group.accounts.iter().map(|account| account.label.as_str()))
+        .collect();
+    let platforms: Vec<(uuid::Uuid, String)> = view
+        .accounts()
+        .filter(|(group, account)| {
+            group.provider == UsageProvider::OpenAiPlatform && org_id(account).is_some()
+        })
+        .map(|(_, account)| (account.id, account.label.clone()))
+        .collect();
+    let mut matched: Vec<Option<String>> = vec![None; platforms.len()];
+    let mut used: Vec<bool> = vec![false; codex.len()];
+    for pass in 0..2 {
+        let mut wanted: Vec<Option<usize>> = Vec::with_capacity(platforms.len());
+        for (idx, (_, label)) in platforms.iter().enumerate() {
+            if matched[idx].is_some() {
+                wanted.push(None);
+                continue;
+            }
+            let token = label.split_whitespace().last().map(str::to_lowercase);
+            let candidates: Vec<usize> = token
+                .as_ref()
+                .map(|token| {
+                    codex
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, codex_label)| {
+                            !used[*index]
+                                && email_part(codex_label, pass == 0)
+                                    .is_some_and(|part| part == *token)
+                        })
+                        .map(|(index, _)| index)
+                        .collect()
+                })
+                .unwrap_or_default();
+            wanted.push((candidates.len() == 1).then(|| candidates[0]));
+        }
+        let mut claims: Vec<usize> = vec![0; codex.len()];
+        for candidate in wanted.iter().flatten() {
+            claims[*candidate] += 1;
+        }
+        for (slot, candidate) in matched.iter_mut().zip(&wanted) {
+            if let Some(candidate) = candidate
+                && claims[*candidate] == 1
+                && !used[*candidate]
+            {
+                used[*candidate] = true;
+                *slot = Some(codex[*candidate].to_owned());
+            }
+        }
+    }
+    platforms
+        .into_iter()
+        .zip(matched)
+        .filter_map(|(key, codex_label)| codex_label.map(|label| (key, label)))
+        .collect()
+}
+
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
+    let links = platform_codex_links(view);
     let mut rows: Vec<BalanceRow> = view
         .accounts()
         .flat_map(|(group, account)| {
+            let links = &links;
             account.notes.iter().filter_map(move |note| match note {
                 Note::Balance {
                     label,
@@ -65,9 +122,18 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
                     ..
                 } => Some(BalanceRow {
                     provider: group.name.to_owned(),
-                    account: account.label.clone(),
+                    account: text::compact_account_label(
+                        group.provider,
+                        group.name,
+                        &account.label,
+                    ),
                     wallet: if group.provider == UsageProvider::OpenAiPlatform {
-                        org_id(account).map_or_else(|| label.clone(), |org| short_org(&org))
+                        let base =
+                            org_id(account).map_or_else(|| label.clone(), |org| short_org(&org));
+                        match links.get(&(account.id, account.label.clone())) {
+                            Some(codex) => format!("{codex} · {base}"),
+                            None => base,
+                        }
                     } else {
                         label.clone()
                     },
@@ -141,96 +207,7 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         lines.push(Line::of(vec![Span::plain(row_line(&widths, &refs))]));
     }
     lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
-    lines.extend(platform_link_lines(view, *ctx));
     lines
-}
-
-const LINK_HEADERS: [&str; 5] = [
-    "ChatGPT / Codex",
-    "OpenAI Platform billing",
-    "Org ID",
-    "Balance",
-    "Expiry",
-];
-
-pub fn platform_link_rows(view: &UsageView) -> Vec<PlatformLinkRow> {
-    let codex: Vec<&str> = view
-        .groups
-        .iter()
-        .filter(|group| group.provider == UsageProvider::ChatGpt)
-        .flat_map(|group| group.accounts.iter().map(|account| account.label.as_str()))
-        .collect();
-    let mut platforms: Vec<PlatformLinkRow> = Vec::new();
-    for (group, account) in view.accounts() {
-        if group.provider != UsageProvider::OpenAiPlatform {
-            continue;
-        }
-        let Some(org) = org_id(account) else {
-            continue;
-        };
-        for note in &account.notes {
-            if let Note::Balance {
-                amount,
-                unit,
-                approx,
-                expires_at,
-                ..
-            } = note
-            {
-                platforms.push(PlatformLinkRow {
-                    codex: None,
-                    platform: account.label.clone(),
-                    org: org.clone(),
-                    balance: balance_text(*amount, *unit, *approx),
-                    expiry: expiry_text(*expires_at, view),
-                });
-            }
-        }
-    }
-    let mut used: Vec<bool> = vec![false; codex.len()];
-    for pass in 0..2 {
-        let mut wanted: Vec<Option<usize>> = Vec::with_capacity(platforms.len());
-        for row in &platforms {
-            if row.codex.is_some() {
-                wanted.push(None);
-                continue;
-            }
-            let token = row
-                .platform
-                .split_whitespace()
-                .last()
-                .map(str::to_lowercase);
-            let candidates: Vec<usize> = token
-                .as_ref()
-                .map(|token| {
-                    codex
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, label)| {
-                            !used[*index]
-                                && email_part(label, pass == 0).is_some_and(|part| part == *token)
-                        })
-                        .map(|(index, _)| index)
-                        .collect()
-                })
-                .unwrap_or_default();
-            wanted.push((candidates.len() == 1).then(|| candidates[0]));
-        }
-        let mut claims: Vec<usize> = vec![0; codex.len()];
-        for candidate in wanted.iter().flatten() {
-            claims[*candidate] += 1;
-        }
-        for (row, candidate) in platforms.iter_mut().zip(&wanted) {
-            if let Some(candidate) = candidate
-                && claims[*candidate] == 1
-                && !used[*candidate]
-            {
-                used[*candidate] = true;
-                row.codex = Some(codex[*candidate].to_owned());
-            }
-        }
-    }
-    platforms
 }
 
 fn email_part(label: &str, domain: bool) -> Option<String> {
@@ -240,51 +217,6 @@ fn email_part(label: &str, domain: bool) -> Option<String> {
     } else {
         Some(local.to_lowercase())
     }
-}
-
-fn platform_link_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let rows = platform_link_rows(view);
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let cells: Vec<[String; 5]> = rows
-        .iter()
-        .map(|row| {
-            [
-                row.codex.clone().unwrap_or_else(|| "-".to_owned()),
-                row.platform.clone(),
-                short_org(&row.org),
-                row.balance.clone(),
-                row.expiry.clone(),
-            ]
-        })
-        .collect();
-    let mut widths: Vec<usize> = LINK_HEADERS
-        .iter()
-        .map(|header| text::width(header))
-        .collect();
-    for row in &cells {
-        for (index, cell) in row.iter().enumerate() {
-            widths[index] = widths[index].max(text::width(cell));
-        }
-    }
-    shrink(&mut widths, ctx.columns());
-    let mut lines = vec![
-        Line::blank(),
-        Line::of(vec![Span::strong(format!(
-            "OpenAI Platform credits ({})",
-            rows.len()
-        ))]),
-        Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]),
-        Line::of(vec![Span::strong(row_line(&widths, &LINK_HEADERS))]),
-        Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]),
-    ];
-    for row in &cells {
-        let refs: Vec<&str> = row.iter().map(String::as_str).collect();
-        lines.push(Line::of(vec![Span::plain(row_line(&widths, &refs))]));
-    }
-    lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
-    lines
 }
 
 fn row_cells(row: &BalanceRow) -> [String; 5] {

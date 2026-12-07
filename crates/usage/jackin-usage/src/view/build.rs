@@ -192,7 +192,15 @@ fn quota(
         plan: body
             .and_then(|body| body["plan"].as_str())
             .filter(|plan| !plan.trim().is_empty())
-            .map(plain),
+            .map(plain)
+            .map(|plan| {
+                let compacted = compact_plan_label(&source.account.label, &plan);
+                source
+                    .identity
+                    .as_deref()
+                    .map_or(compacted.clone(), |id| compact_plan_label(id, &compacted))
+            })
+            .filter(|plan| !plan.is_empty()),
         acquisition: source.account.acquisition,
         freshness: FreshnessState::evaluate(
             source.account.acquisition,
@@ -231,6 +239,53 @@ fn quota(
             .unwrap_or_default(),
         facts: body.map(facts).unwrap_or_default(),
     }
+}
+
+fn handle_matches_label(handle: &str, label: &str) -> bool {
+    let handle = handle.trim().to_ascii_lowercase();
+    let label = label.trim().to_ascii_lowercase();
+    if handle.is_empty() || label.is_empty() {
+        return false;
+    }
+    if handle == label {
+        return true;
+    }
+    if label
+        .split_whitespace()
+        .last()
+        .is_some_and(|last| last == handle)
+    {
+        return true;
+    }
+    label
+        .split_once('@')
+        .is_some_and(|(local, _)| local == handle)
+}
+
+fn is_individual_org_segment(label: &str, segment: &str) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.eq_ignore_ascii_case("individual org") {
+        return true;
+    }
+    for suffix in ["'s individual org", "’s individual org"] {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(prefix_len) = lower.strip_suffix(suffix).map(str::len) {
+            let handle = &trimmed[..prefix_len];
+            if handle_matches_label(handle, label) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn compact_plan_label(label: &str, plan: &str) -> String {
+    let kept: Vec<&str> = plan
+        .split(" · ")
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty() && !is_individual_org_segment(label, segment))
+        .collect();
+    kept.join(" · ")
 }
 
 fn pick_main(meters: &[Meter], now: Timestamp) -> Option<usize> {

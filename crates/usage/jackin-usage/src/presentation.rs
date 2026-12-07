@@ -578,7 +578,7 @@ fn enrich_attention_reading(
             }
         }
         Attention::Claimable { meter, .. } => {
-            if let Some((label, amount, unit, expires_at)) =
+            if let Some((label, amount, unit, expires_at, offer_detail)) =
                 quota.notes.iter().find_map(|note| match note {
                     Note::Offer {
                         key,
@@ -587,8 +587,10 @@ fn enrich_attention_reading(
                         amount,
                         unit,
                         expires_at,
-                        ..
-                    } if key == meter => Some((label.clone(), *amount, *unit, *expires_at)),
+                        detail,
+                    } if key == meter => {
+                        Some((label.clone(), *amount, *unit, *expires_at, detail.clone()))
+                    }
                     _ => None,
                 })
             {
@@ -602,9 +604,21 @@ fn enrich_attention_reading(
                     format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
                 }));
                 reading.value = value_parts.join(" · ");
-                let claim_line = match &amount_text {
-                    Some(amount) => format!("{label} · {amount} · claimable"),
-                    None => format!("{label} · claimable"),
+                let claim_line = match offer_detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                {
+                    Some(offer_detail) => match &amount_text {
+                        Some(amount) if !offer_detail.contains(amount.as_str()) => {
+                            format!("{label} · {offer_detail} · {amount}")
+                        }
+                        _ => format!("{label} · {offer_detail}"),
+                    },
+                    None => match &amount_text {
+                        Some(amount) => format!("{label} · {amount} · claimable"),
+                        None => format!("{label} · claimable"),
+                    },
                 };
                 let mut inspector = reading.inspector.clone();
                 inspector.push(claim_line.clone());
@@ -616,7 +630,10 @@ fn enrich_attention_reading(
                     )
                 }));
                 reading.inspector = inspector;
-                let mut details = vec![detail.to_owned(), claim_line];
+                let mut details = vec![detail.to_owned()];
+                if claim_line != detail {
+                    details.push(claim_line);
+                }
                 details.extend(expires_at.map(|at| {
                     format!(
                         "expires {}",
