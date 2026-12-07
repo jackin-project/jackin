@@ -6,16 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use uuid::Uuid;
 
-use super::{
-    BrowserCaptureError, BrowserLauncher, BrowserProcessHandle, CaptureMode, LaunchSpec,
-    LaunchedBrowser,
-};
+use super::{BrowserCaptureError, CaptureMode};
 use crate::accounts::ConnectionError;
 
 const DEVTOOLS_POLL: Duration = Duration::from_millis(50);
@@ -176,38 +173,37 @@ impl BrowserExecutable {
     }
 }
 
-fn reject_non_dir_path(path: &Path) -> Result<(), BrowserCaptureError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_dir() => Err(BrowserCaptureError::PrivateProfile),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(BrowserCaptureError::Protocol(error.to_string())),
+#[derive(Debug)]
+pub(crate) struct EphemeralProfileDir {
+    path: PathBuf,
+}
+
+impl EphemeralProfileDir {
+    pub(crate) fn create() -> Result<Self, BrowserCaptureError> {
+        let path =
+            std::env::temp_dir().join(format!("jackin-browser-{}", Uuid::new_v4().hyphenated()));
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Err(BrowserCaptureError::PrivateProfile),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(BrowserCaptureError::Protocol(error.to_string())),
+        }
+        crate::accounts::private::directory(&path).map_err(map_private_error)?;
+        Ok(Self { path })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn cleanup(&self) {
+        let _removed = std::fs::remove_dir_all(&self.path);
     }
 }
 
-pub fn ensure_private_dir(profile_dir: &Path) -> Result<(), BrowserCaptureError> {
-    let parent = profile_dir
-        .parent()
-        .ok_or(BrowserCaptureError::PrivateProfile)?;
-    reject_non_dir_path(parent)?;
-    reject_non_dir_path(profile_dir)?;
-    crate::accounts::private::directory(parent).map_err(map_private_error)?;
-    crate::accounts::private::directory(profile_dir).map_err(map_private_error)?;
-    Ok(())
-}
-
-pub fn validate_existing_dir(profile_dir: &Path) -> Result<bool, BrowserCaptureError> {
-    match std::fs::symlink_metadata(profile_dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(BrowserCaptureError::Protocol(error.to_string())),
-        Ok(_) => {}
+impl Drop for EphemeralProfileDir {
+    fn drop(&mut self) {
+        self.cleanup();
     }
-    let parent = profile_dir
-        .parent()
-        .ok_or(BrowserCaptureError::PrivateProfile)?;
-    crate::accounts::private::check_directory(parent).map_err(map_private_error)?;
-    crate::accounts::private::check_directory(profile_dir).map_err(map_private_error)?;
-    Ok(true)
 }
 
 fn map_private_error(error: ConnectionError) -> BrowserCaptureError {
@@ -258,18 +254,23 @@ fn parse_devtools_active_port(contents: &str) -> Option<Url> {
 }
 
 #[derive(Debug)]
-struct SystemBrowserProcess {
+pub(crate) struct SystemBrowserProcess {
     child: Child,
     pgid: Option<Pid>,
+    profile_dir: EphemeralProfileDir,
 }
 
 impl SystemBrowserProcess {
-    fn new(child: Child) -> Self {
+    fn new(child: Child, profile_dir: EphemeralProfileDir) -> Self {
         let pgid = child
             .id()
             .and_then(|raw| i32::try_from(raw).ok())
             .and_then(Pid::from_raw);
-        Self { child, pgid }
+        Self {
+            child,
+            pgid,
+            profile_dir,
+        }
     }
 
     fn signal_group(&self, signal: Signal) {
@@ -277,35 +278,25 @@ impl SystemBrowserProcess {
             let _sent = kill_process_group(pgid, signal);
         }
     }
-}
 
-impl BrowserProcessHandle for SystemBrowserProcess {
-    fn shutdown(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            if self.child.try_wait().ok().flatten().is_some() {
-                self.pgid = None;
-                return;
-            }
-            if tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, self.child.wait())
+    pub(crate) async fn shutdown(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none()
+            && tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, self.child.wait())
                 .await
-                .is_ok()
-            {
-                self.pgid = None;
-                return;
-            }
+                .is_err()
+        {
             self.signal_group(Signal::TERM);
             if tokio::time::timeout(TERM_EXIT_TIMEOUT, self.child.wait())
                 .await
-                .is_ok()
+                .is_err()
             {
-                self.pgid = None;
-                return;
+                self.signal_group(Signal::KILL);
+                let _killed = self.child.kill().await;
+                let _reaped = self.child.wait().await;
             }
-            self.signal_group(Signal::KILL);
-            let _killed = self.child.kill().await;
-            let _reaped = self.child.wait().await;
-            self.pgid = None;
-        })
+        }
+        self.pgid = None;
+        self.profile_dir.cleanup();
     }
 }
 
@@ -315,7 +306,15 @@ impl Drop for SystemBrowserProcess {
             self.signal_group(Signal::TERM);
             self.signal_group(Signal::KILL);
         }
+        self.profile_dir.cleanup();
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct LaunchedBrowser {
+    pub(crate) ws_url: Url,
+    pub(crate) browser_name: &'static str,
+    pub(crate) process: SystemBrowserProcess,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -330,110 +329,100 @@ impl SystemBrowserLauncher {
             path_only: Some(dir),
         }
     }
-}
 
-impl BrowserLauncher for SystemBrowserLauncher {
-    fn launch(
+    pub(crate) async fn launch(
         &self,
-        spec: LaunchSpec,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'_, Result<LaunchedBrowser, BrowserCaptureError>> {
-        Box::pin(async move {
-            ensure_private_dir(&spec.profile_dir)?;
-            let proxy = spec
-                .proxy_url
-                .as_deref()
-                .map(validate_proxy_url)
-                .transpose()?;
-            let exe = BrowserExecutable::discover(
-                self.path_only.as_deref(),
-                spec.preferred_browser.as_deref(),
-            )
+        mode: CaptureMode,
+        preferred_browser: Option<&str>,
+        proxy_url: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<LaunchedBrowser, BrowserCaptureError> {
+        let proxy = proxy_url.map(validate_proxy_url).transpose()?;
+        let exe = BrowserExecutable::discover(self.path_only.as_deref(), preferred_browser)
             .ok_or(BrowserCaptureError::BrowserNotFound)?;
+        let profile_dir = EphemeralProfileDir::create()?;
+        let port_file = profile_dir.path().join("DevToolsActivePort");
 
-            let port_file = spec.profile_dir.join("DevToolsActivePort");
-            let _removed = tokio::fs::remove_file(&port_file).await;
+        let mut cmd = exe.command();
+        cmd.arg(format!("--user-data-dir={}", profile_dir.path().display()))
+            .arg("--remote-debugging-port=0")
+            .arg("--password-store=basic");
+        if cfg!(target_os = "macos") {
+            cmd.arg("--use-mock-keychain");
+        }
+        cmd.args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--disable-background-networking",
+            "--disable-extensions",
+        ]);
+        if mode == CaptureMode::Headless {
+            cmd.arg("--headless=new");
+        }
+        if let Some(proxy) = proxy {
+            cmd.arg(format!("--proxy-server={proxy}"));
+        }
+        if let Some(dir) = &self.path_only
+            && let Ok(joined) =
+                std::env::join_paths([dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+        {
+            cmd.env("PATH", joined);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
 
-            let mut cmd = exe.command();
-            cmd.arg(format!("--user-data-dir={}", spec.profile_dir.display()))
-                .arg("--remote-debugging-port=0")
-                .arg("--password-store=basic");
-            if cfg!(target_os = "macos") {
-                cmd.arg("--use-mock-keychain");
+        let child = cmd.spawn().map_err(|error| {
+            BrowserCaptureError::Protocol(format!("failed to start browser: {error}"))
+        })?;
+        let mut process = SystemBrowserProcess::new(child, profile_dir);
+
+        let deadline = tokio::time::Instant::now() + DEVTOOLS_TIMEOUT;
+        loop {
+            if cancel.is_cancelled() {
+                process.shutdown().await;
+                return Err(BrowserCaptureError::Cancelled);
             }
-            cmd.args([
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-sync",
-                "--disable-default-apps",
-                "--disable-background-networking",
-                "--disable-extensions",
-            ]);
-            if spec.mode == CaptureMode::Headless {
-                cmd.arg("--headless=new");
-            }
-            if let Some(proxy) = proxy {
-                cmd.arg(format!("--proxy-server={proxy}"));
-            }
-            if let Some(dir) = &self.path_only
-                && let Ok(joined) =
-                    std::env::join_paths([dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+            if let Ok(contents) = tokio::fs::read_to_string(&port_file).await
+                && let Some(ws_url) = parse_devtools_active_port(&contents)
             {
-                cmd.env("PATH", joined);
+                return Ok(LaunchedBrowser {
+                    ws_url,
+                    browser_name: exe.name(),
+                    process,
+                });
             }
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .kill_on_drop(true);
-
-            let child = cmd.spawn().map_err(|error| {
-                BrowserCaptureError::Protocol(format!("failed to start browser: {error}"))
-            })?;
-            let mut process = SystemBrowserProcess::new(child);
-
-            let deadline = tokio::time::Instant::now() + DEVTOOLS_TIMEOUT;
-            loop {
-                if cancel.is_cancelled() {
+            match process.child.try_wait() {
+                Ok(Some(status)) => {
+                    process.shutdown().await;
+                    return Err(BrowserCaptureError::Protocol(format!(
+                        "browser exited before DevTools became ready ({status})"
+                    )));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    process.shutdown().await;
+                    return Err(BrowserCaptureError::Protocol(format!(
+                        "failed to monitor browser process: {error}"
+                    )));
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                process.shutdown().await;
+                return Err(BrowserCaptureError::Timeout);
+            }
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
                     process.shutdown().await;
                     return Err(BrowserCaptureError::Cancelled);
                 }
-                if let Ok(contents) = tokio::fs::read_to_string(&port_file).await
-                    && let Some(ws_url) = parse_devtools_active_port(&contents)
-                {
-                    return Ok(LaunchedBrowser {
-                        ws_url,
-                        browser_name: exe.name(),
-                        process: Box::new(process),
-                    });
-                }
-                match process.child.try_wait() {
-                    Ok(Some(status)) => {
-                        return Err(BrowserCaptureError::Protocol(format!(
-                            "browser exited before DevTools became ready ({status})"
-                        )));
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        process.shutdown().await;
-                        return Err(BrowserCaptureError::Protocol(format!(
-                            "failed to monitor browser process: {error}"
-                        )));
-                    }
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    process.shutdown().await;
-                    return Err(BrowserCaptureError::Timeout);
-                }
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        process.shutdown().await;
-                        return Err(BrowserCaptureError::Cancelled);
-                    }
-                    () = tokio::time::sleep(DEVTOOLS_POLL) => {}
-                }
+                () = tokio::time::sleep(DEVTOOLS_POLL) => {}
             }
-        })
+        }
     }
 }

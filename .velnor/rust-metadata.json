@@ -142,9 +142,18 @@
               "features": [
                 "sync",
                 "macros",
+                "net",
                 "process",
                 "rt",
                 "time"
+              ]
+            },
+            {
+              "name": "tokio-tungstenite",
+              "kind": "dev",
+              "manifest": null,
+              "features": [
+                "connect"
               ]
             }
           ],
@@ -3253,7 +3262,7 @@
     "crates/jackin-session/Cargo.toml": "2783ffb32252ef139168a7e7809ba27e6513215af117001804295545663130cc",
     "crates/jackin-testkit/Cargo.toml": "fd7d46b8ffdecdf0a729ac518cf1626c6b6d7ceab948ba7844958db574feaf07",
     "crates/jackin-tui/Cargo.toml": "6f540ae8df1d9b2c85dbafc7e1eceaf0327f9c575b6657df78a0aa4187e0342f",
-    "crates/jackin/Cargo.toml": "732fdeef13ca992f8284c2bc6f5c165b51cf9d692399af4629140d6c2f86453e",
+    "crates/jackin/Cargo.toml": "169e5c349e4614d0a7dea5693b52437eee3b3e9333afcba621247afc89dcef2f",
     "crates/usage/jackin-usage-provider-claude/Cargo.toml": "8a585594e1c95c6301ad39e7173cac73f6695253fbea3d13316dcb0af570dbd7",
     "crates/usage/jackin-usage-provider-codex/Cargo.toml": "84e88b1fc2d817a7c30f5c9b387035b2792c91845f6367fdfd8a0400912d9549",
     "crates/usage/jackin-usage-provider-core/Cargo.toml": "4b52f7f9fac25356cafbcf5f9d8adc6e427935c8fc7663db3961288ea942868b",

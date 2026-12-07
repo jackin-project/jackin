@@ -7,11 +7,11 @@ pub mod profile;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use jackin_core::{Clock, plain};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -29,8 +29,10 @@ const EVENT_DRAIN_SLICE: Duration = Duration::from_millis(50);
 const MAX_EVENTS_PER_DRAIN: usize = 128;
 const MAX_TRACKED_REQUESTS: usize = 128;
 const MAX_STORED_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOCAL_STORAGE_BYTES: usize = 64 * 1024;
 
 const SNAPSHOT_JS: &str = "(() => ({ url: String(location.href || ''), title: String(document.title || ''), text: document.body ? String(document.body.innerText || '') : '' }))()";
+const HARVEST_STORAGE_JS: &str = "(() => { try { const entries = []; for (let i = 0; i < window.localStorage.length; i++) { const k = window.localStorage.key(i); if (k !== null) { const v = window.localStorage.getItem(k); if (v !== null) entries.push([String(k), String(v)]); } } return { origin: String(location.origin || ''), entries }; } catch (_) { return null; } })()";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
@@ -38,21 +40,80 @@ pub enum CaptureMode {
     Headless,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CdpCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    #[serde(default)]
+    pub expires: Option<f64>,
+    #[serde(default, rename = "httpOnly")]
+    pub http_only: bool,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default, rename = "sameSite")]
+    pub same_site: Option<String>,
+}
+
+impl fmt::Debug for CdpCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CdpCookie")
+            .field("name", &self.name)
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("value", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OriginStorage {
+    pub origin: String,
+    pub entries: Vec<(String, String)>,
+}
+
+impl fmt::Debug for OriginStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OriginStorage")
+            .field("origin", &self.origin)
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct BrowserSessionState {
+    pub cookies: Vec<CdpCookie>,
+    #[serde(default)]
+    pub storage: Option<OriginStorage>,
+}
+
+impl fmt::Debug for BrowserSessionState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserSessionState")
+            .field("cookies", &self.cookies.len())
+            .field("storage", &self.storage)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BrowserCaptureRequest {
     pub account_id: Uuid,
     pub provider: UsageProvider,
     pub expected_identity: String,
-    pub profile_dir: PathBuf,
     pub preferred_browser: Option<String>,
     pub mode: CaptureMode,
     pub proxy_url: Option<String>,
+    pub session: Option<BrowserSessionState>,
 }
 
 #[derive(Clone, Debug)]
 pub struct BrowserCaptureOutput {
     pub payload_json: Vec<u8>,
     pub browser: String,
+    pub session: BrowserSessionState,
 }
 
 #[derive(Debug, Error)]
@@ -77,31 +138,91 @@ pub enum BrowserCaptureError {
     UnsupportedProxy,
 }
 
-#[derive(Clone, Debug)]
-pub struct LaunchSpec {
-    pub profile_dir: PathBuf,
-    pub mode: CaptureMode,
-    pub preferred_browser: Option<String>,
-    pub proxy_url: Option<String>,
+fn allowed_cookie_suffixes(provider: UsageProvider) -> &'static [&'static str] {
+    match provider {
+        UsageProvider::OpenAiPlatform => &["openai.com", "chatgpt.com", "auth0.com"],
+        UsageProvider::GoogleCloudBilling => &["google.com", "googleusercontent.com"],
+        _ => &[],
+    }
 }
 
-pub trait BrowserProcessHandle: fmt::Debug + Send {
-    fn shutdown(&mut self) -> BoxFuture<'_, ()>;
+fn allowed_storage_origin(provider: UsageProvider) -> Option<&'static str> {
+    match provider {
+        UsageProvider::OpenAiPlatform => Some("https://platform.openai.com"),
+        UsageProvider::GoogleCloudBilling => Some("https://console.cloud.google.com"),
+        _ => None,
+    }
 }
 
-#[derive(Debug)]
-pub struct LaunchedBrowser {
-    pub ws_url: Url,
-    pub browser_name: &'static str,
-    pub process: Box<dyn BrowserProcessHandle>,
+fn domain_allowed(provider: UsageProvider, domain: &str) -> bool {
+    let normalized = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    allowed_cookie_suffixes(provider)
+        .iter()
+        .any(|suffix| normalized == *suffix || normalized.ends_with(&format!(".{suffix}")))
 }
 
-pub trait BrowserLauncher: fmt::Debug + Send + Sync {
-    fn launch(
-        &self,
-        spec: LaunchSpec,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'_, Result<LaunchedBrowser, BrowserCaptureError>>;
+fn cookie_to_cdp_param(cookie: &CdpCookie) -> Value {
+    let mut obj = json!({
+        "name": cookie.name,
+        "value": cookie.value,
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "httpOnly": cookie.http_only,
+        "secure": cookie.secure,
+    });
+    if let Some(expires) = cookie.expires
+        && expires.is_finite()
+        && expires > 0.0
+    {
+        obj["expires"] = json!(expires);
+    }
+    if let Some(same_site) = &cookie.same_site {
+        obj["sameSite"] = json!(same_site);
+    }
+    obj
+}
+
+fn build_storage_restore_script(storage: &OriginStorage) -> Option<String> {
+    if storage.entries.is_empty() {
+        return None;
+    }
+    let origin_lit = serde_json::to_string(&storage.origin).ok()?;
+    let entries_lit = serde_json::to_string(&storage.entries).ok()?;
+    Some(format!(
+        "(() => {{ try {{ if (location.origin === {origin_lit}) {{ for (const [k, v] of {entries_lit}) {{ window.localStorage.setItem(k, v); }} }} }} catch (_) {{}} }})();"
+    ))
+}
+
+fn filter_storage(provider: UsageProvider, raw: Value) -> Option<OriginStorage> {
+    let allowed = allowed_storage_origin(provider)?;
+    let origin = raw["origin"].as_str()?;
+    if !origin.eq_ignore_ascii_case(allowed) {
+        return None;
+    }
+    let items = raw["entries"].as_array()?;
+    let mut entries = Vec::new();
+    let mut total_bytes = 0usize;
+    for item in items {
+        let Some(pair) = item.as_array() else {
+            continue;
+        };
+        if pair.len() != 2 {
+            continue;
+        }
+        let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) else {
+            continue;
+        };
+        let size = k.len().saturating_add(v.len());
+        if total_bytes.saturating_add(size) > MAX_LOCAL_STORAGE_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        entries.push((k.to_owned(), v.to_owned()));
+    }
+    (!entries.is_empty()).then(|| OriginStorage {
+        origin: allowed.to_owned(),
+        entries,
+    })
 }
 
 fn validate_identity_segment(expected_identity: &str) -> Result<(), BrowserCaptureError> {
@@ -166,7 +287,7 @@ struct TrackedRequest {
     org_header: Option<String>,
 }
 
-fn extract_org_header(params: &serde_json::Value) -> Option<String> {
+fn extract_org_header(params: &Value) -> Option<String> {
     params["request"]["headers"]
         .as_object()?
         .iter()
@@ -224,7 +345,7 @@ impl SessionState {
         &mut self,
         client: &mut cdp::CdpClient,
         session_id: &str,
-        params: &serde_json::Value,
+        params: &Value,
         deadline: tokio::time::Instant,
         cancel: &CancellationToken,
     ) -> Result<(), BrowserCaptureError> {
@@ -339,26 +460,28 @@ impl SessionState {
 }
 
 pub async fn capture(
-    launcher: &dyn BrowserLauncher,
+    launcher: &SystemBrowserLauncher,
     request: BrowserCaptureRequest,
     clock: &dyn Clock,
     notes: Option<mpsc::Sender<String>>,
     cancel: &CancellationToken,
 ) -> Result<BrowserCaptureOutput, BrowserCaptureError> {
     let url = entry_url(request.provider, &request.expected_identity)?;
-    let spec = LaunchSpec {
-        profile_dir: request.profile_dir.clone(),
-        mode: request.mode,
-        preferred_browser: request.preferred_browser.clone(),
-        proxy_url: request.proxy_url.clone(),
-    };
-    let mut launched = launcher.launch(spec, cancel.clone()).await?;
+    let mut launched = launcher
+        .launch(
+            request.mode,
+            request.preferred_browser.as_deref(),
+            request.proxy_url.as_deref(),
+            cancel,
+        )
+        .await?;
     let browser = launched.browser_name.to_owned();
     let result = drive_capture(&launched.ws_url, &url, &request, clock, notes, cancel).await;
     launched.process.shutdown().await;
-    result.map(|payload_json| BrowserCaptureOutput {
+    result.map(|(payload_json, session)| BrowserCaptureOutput {
         payload_json,
         browser,
+        session,
     })
 }
 
@@ -369,7 +492,7 @@ async fn drive_capture(
     clock: &dyn Clock,
     notes: Option<mpsc::Sender<String>>,
     cancel: &CancellationToken,
-) -> Result<Vec<u8>, BrowserCaptureError> {
+) -> Result<(Vec<u8>, BrowserSessionState), BrowserCaptureError> {
     let mut client = cdp::CdpClient::connect(ws_url, cancel).await?;
     let result = poll_until_ready(&mut client, entry_url, request, clock, notes, cancel).await;
     client.close_browser().await;
@@ -382,6 +505,58 @@ fn is_transient_nav_context_error(message: &str) -> bool {
         || message.contains("Inspected target navigated or closed")
 }
 
+async fn restore_session(
+    client: &mut cdp::CdpClient,
+    session_id: &str,
+    provider: UsageProvider,
+    session: &BrowserSessionState,
+    cancel: &CancellationToken,
+) -> Result<(), BrowserCaptureError> {
+    let cookies: Vec<Value> = session
+        .cookies
+        .iter()
+        .filter(|cookie| domain_allowed(provider, &cookie.domain))
+        .map(cookie_to_cdp_param)
+        .collect();
+    client.set_cookies(session_id, &cookies, cancel).await?;
+    if let Some(storage) = &session.storage
+        && allowed_storage_origin(provider)
+            .is_some_and(|allowed| storage.origin.eq_ignore_ascii_case(allowed))
+        && let Some(script) = build_storage_restore_script(storage)
+    {
+        client
+            .add_script_on_new_document(session_id, &script, cancel)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn harvest_session(
+    client: &mut cdp::CdpClient,
+    session_id: &str,
+    provider: UsageProvider,
+    remaining: Duration,
+    cancel: &CancellationToken,
+) -> Result<BrowserSessionState, BrowserCaptureError> {
+    let raw_cookies = client
+        .get_all_cookies(session_id, remaining, cancel)
+        .await?;
+    let cookies: Vec<CdpCookie> = raw_cookies
+        .into_iter()
+        .filter_map(|val| serde_json::from_value::<CdpCookie>(val).ok())
+        .filter(|cookie| domain_allowed(provider, &cookie.domain))
+        .collect();
+    let storage = match client
+        .evaluate_json(session_id, HARVEST_STORAGE_JS, remaining, cancel)
+        .await
+    {
+        Ok(val) => filter_storage(provider, val),
+        Err(BrowserCaptureError::Cancelled) => return Err(BrowserCaptureError::Cancelled),
+        Err(_) => None,
+    };
+    Ok(BrowserSessionState { cookies, storage })
+}
+
 async fn poll_until_ready(
     client: &mut cdp::CdpClient,
     entry_url: &str,
@@ -389,9 +564,12 @@ async fn poll_until_ready(
     clock: &dyn Clock,
     notes: Option<mpsc::Sender<String>>,
     cancel: &CancellationToken,
-) -> Result<Vec<u8>, BrowserCaptureError> {
+) -> Result<(Vec<u8>, BrowserSessionState), BrowserCaptureError> {
     let session_id = client.attach_page(request.mode, cancel).await?;
     client.enable_domains(&session_id, cancel).await?;
+    if let Some(session) = &request.session {
+        restore_session(client, &session_id, request.provider, session, cancel).await?;
+    }
     let main_frame_id = client.navigate(&session_id, entry_url, cancel).await?;
 
     let timeout = match request.mode {
@@ -457,7 +635,12 @@ async fn poll_until_ready(
         };
 
         match outcome {
-            extract::ExtractOutcome::Ready(bytes) => return Ok(bytes),
+            extract::ExtractOutcome::Ready(bytes) => {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let harvested =
+                    harvest_session(client, &session_id, request.provider, left, cancel).await?;
+                return Ok((bytes, harvested));
+            }
             extract::ExtractOutcome::AuthRequired(reason) => {
                 if request.mode == CaptureMode::Headless {
                     return Err(BrowserCaptureError::AuthRequired(reason));

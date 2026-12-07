@@ -270,12 +270,6 @@ impl AccountRegistry {
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
     }
 
-    pub fn browser_profile_dir(&self, id: Uuid) -> PathBuf {
-        self.directory
-            .join("browser-profiles")
-            .join(id.hyphenated().to_string())
-    }
-
     pub fn browser_profile(&self, id: Uuid) -> Result<Option<(i64, String)>, ConnectionError> {
         Ok(self
             .db
@@ -740,20 +734,16 @@ impl AccountRegistry {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = id.to_string();
         let retire = tx.execute(
-            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind NOT IN ('statusline', 'browser-snapshot')",
+            "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND (kind NOT IN ('statusline', 'browser-snapshot') OR EXISTS (SELECT 1 FROM browser_profiles WHERE id=accounts.id))",
             [&id],
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;
         tx.commit()?;
-        let profile_cleanup = remove_browser_profile_dir(&self.directory, &id);
-        let retire_cleanup = if retire == 0 {
-            Ok(())
-        } else {
-            self.drain_retired()
-                .map_err(|_| ConnectionError::RemovedPendingCleanup)
-        };
-        retire_cleanup?;
-        profile_cleanup
+        if retire == 0 {
+            return Ok(());
+        }
+        self.drain_retired()
+            .map_err(|_| ConnectionError::RemovedPendingCleanup)
     }
 
     fn clean_idle_slots(&self) -> Result<(), ConnectionError> {
@@ -837,28 +827,6 @@ fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionErro
                 std::thread::park_timeout(LOCK_POLL);
             }
         }
-    }
-}
-
-fn remove_browser_profile_dir(directory: &Path, id: &str) -> Result<(), ConnectionError> {
-    let profiles_root = directory.join("browser-profiles");
-    match std::fs::symlink_metadata(&profiles_root) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
-    }
-    private::check_directory(&profiles_root)?;
-    let profile_dir = profiles_root.join(id);
-    match std::fs::symlink_metadata(&profile_dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-        Ok(meta) if !meta.is_dir() => return Err(ConnectionError::Private),
-        Ok(_) => {}
-    }
-    match std::fs::remove_dir_all(&profile_dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }
 

@@ -421,6 +421,59 @@ impl CdpClient {
         Ok(result["result"]["value"].clone())
     }
 
+    pub(super) async fn set_cookies(
+        &mut self,
+        session_id: &str,
+        cookies: &[Value],
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        if cookies.is_empty() {
+            return Ok(());
+        }
+        self.call(
+            Some(session_id),
+            "Network.setCookies",
+            json!({ "cookies": cookies }),
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_all_cookies(
+        &mut self,
+        session_id: &str,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, BrowserCaptureError> {
+        let result = self
+            .call_within(
+                Some(session_id),
+                "Network.getAllCookies",
+                json!({}),
+                timeout,
+                cancel,
+            )
+            .await?;
+        Ok(result["cookies"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub(super) async fn add_script_on_new_document(
+        &mut self,
+        session_id: &str,
+        source: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), BrowserCaptureError> {
+        self.call(
+            Some(session_id),
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": source }),
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn close_browser(&mut self) {
         let cancel = CancellationToken::new();
         let _closed = tokio::time::timeout(

@@ -29,7 +29,7 @@ use crate::accounts::{
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
 use crate::browser_capture::{
-    self, BrowserCaptureError, BrowserCaptureRequest, BrowserLauncher, CaptureMode,
+    self, BrowserCaptureError, BrowserCaptureRequest, BrowserSessionState, CaptureMode,
     SystemBrowserLauncher,
 };
 use crate::connected::KeyConnection;
@@ -43,7 +43,7 @@ pub struct OwnedLogin {
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
-    browser_launcher: Arc<dyn BrowserLauncher>,
+    browser_launcher: SystemBrowserLauncher,
     browser_slots: Arc<tokio::sync::Semaphore>,
     store_wait: std::time::Duration,
 }
@@ -338,14 +338,14 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
-            browser_launcher: Arc::new(SystemBrowserLauncher::default()),
+            browser_launcher: SystemBrowserLauncher::default(),
             browser_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             store_wait: std::time::Duration::from_secs(30),
         }
     }
 
     #[must_use]
-    pub fn with_browser_launcher(mut self, launcher: Arc<dyn BrowserLauncher>) -> Self {
+    pub fn with_browser_launcher(mut self, launcher: SystemBrowserLauncher) -> Self {
         self.browser_launcher = launcher;
         self
     }
@@ -794,6 +794,20 @@ impl OwnedLogin {
         Ok(Some(validated))
     }
 
+    fn load_browser_session(
+        db: &mut AccountRegistry,
+        id: Uuid,
+    ) -> Result<Option<BrowserSessionState>, LoginError> {
+        match db.credential(id) {
+            Ok((_, bytes)) => Ok(Some(decode_browser_session(&bytes)?)),
+            Err(ConnectionError::MissingCredential) => {
+                db.clear_browser_profile(id)?;
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn capture_browser_account(
         &self,
         id: Uuid,
@@ -821,36 +835,34 @@ impl OwnedLogin {
         }
         let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
         let version = db.version(id)?;
-        let profile_dir = db.browser_profile_dir(id);
         let stored_profile = db.browser_profile(id)?;
         let last_fetched_at = db
             .snapshots()?
             .into_iter()
             .find(|(row, _, _)| row.id == id)
             .and_then(|(_, fetched, _)| fetched);
-        let dir_exists = browser_capture::profile::validate_existing_dir(&profile_dir)?;
         let auth_failed = db
             .failure(id)?
             .is_some_and(|failure| failure.kind == FailureKind::Authentication);
-        let resolved_mode = match mode {
-            Some(CaptureMode::InteractiveLogin) => CaptureMode::InteractiveLogin,
+        let (resolved_mode, restored_session) = match mode {
+            Some(CaptureMode::InteractiveLogin) => (CaptureMode::InteractiveLogin, None),
             Some(CaptureMode::Headless) => {
-                if stored_profile.is_none() || !dir_exists {
-                    if stored_profile.is_some() && !dir_exists {
-                        db.clear_browser_profile(id)?;
-                    }
+                if stored_profile.is_none() {
                     return Err(LoginError::CaptureRequired);
                 }
-                CaptureMode::Headless
+                let Some(session) = Self::load_browser_session(&mut db, id)? else {
+                    return Err(LoginError::CaptureRequired);
+                };
+                (CaptureMode::Headless, Some(session))
             }
             None => {
-                if stored_profile.is_some() && dir_exists && !auth_failed {
-                    CaptureMode::Headless
+                if stored_profile.is_some()
+                    && !auth_failed
+                    && let Some(session) = Self::load_browser_session(&mut db, id)?
+                {
+                    (CaptureMode::Headless, Some(session))
                 } else {
-                    if stored_profile.is_some() && !dir_exists {
-                        db.clear_browser_profile(id)?;
-                    }
-                    CaptureMode::InteractiveLogin
+                    (CaptureMode::InteractiveLogin, None)
                 }
             }
         };
@@ -870,16 +882,15 @@ impl OwnedLogin {
                 return Err(error);
             }
         };
-        if resolved_mode == CaptureMode::InteractiveLogin {
-            browser_capture::profile::ensure_private_dir(&profile_dir)?;
-            if let Some(tx) = &notes {
-                let _sent = tx
-                    .send(format!(
-                        "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
-                        account.label
-                    ))
-                    .await;
-            }
+        if resolved_mode == CaptureMode::InteractiveLogin
+            && let Some(tx) = &notes
+        {
+            let _sent = tx
+                .send(format!(
+                    "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
+                    account.label
+                ))
+                .await;
         }
         let _permit = if resolved_mode == CaptureMode::Headless {
             Some(tokio::select! {
@@ -896,13 +907,13 @@ impl OwnedLogin {
             account_id: id,
             provider: account.provider,
             expected_identity: expected.clone(),
-            profile_dir,
             preferred_browser: stored_profile.map(|(_, browser)| browser),
             mode: resolved_mode,
             proxy_url,
+            session: restored_session,
         };
         let output = match browser_capture::capture(
-            self.browser_launcher.as_ref(),
+            &self.browser_launcher,
             request,
             self.clock.as_ref(),
             notes,
@@ -936,7 +947,10 @@ impl OwnedLogin {
             None,
         ) {
             Ok((captured_at, snapshot)) => {
-                db.put_snapshot(id, version, captured_at, &snapshot)?;
+                let session_secret = encode_browser_session(&output.session)?;
+                let write = CriticalWrite::begin();
+                let new_version = db.rotate(&write, id, version, &session_secret)?;
+                db.put_snapshot(id, new_version, captured_at, &snapshot)?;
                 db.mark_browser_profile_ready(id, finish_now, &output.browser)?;
                 Ok(resolved_mode)
             }
@@ -1189,32 +1203,13 @@ impl OwnedLogin {
         cancel: &CancellationToken,
     ) -> Result<Option<SkipReason>, LoginError> {
         let id = account.id;
-        let profile_dir = db.browser_profile_dir(id);
-        match browser_capture::profile::validate_existing_dir(&profile_dir) {
-            Ok(false) => {
-                db.clear_browser_profile(id)?;
-                return if manual {
-                    Err(LoginError::CaptureRequired)
-                } else {
-                    Ok(Some(SkipReason::CaptureRequired))
-                };
-            }
-            Ok(true) => {}
-            Err(error) => {
-                let login_err = LoginError::BrowserCapture(error);
-                if let Some((kind, delay)) = login_err.failure_class() {
-                    db.record_failure(
-                        id,
-                        version,
-                        self.clock.now().0,
-                        kind,
-                        delay,
-                        &login_err.to_string(),
-                    )?;
-                }
-                return Err(login_err);
-            }
-        }
+        let Some(restored_session) = Self::load_browser_session(db, id)? else {
+            return if manual {
+                Err(LoginError::CaptureRequired)
+            } else {
+                Ok(Some(SkipReason::CaptureRequired))
+            };
+        };
         let proxy_url = match self.browser_proxy_url().await {
             Ok(proxy) => proxy,
             Err(error) => {
@@ -1247,13 +1242,13 @@ impl OwnedLogin {
                 account_id: id,
                 provider: account.provider,
                 expected_identity: expected.clone(),
-                profile_dir,
                 preferred_browser,
                 mode: CaptureMode::Headless,
                 proxy_url,
+                session: Some(restored_session),
             };
             let output = browser_capture::capture(
-                self.browser_launcher.as_ref(),
+                &self.browser_launcher,
                 request,
                 self.clock.as_ref(),
                 None,
@@ -1293,7 +1288,10 @@ impl OwnedLogin {
             None,
         ) {
             Ok((captured_at, snapshot)) => {
-                db.put_snapshot(id, version, captured_at, &snapshot)?;
+                let session_secret = encode_browser_session(&output.session)?;
+                let write = CriticalWrite::begin();
+                let new_version = db.rotate(&write, id, version, &session_secret)?;
+                db.put_snapshot(id, new_version, captured_at, &snapshot)?;
                 Ok(None)
             }
             Err(error) => {
@@ -1561,6 +1559,16 @@ fn device_provider(provider: UsageProvider) -> Result<DeviceProvider, LoginError
             );
         }
     })
+}
+
+fn encode_browser_session(session: &BrowserSessionState) -> Result<SecretBytes, LoginError> {
+    serde_json::to_vec(session)
+        .map(SecretBytes::new)
+        .map_err(|_| LoginError::Encoding)
+}
+
+fn decode_browser_session(bytes: &SecretBytes) -> Result<BrowserSessionState, LoginError> {
+    serde_json::from_slice(bytes.expose()).map_err(|_| LoginError::Encoding)
 }
 
 fn pack(tokens: &Tokens, org: Option<&str>) -> Result<SecretBytes, LoginError> {

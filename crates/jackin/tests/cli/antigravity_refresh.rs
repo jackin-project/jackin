@@ -1103,29 +1103,79 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
     .await
 }
 
-#[derive(Debug)]
-struct FailingAuthLauncher;
+async fn serve_signed_out_cdp(stream: tokio::net::TcpStream) {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
 
-impl jackin_usage::browser_capture::BrowserLauncher for FailingAuthLauncher {
-    fn launch(
-        &self,
-        _spec: jackin_usage::browser_capture::LaunchSpec,
-        _cancel: tokio_util::sync::CancellationToken,
-    ) -> futures::future::BoxFuture<
-        '_,
-        Result<
-            jackin_usage::browser_capture::LaunchedBrowser,
-            jackin_usage::browser_capture::BrowserCaptureError,
-        >,
-    > {
-        Box::pin(async {
-            Err(
-                jackin_usage::browser_capture::BrowserCaptureError::AuthRequired(
-                    "browser session is signed out; sign in again".to_owned(),
-                ),
-            )
-        })
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
+    while let Some(Ok(Message::Text(text))) = ws.next().await {
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let id = req["id"].as_u64().unwrap_or(0);
+        let method = req["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "Target.createTarget" => serde_json::json!({"targetId": "t1"}),
+            "Target.attachToTarget" => serde_json::json!({"sessionId": "s1"}),
+            "Runtime.evaluate" => serde_json::json!({
+                "result": {
+                    "type": "object",
+                    "value": {
+                        "url": "https://auth.openai.com/u/login",
+                        "title": "Sign in",
+                        "text": "Sign in"
+                    }
+                }
+            }),
+            "Browser.close" => {
+                let resp = serde_json::json!({"id": id, "result": {}});
+                let _sent = ws.send(Message::Text(resp.to_string().into())).await;
+                break;
+            }
+            _ => serde_json::json!({}),
+        };
+        let resp = serde_json::json!({"id": id, "result": result});
+        if ws
+            .send(Message::Text(resp.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
+}
+
+async fn spawn_signed_out_cdp_stub() -> Result<
+    (
+        tempfile::TempDir,
+        jackin_usage::browser_capture::SystemBrowserLauncher,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(serve_signed_out_cdp(stream));
+        }
+    });
+    let bin_dir = tempfile::TempDir::new()?;
+    let stub = bin_dir.path().join("chromium");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --user-data-dir=*) dir=\"${{arg#--user-data-dir=}}\" ;;\n  esac\ndone\nprintf '%s\\n/devtools/browser/test\\n' \"{port}\" > \"$dir/DevToolsActivePort\"\nsleep 60\n"
+        ),
+    )?;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
+    let launcher = jackin_usage::browser_capture::SystemBrowserLauncher::with_path_only(
+        bin_dir.path().to_path_buf(),
+    );
+    Ok((bin_dir, launcher))
 }
 
 #[tokio::test]
@@ -1138,8 +1188,9 @@ async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> Tes
     guard(async {
         let world = World::builder().build()?;
         let now = world.clock.now().0;
+        let (_stub_dir, launcher) = spawn_signed_out_cdp_stub().await?;
         let mut cli = Harness::new(&world);
-        cli.usage_browser_launcher = Arc::new(FailingAuthLauncher);
+        cli.usage_browser_launcher = launcher;
         let path = cli
             .config_path
             .as_path()
@@ -1153,6 +1204,15 @@ async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> Tes
             "org-browser",
         )?;
         let version = db.version(id)?;
+        let session_bytes = SecretBytes::new(serde_json::to_vec(
+            &jackin_usage::browser_capture::BrowserSessionState::default(),
+        )?);
+        let version = db.rotate(
+            &jackin_core::CriticalWrite::begin(),
+            id,
+            version,
+            &session_bytes,
+        )?;
         db.put_snapshot(
             id,
             version,
@@ -1172,8 +1232,6 @@ async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> Tes
             }),
         )?;
         db.mark_browser_profile_ready(id, now - 1000, "chromium")?;
-        let profile_dir = db.browser_profile_dir(id);
-        jackin_usage::browser_capture::profile::ensure_private_dir(&profile_dir)?;
 
         let ls = cli.run(&["account", "usage", "ls"]).await?;
         assert_eq!(ls.exit, ExitClass::Ok, "{}", ls.stderr);
