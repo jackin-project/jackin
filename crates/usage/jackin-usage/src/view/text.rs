@@ -332,21 +332,26 @@ pub fn compact_account_label(provider: UsageProvider, provider_name: &str, label
     if !provider_name.is_empty() && !prefixes.contains(&provider_name) {
         prefixes.push(provider_name);
     }
+    prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
     let lower = trimmed.to_ascii_lowercase();
     for prefix in prefixes {
         let prefix_lower = prefix.to_ascii_lowercase();
+        if lower == prefix_lower {
+            return label.to_owned();
+        }
         if let Some(rest_lower) = lower.strip_prefix(&prefix_lower)
             && rest_lower.starts_with(char::is_whitespace)
         {
             let suffix = trimmed[prefix.len()..].trim();
-            if !suffix.is_empty()
-                && !matches!(
+            if suffix.is_empty()
+                || matches!(
                     suffix.to_ascii_lowercase().as_str(),
-                    "account" | "code" | "token plan"
+                    "account" | "code" | "token plan" | "balance" | "billing"
                 )
             {
-                return suffix.to_owned();
+                return label.to_owned();
             }
+            return suffix.to_owned();
         }
     }
     label.to_owned()

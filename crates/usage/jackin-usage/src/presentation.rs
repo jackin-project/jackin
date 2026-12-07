@@ -630,7 +630,10 @@ fn enrich_attention_reading(
                     )
                 }));
                 reading.inspector = inspector;
-                let mut details = vec![detail.to_owned(), claim_line];
+                let mut details = vec![detail.to_owned()];
+                if claim_line != detail {
+                    details.push(claim_line);
+                }
                 details.extend(expires_at.map(|at| {
                     format!(
                         "expires {}",

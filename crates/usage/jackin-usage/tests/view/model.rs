@@ -1298,6 +1298,50 @@ fn compact_account_and_plan_labels_strip_redundant_prefixes_and_individual_org()
         ),
         "Google Cloud Code"
     );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI Platform"
+        ),
+        "OpenAI Platform"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI Platform billing"
+        ),
+        "OpenAI Platform billing"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI Platform",
+            "OpenAI Platform Account"
+        ),
+        "OpenAI Platform Account"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud",
+            "Google Cloud Billing"
+        ),
+        "Google Cloud Billing"
+    );
+    assert_eq!(
+        text::compact_account_label(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud",
+            "Google Cloud Billing Account"
+        ),
+        "Google Cloud Billing Account"
+    );
+    assert_eq!(
+        text::compact_account_label(UsageProvider::Mimo, "MiMo", "MiMo Balance"),
+        "MiMo Balance"
+    );
 
     assert_eq!(
         build::compact_plan_label("OpenAI acct-a", "Prepaid · acct-a's Individual Org"),
@@ -1336,6 +1380,15 @@ fn claimable_attention_includes_offer_label_and_detail() -> Result<()> {
                 "Free trial upgrade · Upgrade to a full account to keep using remaining credit"
             )),
         "{notices:?}"
+    );
+    let rows = presentation::attention_rows(&view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].reading.details,
+        vec![
+            "Free trial upgrade · Upgrade to a full account to keep using remaining credit"
+                .to_owned()
+        ]
     );
     let expires = NOW.0 + 10 * 86_400;
     let (no_detail, _) = crafted_view(

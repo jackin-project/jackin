@@ -161,30 +161,30 @@ fn balance_rows_match_codex_by_domain_stem_then_local_part() -> Result<()> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
         if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "alexey@chainargos.com".to_owned();
-            group.accounts[1].label = "alexey@zhokhov.com".to_owned();
+            group.accounts[0].label = "user@acme.example".to_owned();
+            group.accounts[1].label = "user@home.example".to_owned();
         }
     }
     with_platform(
         &mut view,
         vec![
-            platform_account("OpenAI alexey", "org-AAAAAAAAAAAAAAAAAAAA"),
-            platform_account("OpenAI zhokhov", "org-BBBBBBBBBBBBBBBBBBBB"),
+            platform_account("OpenAI user", "org-AAAAAAAAAAAAAAAAAAAA"),
+            platform_account("OpenAI home", "org-BBBBBBBBBBBBBBBBBBBB"),
         ],
     );
     let balances = balance_rows(&view);
-    let alexey_wallet = balances
+    let user_wallet = balances
         .iter()
-        .find(|row| row.account == "alexey")
+        .find(|row| row.account == "user")
         .map(|row| row.wallet.as_str())
-        .ok_or("missing alexey platform balance row")?;
-    let zhokhov_wallet = balances
+        .ok_or("missing user platform balance row")?;
+    let home_wallet = balances
         .iter()
-        .find(|row| row.account == "zhokhov")
+        .find(|row| row.account == "home")
         .map(|row| row.wallet.as_str())
-        .ok_or("missing zhokhov platform balance row")?;
-    assert_eq!(alexey_wallet, "alexey@chainargos.com · org-AAAAAAAA…");
-    assert_eq!(zhokhov_wallet, "alexey@zhokhov.com · org-BBBBBBBB…");
+        .ok_or("missing home platform balance row")?;
+    assert_eq!(user_wallet, "user@acme.example · org-AAAAAAAA…");
+    assert_eq!(home_wallet, "user@home.example · org-BBBBBBBB…");
     let wide = text(&view, 160);
     assert!(!wide.contains("OpenAI Platform credits"), "{wide}");
     assert!(wide.contains("org-AAAAAAAA…"), "{wide}");
@@ -197,21 +197,18 @@ fn balance_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
         if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "alexey@one.example".to_owned();
-            group.accounts[1].label = "alexey@two.example".to_owned();
+            group.accounts[0].label = "user@one.example".to_owned();
+            group.accounts[1].label = "user@two.example".to_owned();
         }
     }
     with_platform(
         &mut view,
-        vec![platform_account(
-            "OpenAI alexey",
-            "org-CCCCCCCCCCCCCCCCCCCC",
-        )],
+        vec![platform_account("OpenAI user", "org-CCCCCCCCCCCCCCCCCCCC")],
     );
     let balances = balance_rows(&view);
     let wallet = balances
         .iter()
-        .find(|row| row.account == "alexey")
+        .find(|row| row.account == "user")
         .map(|row| row.wallet.as_str())
         .ok_or("missing platform balance row")?;
     assert_eq!(wallet, "org-CCCCCCCC…");
@@ -224,26 +221,26 @@ fn balance_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     for group in &mut view.groups {
         if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "alexey@example.com".to_owned();
+            group.accounts[0].label = "user@acme.example".to_owned();
             group.accounts.truncate(1);
         }
     }
     with_platform(
         &mut view,
         vec![
-            platform_account("Personal alexey", "org-DDDDDDDDDDDDDDDDDDDD"),
-            platform_account("Work alexey", "org-EEEEEEEEEEEEEEEEEEEE"),
+            platform_account("Personal user", "org-DDDDDDDDDDDDDDDDDDDD"),
+            platform_account("Work user", "org-EEEEEEEEEEEEEEEEEEEE"),
         ],
     );
     let balances = balance_rows(&view);
     let personal = balances
         .iter()
-        .find(|row| row.account == "Personal alexey")
+        .find(|row| row.account == "Personal user")
         .map(|row| row.wallet.as_str())
         .ok_or("missing personal platform balance row")?;
     let work = balances
         .iter()
-        .find(|row| row.account == "Work alexey")
+        .find(|row| row.account == "Work user")
         .map(|row| row.wallet.as_str())
         .ok_or("missing work platform balance row")?;
     assert_eq!(personal, "org-DDDDDDDD…");
@@ -290,12 +287,7 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
         !summary_120.contains("OpenAI Platform               "),
         "{summary_120}"
     );
-    assert!(
-        summary_120
-            .contains("Google Cloud                                                   1 account")
-            || summary_120.contains("Free trial upgrade"),
-        "{summary_120}"
-    );
+    assert!(summary_120.contains("Free trial upgrade"), "{summary_120}");
     let summary_80 = text(&view, 80);
     assert!(!summary_80.contains("Balances ("), "{summary_80}");
     assert!(summary_80.contains("OpenAI Platform"), "{summary_80}");

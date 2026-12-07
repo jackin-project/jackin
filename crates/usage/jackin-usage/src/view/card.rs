@@ -45,9 +45,16 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
         ));
     }
     for note in &account.notes {
-        lines.extend(note_block(note, view, side_name, ctx));
+        let (note_lines, detail_indent) = note_block(note, view, side_name, ctx);
+        lines.extend(note_lines);
         if depth == Depth::Full {
-            lines.extend(detail::note_lines(account, note, view, &ctx));
+            lines.extend(detail::note_lines_at(
+                account,
+                note,
+                view,
+                detail_indent,
+                &ctx,
+            ));
         }
     }
     lines.extend(failure_lines(account, view, ctx));
@@ -288,7 +295,7 @@ fn reset_spans(meter: &Meter, view: &UsageView, with_clock: bool, with_was: bool
     }
 }
 
-fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> Vec<Line> {
+fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> (Vec<Line>, usize) {
     let sub_indent = SIDE_INDENT + side_name + 1;
     let (name, raw_parts) = note_parts(note, view);
     let first_width = raw_parts.first().map_or(0, |part| text::width(part));
@@ -309,14 +316,17 @@ fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> Vec<
             &parts,
             ctx.columns(),
         ));
-        return lines;
+        return (lines, SUB_INDENT);
     }
     let prefix = vec![Span::plain(format!(
         "{:SIDE_INDENT$}{} ",
         "",
         text::pad(&name, side_name)
     ))];
-    text::wrap(prefix, sub_indent, &parts, ctx.columns())
+    (
+        text::wrap(prefix, sub_indent, &parts, ctx.columns()),
+        sub_indent,
+    )
 }
 
 pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
