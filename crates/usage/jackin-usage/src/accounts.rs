@@ -198,7 +198,7 @@ impl AccountRegistry {
             return Ok(Some(existing));
         }
         drop(existing);
-        drop(Self::with_vault(path, Arc::clone(&vault))?);
+        drop(Self::open_metadata(path, Arc::clone(&vault))?);
         Self::open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY, vault)
     }
 
