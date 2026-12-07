@@ -195,10 +195,20 @@ fn balance_updated(account: &super::model::AccountQuota, view: &UsageView) -> (S
             format!("{} ago", text::rel(view.now.0.saturating_sub(fetched_at))),
             Tone::Dim,
         ),
-        FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => (
+        FreshnessState::Stale { fetched_at } => (
             format!("stale {}", text::rel(view.now.0.saturating_sub(fetched_at))),
             Tone::Warn,
         ),
+        FreshnessState::PastReset { fetched_at, .. } => {
+            let secs = view.now.0.saturating_sub(fetched_at);
+            let tone =
+                if account.acquisition == AcquisitionMode::ManualBrowserCapture || secs > 3600 {
+                    Tone::Warn
+                } else {
+                    Tone::Dim
+                };
+            (format!("reset {}", text::rel(secs)), tone)
+        }
     }
 }
 
@@ -294,10 +304,30 @@ fn shrink(widths: &mut [usize], columns: usize) {
             widths[2] -= 1;
             continue;
         }
-        let Some(index) = widths
+        if let Some(index) = widths
             .iter()
             .enumerate()
             .filter(|(index, width)| FLEXIBLE[*index] && **width > MIN_FLEXIBLE)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index)
+        {
+            widths[index] -= 1;
+            continue;
+        }
+        if let Some(index) = widths
+            .iter()
+            .enumerate()
+            .filter(|(index, width)| FLEXIBLE[*index] && **width > 1)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index)
+        {
+            widths[index] -= 1;
+            continue;
+        }
+        let Some(index) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > 1)
             .max_by_key(|(_, width)| **width)
             .map(|(index, _)| index)
         else {
@@ -324,11 +354,7 @@ fn row_spans(widths: &[usize], cells: &[(&str, Tone)]) -> Vec<Span> {
     for (index, width) in widths.iter().enumerate() {
         spans.push(Span::plain("│ "));
         let (cell, tone) = cells.get(index).copied().unwrap_or(("", Tone::Plain));
-        let shown = if FLEXIBLE[index] {
-            text::truncate(cell, *width)
-        } else {
-            cell.to_owned()
-        };
+        let shown = text::truncate(cell, *width);
         let padded = text::pad(&shown, *width);
         let span = match tone {
             Tone::Plain => Span::plain(padded),

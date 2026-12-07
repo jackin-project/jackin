@@ -582,15 +582,19 @@ fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) 
         return Vec::new();
     }
     match (account.acquisition, account.freshness) {
-        (AcquisitionMode::ManualBrowserCapture, _) => text::wrap(
-            vec![Span::plain(" ".repeat(MAIN_INDENT))],
-            MAIN_INDENT,
-            &text::split_parts(
-                &text::capture_note(account.id, account.fetched_at(), view.now),
-                Tone::Dim,
-            ),
-            ctx.columns(),
-        ),
+        (AcquisitionMode::ManualBrowserCapture, _) => {
+            let cmd = text::capture_login_command(account.id, text::IdForm::Hyphenated);
+            text::wrap(
+                vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                MAIN_INDENT,
+                &text::split_atomic(
+                    &text::capture_note(account.id, account.fetched_at(), view.now),
+                    Tone::Dim,
+                    &[cmd],
+                ),
+                ctx.columns(),
+            )
+        }
         _ => Vec::new(),
     }
 }

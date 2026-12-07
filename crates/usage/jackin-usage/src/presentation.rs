@@ -198,7 +198,7 @@ pub fn board_value(value: String) -> String {
     let mut start = 0;
     while start < parts.len() {
         match parts[start] {
-            "stale" | "dup" => start += 1,
+            "stale" | "dup" | "manual" => start += 1,
             "failed" if parts.get(start + 1) == Some(&"dup") => start += 1,
             _ => break,
         }

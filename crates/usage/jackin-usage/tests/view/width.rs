@@ -531,3 +531,21 @@ fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_show_capture_hi
     assert!(details.contains("--login"), "{details}");
     Ok(())
 }
+
+#[test]
+fn manual_capture_command_stays_on_one_line_in_summary_at_60_columns() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let id = view.groups[0].accounts[0].id;
+    view.groups[0].accounts[0].acquisition = AcquisitionMode::ManualBrowserCapture;
+    view.groups[0].accounts[0].freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 3_600,
+    };
+    let expected = format!("jackin usage capture {id} --login");
+    let shown = text(&view, 60, Report::Usage);
+    assert!(
+        shown.lines().any(|line| line.trim() == expected),
+        "capture command split across lines at 60 cols:\n{shown}"
+    );
+    Ok(())
+}

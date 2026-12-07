@@ -495,20 +495,22 @@ pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
 pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<String> {
     match account.recovery_action() {
         Some(RecoveryAction::Recapture) => Some(
-            if matches!(
-                account.outcome,
-                LastOutcome::Failed {
-                    kind: FailureKind::Authentication,
-                    ..
-                }
-            ) {
+            if account.acquisition == AcquisitionMode::ManualBrowserCapture
+                || matches!(
+                    account.outcome,
+                    LastOutcome::Failed {
+                        kind: FailureKind::Authentication,
+                        ..
+                    }
+                )
+            {
                 capture_login_command(account.id, form)
             } else {
                 capture_command(account.id, form)
             },
         ),
         Some(RecoveryAction::Reconnect) => Some(reconnect_command(account.id, form)),
-        _ if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
+        Some(_) if account.acquisition == AcquisitionMode::ManualBrowserCapture => {
             Some(capture_login_command(account.id, form))
         }
         _ => None,

@@ -1551,3 +1551,56 @@ fn manual_browser_capture_under_24h_triggers_manual_banner_not_stale_banner() ->
     assert!(!rendered.contains("jackin usage refresh"), "{rendered}");
     Ok(())
 }
+
+#[test]
+fn board_value_strips_manual_and_dup_prefixes() {
+    assert_eq!(
+        presentation::board_value("manual · dup · 50% used · resets in 1h".to_owned()),
+        "50% used · resets in 1h"
+    );
+    assert_eq!(
+        presentation::board_value("manual · 50% used".to_owned()),
+        "50% used"
+    );
+}
+
+#[test]
+fn failure_recovery_command_uses_login_for_manual_parse_failure_and_none_for_ok() {
+    let id = Uuid::from_u128(99);
+    let mut account = AccountQuota {
+        id,
+        label: "alexey".to_owned(),
+        identity: Some("org-123".to_owned()),
+        plan: None,
+        acquisition: jackin_usage::AcquisitionMode::ManualBrowserCapture,
+        freshness: FreshnessState::Fresh {
+            fetched_at: NOW.0 - 60,
+        },
+        outcome: LastOutcome::Ok,
+        duplicates: Vec::new(),
+        main: None,
+        secondary: Vec::new(),
+        notes: Vec::new(),
+        facts: Vec::new(),
+    };
+    assert_eq!(
+        jackin_usage::view::text::failure_recovery_command(
+            &account,
+            jackin_usage::view::text::IdForm::Hyphenated
+        ),
+        None
+    );
+    account.outcome = LastOutcome::Failed {
+        kind: FailureKind::Parse,
+        message: "unexpected markup".to_owned(),
+        failed_at: Some(NOW.0 - 30),
+        retry_at: None,
+    };
+    assert_eq!(
+        jackin_usage::view::text::failure_recovery_command(
+            &account,
+            jackin_usage::view::text::IdForm::Hyphenated
+        ),
+        Some(format!("jackin usage capture {id} --login"))
+    );
+}

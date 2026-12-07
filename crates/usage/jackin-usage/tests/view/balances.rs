@@ -452,3 +452,58 @@ fn manual_accounts_under_24h_are_never_omitted_and_live_omission_shows_partial_h
     );
     Ok(())
 }
+
+#[test]
+fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_failed() -> Result<()>
+{
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let mut row = platform_account(
+        "ChatGPT / Codex long-account-name",
+        "org-AAAAAAAAAAAAAAAAAAAA",
+    );
+    row.id = Uuid::from_u128(30);
+    row.acquisition = AcquisitionMode::BrowserSession;
+    row.freshness = FreshnessState::Stale {
+        fetched_at: NOW.0 - 50_220,
+    };
+    row.outcome = LastOutcome::Failed {
+        kind: jackin_usage::accounts::FailureKind::Network,
+        message: "timeout".to_owned(),
+        failed_at: Some(NOW.0 - 50_220),
+        retry_at: None,
+    };
+    row.notes = vec![Note::Balance {
+        key: "credits".to_owned(),
+        label: "Credits".to_owned(),
+        amount: 44_515.0,
+        unit: Unit::Credits,
+        approx: Some((1_780.60, Currency::USD)),
+        expires_at: Some(Timestamp(NOW.0 + 52 * 86_400)),
+    }];
+
+    let mut reset_row = platform_account("acct-reset", "org-BBBBBBBBBBBBBBBBBBBB");
+    reset_row.id = Uuid::from_u128(31);
+    reset_row.acquisition = AcquisitionMode::PolledApi;
+    reset_row.freshness = FreshnessState::PastReset {
+        fetched_at: NOW.0 - 600,
+        oldest_reset_at: NOW.0 - 60,
+    };
+
+    with_platform(&mut view, vec![row, reset_row]);
+    let rendered = text(&view, 120);
+    let table_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
+        .collect();
+    assert!(table_lines.len() >= 4, "{rendered}");
+    let width = table_lines[0].width();
+    assert!(width <= 120, "table width {width} > 120:\n{rendered}");
+    for line in &table_lines {
+        assert_eq!(line.width(), width, "{rendered}");
+    }
+    assert!(rendered.contains("reset 10m"), "{rendered}");
+    Ok(())
+}
