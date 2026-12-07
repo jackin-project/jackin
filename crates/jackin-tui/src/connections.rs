@@ -13,7 +13,7 @@ use jackin_console::world::Msg;
 use jackin_core::Secret;
 use jackin_usage::accounts::{ConnectedAccount, ConnectionError};
 use jackin_usage::local::LocalInventory;
-use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, open_browser};
+use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
 use jackin_usage::presentation as display;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -519,6 +519,16 @@ async fn refresh_accounts(
         .list()?
         .into_iter()
         .filter(|a| provider.is_none_or(|p| a.provider.as_str() == p));
+    let (browser_accounts, accounts): (Vec<_>, Vec<_>) = accounts
+        .partition(|account| account.acquisition == jackin_usage::AcquisitionMode::BrowserCapture);
+    let trigger = if manual {
+        RefreshTrigger::Manual
+    } else {
+        RefreshTrigger::Scheduled
+    };
+    let _outcomes = service
+        .refresh_browser_accounts(&browser_accounts, trigger, cancel)
+        .await;
     stream::iter(accounts)
         .for_each_concurrent(4, |account| async move {
             let _settled = service.refresh_if_due(&account, manual, cancel).await;

@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use jackin_core::{Secret, TerminalText};
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
 use jackin_usage::dashboard::DashboardMemory;
-use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, open_browser};
+use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
+use jackin_usage::state::AcquisitionMode;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -167,7 +168,7 @@ fn service(app: &App) -> Result<OwnedLogin, CommandError> {
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
-    .with_browser_launcher(app.deps.usage_browser_launcher.clone());
+    .with_browser_attach_discovery(app.deps.usage_browser_attach.clone());
     Ok(login)
 }
 
@@ -370,12 +371,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
                 "Jackin · waiting for a connected Google account"
             })
         }
-        UsageCommand::Capture {
-            account,
-            login,
-            headless,
-            attach,
-        } => capture(app, account, login, headless, attach).await,
+        UsageCommand::Capture { account } => capture(app, account).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
         UsageCommand::Details { filter, json } => details::show(app, &filter, json).await,
@@ -388,18 +384,17 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
     }
 }
 
-async fn capture(
-    app: &mut App,
-    account: Uuid,
-    login: bool,
-    headless: bool,
-    attach: bool,
-) -> Result<(), CommandError> {
-    use jackin_usage::browser_capture::CaptureMode;
+async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     use std::io::{IsTerminal, Read};
 
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
-    if !has_tty && !login && !headless && !attach {
+    let owned = service(app)?;
+    let row = owned
+        .with_registry(move |db| Ok(db.list()?.into_iter().find(|item| item.id == account)))
+        .await
+        .map_err(failure)?
+        .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
+    if !has_tty {
         const LIMIT: u64 = 1024 * 1024;
         let mut input = Vec::new();
         std::io::stdin()
@@ -412,27 +407,21 @@ async fn capture(
                 "browser-capture payload exceeds 1 MiB".into(),
             ));
         }
-        service(app)?
+        if row.provider == UsageProvider::Claude && input.is_empty() {
+            return Err(CommandError::Argument(
+                "pipe a browser-capture payload JSON on stdin for Claude prepaid credits".into(),
+            ));
+        }
+        owned
             .import_browser_snapshot(account, &input)
             .await
             .map_err(failure)?;
         return app.io.line("snapshot imported");
     }
-
-    let owned = service(app)?;
-    let row = owned
-        .with_registry(move |db| Ok(db.list()?.into_iter().find(|item| item.id == account)))
-        .await
-        .map_err(failure)?
-        .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
-
     if row.provider == UsageProvider::Claude {
-        return Err(CommandError::Argument(if login || headless || attach {
-            "automated browser capture is not supported for Claude; pipe JSON on stdin for Claude prepaid credits"
-                .into()
-        } else {
-            "pipe a browser-capture payload JSON on stdin for Claude prepaid credits".into()
-        }));
+        return Err(CommandError::Argument(
+            "pipe a browser-capture payload JSON on stdin for Claude prepaid credits".into(),
+        ));
     }
     if !matches!(
         row.provider,
@@ -444,35 +433,26 @@ async fn capture(
         ));
     }
 
-    let mode = if login {
-        Some(CaptureMode::InteractiveLogin)
-    } else if headless {
-        Some(CaptureMode::Headless)
-    } else if attach {
-        Some(CaptureMode::AttachExisting)
-    } else {
-        None
-    };
-
     let (tx, mut rx) = mpsc::channel(8);
     let cancel = app.cancel.child_token();
-    let work = owned.capture_browser_account(account, mode, Some(tx), &cancel);
+    let work = owned.capture_browser_account(account, Some(tx), &cancel);
     tokio::pin!(work);
     let mut notes_open = true;
-    let resolved = loop {
+    loop {
         tokio::select! {
             biased;
             result = &mut work => {
                 while let Ok(note) = rx.try_recv() {
                     app.io.note(&note);
                 }
-                break result.map_err(|error| {
+                result.map_err(|error| {
                     if matches!(error, LoginError::Cancelled) {
                         cancelled()
                     } else {
                         failure(error)
                     }
                 })?;
+                break;
             }
             note = rx.recv(), if notes_open => {
                 match note {
@@ -481,18 +461,9 @@ async fn capture(
                 }
             }
         }
-    };
-
-    if matches!(
-        resolved,
-        CaptureMode::InteractiveLogin | CaptureMode::AttachExisting
-    ) {
-        app.io.line(
-            "snapshot captured; jackin usage refresh will now update this account automatically",
-        )
-    } else {
-        app.io.line("snapshot captured")
     }
+
+    app.io.line("snapshot captured; jackin usage refresh will update this account when Chrome remote debugging is open")
 }
 
 async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), CommandError> {
@@ -585,6 +556,9 @@ async fn refresh_selected(
         .filter(|a| selected(a, filter, provider))
         .collect();
     outcome.total = accounts.len();
+    let (browser_accounts, accounts): (Vec<_>, Vec<_>) = accounts
+        .into_iter()
+        .partition(|account| account.acquisition == AcquisitionMode::BrowserCapture);
     let mut accounts = accounts.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
@@ -608,6 +582,31 @@ async fn refresh_selected(
         };
         let Some(result) = next else { break };
         let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
+        match result {
+            Ok(Some(reason)) => {
+                outcome.skipped.insert(id, reason);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                if noisy {
+                    app.io.note(&format!("{id}: {error}"));
+                }
+                if let Some(reason) = error.skip_reason() {
+                    outcome.skipped.insert(id, reason);
+                } else {
+                    outcome.messages.insert(id, error.to_string());
+                    outcome.first_error.get_or_insert_with(|| failure(error));
+                }
+            }
+        }
+    }
+    if app.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    let browser_outcomes = owned
+        .refresh_browser_accounts(&browser_accounts, RefreshTrigger::Manual, &app.cancel)
+        .await;
+    for (id, result) in browser_outcomes {
         match result {
             Ok(Some(reason)) => {
                 outcome.skipped.insert(id, reason);

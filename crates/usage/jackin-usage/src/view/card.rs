@@ -9,7 +9,7 @@ use super::model::{
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
-use crate::state::{AcquisitionMode, LastOutcome};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const MAIN_INDENT: usize = 4;
 const MAIN_NAME: usize = 16;
@@ -582,8 +582,11 @@ fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) 
         return Vec::new();
     }
     match (account.acquisition, account.freshness) {
-        (AcquisitionMode::BrowserCapture, _) => {
-            let cmd = text::capture_login_command(account.id, text::IdForm::Hyphenated);
+        (
+            AcquisitionMode::BrowserCapture,
+            FreshnessState::Stale { .. } | FreshnessState::NeverRead,
+        ) => {
+            let cmd = text::capture_command(account.id, text::IdForm::Hyphenated);
             text::wrap(
                 vec![Span::plain(" ".repeat(MAIN_INDENT))],
                 MAIN_INDENT,

@@ -201,7 +201,6 @@ pub enum LastOutcome {
         retry_at: Option<i64>,
         failed_at: Option<i64>,
     },
-    CaptureRequired,
     RefreshSkipped {
         reason: SkipReason,
     },
@@ -237,7 +236,6 @@ impl LastOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     PushFeedOnly,
-    CaptureRequired,
     BrowserNotConnected,
     BrowserSignInRequired,
     BrowserOnDemandOnly,

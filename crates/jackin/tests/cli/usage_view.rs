@@ -139,7 +139,7 @@ async fn snapshot_json_keeps_its_schema_and_matches_the_top_level_flag() -> Test
         assert_eq!(direct.stdout, top.stdout);
         assert!(!direct.stdout.contains('\u{1b}'));
         let report: Value = serde_json::from_str(&direct.stdout)?;
-        assert_eq!(report["schema"], 2);
+        assert_eq!(report["schema"], 3);
         assert_eq!(report["generated_at"], USAGE_VIEW_NOW);
         let accounts = report["accounts"].as_array().ok_or("accounts")?;
         assert_eq!(accounts.len(), 14);
@@ -220,7 +220,7 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
         let overview = fleet.cli.run(&["usage", "--json"]).await?;
         overview.ok()?;
         let report: Value = serde_json::from_str(&overview.stdout)?;
-        assert_eq!(report["schema"], 2);
+        assert_eq!(report["schema"], 3);
         assert!(report["providers"].is_array());
         let accounts = report["accounts"].as_array().ok_or("accounts")?;
         assert!(accounts.iter().all(|row| row.get("failure").is_none()));
@@ -258,7 +258,7 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
                 ran.stderr
             );
             let parsed: Value = serde_json::from_str(&ran.stdout)?;
-            assert_eq!(parsed["schema"], 2);
+            assert_eq!(parsed["schema"], 3);
             assert_eq!(parsed["accounts"][0]["freshness"], "never_read");
             assert_eq!(parsed["accounts"][0]["outcome"]["state"], "ok");
         }

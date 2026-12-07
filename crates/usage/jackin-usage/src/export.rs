@@ -93,13 +93,6 @@ impl OutcomeExport {
                 retry_at,
                 recovery: mode.recovery_action(kind),
             },
-            LastOutcome::CaptureRequired
-            | LastOutcome::RefreshSkipped {
-                reason: SkipReason::CaptureRequired,
-            } => Self::Skipped {
-                reason: "capture_required",
-                retry_at: None,
-            },
             LastOutcome::RefreshSkipped {
                 reason: SkipReason::PushFeedOnly,
             } => Self::Skipped {

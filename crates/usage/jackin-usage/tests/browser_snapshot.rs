@@ -585,7 +585,7 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
         .refresh_browser_accounts(
             std::slice::from_ref(&account),
             RefreshTrigger::Manual,
-            cancel.clone(),
+            &cancel,
         )
         .await;
     assert!(matches!(
@@ -596,7 +596,7 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
         .refresh_browser_accounts(
             std::slice::from_ref(&account),
             RefreshTrigger::Scheduled,
-            cancel,
+            &cancel,
         )
         .await;
     assert!(matches!(

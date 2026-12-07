@@ -12,7 +12,7 @@ use tempfile::TempDir;
 const LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
-async fn piped_stdin_capture_imports_json_and_allows_non_tty_browser_flags() -> TestResult {
+async fn piped_stdin_capture_imports_json_and_guides_claude_payload_imports() -> TestResult {
     guard_within(LIMIT, async {
         let home = TempDir::new()?;
         let xdg = TempDir::new()?;
@@ -102,33 +102,19 @@ async fn piped_stdin_capture_imports_json_and_allows_non_tty_browser_flags() -> 
         );
         assert!(String::from_utf8_lossy(&claude_out.stdout).contains("snapshot imported"));
 
-        let headless_out = crate::jackin_with_stdin(
+        let claude_empty = crate::jackin_with_stdin(
             home.path(),
             xdg.path(),
-            &["usage", "capture", &openai_id.to_string(), "--headless"],
+            &["usage", "capture", &claude_id.to_string()],
             &[],
         )
         .await?;
-        let headless_err = String::from_utf8_lossy(&headless_out.stderr);
-        assert_eq!(headless_out.status.code(), Some(1), "{headless_err}");
-        assert!(!headless_err.contains("piped stdin"), "{headless_err}");
+        let attach_err = String::from_utf8_lossy(&claude_empty.stderr);
+        assert_eq!(claude_empty.status.code(), Some(2), "{attach_err}");
         assert!(
-            headless_err.contains("sign in") || headless_err.contains("browser"),
-            "{headless_err}"
-        );
-
-        let attach_out = crate::jackin_with_stdin(
-            home.path(),
-            xdg.path(),
-            &["usage", "capture", &openai_id.to_string(), "--attach"],
-            &[],
-        )
-        .await?;
-        let attach_err = String::from_utf8_lossy(&attach_out.stderr);
-        assert_eq!(attach_out.status.code(), Some(1), "{attach_err}");
-        assert!(!attach_err.contains("piped stdin"), "{attach_err}");
-        assert!(
-            attach_err.contains("remote debugging") || attach_err.contains("DevToolsActivePort"),
+            attach_err.contains(
+                "pipe a browser-capture payload JSON on stdin for Claude prepaid credits"
+            ),
             "{attach_err}"
         );
         Ok(())

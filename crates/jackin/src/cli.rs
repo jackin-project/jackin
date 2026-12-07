@@ -160,30 +160,12 @@ pub enum UsageCommand {
         json: bool,
     },
     #[command(
-        about = "Capture or import a browser snapshot for an OpenAI Platform billing or Google Cloud Billing account, or prepaid credits for a Claude organization",
-        long_about = "Capture a browser snapshot with an isolated browser profile (--login or --headless) or a running Chrome browser (--attach) for an OpenAI Platform billing or Google Cloud Billing account, or import a browser-capture payload JSON from stdin (including prepaid credits for a Claude organization)."
+        about = "Capture or import a browser snapshot for a usage account",
+        long_about = "Capture a browser snapshot from a running Chrome browser with remote debugging enabled for an OpenAI Platform billing or Google Cloud Billing account, or import a browser-capture payload JSON from stdin (including prepaid credits for a Claude organization)."
     )]
     Capture {
         #[arg(help = "Stable usage account ID")]
         account: uuid::Uuid,
-        #[arg(
-            long,
-            conflicts_with_all = ["headless", "attach"],
-            help = "Open an isolated browser window to sign in and capture"
-        )]
-        login: bool,
-        #[arg(
-            long,
-            conflicts_with_all = ["login", "attach"],
-            help = "Run an automated headless capture using the saved browser profile"
-        )]
-        headless: bool,
-        #[arg(
-            long,
-            conflicts_with_all = ["login", "headless"],
-            help = "Attach to a running Chrome browser with remote debugging enabled"
-        )]
-        attach: bool,
     },
     #[command(about = "Refresh connected accounts from their providers")]
     Refresh {
