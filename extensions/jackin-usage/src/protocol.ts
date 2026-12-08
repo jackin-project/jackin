@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export const NATIVE_HOST = "com.tailrocks.jackin";
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const EXTENSION_VERSION = "0.1.0";
 export const MAIN_SOURCE = "jackin-usage-main";
 export const BRIDGE_SOURCE = "jackin-usage-bridge";
@@ -16,20 +16,17 @@ export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const MAX_BRIDGE_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_URL_LENGTH = 2048;
 const MAX_REQUEST_BODY = 64 * 1024;
+const MAX_RESPONSES = 256;
 const encoder = new TextEncoder();
 
 export type Provider = "openai-platform" | "google-cloud-billing";
 
-export interface PageSnapshot {
-  url: string;
-  title: string;
-  text: string;
-}
-
 export interface ObservedResponse {
   url: string;
   status: number;
-  requestOrgHeader: string | null;
+  request_method: string;
+  request_org_header: string | null;
+  request_billing_account_id: string | null;
   body: string;
 }
 
@@ -53,17 +50,18 @@ export interface CaptureMessage {
   type: "capture";
   request_id: string | null;
   provider: Provider;
-  identity: string | null;
-  captured_at: number;
-  page: PageSnapshot;
-  responses: { url: string; status: number; request_org_header: string | null; body: string }[];
-  observed_orgs: string[];
+  identity: string;
+  observed_at_ms: number;
+  page: { url: string };
+  responses: ObservedResponse[];
 }
+
+export type RefreshFailure = "network" | "timeout" | "service" | "rate_limited" | "parse" | "capture_unavailable" | "queue_full";
 
 export interface RefreshResult {
   account_id: string;
   status: "captured" | "not_signed_in" | "identity_mismatch" | "error";
-  message: string | null;
+  code?: RefreshFailure;
 }
 
 export type ExtensionMessage =
@@ -75,6 +73,7 @@ export type ExtensionMessage =
 export type HostMessage =
   | { type: "hello_ack"; protocol_version: typeof PROTOCOL_VERSION }
   | { type: "refresh"; request_id: string; targets: Target[] }
+  | { type: "cancel"; request_id: string }
   | { type: "ping"; id: string };
 
 export interface RefreshHint {
@@ -83,18 +82,40 @@ export interface RefreshHint {
   recipes: RequestRecipe[];
 }
 
-const openAiSharingSegments = new Set([
-  "data_sharing", "data_controls", "complimentary_tokens", "sharing",
-]);
-const openAiBillingSegments = new Set(["credit_grants", "organization", "organizations"]);
+const sharingEndpoints = new Set(["data_sharing", "data_controls", "complimentary_tokens", "sharing"]);
+const sharingPrefixes = new Set(["", "dashboard", "dashboard/organization", "dashboard/billing"]);
+const sharingSuffixes = new Set(["status", "settings", "eligibility", "configuration", "offers", "limits"]);
 const organizationQuery = ["organization", "organization_id", "org", "org_id"];
-const sharingReadSuffix = /^(?:status|settings|eligibility|configuration|offers|limits)$/;
-const authPagePath = /^(\/(?:login|signin\/challenge|signin|sign-in|auth|ServiceLogin|onboarding\/login|cdn-cgi\/challenge-platform))(?:\/|$)/i;
-const openAiAuthApiPath = /^(\/(?:v1\/me|(?:v1\/)?onboarding\/login))(?:\/|$)/;
-const sensitivePath = /(?:^|\/)(?:api[-_]?keys?|access[-_]?tokens?|secrets?|credentials?|passwords?)(?:\/|$)/i;
-const credentialKey = /authorization|cookie|password|passwd|secret|bearer|credential|session|csrf|xsrf|privatekey|apikey|accesstoken|refreshtoken|idtoken|oauthtoken|authtoken|clienttoken|connectiontoken|paymentmethod|cardnumber|^key$|^token$|^(?:(?:secure|host)[13]?)?(?:p?apisid|sapisid|p?sid(?:cc|ts)?|hsid|ssid|lsid|gaps|osid)$/i;
-const credentialValue = /\b(?:Bearer\s+[\w./+~=-]+|(?:SAPISIDHASH|SAPISID[13]PHASH)\s+\d+_[a-f\d]+|(?:sk|sess)-[\w-]{8,}|(?:ya29\.|eyJ)[\w.-]{8,}|AIza[\w-]{20,}|(?:1\/\/)[\w-]{8,})/gi;
-const credentialAssignment = /(^|[\s?&#"'])\b(?:authorization|(?:set[-_ ]?)?cookie|password|passwd|(?:[\w-]*[-_])?secret|(?:__(?:secure|host)-[13]?)?(?:p?apisid|sapisid|p?sid(?:cc|ts)?|hsid|ssid|lsid|gaps|osid)|(?:access|refresh|id|auth|csrf|api)[-_ ]?(?:token|key)|session[-_ ]?(?:id|token)|token)["']?[ \t]*[:=][ \t]*\S[^\r\n]*/gim;
+const authPagePaths = [
+  "/signin/challenge", "/onboarding/login", "/cdn-cgi/challenge-platform",
+  "/login", "/signin", "/sign-in", "/auth", "/servicelogin",
+];
+const openAiBillingPages = ["/settings/organization/billing", "/settings/organization/data-controls"];
+const openAiAuthPaths = ["/v1/me", "/v1/onboarding/login", "/onboarding/login"];
+const sensitivePathSegments = new Set([
+  "apikey", "apikeys", "accesstoken", "accesstokens", "secret", "secrets",
+  "credential", "credentials", "password", "passwords",
+]);
+const googleVersions = new Set(["v1", "v1alpha", "v1beta"]);
+const googleCreditResources = new Set(["credit", "credits"]);
+const googleCreditRpcs = new Set([
+  "GetBillingAccountCredit", "GetBillingAccountCredits", "GetBillingAccountCreditBalance",
+  "GetCreditBalance", "GetCredits", "ListBillingAccountCredits", "ListCredits",
+]);
+const googleRpcServices = new Set([
+  "google.internal.cloudbilling.v1.CloudBilling", "google.cloud.billing.v1.CloudBilling",
+]);
+export const googleAccountFields = new Set([
+  "billingAccount", "billingAccountId", "billingAccountName", "billing_account", "billing_account_id",
+  "billing_account_name", "name", "accountId", "account_id",
+]);
+const googleQueryFields = new Map<string, RegExp>([
+  ["alt", /^(?:json|proto)$/],
+  ["authuser", /^\d{1,3}$/],
+  ["hl", /^[a-z]{2,3}(?:-[A-Z]{2})?$/],
+  ["prettyPrint", /^(?:true|false)$/],
+  ["pageSize", /^\d{1,4}$/],
+]);
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -105,15 +126,16 @@ export function byteLength(value: string): number {
   return encoder.encode(value).byteLength;
 }
 
-function safeHttpsUrl(value: unknown): URL | null {
-  if (typeof value !== "string" || value.length > MAX_URL_LENGTH) return null;
+function hasSensitivePath(path: string): boolean {
+  return path.toLowerCase().split("/").some((part) => sensitivePathSegments.has(part.replaceAll(/[-_]/g, "")));
+}
+
+function safeHttpsUrl(value: string): URL | null {
+  if (value.length > MAX_URL_LENGTH) return null;
   try {
     const url = new URL(value);
-    const path = decodeURIComponent(url.pathname);
-    if (
-      url.protocol !== "https:" || url.username || url.password || url.port ||
-      /[%\\?#\u0000-\u001f\u007f]/.test(path) || sensitivePath.test(path) || redact(path) !== path
-    ) return null;
+    if (url.protocol !== "https:" || url.username || url.password || url.port ||
+        !/^\/[A-Za-z0-9/._$:-]*$/.test(url.pathname) || hasSensitivePath(url.pathname)) return null;
     return url;
   } catch {
     return null;
@@ -124,58 +146,102 @@ function pathWithin(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(prefix + "/");
 }
 
-export function classifyApiUrl(value: string): Provider | null {
-  const url = safeHttpsUrl(value);
-  if (!url) return null;
-  const path = decodeURIComponent(url.pathname);
-  if (url.origin === OPENAI_API) {
-    if (
-      path.split("/").some((segment) => openAiBillingSegments.has(segment) || openAiSharingSegments.has(segment)) ||
-      openAiAuthApiPath.test(path) || pathWithin(path, "/dashboard/billing") || pathWithin(path, "/v1/dashboard/billing")
-    ) return "openai-platform";
-  }
-  if (url.origin === GOOGLE_API || (url.origin === GOOGLE_PAGE && path.startsWith("/m/billing"))) {
-    return "google-cloud-billing";
-  }
-  return null;
+function pathname(url: URL): string {
+  return url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
+}
+
+function sharingPrefix(segments: string[]): boolean {
+  if (segments[0] === "v1") segments.shift();
+  if (sharingPrefixes.has(segments.join("/"))) return true;
+  const organization = segments[0];
+  return (organization === "organization" || organization === "organizations") &&
+    (segments.length === 1 || segments.length === 2 && normalizeIdentity("openai-platform", segments[1]) !== null);
 }
 
 export function isOpenAiCreditGrantsUrl(value: string): boolean {
   const url = safeHttpsUrl(value);
-  return url?.origin === OPENAI_API && /^\/(?:v1\/)?dashboard\/billing\/credit_grants\/?$/.test(decodeURIComponent(url.pathname));
+  return url?.origin === OPENAI_API &&
+    (pathname(url) === "/dashboard/billing/credit_grants" || pathname(url) === "/v1/dashboard/billing/credit_grants");
 }
 
 export function isOpenAiDataSharingUrl(value: string): boolean {
   const url = safeHttpsUrl(value);
-  if (!url || url.origin !== OPENAI_API) return false;
-  const segments = decodeURIComponent(url.pathname).split("/").filter(Boolean);
-  const endpoint = segments.findIndex((segment) => openAiSharingSegments.has(segment));
-  if (endpoint === -1 || !segments.slice(endpoint + 1).every((segment) => sharingReadSuffix.test(segment))) return false;
-  const prefix = segments.slice(0, endpoint).join("/").replace(/^v1(?:\/|$)/, "");
-  return /^(?:|dashboard(?:\/(?:organization|billing))?|organizations?(?:\/org-[A-Za-z0-9][A-Za-z0-9_-]*)?)$/.test(prefix);
+  if (url?.origin !== OPENAI_API) return false;
+  const segments = pathname(url).slice(1).split("/");
+  const endpoint = segments.findIndex((segment) => sharingEndpoints.has(segment));
+  return endpoint >= 0 && sharingPrefix(segments.slice(0, endpoint)) &&
+    segments.slice(endpoint + 1).every((segment) => sharingSuffixes.has(segment));
+}
+
+interface GoogleEndpoint {
+  identity: string | null;
+  get: boolean;
+  post: boolean;
+}
+
+function googleRestEndpoint(resource: string, operation: string | undefined): GoogleEndpoint | null {
+  const [account, action, ...rest] = resource.split(":");
+  const identity = normalizeIdentity("google-cloud-billing", account);
+  if (!identity || rest.length) return null;
+  if (action === undefined && operation && googleCreditResources.has(operation)) return { identity, get: true, post: false };
+  if (action === "getCreditBalance" && operation === undefined) return { identity, get: true, post: true };
+  return null;
+}
+
+function googleCreditEndpoint(url: URL): GoogleEndpoint | null {
+  const segments = pathname(url).slice(1).split("/");
+  const [prefix, service, resource, operation] = segments;
+  if (url.origin === GOOGLE_PAGE && prefix === "m" && service === "billing" && segments.length === 4) {
+    const identity = normalizeIdentity("google-cloud-billing", resource);
+    return identity && operation && googleCreditResources.has(operation) ? { identity, get: true, post: false } : null;
+  }
+  if (url.origin !== GOOGLE_API || !prefix || !service || !resource) return null;
+  if (googleVersions.has(prefix) && service === "billingAccounts" && segments.length <= 4) {
+    return googleRestEndpoint(resource, operation);
+  }
+  if (segments.length !== 3 || !googleCreditRpcs.has(resource)) return null;
+  const rpc = prefix === "$rpc" && googleRpcServices.has(service) || googleVersions.has(prefix) && service === "CloudBilling";
+  return rpc ? { identity: null, get: false, post: true } : null;
+}
+
+export function isGoogleCreditEndpoint(value: string, method: string, account: string): boolean {
+  const url = safeHttpsUrl(value);
+  const endpoint = url && googleCreditEndpoint(url);
+  if (!endpoint || endpoint.identity && endpoint.identity !== account) return false;
+  return method === "GET" && endpoint.get || method === "POST" && endpoint.post;
+}
+
+export function classifyApiUrl(value: string): Provider | null {
+  const url = safeHttpsUrl(value);
+  if (url?.origin === OPENAI_API && (
+    isOpenAiCreditGrantsUrl(value) || isOpenAiDataSharingUrl(value) ||
+    openAiAuthPaths.some((path) => pathWithin(url.pathname, path)) || /^\/(?:v1\/)?organizations?\/?$/.test(url.pathname)
+  )) return "openai-platform";
+  if (url && googleCreditEndpoint(url)) return "google-cloud-billing";
+  return null;
+}
+
+function authPagePath(path: string): string | undefined {
+  const lower = path.toLowerCase();
+  return authPagePaths.find((prefix) => pathWithin(lower, prefix));
 }
 
 export function classifyPageUrl(value: string): Provider | null {
   const url = safeHttpsUrl(value);
   if (!url) return null;
-  const path = decodeURIComponent(url.pathname);
-  if (
-    url.origin === OPENAI_PAGE &&
-    (path === "/settings/organization" || path === "/settings/organization/" ||
-      pathWithin(path, "/settings/organization/billing") ||
-      pathWithin(path, "/settings/organization/data-controls") ||
-      authPagePath.test(path))
-  ) return "openai-platform";
-  if (url.origin === GOOGLE_PAGE && (pathWithin(path, "/billing") || authPagePath.test(path))) {
-    return "google-cloud-billing";
-  }
+  const path = url.pathname;
+  if (url.origin === OPENAI_PAGE &&
+      (path === "/settings/organization" || path === "/settings/organization/" ||
+        openAiBillingPages.some((prefix) => pathWithin(path, prefix)) || authPagePath(path))) return "openai-platform";
+  if (url.origin === GOOGLE_PAGE && (pathWithin(path, "/billing") || authPagePath(path))) return "google-cloud-billing";
   return null;
 }
 
 export function normalizeIdentity(provider: Provider, value: unknown): string | null {
   if (typeof value !== "string" || value.length > 128) return null;
   if (provider === "openai-platform") return /^org-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value) ? value : null;
-  const id = value.replace(/^billingAccounts\//i, "");
+  const prefix = "billingaccounts/";
+  const id = value.toLowerCase().startsWith(prefix) ? value.slice(prefix.length) : value;
   return /^[a-f\d]{6}(?:-[a-f\d]{6}){2}$/i.test(id) ? id.toUpperCase() : null;
 }
 
@@ -183,9 +249,7 @@ export function pageIdentity(value: string): string | null {
   const provider = classifyPageUrl(value);
   if (!provider) return null;
   const url = new URL(value);
-  if (provider === "google-cloud-billing") {
-    return normalizeIdentity(provider, decodeURIComponent(url.pathname).split("/")[2]);
-  }
+  if (provider === "google-cloud-billing") return normalizeIdentity(provider, url.pathname.split("/")[2]);
   for (const key of organizationQuery) {
     const identity = normalizeIdentity(provider, url.searchParams.get(key));
     if (identity) return identity;
@@ -195,121 +259,25 @@ export function pageIdentity(value: string): string | null {
 
 export function billingPageUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const page = sanitizePage({ url: value });
-  return page && !authPagePath.test(decodeURIComponent(new URL(page.url).pathname)) ? page.url : null;
-}
-
-function redact(value: string): string {
-  return value.replace(credentialAssignment, "$1[redacted]").replace(credentialValue, "[redacted]");
-}
-
-function sanitizeUrl(url: URL): string {
-  return url.origin + url.pathname;
-}
-
-export function sanitizeApiUrl(value: string): string | null {
-  const provider = classifyApiUrl(value);
+  const provider = classifyPageUrl(value);
   if (!provider) return null;
   const url = new URL(value);
-  const authPath = provider === "openai-platform" ? openAiAuthApiPath.exec(decodeURIComponent(url.pathname))?.[1] : undefined;
-  return authPath ? url.origin + authPath : sanitizeUrl(url);
-}
-
-export function sanitizePage(value: unknown): PageSnapshot | null {
-  const record = asRecord(value);
-  if (typeof record?.url !== "string" || !classifyPageUrl(record.url)) return null;
-  const url = new URL(record.url);
-  let title = typeof record.title === "string" ? record.title.slice(0, 512) : "";
-  let text = typeof record.text === "string" ? record.text.slice(0, 256 * 1024) : "";
-  const authPath = authPagePath.exec(decodeURIComponent(url.pathname))?.[1];
-  if (authPath) {
-    const challenge = /just a moment|verify you are human|checking your browser|cf-turnstile|recaptcha|verify it's you|2-step verification/gi;
-    title = title.match(challenge)?.join(" ") ?? "";
-    text = text.match(challenge)?.join("\n") ?? "";
-  }
-  const identity = !authPath && url.origin === OPENAI_PAGE ? pageIdentity(record.url) : null;
-  const query = identity ? "?organization=" + identity : "";
-  return { url: url.origin + (authPath ?? url.pathname) + query, title: redact(title), text: redact(text) };
-}
-
-function cleanJson(value: unknown, depth = 0): unknown {
-  if (depth > 64) return null;
-  if (typeof value === "string") return redact(value);
-  if (Array.isArray(value)) return value.map((item: unknown) => cleanJson(item, depth + 1));
-  const record = asRecord(value);
-  if (!record) return value;
-  return Object.fromEntries(Object.entries(record).flatMap(([key, item]) => {
-    if (credentialKey.test(key.replace(/[^a-z\d]/gi, "")) || redact(key) !== key) return [];
-    return [[key, cleanJson(item, depth + 1)]];
-  }));
-}
-
-const orgIdFields = new Set(["id", "active_org_id", "default_org", "org_id", "organization_id"]);
-const orgContainers = new Set(["organization", "organizations", "orgs", "data", "items", "user"]);
-
-function cleanOrgEvidence(value: unknown, depth = 0): unknown {
-  if (depth > 16) return null;
-  if (Array.isArray(value)) return value.map((item: unknown) => cleanOrgEvidence(item, depth + 1));
-  const record = asRecord(value);
-  if (!record) return normalizeIdentity("openai-platform", value);
-  return Object.fromEntries(Object.entries(record).flatMap(([key, item]) => {
-    if (orgIdFields.has(key)) {
-      const identity = normalizeIdentity("openai-platform", item);
-      return identity ? [[key, identity]] : [];
-    }
-    if (key === "is_default" && typeof item === "boolean") return [[key, item]];
-    return orgContainers.has(key) ? [[key, cleanOrgEvidence(item, depth + 1)]] : [];
-  }));
-}
-
-function cleanResponseBody(body: string, orgEvidenceOnly: boolean): string {
-  if (body.length > MAX_BODY_BYTES || byteLength(body) > MAX_BODY_BYTES) return "";
-  if (!body.trim()) return "";
-  const trimmed = body.trimStart();
-  const json = trimmed.replace(/^\)\]\}'(?:\r?\n)?/, "");
-  try {
-    const value: unknown = JSON.parse(json);
-    const result = JSON.stringify(orgEvidenceOnly ? cleanOrgEvidence(value) : cleanJson(value));
-    return byteLength(result) <= MAX_BODY_BYTES ? result : "";
-  } catch {
-    return orgEvidenceOnly || /^[{[<]/.test(json) ? "" : redact(body);
-  }
-}
-
-export function sanitizeResponse(value: unknown): ObservedResponse | null {
-  const record = asRecord(value);
-  if (typeof record?.url !== "string" || typeof record.status !== "number" || typeof record.body !== "string") return null;
-  const provider = classifyApiUrl(record.url);
-  if (!provider || !Number.isInteger(record.status) || record.status < 100 || record.status > 599) return null;
-  const url = new URL(record.url);
-  const path = decodeURIComponent(url.pathname);
-  const segments = path.split("/");
-  const authPath = provider === "openai-platform" ? openAiAuthApiPath.exec(path)?.[1] : undefined;
-  const orgEvidenceOnly = provider === "openai-platform" &&
-    (authPath !== undefined || !segments.includes("credit_grants") &&
-      !segments.some((segment) => openAiSharingSegments.has(segment)) &&
-      segments.some((segment) => segment === "organization" || segment === "organizations"));
-  return {
-    url: url.origin + (authPath ?? url.pathname),
-    status: record.status,
-    requestOrgHeader: record.status >= 200 && record.status < 300 &&
-      (isOpenAiCreditGrantsUrl(record.url) || isOpenAiDataSharingUrl(record.url))
-      ? normalizeIdentity("openai-platform", record.requestOrgHeader) : null,
-    body: cleanResponseBody(record.body, orgEvidenceOnly),
-  };
+  if (authPagePath(url.pathname)) return null;
+  const identity = provider === "openai-platform" && pageIdentity(value);
+  return url.origin + url.pathname + (identity ? "?organization=" + identity : "");
 }
 
 export function isTextContentType(value: string | null): boolean {
   const type = value?.split(";", 1)[0]?.trim().toLowerCase();
-  return !!type && (/^text\//.test(type) || /(?:\/|\+)json$/.test(type) ||
-    type === "application/json+protobuf" || /^(?:application\/)(?:x-)?javascript$/.test(type));
+  return !!type && (type.startsWith("text/") || /[/+]json$/.test(type) ||
+    type === "application/json+protobuf" || /^application\/(?:x-)?javascript$/.test(type));
 }
 
 export async function readResponseText(response: Response): Promise<string | null> {
   if (!response.body || !isTextContentType(response.headers.get("content-type"))) return null;
   const declaredSize = Number(response.headers.get("content-length"));
   if (declaredSize > MAX_BODY_BYTES) {
-    void response.body.cancel().catch(() => {});
+    response.body.cancel().catch(() => {});
     return null;
   }
   const reader = response.body.getReader();
@@ -322,164 +290,141 @@ export async function readResponseText(response: Response): Promise<string | nul
       if (done) return parts.join("") + decoder.decode();
       bytes += value.byteLength;
       if (bytes > MAX_BODY_BYTES) {
-        void reader.cancel().catch(() => {});
+        reader.cancel().catch(() => {});
         return null;
       }
       parts.push(decoder.decode(value, { stream: true }));
     }
   } catch {
-    void reader.cancel().catch(() => {});
+    reader.cancel().catch(() => {});
     return null;
   } finally {
     reader.releaseLock();
   }
 }
 
-const googleReadResource = /^(?:account|overview|credits?|transactions|alerts|budgets|costs?|reports?|free[-_]?trial|info|summary|subscriptions|paymentoverview|paymentsettings)$/i;
-const googleReadRpc = /^(?:GetBillingAccount|GetBillingAccountCredit(?:s|Balance)?|GetBillingAccountSummary|GetBillingAccountTrial|GetCreditBalance|GetCredits|GetFreeTrial|ListBillingAccountCredits|ListCredits|ListTransactions)$/i;
-const googleAccountField = /^(?:billingAccount(?:Id|Name)?|billing_account(?:_id|_name)?|name|accountId|account_id)$/;
-const googleQueryFields = new Map<string, RegExp>([
-  ["alt", /^(?:json|proto)$/],
-  ["authuser", /^\d{1,3}$/],
-  ["hl", /^[a-z]{2,3}(?:-[A-Z]{2})?$/],
-  ["prettyPrint", /^(?:true|false)$/],
-  ["pageSize", /^\d{1,4}$/],
-]);
-
-function googleRecipeUrl(url: URL): { pathIdentity: string | null; readResource: boolean; readRpc: boolean } {
-  const path = decodeURIComponent(url.pathname);
-  const match = url.origin === GOOGLE_PAGE
-    ? /^\/m\/billing\/([^/]+)(?:\/([^/]+))?\/?$/.exec(path)
-    : /^\/(?:v[\w.]+\/)?billingAccounts\/([^/:]+)(?:(?:\/|:)([^/]+))?\/?$/.exec(path);
-  const operation = match?.[2];
-  const pathIdentity = normalizeIdentity("google-cloud-billing", match?.[1]);
-  const rpc = path.split(/[/:]/).at(-1) ?? "";
-  return {
-    pathIdentity,
-    readResource: !!pathIdentity && (!operation || googleReadResource.test(operation)),
-    readRpc: googleReadRpc.test(rpc),
-  };
-}
-
-function googleRecipeBody(value: string, identity: string): string | null {
-  if (value.length > MAX_REQUEST_BODY || byteLength(value) > MAX_REQUEST_BODY) return null;
+function parseGoogleRecipeBody(value: unknown): { body: string; identity: string } | null {
+  if (typeof value !== "string" || value.length > MAX_REQUEST_BODY || byteLength(value) > MAX_REQUEST_BODY) return null;
   try {
     const record = asRecord(JSON.parse(value));
     if (!record) return null;
-    let accountSeen = false;
-    for (const [key, item] of Object.entries(record)) {
-      if (googleAccountField.test(key)) {
-        if (normalizeIdentity("google-cloud-billing", item) !== identity) return null;
-        accountSeen = true;
-      } else if (key === "pageSize" || key === "page_size") {
-        if (typeof item !== "number" || !Number.isInteger(item) || item < 1 || item > 1000) return null;
-      } else {
+    const identities = new Set<string>();
+    const entries = Object.keys(record).sort().map((key) => [key, record[key]] as const);
+    for (const [key, item] of entries) {
+      if (googleAccountFields.has(key)) {
+        const identity = normalizeIdentity("google-cloud-billing", item);
+        if (!identity) return null;
+        identities.add(identity);
+      } else if (!validGooglePageSize(key, item)) {
         return null;
       }
     }
-    return accountSeen ? JSON.stringify(record) : null;
+    const identity = identities.values().next().value;
+    return identity && identities.size === 1 ? { body: JSON.stringify(Object.fromEntries(entries)), identity } : null;
   } catch {
     return null;
   }
 }
 
-export function sanitizeRecipe(value: unknown): RequestRecipe | null {
-  const record = asRecord(value);
-  if (typeof record?.url !== "string" || typeof record.method !== "string") return null;
-  const provider = classifyApiUrl(record.url);
-  if (!provider || record.provider !== provider) return null;
-  const url = new URL(record.url);
-  url.hash = "";
-  const method = record.method.toUpperCase();
-  const identityHint = normalizeIdentity(provider, record.identityHint);
-  if (record.identityHint != null && !identityHint) return null;
-  if (provider === "openai-platform") {
-    if (method !== "GET" || !isOpenAiDataSharingUrl(record.url)) return null;
-    const pathIdentity = decodeURIComponent(url.pathname).split("/")
-      .map((segment) => normalizeIdentity(provider, segment)).find((identity) => identity !== null) ?? null;
-    if (identityHint && pathIdentity && identityHint !== pathIdentity) return null;
-    return { provider, identityHint: pathIdentity ?? identityHint, url: sanitizeUrl(url), method, contentType: null, requestBody: null, authUser: null };
-  }
+function validGooglePageSize(key: string, value: unknown): boolean {
+  return (key === "pageSize" || key === "page_size") &&
+    typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 1000;
+}
 
+function openAiRecipe(url: URL, method: string, identity: string | null): RequestRecipe | null {
+  if (method !== "GET" || !isOpenAiDataSharingUrl(url.href)) return null;
+  const pathIdentity = url.pathname.split("/").map((segment) => normalizeIdentity("openai-platform", segment)).find(Boolean);
+  if (identity && pathIdentity && identity !== pathIdentity) return null;
+  return {
+    provider: "openai-platform", identityHint: pathIdentity ?? identity, url: url.origin + pathname(url),
+    method, contentType: null, requestBody: null, authUser: null,
+  };
+}
+
+function googleRecipeIdentity(endpoint: GoogleEndpoint, method: string, record: Record<string, unknown>) {
+  if (method === "GET" && endpoint.get) return { identity: endpoint.identity, contentType: null, requestBody: null };
+  if (method !== "POST" || !endpoint.post || typeof record.contentType !== "string") return null;
+  const [rawType, charset, ...rest] = record.contentType.toLowerCase().split(";").map((part) => part.trim());
+  if (rest.length || charset !== undefined && charset !== "charset=utf-8" ||
+      rawType !== "application/json" && rawType !== "application/json+protobuf") return null;
+  const request = parseGoogleRecipeBody(record.requestBody);
+  if (!request || endpoint.identity && endpoint.identity !== request.identity) return null;
+  return { identity: request.identity, contentType: rawType, requestBody: request.body };
+}
+
+function googleCreditRecipe(url: URL, method: string, hint: string | null, record: Record<string, unknown>): RequestRecipe | null {
+  const endpoint = googleCreditEndpoint(url);
+  if (!endpoint) return null;
   for (const [key, param] of url.searchParams) {
     if (!googleQueryFields.get(key)?.test(param) || url.searchParams.getAll(key).length !== 1) return null;
   }
-  const authUser = typeof record.authUser === "string" && /^\d{1,3}$/.test(record.authUser)
-    ? record.authUser : url.searchParams.get("authuser");
-  if (url.searchParams.has("authuser") && authUser !== url.searchParams.get("authuser")) return null;
-  const { pathIdentity, readResource, readRpc } = googleRecipeUrl(url);
-  if (pathIdentity && identityHint && pathIdentity !== identityHint) return null;
-  const identity = pathIdentity ?? identityHint;
-  if (!identity) return null;
-  if ((method === "GET" || method === "HEAD") && readResource) {
-    return { provider, identityHint: identity, url: url.href, method, contentType: null, requestBody: null, authUser };
-  }
-  if (
-    method === "POST" && readRpc && typeof record.requestBody === "string" &&
-    typeof record.contentType === "string" && /^application\/json(?:\+protobuf)?(?:\s*;\s*charset=utf-8)?$/i.test(record.contentType)
-  ) {
-    const requestBody = googleRecipeBody(record.requestBody, identity);
-    const contentType = record.contentType.split(";", 1)[0]?.trim().toLowerCase() ?? null;
-    if (requestBody) return { provider, identityHint: identity, url: url.href, method, contentType, requestBody, authUser };
-  }
-  return null;
+  const authUser = typeof record.authUser === "string" && /^\d{1,3}$/.test(record.authUser) ? record.authUser : null;
+  const queryUser = url.searchParams.get("authuser");
+  if (authUser && queryUser && authUser !== queryUser) return null;
+  const request = googleRecipeIdentity(endpoint, method, record);
+  if (!request?.identity || hint && hint !== request.identity) return null;
+  const { identity: identityHint, contentType, requestBody } = request;
+  return { provider: "google-cloud-billing", identityHint, url: url.href, method, contentType, requestBody, authUser: authUser ?? queryUser };
+}
+
+export function sanitizeRecipe(value: unknown): RequestRecipe | null {
+  const record = asRecord(value);
+  if (typeof record?.url !== "string" || typeof record.method !== "string") return null;
+  const url = safeHttpsUrl(record.url);
+  const provider = record.provider;
+  if (!url || provider !== "openai-platform" && provider !== "google-cloud-billing") return null;
+  url.hash = "";
+  const identityHint = normalizeIdentity(provider, record.identityHint);
+  if (record.identityHint != null && !identityHint) return null;
+  const method = record.method.toUpperCase();
+  return provider === "openai-platform"
+    ? openAiRecipe(url, method, identityHint)
+    : googleCreditRecipe(url, method, identityHint, record);
+}
+
+function captureResponseMatches(response: ObservedResponse, provider: Provider, identity: string): boolean {
+  if (classifyApiUrl(response.url) !== provider) return false;
+  return provider === "openai-platform"
+    ? response.request_org_header === identity
+    : response.request_billing_account_id === identity;
 }
 
 export function makeCapture(input: {
   requestId: string | null;
   provider: Provider;
-  identity: string | null;
-  capturedAt: number;
-  page: unknown;
-  responses: unknown[];
+  identity: string;
+  observedAtMs: number;
+  pageUrl: string;
+  responses: ObservedResponse[];
 }): CaptureMessage | null {
-  const page = sanitizePage(input.page);
-  if (!page || classifyPageUrl(page.url) !== input.provider || !Number.isSafeInteger(input.capturedAt) || input.capturedAt < 0) return null;
-  const inUrl = pageIdentity(page.url);
-  const requested = normalizeIdentity(input.provider, input.identity);
-  if (input.identity !== null && !requested) return null;
-  if (requested && inUrl && requested !== inUrl) return null;
-
-  const knownIdentity = requested ?? inUrl;
-  const responses: CaptureMessage["responses"] = [];
-  let bytes = 0;
-  for (const value of input.responses.slice(-256).reverse()) {
-    const response = sanitizeResponse(value);
-    if (!response || classifyApiUrl(response.url) !== input.provider ||
-        (knownIdentity && response.requestOrgHeader && response.requestOrgHeader !== knownIdentity)) continue;
-    const wire = {
-      url: response.url,
-      status: response.status,
-      request_org_header: response.requestOrgHeader,
-      body: response.body,
-    };
-    bytes += byteLength(JSON.stringify(wire)) + 1;
-    if (bytes > MAX_BRIDGE_FRAME_BYTES) break;
-    responses.push(wire);
-  }
-  responses.reverse();
-
-  for (;;) {
-    const orgs = new Set(responses.flatMap(({ url, request_org_header }) =>
-      request_org_header && isOpenAiCreditGrantsUrl(url) ? [request_org_header] : []));
+  const { provider, observedAtMs, requestId } = input;
+  const url = billingPageUrl(input.pageUrl);
+  const identity = normalizeIdentity(provider, input.identity);
+  if (!url || classifyPageUrl(url) !== provider || !identity || !Number.isSafeInteger(observedAtMs) ||
+      observedAtMs < 1_000_000_000_000) return null;
+  const inUrl = pageIdentity(url);
+  if (inUrl && inUrl !== identity) return null;
+  const responses = input.responses.slice(-MAX_RESPONSES).filter((response) => captureResponseMatches(response, provider, identity));
+  while (responses.length) {
     const capture: CaptureMessage = {
-      type: "capture",
-      request_id: input.requestId,
-      provider: input.provider,
-      identity: knownIdentity ?? (orgs.size === 1 ? [...orgs][0] ?? null : null),
-      captured_at: input.capturedAt,
-      page,
-      responses,
-      observed_orgs: [...orgs],
+      type: "capture", request_id: requestId, provider, identity, observed_at_ms: observedAtMs, page: { url }, responses,
     };
     if (byteLength(JSON.stringify(capture)) <= MAX_BRIDGE_FRAME_BYTES) return capture;
-    if (!responses.length) return null;
     responses.shift();
   }
+  return null;
 }
 
 function messageId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z\d._:-]{1,128}$/i.test(value);
+}
+
+function parseTarget(value: unknown): Target | null {
+  const target = asRecord(value);
+  if (!target || !messageId(target.account_id) ||
+      (target.provider !== "openai-platform" && target.provider !== "google-cloud-billing") ||
+      typeof target.identity !== "string" || target.identity.length > 128) return null;
+  return { account_id: target.account_id, provider: target.provider, identity: target.identity };
 }
 
 export function parseHostMessage(value: unknown): HostMessage | null {
@@ -489,17 +434,14 @@ export function parseHostMessage(value: unknown): HostMessage | null {
   if (record.type === "hello_ack" && record.protocol_version === PROTOCOL_VERSION) {
     return { type: "hello_ack", protocol_version: PROTOCOL_VERSION };
   }
-  if (record.type !== "refresh" || !messageId(record.request_id)) return null;
-  if (!Array.isArray(record.targets) || record.targets.length > 256) return null;
+  if (!messageId(record.request_id)) return null;
+  if (record.type === "cancel") return { type: "cancel", request_id: record.request_id };
+  if (record.type !== "refresh" || !Array.isArray(record.targets) || record.targets.length > MAX_RESPONSES) return null;
   const targets: Target[] = [];
   for (const item of record.targets) {
-    const target = asRecord(item);
-    if (
-      !target || !messageId(target.account_id) ||
-      (target.provider !== "openai-platform" && target.provider !== "google-cloud-billing") ||
-      typeof target.identity !== "string" || target.identity.length > 128
-    ) return null;
-    targets.push({ account_id: target.account_id, provider: target.provider, identity: target.identity });
+    const target = parseTarget(item);
+    if (!target) return null;
+    targets.push(target);
   }
   return { type: "refresh", request_id: record.request_id, targets };
 }

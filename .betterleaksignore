@@ -486,3 +486,7 @@ a7d05033b5761f543b41501fe2777e89c043ca95:crates/jackin-tui/tests/launch/account.
 # 2 finding(s); rules: generic-password; files: crates/jackin-tui/tests/launch/account.rs (2)
 crates/jackin-tui/tests/launch/account.rs:generic-password:233
 crates/jackin-tui/tests/launch/account.rs:generic-password:234
+
+# Reason: historical synthetic URI and password fixtures in extension protocol tests.
+470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-credential-uri:28
+470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-password:128

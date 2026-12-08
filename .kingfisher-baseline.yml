@@ -844,3 +844,15 @@ repositories:
     line: 45
     first_seen_at: 2026-11-11T10:56:52.171642+00:00
     last_updated_at: 2026-11-11T10:56:52.171642+00:00
+  - path: extensions/jackin-usage/src/protocol.test.ts
+    fingerprint: '9304010004855197470'
+    rule_id: betterleaks.generic-credential-uri
+    line: 28
+    first_seen_at: 2026-12-08T14:04:40+00:00
+    last_updated_at: 2026-12-08T14:04:40+00:00
+  - path: ./extensions/jackin-usage/src/protocol.test.ts
+    fingerprint: '6513688663046966207'
+    rule_id: betterleaks.generic-credential-uri
+    line: 28
+    first_seen_at: 2026-12-08T14:04:40+00:00
+    last_updated_at: 2026-12-08T14:04:40+00:00

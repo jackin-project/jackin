@@ -479,11 +479,13 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
             }
             let executable = std::env::current_exe().map_err(failure)?;
             let home = app.deps.host.home.clone();
+            let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
             tokio::task::spawn_blocking(move || {
                 install_native_messaging_hosts(
                     &database,
                     &executable,
                     home.as_path(),
+                    xdg_config_home.as_deref(),
                     &extension_ids,
                 )
             })

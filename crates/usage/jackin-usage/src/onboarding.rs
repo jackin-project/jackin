@@ -9,6 +9,7 @@ mod kimi_connection;
 mod minimax_connection;
 mod redemption;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::accounts::{
     FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
+use crate::browser_bridge::BridgeFailureCode;
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
@@ -78,6 +80,8 @@ pub enum LoginError {
     Worker,
     #[error("{}", plain(.0))]
     Capture(String),
+    #[error(transparent)]
+    Bridge(#[from] BridgeFailureCode),
 }
 
 impl LoginError {
@@ -278,6 +282,15 @@ fn store_capture(
     slot: &Arc<std::sync::Mutex<Option<String>>>,
 ) -> Result<(), ConnectionError> {
     if write.provider != UsageProvider::Claude {
+        let stored_observation = existing
+            .as_ref()
+            .and_then(|snapshot| snapshot["observed_at_ms"].as_i64());
+        if stored_observation.is_some_and(|at| at >= write.captured_at.saturating_mul(1_000)) {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(BridgeFailureCode::StaleObservation.to_string());
+            }
+            return Err(ConnectionError::Invalid);
+        }
         return db.put_snapshot(write.id, write.version, write.captured_at, snapshot);
     }
     if prepaid_capture_is_stale(existing.as_ref(), snapshot, write.primary) {
@@ -440,6 +453,13 @@ impl OwnedLogin {
 
     pub fn database(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn with_database(&self, path: PathBuf) -> Self {
+        Self {
+            path,
+            ..self.clone()
+        }
     }
 
     async fn base_http(&self) -> Result<Http, LoginError> {
@@ -784,7 +804,11 @@ impl OwnedLogin {
                 .await;
         }
         let mut outcomes = self
-            .refresh_via_bridge(std::slice::from_ref(&account), cancel)
+            .refresh_browser_accounts(
+                std::slice::from_ref(&account),
+                RefreshTrigger::Manual,
+                cancel,
+            )
             .await;
         if cancel.is_cancelled() {
             return Err(LoginError::Cancelled);
@@ -808,7 +832,7 @@ impl OwnedLogin {
         accounts: &[ConnectedAccount],
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
-    ) -> std::collections::BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
+    ) -> BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
         if trigger == RefreshTrigger::Scheduled {
             return accounts
                 .iter()
@@ -816,7 +840,57 @@ impl OwnedLogin {
                 .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
                 .collect();
         }
-        self.refresh_via_bridge(accounts, cancel).await
+        let ids: Vec<_> = accounts
+            .iter()
+            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+            .map(|account| account.id)
+            .collect();
+        if ids.is_empty() {
+            return BTreeMap::new();
+        }
+        let Ok(path) = tokio::fs::canonicalize(self.database()).await else {
+            return ids
+                .into_iter()
+                .map(|id| (id, Err(BridgeFailureCode::Storage.into())))
+                .collect();
+        };
+        let owned = self.with_database(path);
+        let revisions = owned
+            .with_registry(move |db| {
+                ids.into_iter()
+                    .map(|id| Ok((id, db.browser_refresh_revision(id)?)))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await;
+        let outcomes = owned.refresh_via_bridge(accounts, cancel).await;
+        let Ok(revisions) = revisions else {
+            return outcomes;
+        };
+        let failures: Vec<_> = revisions
+            .into_iter()
+            .filter_map(|(id, revision)| {
+                let error = outcomes.get(&id)?.as_ref().err()?;
+                let (kind, _) = error.failure_class()?;
+                Some((id, revision?, kind, error.to_string()))
+            })
+            .collect();
+        if failures.is_empty() || cancel.is_cancelled() {
+            return outcomes;
+        }
+        let now = self.clock.now().0;
+        let cancel = cancel.clone();
+        let _recorded = owned
+            .with_registry(move |mut db| {
+                for (id, revision, kind, message) in failures {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    db.record_browser_failure(id, &revision, now, kind, &message)?;
+                }
+                Ok(())
+            })
+            .await;
+        outcomes
     }
 
     pub async fn import_browser_snapshot(
@@ -1349,6 +1423,8 @@ impl LoginError {
             Self::Store(ConnectionError::MissingCredential)
             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
             Self::Capture(_) => FailureKind::Parse,
+            Self::Bridge(BridgeFailureCode::StaleObservation) => return None,
+            Self::Bridge(code) => code.kind(),
             Self::Timeout
             | Self::CredentialStoreTimeout
             | Self::Store(ConnectionError::StoreBusy) => FailureKind::Timeout,

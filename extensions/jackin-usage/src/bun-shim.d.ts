@@ -27,6 +27,8 @@ declare module "bun:test" {
 
   export function expect<T>(value: T): {
     toBe(expected: unknown): void;
+    toBeGreaterThan(expected: number): void;
+    toHaveLength(expected: number): void;
     toEqual(expected: unknown): void;
     toBeNull(): void;
     toContain(expected: unknown): void;

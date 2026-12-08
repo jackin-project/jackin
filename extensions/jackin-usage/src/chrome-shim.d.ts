@@ -57,8 +57,13 @@ declare namespace chrome {
     interface Cookie {
       name: string;
       value: string;
+      domain?: string;
+      path?: string;
+      storeId?: string;
+      partitionKey?: { topLevelSite?: string; hasCrossSiteAncestor?: boolean };
     }
 
+    const onChanged: Event<(change: { cookie: Cookie }) => void>;
     function get(details: { url: string; name: string }): Promise<Cookie | null>;
     function getAll(details: { url: string }): Promise<Cookie[]>;
   }
@@ -90,6 +95,10 @@ declare namespace chrome {
       requestHeaders?: Header[];
     }
 
+    interface RequestBodyDetails extends RequestDetails {
+      requestBody?: { raw?: Array<{ bytes?: ArrayBuffer; file?: string }> };
+    }
+
     interface CompletedDetails extends RequestDetails {
       statusCode: number;
     }
@@ -101,6 +110,14 @@ declare namespace chrome {
     const onCompleted: RequestEvent<CompletedDetails>;
     const onBeforeRedirect: RequestEvent<RequestDetails>;
     const onErrorOccurred: RequestEvent<RequestDetails>;
+
+    const onBeforeRequest: {
+      addListener(
+        listener: (details: RequestBodyDetails) => void,
+        filter: { urls: string[] },
+        extraInfoSpec: ["requestBody"],
+      ): void;
+    };
 
     const onBeforeSendHeaders: {
       addListener(

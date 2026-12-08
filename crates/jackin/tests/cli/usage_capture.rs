@@ -9,9 +9,10 @@ use std::time::Duration;
 use jackin::ExitClass;
 use jackin_core::HostPath;
 use jackin_testkit::{TestResult, World, guard};
-use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
+use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, FailureKind, UsageProvider};
 use jackin_usage::browser_bridge::{
-    BridgeTargetResult, BridgeTargetStatus, BridgeToExtension, read_frame, write_frame,
+    BridgeFailureCode, BridgeTargetResult, BridgeTargetStatus, BridgeToExtension, read_frame,
+    write_frame,
 };
 use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -44,7 +45,7 @@ impl ConnectedExtension {
         extension
             .send(&json!({
                 "type": "hello",
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "extension_version": "0.1.0",
                 "browser": "chromium",
             }))
@@ -104,6 +105,7 @@ impl ConnectedExtension {
             results.push(BridgeTargetResult {
                 account_id: target.account_id,
                 status,
+                code: (status == BridgeTargetStatus::Error).then_some(BridgeFailureCode::Network),
             });
         }
         self.send(&json!({
@@ -119,18 +121,16 @@ pub(super) fn platform_capture(identity: &str) -> Value {
     json!({
         "provider": "openai-platform",
         "identity": identity,
-        "page": {
-            "url": "https://platform.openai.com/settings/organization/billing/overview",
-            "title": "Billing",
-            "text": "Credit balance\n$135.00",
-        },
+        "observed_at_ms": 1_767_225_600_000_i64,
+        "page": {"url": "https://platform.openai.com/settings/organization/billing/overview"},
         "responses": [{
             "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
             "status": 200,
+            "request_method": "GET",
             "request_org_header": identity,
+            "request_billing_account_id": null,
             "body": json!({"total_available": 135, "grants": []}).to_string(),
         }],
-        "observed_orgs": [identity],
     })
 }
 
@@ -187,7 +187,8 @@ async fn usage_capture_through_connected_extension_saves_snapshot_and_guides_sig
             extension.answer_refresh_with_status(&[], BridgeTargetStatus::Error),
         )?;
         assert_eq!(failed.exit, ExitClass::Failure);
-        assert!(failed.stderr.contains("browser extension could not refresh the billing snapshot"), "{}", failed.stderr);
+        assert!(failed.stderr.contains(&BridgeFailureCode::Network.to_string()), "{}", failed.stderr);
+        assert_eq!(db.failure(id)?.ok_or("missing recorded network failure")?.kind, FailureKind::Network);
         assert_eq!(db.snapshots()?[0].2.as_ref(), Some(snapshot));
         Ok(())
     })
@@ -268,16 +269,19 @@ async fn capture_uses_only_successful_billing_request_headers_as_org_evidence() 
         responses.push(json!({
             "url": "https://api.openai.com/v1/models",
             "status": 200,
+            "request_method": "GET",
             "request_org_header": "org-other",
+            "request_billing_account_id": null,
             "body": "{}",
         }));
         responses.push(json!({
             "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
             "status": 403,
+            "request_method": "GET",
             "request_org_header": "org-other",
+            "request_billing_account_id": null,
             "body": "{}",
         }));
-        page["observed_orgs"] = json!(["org-cli", "org-other"]);
         let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
         let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
         let pages = [page];
@@ -294,7 +298,7 @@ async fn capture_uses_only_successful_billing_request_headers_as_org_evidence() 
         conflicting["responses"]
             .as_array_mut()
             .ok_or("missing responses")?
-            .push(other["responses"][0].clone());
+            .insert(0, other["responses"][0].clone());
         let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
         let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
         let pages = [conflicting];

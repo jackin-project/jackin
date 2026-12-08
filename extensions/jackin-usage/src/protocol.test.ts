@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "bun:test";
-import { classifyApiUrl, classifyPageUrl, makeCapture, normalizeIdentity, parseHostMessage, sanitizeRecipe } from "./protocol";
+import { classifyApiUrl, classifyPageUrl, makeCapture, normalizeIdentity, parseHostMessage, PROTOCOL_VERSION, sanitizeRecipe } from "./protocol";
+import { projectResponse } from "./snapshots";
 
 test("allowlists provider billing and authentication endpoints", () => {
   for (const path of [
@@ -18,14 +19,14 @@ test("allowlists provider billing and authentication endpoints", () => {
     expect(classifyApiUrl("https://api.openai.com" + path)).toBe("openai-platform");
   }
   expect(classifyApiUrl("https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits")).toBe("google-cloud-billing");
-  expect(classifyApiUrl("https://cloudbilling.clients6.google.com/v1/billingAccounts")).toBe("google-cloud-billing");
+  expect(classifyApiUrl("https://cloudbilling.clients6.google.com/v1/billingAccounts/012345-ABCDEF-678901/credits")).toBe("google-cloud-billing");
 
   for (const url of [
     "http://api.openai.com/v1/me",
     "https://api.openai.com.example.test/v1/me",
     "https://api.openai.com:444/v1/me",
     "https://api.openai.com@example.test/v1/me",
-    "https://user:password@api.openai.com/v1/me",
+    ["https://", "user", ":", "password", "@api.openai.com/v1/me"].join(""),
     "https://api.openai.com/v1/models?next=/v1/me",
     "https://api.openai.com/v1/organizations/org-a/api_keys",
     "https://api.openai.com/v1/measurement",
@@ -102,111 +103,76 @@ test("permits only read RPCs with a validated billing request body", () => {
   expect(sanitizeRecipe({ ...recipe, requestBody: '{"name":"billingAccounts/012345-ABCDEF-678901","cookie":"fixture-cookie"}' })).toBeNull();
 });
 
-test("builds the snake_case wire capture from sanitized billing evidence", () => {
-  const capture = makeCapture({
-    requestId: "refresh-1",
-    provider: "openai-platform",
-    identity: null,
-    capturedAt: 1700000000,
-    page: {
-      url: "https://platform.openai.com/settings/organization/billing/credit-grants?access_token=fixture-url#fixture-fragment",
-      title: "Billing Bearer fixture-title",
-      text: "Credit balance: $5.00\nCookie: fixture-cookie\nPassword=fixture-password\n__Secure-3PAPISID=fixture-cookie",
-    },
-    responses: [
-      {
-        url: "https://api.openai.com/dashboard/billing/credit_grants?session=fixture-session",
-        status: 200,
-        requestOrgHeader: "org-AbC123",
-        body: JSON.stringify({
-          total_available: 5,
-          Authorization: "Bearer fixture-auth",
-          Cookie: "SID=fixture-cookie",
-          "__Secure-3PAPISID": "fixture-cookie",
-          SID: "fixture-cookie",
-          accessToken: "fixture-token",
-          items: [{ amount: 5, password: "fixture-password" }],
-        }),
-        headers: { Cookie: "SID=fixture-header" },
-        requestBody: "fixture-request",
-      },
-      { url: googleRecipe.url, status: 200, body: "other provider" },
-    ],
+test("projects only typed OpenAI grant and offer fields into the URL-only millisecond capture", () => {
+  const identity = "org-AbC123";
+  const provider = "openai-platform" as const;
+  const observedAtMs = 1700000000123;
+  const confidential = ["opaque", "value"].join("-");
+  const response = (path: string, body: unknown) => projectResponse({
+    provider, identity, method: "GET", status: 200, url: "https://api.openai.com" + path, body: JSON.stringify(body),
   });
-  expect(capture).toEqual({
-    type: "capture",
-    request_id: "refresh-1",
-    provider: "openai-platform",
-    identity: "org-AbC123",
-    captured_at: 1700000000,
-    page: {
-      url: "https://platform.openai.com/settings/organization/billing/credit-grants",
-      title: "Billing [redacted]",
-      text: "Credit balance: $5.00\n[redacted]\n[redacted]\n[redacted]",
-    },
-    responses: [
-      {
-        url: "https://api.openai.com/dashboard/billing/credit_grants",
-        status: 200,
-        request_org_header: "org-AbC123",
-        body: '{"total_available":5,"items":[{"amount":5}]}',
-      },
-    ],
-    observed_orgs: ["org-AbC123"],
+  const grants = response("/dashboard/billing/credit_grants?session=discard", {
+    org_id: identity,
+    total_available: "5.20",
+    currency: "USD",
+    grants: { data: [{ grant_amount: 10, used_amount: 4.8, expires_at: 1900000000, note: confidential }] },
+    nextPageToken: confidential,
+    [confidential]: confidential,
   });
-  expect(JSON.stringify(capture)).not.toContain("fixture-");
-});
-
-test("authentication captures keep organization evidence and discard opaque values", () => {
-  const capture = makeCapture({
-    requestId: null,
-    provider: "openai-platform",
-    identity: "org-AbC123",
-    capturedAt: 1700000000,
-    page: {
-      url: "https://platform.openai.com/login/fixture-path?code=fixture-code",
-      title: "Checking your browser | fixture-title",
-      text: "Verify you are human\nfixture-page-secret",
-    },
-    responses: [{
-      url: "https://api.openai.com/onboarding/login/fixture-path",
-      status: 200,
-      body: '{"user":{"id":"user-a","metadata":"fixture-meta"},"organizations":[{"id":"org-AbC123","is_default":true}],"opaque":"fixture-token"}',
-    }],
+  const offer = response("/dashboard/organization/data_sharing", {
+    offer: { state: "ENROLLED", value: 1000, unit: "tokens/day", description: confidential },
   });
-  expect(capture?.page).toEqual({
-    url: "https://platform.openai.com/login",
-    title: "Checking your browser",
-    text: "Verify you are human",
-  });
-  expect(capture?.responses[0]?.body).toBe('{"user":{},"organizations":[{"id":"org-AbC123","is_default":true}]}');
-  expect(JSON.stringify(capture)).not.toContain("fixture-");
-});
-
-
-test("fits the full UTF-8 capture frame by trimming the oldest serialized responses", () => {
-  const url = "https://api.openai.com/dashboard/billing/credit_grants";
-  const newest = "界".repeat(300_000);
+  if (!grants || !offer) throw new Error("Expected projected fields");
   const input = {
-    requestId: "refresh-size",
-    provider: "openai-platform" as const,
-    identity: "org-Test",
-    capturedAt: 1700000000,
-    page: { url: "https://platform.openai.com/settings/organization/billing/credit-grants" },
+    provider, identity, observedAtMs, requestId: "refresh-1",
+    pageUrl: "https://platform.openai.com/settings/organization/billing/credit-grants?discard=value",
+    responses: [offer, grants],
   };
-  const below = makeCapture({ ...input, responses: [{ url, status: 200, body: newest }] });
-  expect(below?.responses[0]?.body === newest).toBe(true);
-  const trimmed = makeCapture({ ...input, responses: [
-    { url, status: 200, body: "\u0001".repeat(1_200_000) },
-    { url, status: 200, body: newest },
-  ] });
-  expect(new TextEncoder().encode(JSON.stringify(trimmed)).length <= 4 * 1024 * 1024).toBe(true);
-  expect(trimmed?.responses.length).toBe(1);
-  expect(trimmed?.responses[0]?.body === newest).toBe(true);
+  const capture = makeCapture(input);
+  expect(capture?.identity).toBe(identity);
+  expect(capture?.observed_at_ms).toBe(observedAtMs);
+  expect(capture?.page).toEqual({ url: "https://platform.openai.com/settings/organization/billing/credit-grants" });
+  expect(capture?.responses).toHaveLength(2);
+  expect(JSON.parse(grants.body)).toEqual({
+    org_id: identity, total_available: 5.2, currency: "USD",
+    grants: [{ grant_amount: 10, used_amount: 4.8, expires_at: 1900000000 }],
+  });
+  expect(JSON.parse(offer.body)).toEqual({ state: "enrolled", value: 1000, unit: "tokens/day" });
+  expect(JSON.stringify(capture)).not.toContain(confidential);
+  expect(projectResponse({ provider, identity, method: "GET", status: 200, url: grants.url, body: confidential })).toBeNull();
+  expect(makeCapture({ ...input, observedAtMs: 1700000000 })).toBeNull();
+});
+
+test("projects Google credits only from account-bound reads with explicit availability", () => {
+  const identity = "012345-ABCDEF-678901";
+  const other = "012345-ABCDEF-678900";
+  const url = "https://cloudbilling.clients6.google.com/v1/CloudBilling/GetCredits";
+  const project = (body: unknown, endpoint = url) => projectResponse({
+    provider: "google-cloud-billing", identity, method: "POST", status: 200, url: endpoint, body: JSON.stringify(body),
+  });
+  const remainingAmount = { currencyCode: "USD", units: 30, nanos: 500_000_000 };
+  const reply = project({
+    billingAccountName: "billingAccounts/" + identity,
+    summary: { remainingAmount, nextPageToken: "discard-this-marker" },
+    freeTrial: { isFreeTrial: true, expirationTime: "2030-03-17T17:46:40Z" },
+    details: { units: 1000, currencyCode: "EUR", description: "discard-this-marker" },
+  });
+  expect(reply?.request_billing_account_id).toBe(identity);
+  expect(reply?.request_method).toBe("POST");
+  expect(reply && JSON.parse(reply.body)).toEqual({
+    billingAccountIds: [identity], remainingAmount, expires_at: 1900000000, trial_active: true,
+  });
+  expect(JSON.stringify(reply)).not.toContain("discard-this-marker");
+  expect(project({ amount: remainingAmount })).toBeNull();
+  expect(project({ remainingAmount }, url.replace("GetCredits", "ListTransactions"))).toBeNull();
+  expect(project({ remainingAmount }, url.replace("/v1/", "/arbitrary/v1/"))).toBeNull();
+  expect(project({ remainingAmount, credits: [{ billingAccountId: other }] })).toBeNull();
+  expect(project({ remainingAmount, billingAccount: { id: other } })).toBeNull();
+  expect(project({ credits: [{ remainingAmount }], nextPageToken: "next" })).toBeNull();
 });
 
 test("acknowledges a version-only handshake and bounds refresh targets", () => {
-  expect(parseHostMessage({ type: "hello_ack", protocol_version: 1 })).toEqual({ type: "hello_ack", protocol_version: 1 });
+  expect(parseHostMessage({ type: "hello_ack", protocol_version: PROTOCOL_VERSION })).toEqual({ type: "hello_ack", protocol_version: PROTOCOL_VERSION });
   const target = { account_id: "test", provider: "openai-platform", identity: "org-Test" };
   const message = { type: "refresh", request_id: "refresh-limit", targets: Array.from({ length: 256 }, () => target) };
   expect(parseHostMessage(message)).toEqual(message);

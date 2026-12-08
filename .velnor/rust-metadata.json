@@ -2320,6 +2320,12 @@
               "platform": "cfg(target_os = \"macos\")"
             },
             {
+              "name": "jackin-darwin-acl",
+              "kind": "normal",
+              "manifest": "crates/usage/jackin-darwin-acl/Cargo.toml",
+              "platform": "cfg(target_os = \"macos\")"
+            },
+            {
               "name": "windows-native-keyring-store",
               "kind": "normal",
               "manifest": null,
@@ -3246,7 +3252,7 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "39bf37e7acafbc12882077b82fe490c9edcd7fb698d77db0751f3866711da8ba",
+    "Cargo.toml": "e919e556f4885a460841e3f2ebabb102d3a4a139810758c337cc0737e05fddbf",
     "crates/jackin-core/Cargo.toml": "04c029db8cc2ff115fa862c51d6362514737c8fb906dd6554d19e1b1ffc09fb3",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
@@ -3265,7 +3271,7 @@
     "crates/usage/jackin-usage-provider-opencode/Cargo.toml": "9407c38d4d49990f32090a78162e44f0fef7d9556180e87fc80e7db3a8a7cce3",
     "crates/usage/jackin-usage-provider-openrouter/Cargo.toml": "be1a7c49fcb5964c7e90a271020a206a4cfb4dfc6faa4f6526e7f2ff7da062aa",
     "crates/usage/jackin-usage-provider-zai/Cargo.toml": "96721af941ffee4a68c58efbc6bd0473921a6fa73edc1bd80a9ed4e54bc84381",
-    "crates/usage/jackin-usage/Cargo.toml": "dcef11f31aa4155731eb86f6ce5d8ac9c91705acfdc9aa7cf41c7cb39882e2a3",
+    "crates/usage/jackin-usage/Cargo.toml": "0c1fc7416bde82f12bbab2166171641c3a4afc11cbacff99c1a0ed00b3600097",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
   "layout": "a475d07c5dcf3b9bb59a3920e89009e84b989062bac3c7603bd0382749fc3881"

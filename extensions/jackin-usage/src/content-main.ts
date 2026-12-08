@@ -81,25 +81,11 @@ function observeHeader(request: ObservedRequest, name: string, value: string): v
   }
 }
 
-function observeFetchHeaders(request: ObservedRequest, headers: HeadersInit | undefined): void {
-  if (headers instanceof Headers) {
-    for (const name of observedHeaders) {
-      const value = headers.get(name);
-      if (value !== null) observeHeader(request, name, value);
-    }
-  } else if (Array.isArray(headers)) {
-    for (const header of headers) {
-      const name = header[0];
-      if (name !== undefined && observedHeaders.has(name.toLowerCase()) && header[1] !== undefined) {
-        observeHeader(request, name, header[1]);
-      }
-    }
-  } else if (headers) {
-    for (const name of Object.keys(headers)) {
-      if (!observedHeaders.has(name.toLowerCase())) continue;
-      const value = headers[name];
-      if (value !== undefined) observeHeader(request, name, value);
-    }
+function observeFetchHeaders(request: ObservedRequest, input: HeadersInit | undefined): void {
+  const headers = new Headers(input);
+  for (const name of observedHeaders) {
+    const value = headers.get(name);
+    if (value !== null) observeHeader(request, name, value);
   }
 }
 
@@ -267,14 +253,10 @@ xhr.send = function (this: XMLHttpRequest, ...args: [(Document | XMLHttpRequestB
     removeListener.call(this, "loadend", onEnd, true);
     observed.onEnd = undefined;
     if (requests.get(this) !== observed) return;
-    try {
-      const { responseURL, status } = this;
-      void requestBody.then((sentBody) => {
-        publish(sentRequest, responseURL, status, sentBody);
-      }).catch(() => undefined);
-    } catch {
-      return;
-    }
+    const { responseURL, status } = this;
+    requestBody.then((sentBody) => {
+      publish(sentRequest, responseURL, status, sentBody);
+    }).catch(() => undefined);
   };
   addListener.call(this, "loadend", onEnd, true);
   observed.onEnd = onEnd;
