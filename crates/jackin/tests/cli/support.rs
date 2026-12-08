@@ -194,6 +194,7 @@ pub(crate) struct ScriptedTerminal {
     size: TermSize,
     raw: Arc<AtomicBool>,
     reading: Arc<watch::Sender<bool>>,
+    live: bool,
 }
 
 pub(crate) fn term_size(cols: u16, rows: u16) -> Result<TermSize, Failure> {
@@ -204,6 +205,11 @@ pub(crate) fn term_size(cols: u16, rows: u16) -> Result<TermSize, Failure> {
 }
 
 impl ScriptedTerminal {
+    pub(crate) fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
     pub(crate) fn sized(mut self, cols: u16) -> Result<ScriptedTerminal, Failure> {
         self.size = term_size(cols, 30)?;
         Ok(self)
@@ -218,6 +224,7 @@ impl ScriptedTerminal {
                 size: term_size(100, 30)?,
                 raw: Arc::clone(&raw),
                 reading: Arc::clone(&reading),
+                live: false,
             },
             RawProbe { raw, reading },
         ))
@@ -228,6 +235,10 @@ impl ScriptedTerminal {
 impl Terminal for ScriptedTerminal {
     fn size(&self) -> TermSize {
         self.size
+    }
+
+    fn live_progress(&self) -> bool {
+        self.live
     }
 
     fn enter_raw(&mut self) -> io::Result<RawMode> {
@@ -468,8 +479,11 @@ impl Invocation<'_> {
     }
 
     pub(crate) async fn run(self) -> Result<Ran, Failure> {
+        self.run_with_stdout(Shared::default()).await
+    }
+
+    pub(crate) async fn run_with_stdout(self, stdout: Shared) -> Result<Ran, Failure> {
         let harness = self.harness;
-        let stdout = Shared::default();
         let stderr = Shared::default();
         let mut args: Vec<OsString> = vec![OsString::from("jackin")];
         args.extend(self.args.iter().map(OsString::from));

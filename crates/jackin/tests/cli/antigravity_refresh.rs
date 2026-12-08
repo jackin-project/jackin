@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use jackin::ExitClass;
-use jackin_core::{Clock, Provider, Secret, SecretBytes};
+use jackin_core::{Clock, Provider, Secret, SecretBytes, TerminalText};
 use jackin_testkit::{
     Method, Route, TestResult, UsageServer, World, guard, is_unsplittable_command,
 };
@@ -18,9 +18,10 @@ use jackin_usage::accounts::{
 use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, receive_antigravity_statusline};
 use jackin_usage::view::text;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::support::{Failure, Harness, Ran, ScriptedTerminal};
+use super::support::{Failure, Harness, Ran, ScriptedTerminal, Shared, until};
 
 #[derive(Debug, Default)]
 pub(super) struct Memory {
@@ -451,7 +452,7 @@ async fn statusline_account(
         clock,
         Arc::clone(&vault),
     );
-    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel = CancellationToken::new();
     let (send, mut prompts) = tokio::sync::mpsc::channel(2);
     let pending = tokio::spawn(async move {
         service
@@ -575,6 +576,219 @@ async fn refresh_prints_a_summary_by_default_and_json_only_with_the_flag() -> Te
             .await?;
         let body: Value = serde_json::from_str(&json.stdout)?;
         assert_eq!(body["accounts"][0]["account"]["id"], account);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_refresh_streams_account_results_before_the_summary() -> TestResult {
+    guard(async {
+        let lab = Lab::open().await?;
+        statusline_account(&lab.world, &lab.cli, &lab.path).await?;
+        let separate_vault: Arc<dyn CredentialVault> = Arc::new(Memory::default());
+        let mut db = AccountRegistry::with_vault(&lab.path, separate_vault)?;
+        let missing = db.add_with_snapshot(
+            &jackin_core::CriticalWrite::begin(),
+            UsageProvider::Antigravity,
+            "Unavailable",
+            &CandidateIdentity::OAuth(Some("unavailable@example.com".into())),
+            &SecretBytes::new(vec![1]),
+            (
+                lab.world.clock.now().0,
+                &json!({"plan":"Ultra","resources":{}}),
+            ),
+        )?;
+        drop(db);
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let ran = lab
+            .cli
+            .command(&["usage", "refresh"])
+            .terminal(terminal)
+            .run()
+            .await?;
+        assert_eq!(ran.exit, ExitClass::Failure, "{ran:?}");
+        let plain = TerminalText::sanitize(ran.stdout.as_bytes());
+        let (rows, summary) = plain
+            .as_str()
+            .split_once("Refreshed 1 of 3 accounts · 1 skipped · 1 failed · ")
+            .ok_or_else(|| format!("missing live summary in {ran:?}"))?;
+        assert!(rows.starts_with("Refreshing 3 accounts…\n"), "{rows:?}");
+        for status in ["  ok      ", "  skipped ", "  failed  "] {
+            assert!(
+                rows.lines().any(|line| line.starts_with(status)),
+                "{rows:?}"
+            );
+        }
+        assert!(
+            rows.contains("updated by the Antigravity status-line hook"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&format!("run: jackin account usage reconnect {missing}")),
+            "{rows:?}"
+        );
+        assert!(
+            summary.contains(
+                "View usage: jackin usage · jackin usage details · jackin usage refresh --json"
+            ),
+            "{summary:?}"
+        );
+        assert!(ran.stdout.starts_with("\x1b[?25l"), "{ran:?}");
+        assert!(ran.stdout.contains("\x1b[?25h"), "{ran:?}");
+        assert!(
+            ran.stderr.contains("refresh failed for 1 account"),
+            "{ran:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_refresh_cancellation_keeps_completed_rows_and_clears_the_footer() -> TestResult {
+    guard(async {
+        let lab = Lab::open().await?;
+        statusline_account(&lab.world, &lab.cli, &lab.path).await?;
+        let held = lab.server.hold(Provider::Antigravity, Method::Post, QUOTA);
+        let cancel = CancellationToken::new();
+        let stdout = Shared::default();
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let refresh = lab
+            .cli
+            .command(&["usage", "refresh"])
+            .terminal(terminal)
+            .cancel(cancel.clone())
+            .run_with_stdout(stdout.clone());
+        let interrupt = async {
+            held.arrived().await;
+            let drawn = until(|| {
+                TerminalText::sanitize(stdout.text().as_bytes())
+                    .as_str()
+                    .contains("1/2 · 1 active")
+            })
+            .await;
+            cancel.cancel();
+            drawn
+        };
+        let (ran, drawn) = tokio::join!(refresh, interrupt);
+        held.release();
+        let ran = ran?;
+        drawn.map_err(|err| format!("{err}: {ran:?}"))?;
+        assert_eq!(ran.exit, ExitClass::Cancelled, "{ran:?}");
+        let plain = TerminalText::sanitize(ran.stdout.as_bytes());
+        assert!(
+            plain
+                .as_str()
+                .lines()
+                .any(|line| line.starts_with("  skipped ")),
+            "{ran:?}"
+        );
+        assert!(
+            plain
+                .as_str()
+                .contains("Cancelled after 1 of 2 accounts (1 interrupted) · "),
+            "{ran:?}"
+        );
+        let (_, after_erase) = ran
+            .stdout
+            .rsplit_once("\r\x1b[3A\x1b[0J")
+            .ok_or_else(|| format!("missing footer erase in {ran:?}"))?;
+        assert!(
+            TerminalText::sanitize(after_erase.as_bytes())
+                .as_str()
+                .trim_start()
+                .starts_with("Cancelled after "),
+            "{ran:?}"
+        );
+        assert_eq!(ran.stdout.matches("\x1b[?25h").count(), 1, "{ran:?}");
+        assert!(!plain.as_str().contains("Refreshed"), "{ran:?}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_refresh_requires_terminal_opt_in_and_color_and_honors_json() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let mut cli = Harness::new(&world);
+        let path = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?
+            .join("usage/accounts.sqlite3");
+        let (id, _) = statusline_account(&world, &cli, &path).await?;
+        let account = id.to_string();
+        let args = ["usage", "refresh", "--account", &account];
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let live = cli.command(&args).terminal(terminal).run().await?;
+        live.ok()?;
+        let live_plain = TerminalText::sanitize(live.stdout.as_bytes());
+        assert!(
+            live_plain.as_str().starts_with("Refreshing 1 account…\n"),
+            "{live:?}"
+        );
+        assert!(live.stdout.contains("\x1b[?25l"), "{live:?}");
+        assert!(live.stdout.contains("\x1b[?25h"), "{live:?}");
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let missing = cli
+            .command(&["usage", "refresh", "--account", &Uuid::nil().to_string()])
+            .terminal(terminal)
+            .run()
+            .await?;
+        super::support::failed(&missing, ExitClass::Usage, &["no matching usage account"])?;
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let interrupted = cli
+            .command(&args)
+            .terminal(terminal)
+            .cancel(cancel)
+            .run()
+            .await?;
+        assert_eq!(interrupted.exit, ExitClass::Cancelled, "{interrupted:?}");
+        assert!(
+            interrupted.stdout.starts_with("\x1b[?25l"),
+            "{interrupted:?}"
+        );
+        assert!(
+            interrupted
+                .stdout
+                .contains("Cancelled after 0 of 1 accounts"),
+            "{interrupted:?}"
+        );
+        assert!(interrupted.stdout.ends_with("\x1b[?25h"), "{interrupted:?}");
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let json = cli.command(&json_args).terminal(terminal).run().await?;
+        json.ok()?;
+        assert_eq!(json.value()?["accounts"][0]["account"]["id"], account);
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let silent = cli.command(&args).terminal(terminal).run().await?;
+        silent.ok()?;
+        let plain = TerminalText::sanitize(silent.stdout.as_bytes());
+        assert!(
+            plain
+                .as_str()
+                .starts_with("Refreshed 0 of 1 accounts · 1 skipped\n"),
+            "{silent:?}"
+        );
+        assert!(!silent.stdout.contains("\x1b[?25"), "{silent:?}");
+
+        cli.env.push(("NO_COLOR".to_owned(), "1".to_owned()));
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+        let plain_terminal = cli.command(&args).terminal(terminal).run().await?;
+        plain_terminal.ok()?;
+        assert_eq!(plain_terminal.stdout, plain.as_str());
         Ok(())
     })
     .await
@@ -949,7 +1163,6 @@ async fn the_final_error_line_of_a_failed_refresh_fits_80_piped_and_60_on_a_term
 
 async fn failing_hub_lab(world: &World) -> Result<(Harness, UsageServer), Failure> {
     use jackin_usage::onboarding::OwnedLogin as Login;
-    use tokio_util::sync::CancellationToken;
     let server = UsageServer::start().await?;
     let mut cli = Harness::new(world);
     cli.usage_endpoints = server.endpoints();
