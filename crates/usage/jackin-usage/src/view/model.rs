@@ -77,7 +77,7 @@ pub struct UsedFraction(f64);
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct PositiveAmount(f64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unit {
     Credits,
     Tokens,
@@ -88,7 +88,7 @@ pub enum Unit {
     Money(Currency),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Currency([u8; 3]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

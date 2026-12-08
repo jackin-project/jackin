@@ -14,7 +14,8 @@ use super::model::{
     UsedFraction,
 };
 use crate::accounts::{
-    AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, UsageProvider,
+    AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
+    UsageProvider,
 };
 use crate::catalog;
 use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
@@ -78,27 +79,34 @@ pub fn build(
     now: Timestamp,
     utc_offset_secs: i32,
 ) -> Result<UsageView, ConnectionError> {
-    let settings = db.dashboard_settings()?;
-    let identities = db.identities()?;
+    let bundle = db.snapshot_bundle()?;
+    Ok(build_from_bundle(&bundle, filter, now, utc_offset_secs))
+}
+
+pub fn build_from_bundle(
+    bundle: &SnapshotBundle,
+    filter: &ViewFilter,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> UsageView {
     let mut sources = Vec::new();
-    for (index, (account, fetched_at, payload)) in db.snapshots()?.into_iter().enumerate() {
+    for (index, ((account, fetched_at, payload), failure)) in bundle.entries.iter().enumerate() {
         let wanted = filter
             .provider
             .is_none_or(|provider| provider == account.provider)
             && filter.account.is_none_or(|id| id == account.id);
         if wanted {
-            let failure = db.failure(account.id)?;
             sources.push(Source {
                 index,
-                identity: identities.get(&account.id).cloned(),
-                account,
-                fetched_at,
-                payload,
-                failure,
+                identity: bundle.identities.get(&account.id).cloned(),
+                account: account.clone(),
+                fetched_at: *fetched_at,
+                payload: payload.clone(),
+                failure: failure.clone(),
             });
         }
     }
-    Ok(assemble(&settings, &sources, now, utc_offset_secs))
+    assemble(&bundle.settings, &sources, now, utc_offset_secs)
 }
 
 fn threshold(remaining_percent: u8) -> UsedFraction {

@@ -7,17 +7,22 @@ pub mod card;
 pub mod detail;
 pub mod local;
 pub mod model;
+pub mod priority;
 pub mod render;
 pub mod report;
 pub mod text;
 
 pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines};
-pub use build::{ViewFilter, build};
+pub use build::{ViewFilter, build, build_from_bundle};
 pub use card::card;
 pub use model::{
     AccountQuota, Activity, Attention, Currency, Fact, Meter, Note, OfferState, PositiveAmount,
     ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView, Used,
     UsedFraction, short_id,
+};
+pub use priority::{
+    SPEND_PRIORITY_MIN_WIDTH, SpendKind, SpendPriorityRow, spend_priority_lines,
+    spend_priority_rows,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;

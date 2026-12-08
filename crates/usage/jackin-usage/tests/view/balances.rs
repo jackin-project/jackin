@@ -18,6 +18,14 @@ fn text(view: &jackin_usage::view::UsageView, width: u16) -> String {
     render::plain(&report(view, &Ctx::new(width), Report::Usage))
 }
 
+fn table_lines(report: &str) -> impl Iterator<Item = &str> {
+    report
+        .lines()
+        .skip_while(|line| !line.starts_with("Balances ("))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+}
+
 #[test]
 fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
     let seeded = Seeded::new()?;
@@ -34,10 +42,7 @@ fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
     let balances = wide.find("Balances (").ok_or("missing balances")?;
     let cards = wide.find("\nClaude").ok_or("missing cards")?;
     assert!(attention < balances && balances < cards, "{wide}");
-    let table: Vec<&str> = wide
-        .lines()
-        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
-        .collect();
+    let table: Vec<&str> = table_lines(&wide).collect();
     assert!(table.len() >= 4, "{wide}");
     let width = table[0].width();
     for line in &table {
@@ -71,8 +76,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
         expires_at: Some(Timestamp(NOW.0 + 3 * 86_400)),
     });
     let wide = text(&view, 120);
-    let row = wide
-        .lines()
+    let row = table_lines(&wide)
         .find(|line| line.contains('│') && line.contains("1,234.50 USD"))
         .ok_or("missing prepaid row")?;
     let cells: Vec<&str> = row.split('│').map(str::trim).collect();
@@ -477,10 +481,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
 
     with_platform(&mut view, vec![row, reset_row]);
     let rendered = text(&view, 120);
-    let table_lines: Vec<&str> = rendered
-        .lines()
-        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
-        .collect();
+    let table_lines: Vec<&str> = table_lines(&rendered).collect();
     assert!(table_lines.len() >= 4, "{rendered}");
     let width = table_lines[0].width();
     assert!(width <= 120, "table width {width} > 120:\n{rendered}");

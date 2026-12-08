@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
+use jackin_core::Timestamp;
+use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle, UsageProvider};
 use jackin_usage::export::{
-    EXPORT_SCHEMA, RefreshSummaryExport, UsageExportReport, export_account,
+    EXPORT_SCHEMA, RefreshSummaryExport, SpendPriorityExport, UsageExportReport, export_account,
 };
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
@@ -21,28 +22,43 @@ pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(
     )
     .map_err(failure)?;
     if json {
-        let snapshots = db
+        let bundle = db
             .as_ref()
-            .map(AccountRegistry::snapshots)
+            .map(AccountRegistry::snapshot_bundle)
             .transpose()
-            .map_err(failure)?
-            .unwrap_or_default();
-        let now = app.deps.host.clock.now().0;
-        let catalog = providers::catalog(snapshots.iter().map(|(account, _, _)| account.provider));
-        let mut accounts = Vec::with_capacity(snapshots.len());
-        if let Some(db) = db.as_ref() {
-            for (account, at, payload) in &snapshots {
-                let fault = db.failure(account.id).map_err(failure)?;
+            .map_err(failure)?;
+        let now = app.deps.host.clock.now();
+        let catalog = bundle.as_ref().map_or_else(
+            || providers::catalog(std::iter::empty()),
+            |bundle| providers::catalog(bundle.entries.iter().map(|((a, _, _), _)| a.provider)),
+        );
+        let mut accounts = Vec::new();
+        if let Some(bundle) = bundle.as_ref() {
+            accounts.reserve(bundle.entries.len());
+            for ((account, at, payload), fault) in &bundle.entries {
                 let outcome = LastOutcome::from_stored(fault.as_ref(), payload.as_ref(), None);
-                accounts.push(export_account(account, *at, payload.as_ref(), outcome, now));
+                accounts.push(export_account(
+                    account,
+                    *at,
+                    payload.as_ref(),
+                    outcome,
+                    now.0,
+                ));
             }
         }
         let report = UsageExportReport {
             schema: EXPORT_SCHEMA,
-            generated_at: now,
+            generated_at: now.0,
             providers: Some(serde_json::to_value(catalog).map_err(failure)?),
             summary: None,
             accounts,
+            spend_priority: export_spend_priority(
+                app,
+                bundle.as_ref(),
+                &ViewFilter::default(),
+                now,
+                None,
+            ),
         };
         let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
         app.io.json(&report)?;
@@ -183,32 +199,36 @@ pub(super) fn emit(
     provider: Option<UsageProvider>,
     refresh: Option<&RefreshOutcome>,
 ) -> Result<(), CommandError> {
-    let now = app.deps.host.clock.now().0;
+    let now = app.deps.host.clock.now();
+    let bundle = db
+        .map(AccountRegistry::snapshot_bundle)
+        .transpose()
+        .map_err(failure)?;
     let mut rows = Vec::new();
-    if let Some(db) = db {
-        for (account, fetched_at, payload) in db.snapshots().map_err(failure)? {
-            if selected(&account, filter, provider) {
+    if let Some(bundle) = bundle.as_ref() {
+        for ((account, fetched_at, payload), fault) in &bundle.entries {
+            if selected(account, filter, provider) {
                 let outcome =
                     if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
                         LastOutcome::RefreshSkipped { reason }
-                    } else if let Some(fault) = db.failure(account.id).map_err(failure)? {
-                        LastOutcome::from_stored(Some(&fault), payload.as_ref(), None)
+                    } else if let Some(fault) = fault.as_ref() {
+                        LastOutcome::from_stored(Some(fault), payload.as_ref(), None)
                     } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
                         LastOutcome::Failed {
                             kind: FailureKind::Service,
                             message: message.to_owned(),
                             retry_at: None,
-                            failed_at: Some(now),
+                            failed_at: Some(now.0),
                         }
                     } else {
                         LastOutcome::from_stored(None, payload.as_ref(), None)
                     };
                 rows.push(export_account(
-                    &account,
-                    fetched_at,
+                    account,
+                    *fetched_at,
                     payload.as_ref(),
                     outcome,
-                    now,
+                    now.0,
                 ));
             }
         }
@@ -229,8 +249,18 @@ pub(super) fn emit(
     });
     let report = UsageExportReport {
         schema: EXPORT_SCHEMA,
-        generated_at: now,
+        generated_at: now.0,
         accounts: rows,
+        spend_priority: export_spend_priority(
+            app,
+            bundle.as_ref(),
+            &ViewFilter {
+                provider,
+                account: filter.account,
+            },
+            now,
+            refresh,
+        ),
         providers: None,
         summary,
     };
@@ -250,6 +280,29 @@ pub(super) fn emit(
         return Err(CommandError::NoUsageSnapshot);
     }
     Ok(())
+}
+
+fn export_spend_priority(
+    app: &App,
+    bundle: Option<&SnapshotBundle>,
+    filter: &ViewFilter,
+    now: Timestamp,
+    refresh: Option<&RefreshOutcome>,
+) -> Vec<SpendPriorityExport> {
+    let Some(bundle) = bundle else {
+        return Vec::new();
+    };
+    let mut view =
+        view::build_from_bundle(bundle, filter, now, app.deps.host.clock.utc_offset_secs());
+    if let Some(refresh) = refresh {
+        for group in &mut view.groups {
+            group.accounts.retain(|account| !refresh.failed(account.id));
+        }
+    }
+    view::spend_priority_rows(&view)
+        .into_iter()
+        .map(SpendPriorityExport::from)
+        .collect()
 }
 
 pub(super) fn refreshed(
@@ -319,11 +372,7 @@ pub(super) fn refreshed(
                 SkipReason::WithinPollCooldown => "within poll cooldown".to_owned(),
                 SkipReason::RateLimitHold { retry_at } => format!(
                     "rate-limited until {}",
-                    view::text::clock(
-                        jackin_core::Timestamp(retry_at),
-                        view.now,
-                        view.utc_offset_secs
-                    )
+                    view::text::clock(Timestamp(retry_at), view.now, view.utc_offset_secs)
                 ),
             };
             let full = format!("{name}: {text}");

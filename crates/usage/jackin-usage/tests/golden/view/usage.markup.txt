@@ -11,6 +11,45 @@
               jackin account usage rm a0000014-0000-4000-8000-000000000014
 [yellow]Stale[/]  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 
+[bold]Spend first (19)[/]
+[bold]  1  [/]parallel (2) · OpenRouter · OpenRouter Account · Free requests · 100% left
+     in 8h 23m · Wed 07:00
+[bold]  1  [/]parallel (2) · MiniMax · MiniMax Token Plan · General weekly · 66% left
+     in 8h 27m · Wed 07:04
+[bold]  2  [/]next · Claude · work@example.com · Weekly · 91% left
+     in 2d 15h · Fri 13:59
+[bold]  3  [/]parallel (3) · Antigravity (Google AI) · personal@example.com #a0000013
+     Weekly · >99% left · in 3d 20h · Sat 19:05
+[bold]  3  [/]parallel (3) · ChatGPT / Codex · work@example.com · Weekly · 99% left
+     in 4d 6h · Sun 05:12
+[bold]  3  [/]parallel (3) · ChatGPT / Codex · home@example.com · Weekly · 98% left
+     in 4d 12h · Sun 11:35
+[bold]  4  [/]parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+     in 5d 0h · Sun 22:49
+[bold]  4  [/]parallel (4) · Claude · work2@example.com · Weekly · 98% left
+     in 5d 3h · Mon 02:00
+[bold]  4  [/]parallel (4) · OpenCode · work@example.com · Weekly · 92% left
+     in 5d 8h · Mon 07:00
+[bold]  4  [/]parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+     in 5d 22h · Mon 21:33
+[bold]  5  [/]next · ChatGPT / Codex · home@example.com · 1 ready full reset
+     2 Dec (in 7d 7h)
+[bold]  6  [/]parallel (2) · Claude · work2@example.com · 1 ready weekly reset
+     11 Dec (in 16d 6h)
+[bold]  6  [/]parallel (2) · Claude · work@example.com · 1 ready weekly reset
+     11 Dec (in 16d 6h)
+[bold]  7  [/]parallel (3) · MiMo · MiMo Token Plan · Token Plan · 62% left
+     in 17d 8h · 12 Dec 06:59
+[bold]  7  [/]parallel (3) · ChatGPT / Codex · work@example.com · 1 ready full reset
+     13 Dec (in 18d 6h)
+[bold]  7  [/]parallel (3) · ChatGPT / Codex · home@example.com · 1 ready full reset
+     13 Dec (in 18d 7h)
+[bold]  8  [/]next · Z.AI · Z.ai Account · 1 ready weekly reset · 22 Dec (in 28d 0h)
+[bold]  9  [/]parallel (2) · Claude · work@example.com · 2 ready fable resets
+     9 Mar 2027 (in 104d 16h)
+[bold]  9  [/]parallel (2) · Claude · work2@example.com · 1 ready fable reset
+     9 Mar 2027 (in 104d 16h)
+
 [bold]Claude[/]                                                                [dim]2 accounts[/]
   [bold]work@example.com[/] · Ultra                           [yellow]stale · fetched 13h 57m ago[/]
     Weekly           [green]█[/][dim]░░░░░░░[/]   9% used  resets in 2d 15h · Fri 13:59
