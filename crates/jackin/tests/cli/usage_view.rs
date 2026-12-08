@@ -331,6 +331,13 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                     "unit": "USD",
                     "available": 200.0,
                     "expiresAt": USAGE_VIEW_NOW + HOUR
+                },
+                "weekly": {
+                    "kind": "quota",
+                    "unit": "percent",
+                    "used": 30.0,
+                    "limit": 100.0,
+                    "resetsAt": USAGE_VIEW_NOW + 7 * HOUR
                 }
             },
             "resets": [{
@@ -374,21 +381,19 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let expected = json!([
             {
                 "rank": 1, "parallel_count": 2, "account_id": budget,
-                "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
-                "spendable": "Prepaid · 200 USD", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)"
+                "kind": "quota_window", "provider": "OpenAI Platform", "account": "budget",
+                "spendable": "Weekly 70% + 2 resets", "deadline": "6h 0m · Wed 04:37",
+                "deadline_in": "6h 0m", "deadline_date": "Wed 04:37",
+                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "parallel (2)",
+                "recommendation": "burn 70% + claim reset"
             },
             {
                 "rank": 1, "parallel_count": 2, "account_id": usage,
                 "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
-                "spendable": "Weekly · 10% left", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)"
-            },
-            {
-                "rank": 2, "parallel_count": 1, "account_id": budget,
-                "kind": "reset_credit", "provider": "OpenAI Platform", "account": "budget",
-                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next"
+                "spendable": "Weekly · 10% left", "deadline": "3h 0m · Wed 01:37",
+                "deadline_in": "3h 0m", "deadline_date": "Wed 01:37",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
+                "recommendation": "burn 10% before reset"
             }
         ]);
         let commands = [

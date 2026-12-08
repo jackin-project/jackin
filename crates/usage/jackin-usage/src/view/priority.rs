@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use jackin_core::Timestamp;
 use serde::Serialize;
@@ -10,27 +10,28 @@ use uuid::Uuid;
 
 use crate::state::LastOutcome;
 
-use super::balances::{balance_text, expiry_text};
+use super::balances::balance_text;
 use super::model::{
-    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
-    UsedFraction,
+    AccountQuota, Currency, Meter, Note, ProviderGroup, Role, Unit, UsageView, UsedFraction,
 };
 use super::render::{self, Ctx, Line, Span, Tone};
+use super::resets::{ready_reset_buckets, reset_kind_name};
 use super::text::{self, Part};
 
 pub const SPEND_PRIORITY_MIN_WIDTH: u16 = 100;
 
 const DAY: i64 = 86_400;
-const TWO_HOURS: i64 = 7_200;
+const HOUR: i64 = 3_600;
 const MAX_USED: f64 = 0.90;
 const EPSILON: f64 = 1e-12;
-const HEADERS: [&str; 6] = [
+const HEADERS: [&str; 7] = [
     "Priority",
     "Provider",
     "Account",
     "Spendable",
-    "Deadline",
-    "Run",
+    "In",
+    "Date",
+    "Plan",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -51,161 +52,127 @@ pub struct SpendPriorityRow {
     pub account: String,
     pub spendable: String,
     pub deadline: String,
+    pub deadline_in: String,
+    pub deadline_date: String,
     pub deadline_at: Timestamp,
     pub run: String,
+    pub recommendation: String,
 }
 
 struct Candidate {
     row: SpendPriorityRow,
-    remaining: Remaining,
+    urgency_tier: u8,
+    burn_pressure: f64,
 }
 
-enum Remaining {
-    Usd(f64),
-    Native { unit: Unit, amount: f64 },
-    Fraction(f64),
-    Count(u128),
-}
-
-impl Remaining {
-    fn compare(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Usd(left), Self::Usd(right)) => left.total_cmp(right),
-            (Self::Usd(_), Self::Native { .. }) => Ordering::Greater,
-            (Self::Native { .. }, Self::Usd(_)) => Ordering::Less,
-            (
-                Self::Native {
-                    unit: left_unit,
-                    amount: left,
-                },
-                Self::Native {
-                    unit: right_unit,
-                    amount: right,
-                },
-            ) => right_unit
-                .cmp(left_unit)
-                .then_with(|| left.total_cmp(right)),
-            (Self::Fraction(left), Self::Fraction(right)) => left.total_cmp(right),
-            (Self::Count(left), Self::Count(right)) => left.cmp(right),
-            (Self::Usd(_) | Self::Native { .. } | Self::Fraction(_), Self::Count(_)) => {
-                Ordering::Less
-            }
-            (Self::Count(_), Self::Usd(_) | Self::Native { .. } | Self::Fraction(_)) => {
-                Ordering::Greater
-            }
-            (Self::Fraction(_), Self::Usd(_) | Self::Native { .. }) => Ordering::Less,
-            (Self::Usd(_) | Self::Native { .. }, Self::Fraction(_)) => Ordering::Greater,
-        }
+impl Candidate {
+    fn compare_wave(&self, other: &Self) -> Ordering {
+        self.urgency_tier
+            .cmp(&other.urgency_tier)
+            .then_with(|| other.burn_pressure.total_cmp(&self.burn_pressure))
+            .then_with(|| self.row.deadline_at.cmp(&other.row.deadline_at))
+            .then_with(|| self.row.provider.cmp(&other.row.provider))
+            .then_with(|| self.row.account.cmp(&other.row.account))
+            .then_with(|| self.row.account_id.cmp(&other.row.account_id))
     }
+}
+
+struct Recommendation {
+    kind: SpendKind,
+    deadline_at: Timestamp,
+    urgency_tier: u8,
+    burn_weight: f64,
+    spendable: String,
+    action: String,
+}
+
+#[derive(Clone, Copy)]
+struct Quota<'a> {
+    meter: &'a Meter,
+    resets_at: Timestamp,
+    used: f64,
+}
+
+struct ReadyReset<'a> {
+    kind: &'a str,
+    expires_at: Timestamp,
+    count: u128,
+}
+
+struct ExpiringBalance<'a> {
+    label: &'a str,
+    amount: f64,
+    unit: Unit,
+    approx: Option<(f64, Currency)>,
+    expires_at: Timestamp,
 }
 
 pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
-    let mut candidates = Vec::new();
-    for group in &view.groups {
-        let mut seen = HashSet::new();
-        for (index, account) in group.accounts.iter().enumerate() {
-            if matches!(account.outcome, LastOutcome::Failed { .. }) || !seen.insert(account.id) {
-                continue;
-            }
-            if let Some(canonical) = canonical_duplicate(group, account, index)
-                && canonical != account.id
-            {
-                continue;
-            }
-            account_candidates(view, group, account, &mut candidates);
-        }
-    }
+    let mut candidates: Vec<_> = view
+        .groups
+        .iter()
+        .flat_map(|group| {
+            canonical_accounts(group)
+                .filter_map(move |account| account_candidate(view, group, account))
+        })
+        .collect();
     candidates.sort_by(|left, right| {
         left.row
             .deadline_at
             .cmp(&right.row.deadline_at)
-            .then_with(|| left.row.kind.cmp(&right.row.kind))
-            .then_with(|| right.remaining.compare(&left.remaining))
-            .then_with(|| left.row.provider.cmp(&right.row.provider))
-            .then_with(|| left.row.account.cmp(&right.row.account))
-            .then_with(|| left.row.spendable.cmp(&right.row.spendable))
-            .then_with(|| left.row.account_id.cmp(&right.row.account_id))
+            .then_with(|| left.compare_wave(right))
     });
-    let mut rows: Vec<_> = candidates
+    assign_ranks(&mut candidates, view.now);
+    candidates
         .into_iter()
         .map(|candidate| candidate.row)
-        .collect();
-    assign_ranks(&mut rows, view.now);
-    rows
+        .collect()
 }
 
-fn account_candidates(
+fn account_candidate(
     view: &UsageView,
     group: &ProviderGroup,
     account: &AccountQuota,
-    candidates: &mut Vec<Candidate>,
-) {
-    let label = text::table_account_label(group, account);
-    let mut add = |kind, spendable, deadline_at: Timestamp, remaining| {
-        let deadline = if kind == SpendKind::QuotaWindow {
-            let distance = text::rel(deadline_at.0.saturating_sub(view.now.0));
-            let clock = text::clock(deadline_at, view.now, view.utc_offset_secs);
-            format!("in {distance} · {clock}")
-        } else {
-            expiry_text(Some(deadline_at), view)
-        };
-        candidates.push(Candidate {
-            row: SpendPriorityRow {
-                rank: 0,
-                parallel_count: 0,
-                account_id: account.id,
-                kind,
-                provider: group.name.to_owned(),
-                account: label.clone(),
-                spendable,
-                deadline,
-                deadline_at,
-                run: String::new(),
-            },
-            remaining,
+) -> Option<Candidate> {
+    let reset = ready_reset_buckets(account, view.now)
+        .into_iter()
+        .min_by_key(|&((kind, expires_at), _)| (expires_at, kind))
+        .map(|((kind, expires_at), count)| ReadyReset {
+            kind,
+            expires_at,
+            count,
         });
+    let balance = next_balance(account, view.now);
+    let plan = match (quota_window(account, view.now), reset, balance) {
+        (Some(quota), reset, balance) => quota.recommendation(reset, balance, view),
+        (None, Some(reset), _) => reset.recommendation(),
+        (None, None, Some(balance)) => balance.recommendation(),
+        (None, None, None) => return None,
     };
 
-    for note in &account.notes {
-        if let Note::Balance {
-            label,
-            amount,
-            unit,
-            approx,
-            expires_at: Some(at),
-            ..
-        } = note
-            && amount.is_finite()
-            && *amount > 0.0
-            && *at > view.now
-        {
-            add(
-                SpendKind::ExpiringBalance,
-                format!("{label} · {}", balance_text(*amount, *unit, *approx)),
-                *at,
-                balance_remaining(*amount, *unit, *approx),
-            );
-        }
-    }
-    for ((kind, deadline), remaining) in ready_resets(account, view.now) {
-        let kind = if kind == "reset" { "limit" } else { kind };
-        let noun = if remaining == 1 { "reset" } else { "resets" };
-        add(
-            SpendKind::ResetCredit,
-            format!("{remaining} ready {kind} {noun}"),
-            deadline,
-            Remaining::Count(remaining),
-        );
-    }
-    if let Some((meter, at, remaining)) = quota_window(account, view.now) {
-        let percent = text::percent(UsedFraction::new(remaining));
-        add(
-            SpendKind::QuotaWindow,
-            format!("{} · {percent} left", meter.name),
-            at,
-            Remaining::Fraction(remaining),
-        );
-    }
+    let seconds_left = plan.deadline_at.0.saturating_sub(view.now.0);
+    let days_left = (seconds_left as f64 / DAY as f64).max(0.25);
+    let deadline_in = text::rel(seconds_left);
+    let deadline_date = text::clock(plan.deadline_at, view.now, view.utc_offset_secs);
+    Some(Candidate {
+        row: SpendPriorityRow {
+            rank: 0,
+            parallel_count: 0,
+            account_id: account.id,
+            kind: plan.kind,
+            provider: group.name.to_owned(),
+            account: text::table_account_label(group, account),
+            spendable: plan.spendable,
+            deadline: format!("{deadline_in} · {deadline_date}"),
+            deadline_in,
+            deadline_date,
+            deadline_at: plan.deadline_at,
+            run: String::new(),
+            recommendation: plan.action,
+        },
+        urgency_tier: plan.urgency_tier,
+        burn_pressure: plan.burn_weight / days_left,
+    })
 }
 
 fn canonical_duplicate(
@@ -238,37 +205,86 @@ fn canonical_duplicate(
         .or_else(|| group.accounts.get(index).map(|member| member.id))
 }
 
-fn balance_remaining(amount: f64, unit: Unit, approx: Option<(f64, Currency)>) -> Remaining {
-    if let Some((usd, Currency::USD)) = approx
-        && usd.is_finite()
-        && usd > 0.0
-    {
-        return Remaining::Usd(usd);
-    }
-    if unit == Unit::Money(Currency::USD) {
-        return Remaining::Usd(amount);
-    }
-    Remaining::Native { unit, amount }
+pub(super) fn canonical_accounts(group: &ProviderGroup) -> impl Iterator<Item = &AccountQuota> {
+    let mut seen = HashSet::new();
+    group
+        .accounts
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, account)| {
+            (!matches!(account.outcome, LastOutcome::Failed { .. })
+                && seen.insert(account.id)
+                && canonical_duplicate(group, account, index) == Some(account.id))
+            .then_some(account)
+        })
 }
 
-fn ready_resets(account: &AccountQuota, now: Timestamp) -> BTreeMap<(&str, Timestamp), u128> {
-    let credits = account
-        .notes
-        .iter()
-        .filter_map(|note| match note {
-            Note::Resets(credits) => Some(credits),
-            _ => None,
-        })
-        .flatten();
-    let mut by_bucket = BTreeMap::new();
-    for credit in credits {
-        if credit.status == ResetStatus::Ready && credit.remaining > 0 && credit.expires_at > now {
-            *by_bucket
-                .entry((credit.kind.as_str(), credit.expires_at))
-                .or_insert(0) += u128::from(credit.remaining);
+impl ReadyReset<'_> {
+    fn noun(&self) -> &'static str {
+        if self.count == 1 { "reset" } else { "resets" }
+    }
+
+    fn recommendation(&self) -> Recommendation {
+        let kind = reset_kind_name(self.kind);
+        let noun = self.noun();
+        Recommendation {
+            kind: SpendKind::ResetCredit,
+            deadline_at: self.expires_at,
+            urgency_tier: 2,
+            burn_weight: self.count.min(4) as f64,
+            spendable: format!("{} ready {kind} {noun}", self.count),
+            action: format!("claim {kind} {noun} now"),
         }
     }
-    by_bucket
+}
+
+impl ExpiringBalance<'_> {
+    fn usd_valued(&self) -> bool {
+        self.unit == Unit::Money(Currency::USD) || matches!(self.approx, Some((_, Currency::USD)))
+    }
+
+    fn text(&self) -> String {
+        balance_text(self.amount, self.unit, self.approx)
+    }
+
+    fn recommendation(&self) -> Recommendation {
+        let balance = self.text();
+        Recommendation {
+            kind: SpendKind::ExpiringBalance,
+            deadline_at: self.expires_at,
+            urgency_tier: 2,
+            burn_weight: 1.0,
+            spendable: format!("{} · {balance}", self.label),
+            action: format!("spend {balance} before expiry"),
+        }
+    }
+}
+
+fn next_balance(account: &AccountQuota, now: Timestamp) -> Option<ExpiringBalance<'_>> {
+    account
+        .notes
+        .iter()
+        .filter_map(|note| {
+            let Note::Balance {
+                label,
+                amount,
+                unit,
+                approx,
+                expires_at: Some(at),
+                ..
+            } = note
+            else {
+                return None;
+            };
+            (amount.is_finite() && *amount > 0.0 && *at > now).then_some(ExpiringBalance {
+                label,
+                amount: *amount,
+                unit: *unit,
+                approx: *approx,
+                expires_at: *at,
+            })
+        })
+        .min_by_key(|balance| (balance.expires_at, !balance.usd_valued()))
 }
 
 fn scoped_group(key: &str) -> &str {
@@ -289,9 +305,6 @@ fn blocked_by_limit(
     at: Timestamp,
     now: Timestamp,
 ) -> bool {
-    if candidate.role == Role::Addon {
-        return false;
-    }
     account.meters().chain(&account.hidden_meters).any(|other| {
         let same_scope = other.role == Role::Overall
             || (other.role == Role::Scoped
@@ -305,41 +318,175 @@ fn blocked_by_limit(
     })
 }
 
-fn quota_window(account: &AccountQuota, now: Timestamp) -> Option<(&Meter, Timestamp, f64)> {
-    account
-        .meters()
-        .filter_map(|meter| {
-            let at = meter.resets_at?;
-            let used = meter.fraction().get();
-            (!meter.rolled_over
-                && at > now
-                && used <= MAX_USED + EPSILON
-                && !blocked_by_limit(account, meter, at, now))
-            .then_some((meter, at, (1.0 - used).max(0.0)))
-        })
-        .min_by(
-            |(left, left_at, left_remaining), (right, right_at, right_remaining)| {
-                (left_at, left.role)
-                    .cmp(&(right_at, right.role))
-                    .then_with(|| right_remaining.total_cmp(left_remaining))
-                    .then_with(|| left.name.cmp(&right.name))
-            },
+fn is_long_window(meter: &Meter) -> bool {
+    meter.role != Role::Addon
+        && meter
+            .window_secs
+            .is_none_or(|seconds| i64::from(seconds) > DAY)
+        && !matches!(
+            meter.key.as_str(),
+            "session" | "freeRequests" | "3p-5h" | "gemini-5h" | "spark"
         )
+        && !meter.key.ends_with("/interval")
 }
 
-fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
+fn quota_window(account: &AccountQuota, now: Timestamp) -> Option<Quota<'_>> {
+    account
+        .meters()
+        .filter(|meter| is_long_window(meter))
+        .filter_map(|meter| {
+            let resets_at = meter.resets_at?;
+            let used = meter.fraction().get();
+            (!meter.rolled_over
+                && resets_at > now
+                && used <= MAX_USED + EPSILON
+                && !blocked_by_limit(account, meter, resets_at, now))
+            .then_some(Quota {
+                meter,
+                resets_at,
+                used,
+            })
+        })
+        .min_by(|left, right| {
+            (left.meter.role, left.resets_at)
+                .cmp(&(right.meter.role, right.resets_at))
+                .then_with(|| right.remaining().total_cmp(&left.remaining()))
+                .then_with(|| left.meter.name.cmp(&right.meter.name))
+        })
+}
+
+impl Quota<'_> {
+    fn remaining(self) -> f64 {
+        (1.0 - self.used).max(0.0)
+    }
+
+    fn recommendation(
+        self,
+        reset: Option<ReadyReset<'_>>,
+        balance: Option<ExpiringBalance<'_>>,
+        view: &UsageView,
+    ) -> Recommendation {
+        let remaining = self.remaining();
+        let percent = text::percent(UsedFraction::new(remaining));
+        if let Some(reset) = reset
+            && reset.expires_at.0 <= self.resets_at.0.saturating_add(4 * DAY)
+        {
+            return self.with_reset(&reset, &percent, view);
+        }
+        if let Some(balance) = balance
+            && balance.expires_at.0 <= self.resets_at.0.saturating_add(7 * DAY)
+        {
+            return self.with_balance(&balance, &percent, view);
+        }
+        let reason = self.pace_reason(view.now);
+        Recommendation {
+            kind: SpendKind::QuotaWindow,
+            deadline_at: self.resets_at,
+            urgency_tier: 2,
+            burn_weight: remaining,
+            spendable: format!("{} · {percent} left", self.meter.name),
+            action: format!("burn {percent} {reason}"),
+        }
+    }
+
+    fn with_reset(self, reset: &ReadyReset<'_>, percent: &str, view: &UsageView) -> Recommendation {
+        let remaining = self.remaining();
+        let name = &self.meter.name;
+        let count = reset.count;
+        let noun = reset.noun();
+        let (verb, separator) = if remaining <= 0.25 {
+            ("finish", "->")
+        } else {
+            ("burn", "+")
+        };
+        if reset.expires_at <= self.resets_at {
+            Recommendation {
+                kind: SpendKind::QuotaWindow,
+                deadline_at: reset.expires_at,
+                urgency_tier: 0,
+                burn_weight: remaining + 1.0,
+                spendable: format!("{name} {percent} + {count} {noun}"),
+                action: format!("{verb} {percent} {separator} claim reset"),
+            }
+        } else {
+            let date = text::date(reset.expires_at, view.now, view.utc_offset_secs);
+            Recommendation {
+                kind: SpendKind::QuotaWindow,
+                deadline_at: self.resets_at,
+                urgency_tier: 1,
+                burn_weight: remaining + 0.5,
+                spendable: format!("{name} {percent} · +{count} {noun}"),
+                action: format!("{verb} {percent}, then {date} reset"),
+            }
+        }
+    }
+
+    fn with_balance(
+        self,
+        balance: &ExpiringBalance<'_>,
+        percent: &str,
+        view: &UsageView,
+    ) -> Recommendation {
+        let amount = balance.text();
+        let name = &self.meter.name;
+        if balance.expires_at <= self.resets_at {
+            Recommendation {
+                kind: SpendKind::ExpiringBalance,
+                deadline_at: balance.expires_at,
+                urgency_tier: 1,
+                burn_weight: self.remaining() + 0.75,
+                spendable: format!("{} · {amount}", balance.label),
+                action: format!("spend {amount} + {name} {percent}"),
+            }
+        } else {
+            let date = text::date(balance.expires_at, view.now, view.utc_offset_secs);
+            Recommendation {
+                kind: SpendKind::QuotaWindow,
+                deadline_at: self.resets_at,
+                urgency_tier: 1,
+                burn_weight: self.remaining() + 0.35,
+                spendable: format!("{name} {percent} + {amount}"),
+                action: format!("burn {percent}, then {amount} ({date})"),
+            }
+        }
+    }
+
+    fn pace_reason(self, now: Timestamp) -> &'static str {
+        let Some(window) = self.meter.window_secs.filter(|&window| window > 0) else {
+            return "before reset";
+        };
+        let time_left = self.resets_at.0.saturating_sub(now.0);
+        let window = f64::from(window);
+        let elapsed_share = ((window - time_left as f64) / window).clamp(0.0, 1.0);
+        if self.used <= 0.05 {
+            "(untouched)"
+        } else if self.remaining() > 0.50 && time_left <= 2 * DAY {
+            "(use or lose)"
+        } else if elapsed_share >= 0.01 && elapsed_share - self.used >= 0.20 {
+            "(behind pace)"
+        } else {
+            "before reset"
+        }
+    }
+}
+
+fn assign_ranks(mut candidates: &mut [Candidate], now: Timestamp) {
     let mut rank = 1;
-    while let Some(leader) = rows.first() {
-        let leader = leader.deadline_at.0;
-        let proximity = if leader.saturating_sub(now.0) >= DAY {
+    while let Some(leader) = candidates.first() {
+        let deadline = leader.row.deadline_at.0;
+        let time_left = deadline.saturating_sub(now.0);
+        let horizon = if time_left < DAY {
+            6 * HOUR
+        } else if time_left < 7 * DAY {
             DAY
         } else {
-            TWO_HOURS
+            3 * DAY
         };
-        let end = rows.partition_point(|row| row.deadline_at.0 <= leader.saturating_add(proximity));
-        let (group, rest) = rows.split_at_mut(end);
-        let accounts: HashSet<_> = group.iter().map(|row| row.account_id).collect();
-        let parallel_count = accounts.len();
+        let wave_at = deadline.saturating_add(horizon);
+        let end = candidates.partition_point(|candidate| candidate.row.deadline_at.0 <= wave_at);
+        let (group, rest) = candidates.split_at_mut(end);
+        group.sort_by(Candidate::compare_wave);
+        let parallel_count = group.len();
         let run = if parallel_count > 1 {
             format!("parallel ({parallel_count})")
         } else if rank == 1 {
@@ -347,12 +494,12 @@ fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
         } else {
             "next".to_owned()
         };
-        for row in group {
-            row.rank = rank;
-            row.parallel_count = parallel_count;
-            row.run.clone_from(&run);
+        for candidate in group {
+            candidate.row.rank = rank;
+            candidate.row.parallel_count = parallel_count;
+            candidate.row.run.clone_from(&run);
         }
-        rows = rest;
+        candidates = rest;
         rank += 1;
     }
 }
@@ -373,10 +520,13 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         for row in rows {
             let prefix = vec![Span::strong(format!("  {:>rank_width$}  ", row.rank))];
             let parts = [
-                Part::new(row.run, Tone::Plain),
-                Part::new(format!("{} · {}", row.provider, row.account), Tone::Plain),
+                Part::new(
+                    format!("{} · {} · {}", row.run, row.provider, row.account),
+                    Tone::Plain,
+                ),
                 Part::new(row.spendable, Tone::Plain),
                 Part::new(row.deadline, Tone::Plain),
+                Part::new(row.recommendation, Tone::Plain),
             ];
             lines.extend(text::wrap(prefix, rank_width + 4, &parts, ctx.columns()));
         }
@@ -385,18 +535,27 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
 }
 
 fn table_lines(rows: &[SpendPriorityRow], columns: usize) -> Vec<Line> {
-    let ranks: Vec<_> = rows.iter().map(|row| row.rank.to_string()).collect();
+    let display: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.rank.to_string(),
+                format!("{} · {}", row.run, row.recommendation),
+            )
+        })
+        .collect();
     let cells: Vec<_> = rows
         .iter()
-        .zip(&ranks)
-        .map(|(row, rank)| {
+        .zip(&display)
+        .map(|(row, (rank, plan))| {
             [
                 (rank.as_str(), Tone::Strong),
                 (row.provider.as_str(), Tone::Plain),
                 (row.account.as_str(), Tone::Plain),
                 (row.spendable.as_str(), Tone::Plain),
-                (row.deadline.as_str(), Tone::Plain),
-                (row.run.as_str(), Tone::Plain),
+                (row.deadline_in.as_str(), Tone::Plain),
+                (row.deadline_date.as_str(), Tone::Plain),
+                (plan.as_str(), Tone::Plain),
             ]
         })
         .collect();
@@ -407,13 +566,12 @@ fn table_lines(rows: &[SpendPriorityRow], columns: usize) -> Vec<Line> {
                 .iter()
                 .enumerate()
                 .filter(|&(index, width)| *width > minimums[index])
-                .max_by_key(|&(index, width)| {
-                    let preference = match index {
-                        1 | 2 => 2,
-                        3 => 1,
-                        _ => 0,
-                    };
-                    (preference, *width - minimums[index])
+                .max_by_key(|&(index, width)| match index {
+                    1 | 2 => (3, *width - minimums[index]),
+                    3 if *width > 12 => (2, *width - 12),
+                    6 if *width > 42 => (2, *width - 42),
+                    3 | 6 => (1, *width - minimums[index]),
+                    _ => (0, *width - minimums[index]),
                 })
             else {
                 break;

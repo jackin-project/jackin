@@ -39,8 +39,11 @@ pub struct SpendPriorityExport {
     pub account: String,
     pub spendable: String,
     pub deadline: String,
+    pub deadline_in: String,
+    pub deadline_date: String,
     pub deadline_at: i64,
     pub run: String,
+    pub recommendation: String,
 }
 
 impl From<SpendPriorityRow> for SpendPriorityExport {
@@ -54,8 +57,11 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             account: row.account,
             spendable: row.spendable,
             deadline: row.deadline,
+            deadline_in: row.deadline_in,
+            deadline_date: row.deadline_date,
             deadline_at: row.deadline_at.0,
             run: row.run,
+            recommendation: row.recommendation,
         }
     }
 }

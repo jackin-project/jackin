@@ -19,46 +19,33 @@ Stale  all 13 readings, fetched 13h 57m to 1d 5h ago
        jackin usage refresh
 Hook  the reading, updated 1d 7h ago
 
-Spend first (19)
-  1  parallel (2) · OpenRouter · OpenRouter Account
-     Free requests · 100% left · in 8h 23m · Wed 07:00
-  1  parallel (2) · MiniMax · MiniMax Token Plan
-     General weekly · 66% left · in 8h 27m · Wed 07:04
+Spend first (10)
+  1  now · MiniMax · MiniMax Token Plan
+     General weekly · 66% left · 8h 27m · Wed 07:04
+     burn 66% (use or lose)
   2  next · Claude · work@example.com · Weekly · 91% left
-     in 2d 15h · Fri 13:59
-  3  parallel (3)
-    Antigravity (Google AI) · personal@example.com #a0000013
-     Weekly · >99% left · in 3d 20h · Sat 19:05
-  3  parallel (3) · ChatGPT / Codex · work@example.com
-     Weekly · 99% left · in 4d 6h · Sun 05:12
+     2d 15h · Fri 13:59 · burn 91% (behind pace)
   3  parallel (3) · ChatGPT / Codex · home@example.com
-     Weekly · 98% left · in 4d 12h · Sun 11:35
+     Weekly 98% · +1 reset · 4d 12h · Sun 11:35
+     burn 98%, then 2 Dec reset
+  3  parallel (3) · Antigravity (Google AI) ·
+     personal@example.com #a0000013 · Weekly · >99% left
+     3d 20h · Sat 19:05 · burn >99% (untouched)
+  3  parallel (3) · ChatGPT / Codex · work@example.com
+     Weekly · 99% left · 4d 6h · Sun 05:12
+     burn 99% (untouched)
   4  parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
-     in 5d 0h · Sun 22:49
+     5d 0h · Sun 22:49 · burn 100% (untouched)
   4  parallel (4) · Claude · work2@example.com
-     Weekly · 98% left · in 5d 3h · Mon 02:00
+     Weekly · 98% left · 5d 3h · Mon 02:00
+     burn 98% (untouched)
   4  parallel (4) · OpenCode · work@example.com
-     Weekly · 92% left · in 5d 8h · Mon 07:00
+     Weekly · 92% left · 5d 8h · Mon 07:00
+     burn 92% before reset
   4  parallel (4) · Kimi · Kimi Code · Weekly · >99% left
-     in 5d 22h · Mon 21:33
-  5  next · ChatGPT / Codex · home@example.com
-     1 ready full reset · 2 Dec (in 7d 7h)
-  6  parallel (2) · Claude · work2@example.com
-     1 ready weekly reset · 11 Dec (in 16d 6h)
-  6  parallel (2) · Claude · work@example.com
-     1 ready weekly reset · 11 Dec (in 16d 6h)
-  7  parallel (3) · MiMo · MiMo Token Plan
-     Token Plan · 62% left · in 17d 8h · 12 Dec 06:59
-  7  parallel (3) · ChatGPT / Codex · work@example.com
-     1 ready full reset · 13 Dec (in 18d 6h)
-  7  parallel (3) · ChatGPT / Codex · home@example.com
-     1 ready full reset · 13 Dec (in 18d 7h)
-  8  next · Z.AI · Z.ai Account · 1 ready weekly reset
-     22 Dec (in 28d 0h)
-  9  parallel (2) · Claude · work@example.com
-     2 ready fable resets · 9 Mar 2027 (in 104d 16h)
-  9  parallel (2) · Claude · work2@example.com
-     1 ready fable reset · 9 Mar 2027 (in 104d 16h)
+     5d 22h · Mon 21:33 · burn >99% (untouched)
+  5  next · MiMo · MiMo Token Plan · Token Plan · 62% left
+     17d 8h · 12 Dec 06:59 · burn 62% before reset
 
 Claude                                            2 accounts
   work@example.com · Ultra                     stale 13h 57m
