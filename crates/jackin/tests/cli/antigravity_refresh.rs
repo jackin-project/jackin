@@ -585,13 +585,13 @@ async fn refresh_prints_a_summary_by_default_and_json_only_with_the_flag() -> Te
 }
 
 struct LogicalLine {
-    cells: Vec<(char, usize)>,
-    cursor: Option<usize>,
+    cells: Vec<(String, usize)>,
+    cursor_width: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct ScreenRow {
-    cells: Vec<(char, usize)>,
+    cells: Vec<(String, usize)>,
     width: usize,
     wrapped: bool,
 }
@@ -601,8 +601,8 @@ impl ScreenRow {
         self.width
     }
 
-    fn push(&mut self, ch: char, width: usize) {
-        self.cells.push((ch, width));
+    fn push(&mut self, unit: String, width: usize) {
+        self.cells.push((unit, width));
         self.width += width;
     }
 
@@ -625,8 +625,51 @@ impl ScreenRow {
     }
 
     fn text(&self) -> String {
-        self.cells.iter().map(|(ch, _)| *ch).collect()
+        self.cells.iter().map(|(unit, _)| unit.as_str()).collect()
     }
+}
+
+fn next_unit_end(value: &str) -> usize {
+    let mut chars = value.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return 0;
+    };
+    let mut in_zwj = first == '\u{200d}';
+    let mut can_modify = !first.is_ascii();
+    let mut ri_count = usize::from(('\u{1f1e6}'..='\u{1f1ff}').contains(&first));
+    let mut encoded = [0_u8; 4];
+    for (index, ch) in chars {
+        if in_zwj {
+            in_zwj = ch == '\u{200d}';
+            can_modify = !ch.is_ascii();
+            ri_count = 0;
+            continue;
+        }
+        if ch == '\u{200d}' {
+            in_zwj = true;
+            ri_count = 0;
+            continue;
+        }
+        if ('\u{1f1e6}'..='\u{1f1ff}').contains(&ch) && ri_count % 2 == 1 {
+            ri_count += 1;
+            can_modify = false;
+            continue;
+        }
+        if ('\u{1f3fb}'..='\u{1f3ff}').contains(&ch) && can_modify {
+            can_modify = false;
+            ri_count = 0;
+            continue;
+        }
+        let zero_or_tag = matches!(ch, '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}')
+            || ('\u{e0020}'..='\u{e007f}').contains(&ch)
+            || text::width(ch.encode_utf8(&mut encoded)) == 0;
+        if zero_or_tag {
+            ri_count = 0;
+            continue;
+        }
+        return index;
+    }
+    value.len()
 }
 
 #[derive(Debug)]
@@ -676,9 +719,8 @@ impl ScreenState {
         }
     }
 
-    fn write_char(&mut self, ch: char) {
-        let mut encoded = [0_u8; 4];
-        let width = text::width(ch.encode_utf8(&mut encoded));
+    fn write_unit(&mut self, unit: &str) {
+        let width = text::width(unit);
         if width > 0 && self.col + width > self.cols && self.col > 0 {
             self.visible[self.row].wrapped = true;
             if !self.cursor_visible && self.cols >= 2 {
@@ -691,10 +733,18 @@ impl ScreenState {
             row.truncate_before(self.col);
         }
         while row.width() < self.col {
-            row.push(' ', 1);
+            row.push(" ".to_owned(), 1);
         }
-        row.push(ch, width);
+        row.push(unit.to_owned(), width);
         self.col += width;
+    }
+
+    fn write_text(&mut self, mut slice: &str) {
+        while !slice.is_empty() {
+            let end = next_unit_end(slice);
+            self.write_unit(&slice[..end]);
+            slice = &slice[end..];
+        }
     }
 
     fn erase_to_end(&mut self) {
@@ -733,24 +783,27 @@ impl ScreenState {
             .rposition(|row| !row.cells.is_empty())
             .map_or(self.row, |idx| idx.max(self.row));
         let mut logical = Vec::new();
-        let mut current = Vec::new();
-        let mut cursor = None;
+        let mut current: Vec<(String, usize)> = Vec::new();
+        let mut current_width = 0_usize;
+        let mut cursor_width = None;
         for (idx, row) in self.visible[..=last_used].iter().enumerate() {
             if idx == self.row {
-                cursor = Some(current.len() + self.col);
+                cursor_width = Some(current_width + self.col);
             }
-            current.extend_from_slice(&row.cells);
+            current.extend(row.cells.iter().cloned());
+            current_width += row.width();
             if !row.wrapped {
                 logical.push(LogicalLine {
                     cells: std::mem::take(&mut current),
-                    cursor: cursor.take(),
+                    cursor_width: cursor_width.take(),
                 });
+                current_width = 0;
             }
         }
-        if !current.is_empty() || cursor.is_some() {
+        if !current.is_empty() || cursor_width.is_some() {
             logical.push(LogicalLine {
                 cells: current,
-                cursor,
+                cursor_width,
             });
         }
         logical
@@ -844,25 +897,39 @@ impl ScreenState {
                     self.unexpected.push(format!("control byte 0x{byte:02x}"));
                     i += 1;
                 }
-                _ => match std::str::from_utf8(&buf[i..]) {
-                    Ok(valid) => {
-                        let Some(ch) = valid.chars().next() else {
-                            break;
-                        };
-                        self.write_char(ch);
-                        i += ch.len_utf8();
-                    }
-                    Err(err) if err.error_len().is_none() => {
-                        self.pending = buf[i..].to_vec();
+                _ => {
+                    let Some(next) = self.feed_text_run(&buf, i) else {
                         return;
-                    }
-                    Err(_) => {
-                        self.unexpected.push(format!("invalid UTF-8 at {i}"));
-                        i += 1;
-                    }
-                },
+                    };
+                    i = next;
+                }
             }
         }
+    }
+
+    fn feed_text_run(&mut self, buf: &[u8], start: usize) -> Option<usize> {
+        let run_end = buf[start..]
+            .iter()
+            .position(|b| *b < 0x20 || *b == 0x7f)
+            .map_or(buf.len(), |offset| start + offset);
+        let err = match std::str::from_utf8(&buf[start..run_end]) {
+            Ok(valid) => {
+                self.write_text(valid);
+                return Some(run_end);
+            }
+            Err(err) => err,
+        };
+        let valid_end = start + err.valid_up_to();
+        if let Ok(valid) = std::str::from_utf8(&buf[start..valid_end]) {
+            self.write_text(valid);
+        }
+        if err.error_len().is_none() && run_end == buf.len() {
+            self.pending = buf[valid_end..].to_vec();
+            return None;
+        }
+        self.unexpected
+            .push(format!("invalid UTF-8 at {valid_end}"));
+        Some(valid_end + err.error_len().unwrap_or(1))
     }
 
     fn all_lines(&self) -> Vec<String> {
@@ -885,29 +952,29 @@ fn reflow_logical(logical: Vec<LogicalLine>, new_cols: usize) -> (Vec<ScreenRow>
     let mut cursor_col = 0;
     for line in logical {
         let mut row = ScreenRow::default();
-        let mut seen_cells = 0_usize;
-        if line.cursor == Some(0) {
+        let mut seen_width = 0_usize;
+        if line.cursor_width == Some(0) {
             cursor_row = physical.len();
             cursor_col = 0;
         }
-        for (ch, width) in line.cells {
+        for (unit, width) in line.cells {
             if width > 0 && row.width() + width > new_cols && !row.cells.is_empty() {
                 row.wrapped = true;
                 physical.push(row);
                 row = ScreenRow::default();
             }
-            row.push(ch, width);
-            seen_cells += 1;
-            if line.cursor == Some(seen_cells) {
+            row.push(unit, width);
+            seen_width += width;
+            if line.cursor_width == Some(seen_width) {
                 cursor_row = physical.len();
                 cursor_col = row.width();
             }
         }
-        if let Some(target) = line.cursor
-            && target > seen_cells
+        if let Some(target) = line.cursor_width
+            && target > seen_width
         {
             cursor_row = physical.len();
-            cursor_col = row.width() + (target - seen_cells);
+            cursor_col = row.width() + (target - seen_width);
         }
         physical.push(row);
     }
@@ -1271,6 +1338,11 @@ async fn run_poll_width_case(cols: u16, label: &str, hold_tenths: bool) -> Resul
     ready?;
     ran?.ok()?;
     recorder.assert_settled()?;
+    assert!(
+        recorder.text().contains("Refreshing 1 account…"),
+        "cols={cols}: {:?}",
+        recorder.text()
+    );
     let frames = recorder.live_frames();
     assert!(!frames.is_empty(), "cols={cols}: missing live frames");
     for frame in &frames {
@@ -1280,6 +1352,12 @@ async fn run_poll_width_case(cols: u16, label: &str, hold_tenths: bool) -> Resul
                 "cols={cols}: {line:?}"
             );
         }
+    }
+    if label.contains("👋🏽") {
+        assert!(
+            frames.iter().flatten().any(|line| line.contains("👋🏽")),
+            "{frames:?}"
+        );
     }
     if hold_tenths {
         assert!(
@@ -1302,6 +1380,7 @@ async fn live_refresh_footer_layout_fits_widths_and_sanitizes_poll_labels() -> T
         }
         let zero_width_label = format!("Mark{}", "\u{0301}".repeat(100_000));
         run_poll_width_case(40, &zero_width_label, false).await?;
+        run_poll_width_case(50, &"👋🏽".repeat(5), false).await?;
         Ok(())
     })
     .await
