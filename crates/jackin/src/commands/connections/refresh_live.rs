@@ -73,7 +73,9 @@ impl<'a> Cursor<'a> {
         self.columns = columns.max(1);
         let widths: Vec<usize> = lines.iter().map(Line::width).collect();
         self.footer_widths.clear();
-        self.io.lines(lines)?;
+        if !lines.is_empty() {
+            self.io.lines(lines)?;
+        }
         self.footer_widths = widths;
         Ok(())
     }
@@ -326,7 +328,9 @@ impl<'a> LiveRefresh<'a> {
         if now.duration_since(self.progress.started) < GRACE || !self.progress.has_activity() {
             return Ok(());
         }
-        let lines = self.progress.footer(now, self.live_columns());
+        let lines = self
+            .progress
+            .footer(now, self.live_columns(), self.max_footer_rows());
         let cols = self.terminal_columns();
         self.cursor.erase(cols)?;
         self.cursor.footer(&lines, cols)
@@ -382,6 +386,18 @@ impl<'a> LiveRefresh<'a> {
         usize::from(self.terminal.size().cols.get()).max(1)
     }
 
+    fn terminal_rows(&self) -> usize {
+        usize::from(self.terminal.size().rows.get())
+    }
+
+    fn max_footer_rows(&self) -> usize {
+        if self.terminal_columns() < 2 {
+            0
+        } else {
+            self.terminal_rows().saturating_sub(1)
+        }
+    }
+
     fn live_columns(&self) -> usize {
         self.terminal_columns()
             .saturating_sub(1)
@@ -399,18 +415,36 @@ impl<'a> LiveRefresh<'a> {
     }
 }
 
+impl Drop for LiveRefresh<'_> {
+    fn drop(&mut self) {
+        let cols = self.terminal_columns();
+        drop(self.cursor.close(cols));
+    }
+}
+
 impl Progress {
-    fn footer(&self, now: Instant, columns: usize) -> Vec<Line> {
+    fn footer(&self, now: Instant, columns: usize, max_rows: usize) -> Vec<Line> {
+        if max_rows == 0 {
+            return Vec::new();
+        }
         let spinner = SPINNERS[self.frame];
-        let mut lines = vec![Line::blank()];
+        let blank = usize::from(max_rows >= 3);
+        let detail_budget = max_rows.saturating_sub(1 + blank);
+        let mut lines = Vec::with_capacity(max_rows);
+        if blank > 0 {
+            lines.push(Line::blank());
+        }
         match &self.phase {
             Phase::Poll => lines.extend(
                 self.workers
                     .iter()
+                    .take(detail_budget)
                     .map(|(_, activity)| activity.line(spinner, now, columns)),
             ),
             Phase::Hub(activity) | Phase::Browser { activity, .. } => {
-                lines.push(activity.line(spinner, now, columns));
+                if detail_budget > 0 {
+                    lines.push(activity.line(spinner, now, columns));
+                }
             }
         }
         lines.push(self.counts.progress(
@@ -572,9 +606,6 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
-    use std::sync::{Arc, Mutex};
-
     use super::*;
 
     #[test]
@@ -597,7 +628,7 @@ mod tests {
             },
         ];
         for phase in phases {
-            let expected_lines = if matches!(phase, Phase::Poll) { 6 } else { 3 };
+            let full_lines = if matches!(phase, Phase::Poll) { 6 } else { 3 };
             let workers = (1..=4)
                 .map(|id| (Uuid::from_u128(id), activity(&long_label)))
                 .collect();
@@ -613,24 +644,35 @@ mod tests {
                 },
                 frame: 0,
             };
-            for columns in [40, 50, 60, 70, 100] {
-                let footer = progress.footer(now, columns);
-                assert_eq!(footer.len(), expected_lines);
-                assert_eq!(footer.first(), Some(&Line::blank()));
-                for line in footer.iter().skip(1) {
-                    let value = line.text();
-                    assert!(
-                        text::width(&value) <= columns && !value.contains(['\n', '\r', '\t']),
-                        "{columns} columns: {value:?}"
-                    );
+            for max_rows in [0, 1, 2, 3, 4, 6, 10] {
+                for columns in [40, 50, 60, 70, 100] {
+                    let footer = progress.footer(now, columns, max_rows);
+                    assert_footer_shape(&footer, full_lines, columns, max_rows);
                 }
-                assert!(
-                    footer
-                        .last()
-                        .is_some_and(|line| line.text().ends_with("12.3s")),
-                    "{footer:?}"
-                );
             }
+        }
+    }
+
+    fn assert_footer_shape(footer: &[Line], full_lines: usize, columns: usize, max_rows: usize) {
+        assert_eq!(footer.len(), full_lines.min(max_rows));
+        if max_rows >= 3 {
+            assert_eq!(footer.first(), Some(&Line::blank()));
+        }
+        let skip_blank = usize::from(max_rows >= 3);
+        for line in footer.iter().skip(skip_blank) {
+            let value = line.text();
+            assert!(
+                text::width(&value) <= columns && !value.contains(['\n', '\r', '\t']),
+                "{columns} columns, {max_rows} rows: {value:?}"
+            );
+        }
+        if max_rows > 0 {
+            assert!(
+                footer
+                    .last()
+                    .is_some_and(|line| line.text().ends_with("12.3s")),
+                "{footer:?}"
+            );
         }
     }
 
@@ -644,88 +686,5 @@ mod tests {
         ] {
             assert_eq!(format_elapsed(Duration::from_millis(millis)), display);
         }
-    }
-
-    #[derive(Clone, Default)]
-    struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .map_err(|_| io::Error::other("output lock poisoned"))?
-                .write(bytes)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn cursor_erases_the_footer_and_restores_visibility_on_close_or_drop()
-    -> Result<(), Box<dyn std::error::Error>> {
-        for close in [true, false] {
-            let stdout = Buffer::default();
-            let mut io = Io::new(Box::new(stdout.clone()), Box::new(io::sink()), true);
-            let mut cursor = Cursor::hide(&mut io, 80)?;
-            cursor.footer(
-                &[
-                    Line::blank(),
-                    Line::of(vec![Span::plain("active")]),
-                    Line::of(vec![Span::plain("summary")]),
-                ],
-                80,
-            )?;
-            if close {
-                cursor.close(80)?;
-            }
-            drop(cursor);
-            let output = stdout.0.lock().map_err(|_| "output lock poisoned")?;
-            assert_eq!(
-                &*output,
-                b"\x1b[?25l\nactive\nsummary\n\r\x1b[3A\x1b[0J\x1b[?25h"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn cursor_recomputes_reflowed_rows_on_shrink_and_skips_erase_on_write_error()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let stdout = Buffer::default();
-        let mut io = Io::new(Box::new(stdout.clone()), Box::new(io::sink()), true);
-        let mut cursor = Cursor::hide(&mut io, 100)?;
-        cursor.footer(
-            &[Line::blank(), Line::of(vec![Span::plain("a".repeat(80))])],
-            100,
-        )?;
-        cursor.close(40)?;
-        drop(cursor);
-        let output = String::from_utf8(stdout.0.lock().map_err(|_| "lock poisoned")?.clone())?;
-        assert!(output.contains("\r\x1b[3A\x1b[0J\x1b[?25h"), "{output:?}");
-
-        struct FailingWrite;
-        impl Write for FailingWrite {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                if bytes == b"\x1b[?25l" || bytes == b"\x1b[?25h" {
-                    Ok(bytes.len())
-                } else {
-                    Err(io::Error::other("write failed"))
-                }
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut io = Io::new(Box::new(FailingWrite), Box::new(io::sink()), true);
-        let mut cursor = Cursor::hide(&mut io, 80)?;
-        assert!(
-            cursor
-                .footer(&[Line::of(vec![Span::plain("abc")])], 80)
-                .is_err()
-        );
-        assert!(!cursor.has_footer());
-        Ok(())
     }
 }

@@ -188,10 +188,29 @@ impl Drop for Leave {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TerminalSizeHandle(Arc<Mutex<TermSize>>);
+
+impl TerminalSizeHandle {
+    pub(crate) fn set(&self, size: TermSize) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = size;
+    }
+
+    pub(crate) fn get(&self) -> TermSize {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ScriptedTerminal {
     script: VecDeque<Step>,
-    size: TermSize,
+    size: TerminalSizeHandle,
     raw: Arc<AtomicBool>,
     reading: Arc<watch::Sender<bool>>,
     live: bool,
@@ -210,9 +229,17 @@ impl ScriptedTerminal {
         self
     }
 
-    pub(crate) fn sized(mut self, cols: u16) -> Result<ScriptedTerminal, Failure> {
-        self.size = term_size(cols, 30)?;
+    pub(crate) fn sized(self, cols: u16) -> Result<ScriptedTerminal, Failure> {
+        self.sized_rows(cols, 30)
+    }
+
+    pub(crate) fn sized_rows(self, cols: u16, rows: u16) -> Result<ScriptedTerminal, Failure> {
+        self.size.set(term_size(cols, rows)?);
         Ok(self)
+    }
+
+    pub(crate) fn size_handle(&self) -> TerminalSizeHandle {
+        self.size.clone()
     }
 
     pub(crate) fn new(steps: Vec<Step>) -> Result<(ScriptedTerminal, RawProbe), Failure> {
@@ -221,7 +248,7 @@ impl ScriptedTerminal {
         Ok((
             ScriptedTerminal {
                 script: steps.into(),
-                size: term_size(100, 30)?,
+                size: TerminalSizeHandle(Arc::new(Mutex::new(term_size(100, 30)?))),
                 raw: Arc::clone(&raw),
                 reading: Arc::clone(&reading),
                 live: false,
@@ -234,7 +261,7 @@ impl ScriptedTerminal {
 #[async_trait]
 impl Terminal for ScriptedTerminal {
     fn size(&self) -> TermSize {
-        self.size
+        self.size.get()
     }
 
     fn live_progress(&self) -> bool {
@@ -274,7 +301,7 @@ impl Terminal for ScriptedTerminal {
                     return match self.script.pop_front() {
                         Some(Step::Bytes(bytes)) => TerminalInput::Bytes(bytes),
                         Some(Step::Resize(size)) => {
-                            self.size = size;
+                            self.size.set(size);
                             TerminalInput::Resized(size)
                         }
                         _ => TerminalInput::Closed,
@@ -483,6 +510,22 @@ impl Invocation<'_> {
     }
 
     pub(crate) async fn run_with_stdout(self, stdout: Shared) -> Result<Ran, Failure> {
+        self.run_with_output(Box::new(stdout.clone()), Some(stdout))
+            .await
+    }
+
+    pub(crate) async fn run_with_writer(
+        self,
+        stdout: Box<dyn Write + Send>,
+    ) -> Result<Ran, Failure> {
+        self.run_with_output(stdout, None).await
+    }
+
+    async fn run_with_output(
+        self,
+        stdout: Box<dyn Write + Send>,
+        captured: Option<Shared>,
+    ) -> Result<Ran, Failure> {
         let harness = self.harness;
         let stderr = Shared::default();
         let mut args: Vec<OsString> = vec![OsString::from("jackin")];
@@ -493,7 +536,7 @@ impl Invocation<'_> {
         };
         let env = AppEnv {
             args,
-            stdout: Box::new(stdout.clone()),
+            stdout,
             stderr: Box::new(stderr.clone()),
             terminal,
             cwd: harness.cwd.clone(),
@@ -519,7 +562,7 @@ impl Invocation<'_> {
         let exit = jackin::run(env, deps).await;
         Ok(Ran {
             exit,
-            stdout: stdout.text(),
+            stdout: captured.map(|out| out.text()).unwrap_or_default(),
             stderr: stderr.text(),
         })
     }
