@@ -629,49 +629,6 @@ impl ScreenRow {
     }
 }
 
-fn next_unit_end(value: &str) -> usize {
-    let mut chars = value.char_indices();
-    let Some((_, first)) = chars.next() else {
-        return 0;
-    };
-    let mut in_zwj = first == '\u{200d}';
-    let mut can_modify = !first.is_ascii();
-    let mut ri_count = usize::from(('\u{1f1e6}'..='\u{1f1ff}').contains(&first));
-    let mut encoded = [0_u8; 4];
-    for (index, ch) in chars {
-        if in_zwj {
-            in_zwj = ch == '\u{200d}';
-            can_modify = !ch.is_ascii();
-            ri_count = 0;
-            continue;
-        }
-        if ch == '\u{200d}' {
-            in_zwj = true;
-            ri_count = 0;
-            continue;
-        }
-        if ('\u{1f1e6}'..='\u{1f1ff}').contains(&ch) && ri_count % 2 == 1 {
-            ri_count += 1;
-            can_modify = false;
-            continue;
-        }
-        if ('\u{1f3fb}'..='\u{1f3ff}').contains(&ch) && can_modify {
-            can_modify = false;
-            ri_count = 0;
-            continue;
-        }
-        let zero_or_tag = matches!(ch, '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}')
-            || ('\u{e0020}'..='\u{e007f}').contains(&ch)
-            || text::width(ch.encode_utf8(&mut encoded)) == 0;
-        if zero_or_tag {
-            ri_count = 0;
-            continue;
-        }
-        return index;
-    }
-    value.len()
-}
-
 #[derive(Debug)]
 struct ScreenState {
     cols: usize,
@@ -741,7 +698,7 @@ impl ScreenState {
 
     fn write_text(&mut self, mut slice: &str) {
         while !slice.is_empty() {
-            let end = next_unit_end(slice);
+            let end = text::display_unit_end(slice);
             self.write_unit(&slice[..end]);
             slice = &slice[end..];
         }
@@ -1219,9 +1176,87 @@ async fn live_refresh_cancellation_keeps_completed_rows_and_clears_the_footer() 
             .ok_or_else(|| format!("missing cancelled summary in {lines:?}"))?;
         assert!(cancel_index >= 2, "{lines:?}");
         assert!(!recorder.text().contains("Refreshed"), "{lines:?}");
-        Ok(())
+        run_live_browser_cancel_case().await
     })
     .await
+}
+
+fn has_saved_snapshot(path: &std::path::Path, vault: &Arc<dyn CredentialVault>, id: Uuid) -> bool {
+    let Ok(db) = AccountRegistry::with_vault(path, Arc::clone(vault)) else {
+        return false;
+    };
+    let Ok(rows) = db.snapshots() else {
+        return false;
+    };
+    rows.into_iter()
+        .any(|(account, _, snap)| account.id == id && snap.is_some())
+}
+
+async fn run_live_browser_cancel_case() -> Result<(), Failure> {
+    use jackin_core::HostPath;
+    use jackin_usage::accounts::DATABASE_PATH;
+    use jackin_usage::browser_bridge::BridgeToExtension;
+
+    use super::usage_capture::{ConnectedExtension, platform_capture};
+
+    let world = World::builder().build()?;
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let mut cli = Harness::new(&world);
+    cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
+    let path = dir.path().join(DATABASE_PATH);
+    let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+    let first = db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "First",
+        "org-cancel-first",
+    )?;
+    db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Second", "org-cancel-second")?;
+    drop(db);
+
+    let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
+    let cancel = CancellationToken::new();
+    let recorder = TerminalRecorder::new(100, 30);
+    let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
+    let refresh = cli
+        .command(&["usage", "refresh"])
+        .terminal(terminal)
+        .cancel(cancel.clone())
+        .run_with_writer(Box::new(recorder.clone()));
+    let vault = Arc::clone(&cli.usage_vault);
+    let interrupt = async {
+        until(|| !recorder.cursor_visible() && recorder.text().contains("Browser capture")).await?;
+        let BridgeToExtension::Refresh { request_id, .. } = extension.receive().await? else {
+            return Err("expected refresh from the native host".into());
+        };
+        let mut capture = platform_capture("org-cancel-first");
+        capture["type"] = json!("capture");
+        capture["request_id"] = json!(request_id);
+        extension.send(&capture).await?;
+        until(|| has_saved_snapshot(&path, &vault, first)).await?;
+        cancel.cancel();
+        Ok::<(), Failure>(())
+    };
+    let (ran, interrupt) = tokio::join!(refresh, interrupt);
+    interrupt?;
+    let ran = ran?;
+    assert_eq!(ran.exit, ExitClass::Cancelled, "{ran:?}");
+    recorder.assert_settled()?;
+    let lines = recorder.all_lines();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("  ok   "))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Cancelled after 1 of 2 accounts (1 interrupted) · ")),
+        "{lines:?}"
+    );
+    Ok(())
 }
 
 async fn run_short_height_case(rows: u16) -> Result<(), Failure> {

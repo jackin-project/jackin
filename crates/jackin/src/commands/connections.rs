@@ -12,7 +12,7 @@ pub(super) use overview::overview;
 pub(super) use providers::show as providers;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::{IsTerminal, Stdin};
 use std::path::PathBuf;
@@ -620,6 +620,7 @@ pub(super) struct RefreshOutcome {
     pub(super) total: usize,
     pub(super) skipped: BTreeMap<Uuid, SkipReason>,
     pub(super) messages: BTreeMap<Uuid, String>,
+    recorded: BTreeSet<Uuid>,
     pub(super) hubs_failed: usize,
 }
 
@@ -640,7 +641,12 @@ impl RefreshOutcome {
         self.messages.contains_key(&id)
     }
 
+    fn recorded(&self, id: Uuid) -> bool {
+        self.recorded.contains(&id)
+    }
+
     fn record(&mut self, id: Uuid, result: Result<Option<SkipReason>, LoginError>) {
+        self.recorded.insert(id);
         match result {
             Ok(Some(reason)) => {
                 self.skipped.insert(id, reason);
@@ -1012,10 +1018,7 @@ impl RefreshRun<'_> {
             return Ok(());
         };
         for account in accounts {
-            if !self.metadata.contains_key(&account.id)
-                || self.outcome.messages.contains_key(&account.id)
-                || self.outcome.skipped.contains_key(&account.id)
-            {
+            if !self.metadata.contains_key(&account.id) || self.outcome.recorded(account.id) {
                 continue;
             }
             if after.get(&account.id) != before.get(&account.id) {
@@ -1031,6 +1034,9 @@ impl RefreshRun<'_> {
         result: Result<Option<SkipReason>, LoginError>,
         elapsed: Duration,
     ) -> Result<(), CommandError> {
+        if self.outcome.recorded(id) {
+            return Ok(());
+        }
         if let RefreshOutput::Quiet { io, json: true, .. } = &mut self.output
             && let Err(error) = &result
         {
@@ -1114,13 +1120,13 @@ fn selected(
 
 type BrowserSnapshots = BTreeMap<Uuid, (Option<i64>, Option<String>)>;
 
-fn browser_ids(accounts: &[ConnectedAccount]) -> std::collections::BTreeSet<Uuid> {
+fn browser_ids(accounts: &[ConnectedAccount]) -> BTreeSet<Uuid> {
     accounts.iter().map(|account| account.id).collect()
 }
 
 fn browser_snapshot_state(
     db: &AccountRegistry,
-    ids: &std::collections::BTreeSet<Uuid>,
+    ids: &BTreeSet<Uuid>,
 ) -> Result<BrowserSnapshots, jackin_usage::accounts::ConnectionError> {
     Ok(db
         .snapshots()?
