@@ -271,7 +271,16 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> BTreeMap<(&str, Times
     by_bucket
 }
 
-fn blocked_by_overall(
+fn scoped_group(key: &str) -> &str {
+    match key {
+        "spark" | "sparkWeekly" => "spark",
+        "3p-5h" | "3p-weekly" => "3p",
+        "gemini-5h" | "gemini-weekly" => "gemini",
+        _ => key,
+    }
+}
+
+fn blocked_by_limit(
     account: &AccountQuota,
     candidate: &Meter,
     at: Timestamp,
@@ -281,8 +290,12 @@ fn blocked_by_overall(
         return false;
     }
     account.meters().any(|other| {
-        !other.rolled_over
-            && other.role == Role::Overall
+        let same_scope = other.role == Role::Overall
+            || (other.role == Role::Scoped
+                && candidate.role == Role::Scoped
+                && scoped_group(&other.key) == scoped_group(&candidate.key));
+        same_scope
+            && !other.rolled_over
             && other.live(now)
             && other.fraction().get() >= 1.0 - EPSILON
             && other.resets_at.is_none_or(|block_at| at <= block_at)
@@ -298,7 +311,7 @@ fn quota_window(account: &AccountQuota, now: Timestamp) -> Option<(&Meter, Times
             (!meter.rolled_over
                 && at > now
                 && used <= MAX_USED + EPSILON
-                && !blocked_by_overall(account, meter, at, now))
+                && !blocked_by_limit(account, meter, at, now))
             .then_some((meter, at, (1.0 - used).max(0.0)))
         })
         .min_by(

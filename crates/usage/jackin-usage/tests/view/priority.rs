@@ -398,11 +398,31 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
             meter("Extra usage", Role::Addon, 0.2, Some(at(DAY))),
         ],
     );
+    let scoped_blocked = account(
+        33,
+        "spark_blocked",
+        Vec::new(),
+        vec![
+            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
+            meter("sparkWeekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
+        ],
+    );
+    let unrelated_scope_open = account(
+        34,
+        "other_scope",
+        Vec::new(),
+        vec![
+            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
+            meter("3p-weekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
+        ],
+    );
 
     let rows = spend_priority_rows(&view(vec![
         blocked,
         session_hit_but_weekly_has_headroom,
         addon_still_available,
+        scoped_blocked,
+        unrelated_scope_open,
     ]));
     let summary: Vec<_> = rows
         .iter()
@@ -411,6 +431,7 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
     assert_eq!(
         summary,
         [
+            ("other_scope", "spark · 50% left"),
             ("addon_open", "Extra usage · 80% left"),
             ("weekly_open", "Weekly · 50% left"),
         ],
