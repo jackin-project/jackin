@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,19 +16,39 @@ use jackin_usage::browser_bridge::{
     write_frame,
 };
 use serde_json::{Value, json};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
 
 use super::support::{Failure, Harness, ScriptedTerminal, Step};
 
 pub(super) struct ConnectedExtension {
     input: ChildStdin,
-    output: ChildStdout,
-    _host: Child,
+    output: mpsc::Receiver<io::Result<String>>,
+    host: Child,
 }
 
 impl ConnectedExtension {
     pub(super) async fn start(database: &Path, home: &Path) -> Result<Self, Failure> {
-        let mut host = Command::new("/usr/bin/env")
+        let mut extension = Self::spawn(database, home, None)?;
+        extension.hello(2).await?;
+        if !matches!(
+            extension.receive().await?,
+            BridgeToExtension::HelloAck {
+                protocol_version: 2
+            }
+        ) {
+            return Err("native host did not accept the extension".into());
+        }
+        Ok(extension)
+    }
+
+    pub(super) fn spawn(
+        database: &Path,
+        home: &Path,
+        runtime: Option<&Path>,
+    ) -> Result<Self, Failure> {
+        let mut command = Command::new("/usr/bin/env");
+        command
             .arg(env!("CARGO_BIN_EXE_jackin"))
             .args(["usage", "browser-bridge", "--database"])
             .arg(database)
@@ -35,41 +56,100 @@ impl ConnectedExtension {
             .env("HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut extension = Self {
-            input: host.stdin.take().ok_or("missing native host stdin")?,
-            output: host.stdout.take().ok_or("missing native host stdout")?,
-            _host: host,
-        };
-        extension
-            .send(&json!({
-                "type": "hello",
-                "protocol_version": 2,
-                "extension_version": "0.1.0",
-                "browser": "chromium",
-            }))
-            .await?;
-        if !matches!(
-            extension.receive().await?,
-            BridgeToExtension::HelloAck { .. }
-        ) {
-            return Err("native host did not accept the extension".into());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(runtime) = runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
         }
-        Ok(extension)
+        let mut host = command.spawn()?;
+        let input = host.stdin.take().ok_or("missing native host stdin")?;
+        let mut stdout = host.stdout.take().ok_or("missing native host stdout")?;
+        let (send, output) = mpsc::channel(8);
+        drop(tokio::spawn(async move {
+            while let Some(frame) = tokio::select! {
+                () = send.closed() => None,
+                frame = read_frame(&mut stdout) => frame.transpose(),
+            } {
+                let failed = frame.is_err();
+                if send.send(frame).await.is_err() || failed {
+                    break;
+                }
+            }
+        }));
+        Ok(Self {
+            input,
+            output,
+            host,
+        })
     }
 
-    async fn send(&mut self, message: &Value) -> TestResult {
+    pub(super) fn pid(&self) -> Result<u32, Failure> {
+        self.host
+            .id()
+            .ok_or_else(|| "missing native host pid".into())
+    }
+
+    pub(super) async fn hello(&mut self, version: u32) -> TestResult {
+        self.send(&json!({
+            "type": "hello",
+            "protocol_version": version,
+            "extension_version": "0.1.0",
+            "browser": "chromium",
+        }))
+        .await
+    }
+
+    pub(super) async fn send(&mut self, message: &Value) -> TestResult {
         write_frame(&mut self.input, &message.to_string()).await?;
         Ok(())
     }
 
-    async fn receive(&mut self) -> Result<BridgeToExtension, Failure> {
-        let frame = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut self.output))
+    async fn next_frame(&mut self) -> Result<String, Failure> {
+        Ok(self
+            .output
+            .recv()
             .await
-            .map_err(|_| "timed out waiting for the native host")??
-            .ok_or("native host closed the connection")?;
+            .ok_or("native host closed the connection")??)
+    }
+
+    pub(super) async fn receive_next(&mut self) -> Result<BridgeToExtension, Failure> {
+        Ok(serde_json::from_str(&self.next_frame().await?)?)
+    }
+
+    pub(super) async fn receive(&mut self) -> Result<BridgeToExtension, Failure> {
+        tokio::time::timeout(Duration::from_secs(10), self.receive_next())
+            .await
+            .map_err(|_| "timed out waiting for the native host")?
+    }
+
+    pub(super) async fn receive_value(&mut self) -> Result<Value, Failure> {
+        let frame = tokio::time::timeout(Duration::from_secs(10), self.next_frame())
+            .await
+            .map_err(|_| "timed out waiting for the native host")??;
         Ok(serde_json::from_str(&frame)?)
+    }
+
+    pub(super) async fn finish(self) -> TestResult {
+        drop(self.input);
+        successful_host_exit(wait_for_host(self.host).await?)
+    }
+
+    pub(super) async fn terminate(self) -> TestResult {
+        let pid = rustix::process::Pid::from_raw(self.pid()?.try_into()?)
+            .ok_or("invalid native host pid")?;
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM)?;
+        let output = wait_for_host(self.host).await?;
+        drop(self.input);
+        successful_host_exit(output)
+    }
+
+    pub(super) async fn expect_rejection(mut self, message: &str) -> TestResult {
+        let output = wait_for_host(self.host).await?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(self.output.recv().await.is_none());
+        Ok(())
     }
 
     pub(super) async fn answer_refresh(&mut self, captures: &[Value]) -> TestResult {
@@ -114,6 +194,27 @@ impl ConnectedExtension {
             "results": results,
         }))
         .await
+    }
+}
+
+async fn wait_for_host(host: Child) -> Result<Output, Failure> {
+    Ok(
+        tokio::time::timeout(Duration::from_secs(10), host.wait_with_output())
+            .await
+            .map_err(|_| "timed out waiting for the native host to exit")??,
+    )
+}
+
+fn successful_host_exit(output: Output) -> TestResult {
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "native host exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into())
     }
 }
 
