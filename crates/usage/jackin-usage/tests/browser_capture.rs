@@ -305,6 +305,48 @@ fn openai_extracts_scoped_grants_expiry_and_offer_into_snapshot() -> TestResult 
 }
 
 #[test]
+fn openai_requires_active_organization_evidence_to_match_the_request() -> TestResult {
+    let page = page(OPENAI_PAGE)?;
+    let grants = |active_org| {
+        response(
+            OPENAI_GRANTS,
+            "GET",
+            200,
+            Some("org-A"),
+            None,
+            json!({"active_org_id": active_org, "total_available": 1}),
+        )
+    };
+    let offer = |active_org| {
+        response(
+            OPENAI_OFFER,
+            "GET",
+            200,
+            Some("org-A"),
+            None,
+            json!({"active_org_id": active_org, "state": "eligible"}),
+        )
+    };
+    assert_eq!(
+        extract_openai_platform("org-A", &page, &[grants("org-B")?], NOW),
+        ExtractOutcome::IdentityMismatch {
+            observed: "org-B".into()
+        },
+    );
+    for (active_org, probe) in [("org-A", "confirmed"), ("org-B", "inconclusive")] {
+        let snapshot: Value = serde_json::from_slice(&ready(extract_openai_platform(
+            "org-A",
+            &page,
+            &[grants("org-A")?, offer(active_org)?],
+            NOW,
+        ))?)?;
+        assert_eq!(snapshot["identity"], "org-A");
+        assert_eq!(snapshot["offer_probe"], probe);
+    }
+    Ok(())
+}
+
+#[test]
 fn openai_distinguishes_signed_out_wrong_organization_and_invalid_credit_balance() -> TestResult {
     let billing_page = page(OPENAI_PAGE)?;
     let signed_out = page("https://auth.openai.com/log-in")?;

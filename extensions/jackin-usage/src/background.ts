@@ -378,7 +378,7 @@ function observeRequest(details: chrome.webRequest.RequestDetails): void {
 async function completeOpenAiRequest(details: chrome.webRequest.CompletedDetails): Promise<void> {
   const request = openAiRequests.get(details.requestId);
   openAiRequests.delete(details.requestId);
-  if (!request || request.url !== details.url || request.tabId !== details.tabId ||
+  if (request?.url !== details.url || request.tabId !== details.tabId ||
       request.documentId !== details.documentId || details.statusCode < 200 || details.statusCode >= 300) return;
   const tab = await chrome.tabs.get(details.tabId);
   const pageUrl = billingPageUrl(tab.url);
@@ -501,7 +501,7 @@ async function openAiCookieFingerprint(): Promise<string | null> {
   const cookies = await chrome.cookies.getAll({ url: OPENAI_SESSION });
   if (!cookies.length) return null;
   const entries = cookies.map(({ name, value, domain, path, storeId, partitionKey }) =>
-    JSON.stringify([name, value, domain, path, storeId, partitionKey])).sort();
+    JSON.stringify([name, value, domain, path, storeId, partitionKey])).sort((a, b) => a.localeCompare(b));
   const bytes = new TextEncoder().encode(JSON.stringify(entries));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -931,9 +931,13 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 });
 
 async function startup(): Promise<void> {
-  const alarm = await chrome.alarms.get(KEEPALIVE_ALARM);
-  if (!alarm) await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 25 / 60 });
+  connect();
+  try {
+    const alarm = await chrome.alarms.get(KEEPALIVE_ALARM);
+    if (!alarm) await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 25 / 60 });
+  } catch {
+    return;
+  }
 }
 
-startup().catch(() => {});
-connect();
+queueMicrotask(() => { void startup(); });

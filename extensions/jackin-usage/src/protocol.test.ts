@@ -143,6 +143,31 @@ test("projects only typed OpenAI grant and offer fields into the URL-only millis
   expect(makeCapture({ ...input, observedAtMs: 1700000000 })).toBeNull();
 });
 
+test("validates the active organization in OpenAI grants and sharing responses", () => {
+  const identity = "org-A";
+  const cases = [
+    {
+      path: "/dashboard/billing/credit_grants",
+      body: (active_org_id: unknown) => ({ org_id: identity, active_org_id, total_available: 5.2 }),
+    },
+    {
+      path: "/dashboard/organization/data_sharing",
+      body: (active_org_id: unknown) => ({ organization_id: identity, offer: { active_org_id, state: "enrolled" } }),
+    },
+  ];
+  for (const { path, body } of cases) {
+    const project = (activeOrg: unknown) => projectResponse({
+      provider: "openai-platform", identity, method: "GET", status: 200,
+      url: "https://api.openai.com" + path, body: JSON.stringify(body(activeOrg)),
+    });
+    expect(project("org-B")).toBeNull();
+    expect(project(123)).toBeNull();
+    const response = project(identity);
+    expect(response?.request_org_header).toBe(identity);
+    expect(response && JSON.parse(response.body).active_org_id).toBe(identity);
+  }
+});
+
 test("projects Google credits only from account-bound reads with explicit availability", () => {
   const identity = "012345-ABCDEF-678901";
   const other = "012345-ABCDEF-678900";

@@ -21,7 +21,7 @@ const googleBalanceFields = [
   "remainingCredit", "remainingCredits", "availableCredit", "availableCredits",
   "availableAmount", "available_amount", "availableBalance", "creditBalance",
 ];
-const openAiOrgFields = ["org_id", "organization_id"];
+const openAiOrgFields = ["org_id", "organization_id", "active_org_id"];
 const openAiOfferStates = new Set([
   "eligible", "enrolled", "claimed", "opted_out", "opted-out", "optedout",
   "disabled", "none", "not_enrolled", "not enrolled", "not eligible", "not_eligible",

@@ -309,7 +309,7 @@ function parseGoogleRecipeBody(value: unknown): { body: string; identity: string
     const record = asRecord(JSON.parse(value));
     if (!record) return null;
     const identities = new Set<string>();
-    const entries = Object.keys(record).sort().map((key) => [key, record[key]] as const);
+    const entries = Object.keys(record).sort((a, b) => a.localeCompare(b)).map((key) => [key, record[key]] as const);
     for (const [key, item] of entries) {
       if (googleAccountFields.has(key)) {
         const identity = normalizeIdentity("google-cloud-billing", item);
