@@ -1350,8 +1350,7 @@ async fn refresh_extension_batch(
                 .lock()
                 .await
                 .remove(&extension_id)
-                .map(|entry| entry.captures)
-                .unwrap_or_default();
+                .map_or_default(|entry| entry.captures);
             if sent {
                 let _sent = tokio::time::timeout(
                     DISCOVERY_TIMEOUT,
