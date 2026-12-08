@@ -397,6 +397,48 @@ fn a_failed_add_leaves_no_row_and_no_orphaned_slot() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn removing_browser_snapshot_accounts_cleans_legacy_vault_slots() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut registry = db(&path, &vault)?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Platform",
+        "org-legacy",
+    )?;
+    let slot: String = rusqlite::Connection::open(&path)?.query_row(
+        "SELECT slot FROM accounts WHERE id=?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    let slot = Uuid::parse_str(&slot)?;
+    vault
+        .values
+        .lock()
+        .map_err(|_| "vault poisoned")?
+        .insert(slot, b"legacy browser session".to_vec());
+
+    registry.remove(id)?;
+
+    assert!(
+        !vault
+            .values
+            .lock()
+            .map_err(|_| "vault poisoned")?
+            .contains_key(&slot)
+    );
+    let missing_entry = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Platform",
+        "org-missing-entry",
+    )?;
+    registry.remove(missing_entry)?;
+    assert!(registry.list()?.is_empty());
+    Ok(())
+}
+
 #[path = "dashboard/tests.rs"]
 mod dashboard_tests;
 

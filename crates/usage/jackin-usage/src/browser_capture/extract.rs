@@ -637,7 +637,7 @@ fn is_openai_data_sharing_url(url: &str) -> bool {
     })
 }
 
-pub(crate) fn parse_openai_data_sharing_dom(page: &PageSnapshot) -> OfferProbe {
+pub(crate) fn parse_openai_data_sharing_dom(page: &PageSnapshot, now: i64) -> OfferProbe {
     if !is_openai_data_sharing_url(&page.url) {
         return OfferProbe::Pending;
     }
@@ -695,7 +695,7 @@ pub(crate) fn parse_openai_data_sharing_dom(page: &PageSnapshot) -> OfferProbe {
                 })
                 .unwrap_or_default()
                 .to_owned(),
-            expires_at: parse_expiry_from_text(text, 0),
+            expires_at: parse_expiry_from_text(text, now),
             value: None,
             unit: None,
         }))
@@ -848,7 +848,7 @@ pub(crate) fn step_openai_accumulator(
         OfferProbe::Confirmed(_) => api_probe,
         OfferProbe::Pending | OfferProbe::Inconclusive => {
             let dom_probe = if allow_headerless_fallback {
-                parse_openai_data_sharing_dom(page)
+                parse_openai_data_sharing_dom(page, now)
             } else {
                 OfferProbe::Inconclusive
             };
@@ -1026,6 +1026,13 @@ fn gcp_billing_account_from_url(url: &str) -> Option<Result<String, &'static str
 struct GcpReading {
     available_minor: f64,
     currency: String,
+    expires_at: Option<i64>,
+    trial_active: Option<bool>,
+    label: Option<String>,
+}
+
+#[derive(Default)]
+struct GcpMetadata {
     expires_at: Option<i64>,
     trial_active: Option<bool>,
     label: Option<String>,
@@ -1481,6 +1488,86 @@ fn parse_gcp_dom(page: &PageSnapshot, now: i64) -> Result<Option<GcpReading>, St
     }))
 }
 
+fn parse_gcp_dom_metadata(page: &PageSnapshot, now: i64) -> GcpMetadata {
+    let lower = page.text.to_ascii_lowercase();
+    let windows = gcp_balance_windows(&page.text);
+    let expires_at = windows
+        .iter()
+        .filter_map(|window| parse_expiry_from_text(window, now))
+        .filter(|expiry| *expiry > now)
+        .min();
+    let trial_active = if lower.contains("trial ended") || lower.contains("trial expired") {
+        Some(false)
+    } else if lower.contains("free trial") {
+        Some(true)
+    } else {
+        None
+    };
+    let label = if lower.contains("welcome credit") {
+        Some("Welcome credit".to_owned())
+    } else if lower.contains("free trial credit") {
+        Some("Free Trial credit".to_owned())
+    } else {
+        None
+    };
+    GcpMetadata {
+        expires_at,
+        trial_active,
+        label,
+    }
+}
+
+fn merge_gcp_metadata(
+    expected_billing_id: &str,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    now: i64,
+) -> GcpMetadata {
+    let mut expiries = Vec::new();
+    let mut trial_active = None;
+    let mut label = None;
+    for response in responses.iter().rev().filter(|response| {
+        response.status < 400
+            && is_gcp_billing_api_url(&response.url)
+            && gcp_response_matches_account(expected_billing_id, response)
+    }) {
+        let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
+            continue;
+        };
+        if let Some(expiry) = find_gcp_expiry(&value, 0).filter(|expiry| *expiry > now) {
+            expiries.push(expiry);
+        }
+        if trial_active.is_none() {
+            trial_active = find_gcp_trial_active(&value, 0);
+        }
+        if label.is_none() {
+            let body_lower = response.body.to_ascii_lowercase();
+            label = if body_lower.contains("welcome credit") {
+                Some("Welcome credit".to_owned())
+            } else if body_lower.contains("free trial credit") {
+                Some("Free Trial credit".to_owned())
+            } else {
+                None
+            };
+        }
+    }
+    let dom = parse_gcp_dom_metadata(page, now);
+    if trial_active.is_none() {
+        trial_active = dom.trial_active;
+    }
+    if label.is_none() {
+        label = dom.label;
+    }
+    if let Some(expiry) = dom.expires_at {
+        expiries.push(expiry);
+    }
+    GcpMetadata {
+        expires_at: expiries.into_iter().min(),
+        trial_active,
+        label,
+    }
+}
+
 fn merge_gcp_evidence(
     expected_billing_id: &str,
     page: &PageSnapshot,
@@ -1601,6 +1688,24 @@ pub(crate) fn step_gcp_accumulator(
         .is_some_and(|parsed| parsed.path().to_ascii_lowercase().contains("credits"));
     let Some(reading) = merge_gcp_evidence(&accumulator.expected_billing_id, page, responses, now)?
     else {
+        let metadata = merge_gcp_metadata(&accumulator.expected_billing_id, page, responses, now);
+        if let Some(balance) = accumulator.balance.as_mut() {
+            if let Some(expiry) = metadata.expires_at {
+                balance.expires_at = Some(expiry);
+                balance.grants_verified = true;
+            }
+            if metadata.label.is_some()
+                && balance
+                    .label
+                    .as_deref()
+                    .is_none_or(|label| label == "Cloud credit balance")
+            {
+                balance.label = metadata.label;
+            }
+        }
+        if metadata.trial_active.is_some() {
+            accumulator.trial_active = metadata.trial_active;
+        }
         return Ok(());
     };
     let previous = accumulator.balance.as_ref();
@@ -2221,4 +2326,148 @@ fn parse_expiry_from_text(text: &str, now: i64) -> Option<i64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000;
+    const BILLING_ID: &str = "012345-ABCDEF-678901";
+
+    fn gcp_response(body: Value) -> CapturedResponse {
+        CapturedResponse {
+            url: format!(
+                "https://cloudbilling.clients6.google.com/v1/billingAccounts/{BILLING_ID}/credits"
+            ),
+            status: 200,
+            request_org_header: None,
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn gcp_accumulator_merges_metadata_after_money_responses_are_cleared() {
+        let page = PageSnapshot {
+            url: format!("https://console.cloud.google.com/billing/{BILLING_ID}"),
+            title: "Billing".to_owned(),
+            text: "Loading".to_owned(),
+        };
+        let mut accumulator = GcpAccumulator {
+            expected_billing_id: BILLING_ID.to_owned(),
+            verified_account: true,
+            balance: None,
+            trial_active: None,
+            credits_page_visited: false,
+        };
+        let initial = gcp_response(json!({
+            "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+            "remainingAmount": {"currencyCode": "USD", "units": "80"},
+            "trialActive": true
+        }));
+        step_gcp_accumulator(&mut accumulator, &page, &[initial], NOW).unwrap();
+        let metadata = gcp_response(json!({
+            "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+            "expirationTime": 1_900_000_000,
+            "trialActive": false
+        }));
+        step_gcp_accumulator(&mut accumulator, &page, &[metadata], NOW).unwrap();
+
+        let balance = accumulator.balance.as_ref().unwrap();
+        assert_eq!(balance.available_minor, 8_000.0);
+        assert_eq!(balance.currency, "USD");
+        assert_eq!(balance.expires_at, Some(1_900_000_000));
+        assert!(balance.grants_verified);
+        assert_eq!(accumulator.trial_active, Some(false));
+
+        let expired_metadata = gcp_response(json!({
+            "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+            "expirationTime": NOW - 1
+        }));
+        step_gcp_accumulator(&mut accumulator, &page, &[expired_metadata], NOW).unwrap();
+        let balance = accumulator.balance.as_ref().unwrap();
+        assert_eq!(balance.expires_at, Some(1_900_000_000));
+        assert!(balance.grants_verified);
+    }
+
+    #[test]
+    fn gcp_accumulator_merges_dom_metadata_without_a_balance() {
+        let page = PageSnapshot {
+            url: format!("https://console.cloud.google.com/billing/{BILLING_ID}"),
+            title: "Billing".to_owned(),
+            text: "Loading".to_owned(),
+        };
+        let mut accumulator = GcpAccumulator {
+            expected_billing_id: BILLING_ID.to_owned(),
+            verified_account: true,
+            balance: None,
+            trial_active: None,
+            credits_page_visited: false,
+        };
+        let initial = gcp_response(json!({
+            "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+            "remainingAmount": {"currencyCode": "USD", "units": "80"},
+            "trialActive": true
+        }));
+        step_gcp_accumulator(&mut accumulator, &page, &[initial], NOW).unwrap();
+
+        let metadata_free_page = PageSnapshot {
+            text: "Billing overview".to_owned(),
+            ..page.clone()
+        };
+        step_gcp_accumulator(&mut accumulator, &metadata_free_page, &[], NOW).unwrap();
+        let balance = accumulator.balance.as_ref().unwrap();
+        assert_eq!(balance.available_minor, 8_000.0);
+        assert_eq!(balance.currency, "USD");
+        assert_eq!(balance.expires_at, None);
+        assert!(!balance.grants_verified);
+        assert_eq!(accumulator.trial_active, Some(true));
+
+        let dom_metadata_page = PageSnapshot {
+            text: "Free Trial credit\n30 days remaining\nTrial ended".to_owned(),
+            ..page
+        };
+        step_gcp_accumulator(&mut accumulator, &dom_metadata_page, &[], NOW).unwrap();
+        let balance = accumulator.balance.as_ref().unwrap();
+        assert_eq!(balance.available_minor, 8_000.0);
+        assert_eq!(balance.currency, "USD");
+        assert_eq!(balance.expires_at, Some(NOW + 30 * DAY_SECS));
+        assert_eq!(balance.label.as_deref(), Some("Free Trial credit"));
+        assert!(balance.grants_verified);
+        assert_eq!(accumulator.trial_active, Some(false));
+    }
+
+    #[test]
+    fn openai_data_sharing_dom_uses_capture_clock_for_relative_expiry() {
+        let page = PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/data-controls/sharing"
+                .to_owned(),
+            title: "Data sharing".to_owned(),
+            text: "Data sharing\nYou are enrolled\n30 days remaining".to_owned(),
+        };
+
+        let mut accumulator = OpenAiAccumulator {
+            expected_org: "org-example".to_owned(),
+            verified_org: true,
+            api_grants_verified: false,
+            fallback_used: false,
+            balance: None,
+            data_sharing: OfferProbe::Pending,
+        };
+        step_openai_accumulator(&mut accumulator, &page, &[], &[], NOW);
+        let OfferProbe::Confirmed(Some(offer)) = &accumulator.data_sharing else {
+            panic!("expected confirmed data sharing offer");
+        };
+        assert_eq!(offer.expires_at, Some(NOW + 30 * DAY_SECS));
+
+        let page_without_expiry = PageSnapshot {
+            text: "Data sharing\nYou are enrolled".to_owned(),
+            ..page
+        };
+        step_openai_accumulator(&mut accumulator, &page_without_expiry, &[], &[], NOW);
+        let OfferProbe::Confirmed(Some(offer)) = &accumulator.data_sharing else {
+            panic!("expected confirmed data sharing offer without expiry");
+        };
+        assert_eq!(offer.expires_at, None);
+    }
 }

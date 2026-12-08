@@ -989,9 +989,9 @@ async fn claude_capture_import_waits_for_the_account_lease() -> Result<()> {
 }
 
 #[derive(Debug)]
-struct FailingDeleteVault;
+struct EmptyVault;
 
-impl jackin_usage::accounts::CredentialVault for FailingDeleteVault {
+impl jackin_usage::accounts::CredentialVault for EmptyVault {
     fn store(
         &self,
         _slot: uuid::Uuid,
@@ -1005,15 +1005,15 @@ impl jackin_usage::accounts::CredentialVault for FailingDeleteVault {
     }
 
     fn delete(&self, _slot: uuid::Uuid) -> std::result::Result<(), ConnectionError> {
-        Err(ConnectionError::Vault)
+        Ok(())
     }
 }
 
 #[test]
-fn metadata_only_removal_does_not_require_credential_deletion() -> Result<()> {
+fn metadata_only_removal_succeeds_with_an_empty_vault() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::new(FailingDeleteVault);
+    let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::new(EmptyVault);
     let mut db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
     let id = db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
