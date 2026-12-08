@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+mod accounts;
 mod balances;
 mod details;
 mod exact;
 mod model;
+mod priority;
 mod render;
+mod resets;
 mod rows;
 mod width;
 

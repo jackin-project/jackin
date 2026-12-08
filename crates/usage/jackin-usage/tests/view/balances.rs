@@ -4,9 +4,10 @@
 use jackin_core::Timestamp;
 use jackin_testkit::assert_golden;
 use jackin_usage::accounts::UsageProvider;
-use jackin_usage::view::render::{self, Ctx};
+use jackin_usage::view::render::{self, Ctx, Tone};
 use jackin_usage::view::{
-    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows, report,
+    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
+    balances_lines, report,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
@@ -16,6 +17,14 @@ use super::{NOW, Result, Seeded};
 
 fn text(view: &jackin_usage::view::UsageView, width: u16) -> String {
     render::plain(&report(view, &Ctx::new(width), Report::Usage))
+}
+
+fn table_lines(report: &str) -> impl Iterator<Item = &str> {
+    report
+        .lines()
+        .skip_while(|line| !line.starts_with("Balances ("))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
 }
 
 #[test]
@@ -32,12 +41,9 @@ fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
     }
     let attention = wide.find("Needs attention").ok_or("missing attention")?;
     let balances = wide.find("Balances (").ok_or("missing balances")?;
-    let cards = wide.find("\nClaude").ok_or("missing cards")?;
-    assert!(attention < balances && balances < cards, "{wide}");
-    let table: Vec<&str> = wide
-        .lines()
-        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
-        .collect();
+    let accounts = wide.find("\nAccounts (").ok_or("missing accounts")?;
+    assert!(attention < balances && balances < accounts, "{wide}");
+    let table: Vec<&str> = table_lines(&wide).collect();
     assert!(table.len() >= 4, "{wide}");
     let width = table[0].width();
     for line in &table {
@@ -71,8 +77,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
         expires_at: Some(Timestamp(NOW.0 + 3 * 86_400)),
     });
     let wide = text(&view, 120);
-    let row = wide
-        .lines()
+    let row = table_lines(&wide)
         .find(|line| line.contains('│') && line.contains("1,234.50 USD"))
         .ok_or("missing prepaid row")?;
     let cells: Vec<&str> = row.split('│').map(str::trim).collect();
@@ -135,6 +140,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         duplicates: Vec::new(),
         main: None,
         secondary: Vec::new(),
+        hidden_meters: Vec::new(),
         notes: vec![Note::Balance {
             key: "platformCredits".to_owned(),
             label: "API credit balance".to_owned(),
@@ -258,7 +264,44 @@ fn balances_table_threshold_is_120_columns() -> Result<()> {
 }
 
 #[test]
-fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_shown() -> Result<()>
+fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
+    let day = 86_400;
+    let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+    let mut account = platform_account("wallet", "org-wallet");
+    let cases = [
+        (10.0, Some(-1), Tone::Strong, Tone::Crit),
+        (20.0, Some(day), Tone::Strong, Tone::Crit),
+        (30.0, Some(14 * day), Tone::Strong, Tone::Warn),
+        (40.0, Some(14 * day + 1), Tone::Plain, Tone::Plain),
+        (0.0, None, Tone::Dim, Tone::Dim),
+    ];
+    account.notes = cases
+        .iter()
+        .map(|&(amount, expires, _, _)| Note::Balance {
+            key: format!("balance-{amount}"),
+            label: format!("Wallet {amount}"),
+            amount,
+            unit: Unit::Money(Currency::USD),
+            approx: None,
+            expires_at: expires.map(|seconds| Timestamp(NOW.0 + seconds)),
+        })
+        .collect();
+    with_platform(&mut view, vec![account]);
+    let lines = balances_lines(&view, &Ctx::new(120));
+    let body = &lines[4..lines.len() - 1];
+    assert_eq!(body.len(), cases.len());
+    for (line, (amount, _, balance, expiry)) in body.iter().zip(cases) {
+        assert_eq!(line.0[10].text.trim(), format!("{amount} USD"));
+        assert_eq!(line.0[10].tone, balance, "{line:?}");
+        assert_eq!(line.0[13].tone, expiry, "{line:?}");
+    }
+    assert_eq!(body[4].0[13].text.trim(), "-");
+    Ok(())
+}
+
+#[test]
+fn balance_only_accounts_are_omitted_from_the_accounts_table_when_balances_are_shown() -> Result<()>
 {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
@@ -297,15 +340,18 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
     });
     let summary_120 = text(&view, 120);
     assert!(summary_120.contains("Balances ("), "{summary_120}");
+    let (_, accounts) = summary_120
+        .split_once("\nAccounts (")
+        .ok_or("missing accounts")?;
     assert!(
-        !summary_120.contains("  acct-a "),
-        "fresh balance-only card should be omitted at 120 cols:\n{summary_120}"
+        !accounts.contains("acct-a "),
+        "fresh balance-only account should be omitted at 120 cols:\n{summary_120}"
     );
     assert!(
-        summary_120.contains("  acct-stale "),
-        "stale balance-only card should remain visible at 120 cols:\n{summary_120}"
+        accounts.contains("acct-stale"),
+        "stale balance-only account should remain visible at 120 cols:\n{summary_120}"
     );
-    assert!(summary_120.contains("Free trial upgrade"), "{summary_120}");
+    assert!(accounts.contains("Free trial"), "{summary_120}");
     let summary_80 = text(&view, 80);
     assert!(!summary_80.contains("Balances ("), "{summary_80}");
     assert!(summary_80.contains("OpenAI Platform"), "{summary_80}");
@@ -477,10 +523,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
 
     with_platform(&mut view, vec![row, reset_row]);
     let rendered = text(&view, 120);
-    let table_lines: Vec<&str> = rendered
-        .lines()
-        .filter(|line| line.contains('│') || line.contains('┌') || line.contains('└'))
-        .collect();
+    let table_lines: Vec<&str> = table_lines(&rendered).collect();
     assert!(table_lines.len() >= 4, "{rendered}");
     let width = table_lines[0].width();
     assert!(width <= 120, "table width {width} > 120:\n{rendered}");
@@ -488,5 +531,40 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
         assert_eq!(line.width(), width, "{rendered}");
     }
     assert!(rendered.contains("reset 10m"), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn balances_deduplicate_duplicate_connections() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let id_a = Uuid::from_u128(101);
+    let id_b = Uuid::from_u128(102);
+    let mut a = platform_account("dup-a", "org-DDDDDDDDDDDDDDDD");
+    a.id = id_a;
+    a.duplicates = vec![id_b];
+    a.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 60,
+    };
+    let mut b = platform_account("dup-b", "org-DDDDDDDDDDDDDDDD");
+    b.id = id_b;
+    b.duplicates = vec![id_a];
+    b.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 120,
+    };
+    b.notes.push(Note::Balance {
+        key: "extraWallet".to_owned(),
+        label: "Extra wallet".to_owned(),
+        amount: 50.0,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: Some(Timestamp(NOW.0 + 2 * 86_400)),
+    });
+
+    with_platform(&mut view, vec![a, b]);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }

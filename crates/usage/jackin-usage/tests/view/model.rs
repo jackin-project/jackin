@@ -1417,11 +1417,21 @@ fn browser_capture_failure_renders_capture_failed_and_capture_command() -> Resul
         jackin_usage::view::Report::Usage,
     ));
     let expected_cmd = format!("jackin usage capture {id}");
+    let (_, accounts) = rendered
+        .split_once("\nAccounts (")
+        .ok_or("missing accounts")?;
+    let cells = accounts
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .flat_map(|line| line.split('│').map(str::trim))
+        .filter(|cell| !cell.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        rendered.contains("! capture failed: browser window was closed before sign-in finished"),
+        cells.contains("! capture failed: browser window was closed before sign-in finished"),
         "{rendered}"
     );
-    assert!(rendered.contains(&expected_cmd), "{rendered}");
+    assert!(accounts.contains(&expected_cmd), "{rendered}");
     assert!(!rendered.contains("refresh failed:"), "{rendered}");
     assert!(!rendered.contains("retry due"), "{rendered}");
     let (_, quota) = view.account(id).ok_or("missing account")?;
@@ -1732,6 +1742,7 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         duplicates: Vec::new(),
         main: None,
         secondary: Vec::new(),
+        hidden_meters: Vec::new(),
         notes: Vec::new(),
         facts: Vec::new(),
     };

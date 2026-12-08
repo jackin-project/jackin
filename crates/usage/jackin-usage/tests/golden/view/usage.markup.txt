@@ -11,6 +11,27 @@
               jackin account usage rm a0000014-0000-4000-8000-000000000014
 [yellow]Stale[/]  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 
+[bold]Spend first (9)[/]
+[bold]  1  [/]MiniMax · MiniMax Token Plan · Weekly 34% used
+     [red]in 8h 27m[/][dim] (Wed 07:04)[/] · [red]Use or lose; prioritize now[/]
+[bold]  2  [/]Claude · work@example.com · Weekly 9% used
+     [yellow]in 2d 15h[/][dim] (Fri 13:59)[/] · [yellow]Behind pace; shift work here[/]
+[bold]  3  [/]Antigravity (Google AI) · personal@example.com #a0000013 · Weekly <1% used
+     in 3d 20h[dim] (Sat 19:05)[/] · Untouched; route work here
+[bold]  3  [/]ChatGPT / Codex · work@example.com · Weekly 1% used
+     in 4d 6h[dim] (Sun 05:12)[/] · Untouched; route work here
+[bold]  3  [/]ChatGPT / Codex · home@example.com · Weekly 2% used
+     in 4d 12h[dim] (Sun 11:35)[/] · 1. Burn weekly first
+     [dim]└─ [/]1 ready full reset · in 7d 7h[dim] (2 Dec)[/] · [dim]2. Reset buffer; claim at cap[/]
+[bold]  4  [/]Z.AI · Z.ai Account · Weekly 0% used
+     in 5d 0h[dim] (Sun 22:49)[/] · Untouched; route work here
+[bold]  4  [/]Claude · work2@example.com · Weekly 2% used
+     in 5d 3h[dim] (Mon 02:00)[/] · Untouched; route work here
+[bold]  4  [/]OpenCode · work@example.com · Weekly 8% used
+     in 5d 8h[dim] (Mon 07:00)[/] · On pace; keep steady
+[bold]  4  [/]Kimi · Kimi Code · Weekly <1% used
+     in 5d 22h[dim] (Mon 21:33)[/] · On pace; keep steady
+
 [bold]Claude[/]                                                                [dim]2 accounts[/]
   [bold]work@example.com[/] · Ultra                           [yellow]stale · fetched 13h 57m ago[/]
     Weekly           [green]█[/][dim]░░░░░░░[/]   9% used  resets in 2d 15h · Fri 13:59

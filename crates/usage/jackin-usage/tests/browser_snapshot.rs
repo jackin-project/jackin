@@ -12,7 +12,6 @@ use jackin_usage::ProviderEndpoints;
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
 };
-use jackin_usage::browser_capture::BrowserAttachDiscovery;
 use jackin_usage::onboarding::OwnedLogin;
 use jackin_usage::onboarding::RefreshTrigger;
 use jackin_usage::view::{self, Attention, Note, Unit, ViewFilter};
@@ -206,7 +205,12 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     let write = jackin_core::CriticalWrite::begin();
     let secret = SecretBytes::new(b"fixture".to_vec());
     for provider in UsageProvider::ALL {
-        let snapshot = CandidateIdentity::BrowserSnapshot("org-fixture".into());
+        let identity = if provider == UsageProvider::GoogleCloudBilling {
+            "012345-ABCDEF-678901"
+        } else {
+            "org-fixture"
+        };
+        let snapshot = CandidateIdentity::BrowserSnapshot(identity.into());
         let added = db.add(&write, provider, "x", &snapshot, &secret);
         if matches!(
             provider,
@@ -223,8 +227,6 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     for kind in [
         CandidateIdentity::OAuth(Some("org-fixture".into())),
         CandidateIdentity::api_key(&Secret::new("sk-fixture".into())),
-        CandidateIdentity::BrowserSnapshot(String::new()),
-        CandidateIdentity::BrowserSnapshot("  ".into()),
     ] {
         for provider in [
             UsageProvider::OpenAiPlatform,
@@ -233,6 +235,23 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
             assert!(matches!(
                 db.add(&write, provider, "x", &kind, &secret),
                 Err(ConnectionError::CredentialKind)
+            ));
+        }
+    }
+    for identity in ["", "  "] {
+        for provider in [
+            UsageProvider::OpenAiPlatform,
+            UsageProvider::GoogleCloudBilling,
+        ] {
+            assert!(matches!(
+                db.add(
+                    &write,
+                    provider,
+                    "x",
+                    &CandidateIdentity::BrowserSnapshot(identity.into()),
+                    &secret
+                ),
+                Err(ConnectionError::Invalid)
             ));
         }
     }
@@ -256,7 +275,7 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
     let google = db.add_browser_snapshot_account(
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )?;
     let listed = db.list()?;
     for id in [openai, google] {
@@ -386,12 +405,12 @@ async fn google_snapshot_uses_currency_exponent_and_trial_offer_gate() -> Result
         &service,
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )
     .await?;
     let payload = serde_json::to_vec(&json!({
         "source": "browser-snapshot",
-        "identity": "billing-fixture",
+        "identity": "012345-ABCDEF-678901",
         "captured_at": NOW,
         "balance": {"available_minor": 30000, "currency": "SGD", "expires_at": NOW + 30 * DAY, "label": "Welcome credit"},
         "offer": {"kind": "free-trial-upgrade", "state": "eligible"},
@@ -558,20 +577,12 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
 -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    let active_port = temp.path().join("DevToolsActivePort");
-    std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
-    std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
-    let service = login(&path).with_browser_attach_discovery(
-        BrowserAttachDiscovery::default().with_devtools_active_port(active_port),
-    );
+    let service = login(&path);
     let id = register_browser_snapshot(
         &service,
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )
     .await?;
     let db = registry(&path)?;
@@ -612,6 +623,44 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
         .expect("account listed");
     assert_eq!(fetched, None);
     assert!(payload.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn whole_second_import_preserves_a_newer_browser_observation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + DAY))
+        .await?;
+    let (_, recorded) = stored(&path, id)?;
+    let mut recorded = recorded.expect("seeded browser snapshot");
+    recorded["observed_at_ms"] = json!(NOW * 1000 + 500);
+    let db = registry(&path)?;
+    db.put_snapshot(id, db.version(id)?, NOW, &recorded)?;
+    drop(db);
+
+    assert!(
+        service
+            .import_browser_snapshot(id, &openai_payload(NOW, NOW + 2 * DAY))
+            .await
+            .is_err()
+    );
+    assert_eq!(stored(&path, id)?, (Some(NOW), Some(recorded)));
+    assert!(registry(&path)?.failure(id)?.is_none());
+
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW + 1, NOW + 2 * DAY))
+        .await?;
+    assert_eq!(stored(&path, id)?.0, Some(NOW + 1));
     Ok(())
 }
 
@@ -968,7 +1017,6 @@ async fn claude_capture_import_waits_for_the_account_lease() -> Result<()> {
     let id = seed_claude(&path)?;
     let service = login(&path);
     let lock_path = temp.path().join("usage").join(format!("renew-{id}.lock"));
-    use std::os::unix::fs::PermissionsExt;
     let lock_file = std::fs::File::create(&lock_path)?;
     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
     lock_file.lock()?;

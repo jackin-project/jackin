@@ -6,7 +6,7 @@ hosted = false
 fork_runner = "ubuntu-26.04"
 default_branch = "main"
 timeout_minutes = 180
-exclude = ["vendor/sqlx-sqlite/**"]
+exclude = ["crates/usage/jackin-darwin-acl/**", "vendor/sqlx-sqlite/**"]
 
 [public_sources]
 git = [

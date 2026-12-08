@@ -53,6 +53,7 @@ pub(super) async fn show(
             schema: EXPORT_SCHEMA,
             generated_at: now.0,
             accounts,
+            spend_priority: Vec::new(),
             providers: None,
             summary: None,
         })?;

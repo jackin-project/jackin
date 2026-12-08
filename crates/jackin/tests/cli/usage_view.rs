@@ -301,3 +301,165 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
     })
     .await
 }
+
+const HOUR: i64 = 3_600;
+
+fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    let path = cli
+        .config_path
+        .as_path()
+        .parent()
+        .ok_or("config directory")?
+        .join(DATABASE_PATH);
+    let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+    let budget =
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "budget", "org-budget")?;
+    let usage =
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "work", "org-work")?;
+    db.put_snapshot(
+        budget,
+        db.version(budget)?,
+        USAGE_VIEW_NOW - 60,
+        &json!({
+            "resources": {
+                "prepaid": {
+                    "kind": "balance",
+                    "label": "Prepaid",
+                    "unit": "USD",
+                    "available": 200.0,
+                    "expiresAt": USAGE_VIEW_NOW + HOUR
+                },
+                "lateCredit": {
+                    "kind": "balance",
+                    "label": "Late credit",
+                    "unit": "USD",
+                    "available": 500.0,
+                    "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+                }
+            },
+            "resets": [{
+                "kind": "full",
+                "usable": true,
+                "remaining": 2,
+                "expiresAt": USAGE_VIEW_NOW + 6 * HOUR
+            }, {
+                "kind": "full",
+                "usable": true,
+                "remaining": 3,
+                "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+            }]
+        }),
+    )?;
+    db.put_snapshot(
+        usage,
+        db.version(usage)?,
+        USAGE_VIEW_NOW - 60,
+        &json!({
+            "resources": {
+                "weekly": {
+                    "kind": "quota",
+                    "unit": "percent",
+                    "used": 90.0,
+                    "limit": 100.0,
+                    "resetsAt": USAGE_VIEW_NOW + 3 * HOUR
+                },
+                "monthly": {
+                    "kind": "quota",
+                    "unit": "percent",
+                    "used": 50.0,
+                    "limit": 100.0,
+                    "resetsAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+                }
+            }
+        }),
+    )?;
+    Ok((budget, usage))
+}
+
+#[tokio::test]
+async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() -> TestResult {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let (budget, usage) = seed_spend_priority(&cli)?;
+        let expected = json!([
+            {
+                "rank": 1, "parallel_count": 2, "account_id": budget,
+                "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
+                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
+                "recommendation": "1. Spend 200 USD before Today 23:37",
+                "steps": [
+                    {
+                        "kind": "expiring_balance",
+                        "spendable": "200 USD · Prepaid",
+                        "deadline": "24 Nov (in 1h 0m)",
+                        "deadline_at": USAGE_VIEW_NOW + HOUR,
+                        "recommendation": "1. Spend 200 USD before Today 23:37"
+                    },
+                    {
+                        "kind": "reset_credit",
+                        "spendable": "2 ready full resets",
+                        "deadline": "25 Nov (in 6h 0m)",
+                        "deadline_at": USAGE_VIEW_NOW + 6 * HOUR,
+                        "recommendation": "2. Claim & burn before expiry"
+                    }
+                ]
+            },
+            {
+                "rank": 1, "parallel_count": 2, "account_id": usage,
+                "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
+                "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
+                "recommendation": "Low slack; save for bursts"
+            }
+        ]);
+        let commands = [
+            &["usage", "--json"][..],
+            &["usage", "snapshot", "--json"][..],
+        ];
+        for args in commands {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            let parsed: Value = serde_json::from_str(&ran.stdout)?;
+            assert_eq!(parsed["spend_priority"], expected, "{args:?}");
+        }
+
+        let account = usage.to_string();
+        let ran = cli
+            .run(&["usage", "snapshot", "--json", "--account", &account])
+            .await?;
+        ran.ok()?;
+        let parsed: Value = serde_json::from_str(&ran.stdout)?;
+        let mut single = expected[1].clone();
+        single["parallel_count"] = json!(1);
+        single["run"] = json!("now");
+        assert_eq!(parsed["spend_priority"], json!([single]));
+
+        let ran = cli
+            .run(&["usage", "details", "--json", "--account", &account])
+            .await?;
+        ran.ok()?;
+        let parsed: Value = serde_json::from_str(&ran.stdout)?;
+        assert!(parsed.get("spend_priority").is_none());
+
+        world.clock.advance(Duration::from_hours(7));
+        for args in commands {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            let parsed: Value = serde_json::from_str(&ran.stdout)?;
+            assert_eq!(parsed["accounts"].as_array().map(Vec::len), Some(2));
+            assert!(parsed.get("spend_priority").is_none(), "{args:?}");
+        }
+        Ok(())
+    })
+    .await
+}

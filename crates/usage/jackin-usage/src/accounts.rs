@@ -27,6 +27,7 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
 pub use types::{
     AccountPreferences, CandidateIdentity, ConnectedAccount, CredentialVersion, KeyFingerprint,
@@ -170,6 +171,13 @@ pub enum InitialRead<'a> {
 }
 
 pub type StoredSnapshot = (ConnectedAccount, Option<i64>, Option<Value>);
+
+#[derive(Debug, Default)]
+pub struct SnapshotBundle {
+    pub settings: DashboardSettings,
+    pub identities: BTreeMap<Uuid, String>,
+    pub entries: Vec<(StoredSnapshot, Option<RefreshFailure>)>,
+}
 
 impl AccountRegistry {
     pub fn proxy_configured(&self) -> Result<bool, ConnectionError> {
@@ -762,6 +770,31 @@ impl AccountRegistry {
         write_snapshot(&self.db, id, expected, fetched_at, payload)
     }
 
+    pub(crate) fn put_browser_snapshot(
+        &mut self,
+        id: Uuid,
+        version: CredentialVersion,
+        fetched_at: i64,
+        payload: &Value,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool, ConnectionError> {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        write_snapshot(&tx, id, version, fetched_at, payload)?;
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
         let mut stmt = self.db.prepare(&format!(
             "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts ORDER BY accounts.position, accounts.id"
@@ -775,6 +808,24 @@ impl AccountRegistry {
                 Ok((account(r)?, r.get(6)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
+    }
+
+    pub fn snapshot_bundle(&self) -> Result<SnapshotBundle, ConnectionError> {
+        let tx = self.db.unchecked_transaction()?;
+        let settings = self.dashboard_settings()?;
+        let identities = self.identities()?;
+        let snapshots = self.snapshots()?;
+        let mut entries = Vec::with_capacity(snapshots.len());
+        for snapshot in snapshots {
+            let failure = self.failure(snapshot.0.id)?;
+            entries.push((snapshot, failure));
+        }
+        tx.finish()?;
+        Ok(SnapshotBundle {
+            settings,
+            identities,
+            entries,
+        })
     }
 }
 

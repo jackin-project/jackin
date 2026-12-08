@@ -8,6 +8,7 @@ use crate::accounts::{ConnectedAccount, FailureKind, UsageProvider};
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
+use crate::view::{SpendKind, SpendPriorityRow, SpendPriorityStep};
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -20,10 +21,77 @@ pub struct UsageExportReport {
     pub schema: u32,
     pub generated_at: i64,
     pub accounts: Vec<AccountExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spend_priority: Vec<SpendPriorityExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<RefreshSummaryExport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SpendPriorityStepExport {
+    pub kind: SpendKind,
+    pub spendable: String,
+    pub deadline: String,
+    pub deadline_at: i64,
+    pub recommendation: String,
+}
+
+impl From<SpendPriorityStep> for SpendPriorityStepExport {
+    fn from(step: SpendPriorityStep) -> Self {
+        Self {
+            kind: step.kind,
+            spendable: step.spendable,
+            deadline: step.deadline,
+            deadline_at: step.deadline_at.0,
+            recommendation: step.recommendation,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SpendPriorityExport {
+    pub rank: usize,
+    pub parallel_count: usize,
+    pub account_id: Uuid,
+    pub kind: SpendKind,
+    pub provider: String,
+    pub account: String,
+    pub spendable: String,
+    pub deadline: String,
+    pub deadline_at: i64,
+    pub run: String,
+    pub recommendation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SpendPriorityStepExport>,
+}
+
+impl From<SpendPriorityRow> for SpendPriorityExport {
+    fn from(row: SpendPriorityRow) -> Self {
+        let steps = if row.steps.len() > 1 {
+            row.steps
+                .into_iter()
+                .map(SpendPriorityStepExport::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            rank: row.rank,
+            parallel_count: row.parallel_count,
+            account_id: row.account_id,
+            kind: row.kind,
+            provider: row.provider,
+            account: row.account,
+            spendable: row.spendable,
+            deadline: row.deadline,
+            deadline_at: row.deadline_at.0,
+            run: row.run,
+            recommendation: row.recommendation,
+            steps,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

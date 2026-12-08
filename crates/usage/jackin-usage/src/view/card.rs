@@ -5,10 +5,12 @@ use jackin_core::Timestamp;
 
 use super::detail;
 use super::model::{
-    AccountQuota, Meter, Note, OfferState, ResetStatus, TodayTokens, Unit, UsageView, Used,
+    AccountQuota, Meter, Note, OfferState, ResetCredit, ResetStatus, TodayTokens, Unit, UsageView,
+    Used,
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
+use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const MAIN_INDENT: usize = 4;
@@ -19,6 +21,7 @@ const MAX_SIDE_NAME: usize = 22;
 const SUB_INDENT: usize = 21;
 const MIN_GAP: usize = 2;
 const FAILURE_INDENT: usize = 6;
+const MAX_CARD_WIDTH: usize = 140;
 
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
@@ -95,6 +98,7 @@ pub fn heading_partial(name: &str, visible: usize, total: usize, ctx: &Ctx) -> L
 fn heading_with_count(name: &str, count: String, ctx: Ctx) -> Line {
     let gap = ctx
         .columns()
+        .min(MAX_CARD_WIDTH)
         .saturating_sub(text::width(name) + text::width(&count))
         .max(MIN_GAP);
     Line::of(vec![
@@ -114,24 +118,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
             )
         },
     );
-    let shown_identity = provider
-        .filter(|p| {
-            matches!(
-                p,
-                crate::accounts::UsageProvider::OpenAiPlatform
-                    | crate::accounts::UsageProvider::GoogleCloudBilling
-            )
-        })
-        .and(account.identity.as_deref())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(text::short_identity);
-    let subtitle = match (account.plan.as_deref(), shown_identity.as_deref()) {
-        (Some(plan), Some(id)) => Some(format!("{plan} · {id}")),
-        (Some(plan), None) => Some(plan.to_owned()),
-        (None, Some(id)) => Some(id.to_owned()),
-        (None, None) => None,
-    };
+    let subtitle = account_subtitle(provider, account);
     let right = text::freshness(
         account.acquisition,
         account.freshness,
@@ -142,7 +129,8 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let right_width: usize = right.iter().map(Span::width).sum();
     let short = account.is_duplicate().then(|| account.short());
     let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
-    let room = ctx.columns().saturating_sub(right_width + MIN_GAP);
+    let columns = ctx.columns().min(MAX_CARD_WIDTH);
+    let room = columns.saturating_sub(right_width + MIN_GAP);
     let build = |label: String, plan: Option<&str>| -> Line {
         let mut spans = vec![Span::plain("  "), Span::strong(label)];
         if let Some(short) = &short {
@@ -156,7 +144,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         let left_width: usize = spans.iter().map(Span::width).sum();
         spans.push(Span::plain(
             " ".repeat(
-                ctx.columns()
+                columns
                     .saturating_sub(left_width + right_width)
                     .max(MIN_GAP),
             ),
@@ -176,8 +164,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
             room,
         );
         if let Some(first) = lines.first_mut() {
-            let pad = ctx
-                .columns()
+            let pad = columns
                 .saturating_sub(first.width() + right_width)
                 .max(MIN_GAP);
             first.0.push(Span::plain(" ".repeat(pad)));
@@ -195,7 +182,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
             vec![Span::plain(" ".repeat(MAIN_INDENT))],
             MAIN_INDENT,
             &[Part::new(plan.clone(), Tone::Plain)],
-            ctx.columns(),
+            columns,
         ));
         return lines;
     }
@@ -203,6 +190,28 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         return vec![build(display_label, None)];
     }
     wrapped_label(&display_label)
+}
+
+pub(super) fn account_subtitle(
+    provider: Option<UsageProvider>,
+    account: &AccountQuota,
+) -> Option<String> {
+    let shown_identity = provider
+        .filter(|p| {
+            matches!(
+                p,
+                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+            )
+        })
+        .and(account.identity.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(text::short_identity);
+    match (account.plan.as_deref(), shown_identity) {
+        (Some(plan), Some(id)) => Some(format!("{plan} · {id}")),
+        (Some(plan), None) => Some(plan.to_owned()),
+        (None, id) => id,
+    }
 }
 
 fn meter_block(
@@ -360,6 +369,37 @@ fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> (Vec
     )
 }
 
+fn reset_note(credits: &[ResetCredit], view: &UsageView) -> (String, Vec<String>) {
+    let with = |status| credits.iter().filter(move |credit| credit.status == status);
+    let total = |status| {
+        with(status)
+            .map(|credit| u128::from(credit.remaining))
+            .sum::<u128>()
+    };
+    let queued = total(ResetStatus::Queued);
+    let unavailable = total(ResetStatus::Unavailable);
+    let mut count = format!("{} ready", total(ResetStatus::Ready));
+    if queued > 0 {
+        count.push_str(&format!(", {queued} queued"));
+    }
+    if unavailable > 0 {
+        count.push_str(&format!(", {unavailable} unavailable"));
+    }
+    let mut parts = vec![count];
+    parts.extend(
+        with(ResetStatus::Ready)
+            .map(|credit| credit.expires_at)
+            .min()
+            .map(|at| {
+                format!(
+                    "next expires {}",
+                    text::date(at, view.now, view.utc_offset_secs)
+                )
+            }),
+    );
+    ("Limit resets".to_owned(), parts)
+}
+
 pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
     match note {
         Note::RemainingQuota {
@@ -400,32 +440,7 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             );
             (label.clone(), parts)
         }
-        Note::Resets(credits) => {
-            let with = |status| credits.iter().filter(move |credit| credit.status == status);
-            let total = |status| with(status).map(|credit| credit.remaining).sum::<u64>();
-            let queued = total(ResetStatus::Queued);
-            let unavailable = total(ResetStatus::Unavailable);
-            let mut count = format!("{} ready", total(ResetStatus::Ready));
-            if queued > 0 {
-                count.push_str(&format!(", {queued} queued"));
-            }
-            if unavailable > 0 {
-                count.push_str(&format!(", {unavailable} unavailable"));
-            }
-            let mut parts = vec![count];
-            parts.extend(
-                with(ResetStatus::Ready)
-                    .map(|credit| credit.expires_at)
-                    .min()
-                    .map(|at| {
-                        format!(
-                            "next expires {}",
-                            text::date(at, view.now, view.utc_offset_secs)
-                        )
-                    }),
-            );
-            ("Limit resets".to_owned(), parts)
-        }
+        Note::Resets(credits) => reset_note(credits, view),
         Note::Tokens {
             today,
             yesterday,
@@ -555,19 +570,7 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
             ),
             Tone::Crit,
         ));
-        if let Some(command) = text::failure_recovery_command(account, text::IdForm::Hyphenated) {
-            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-        } else {
-            let retry = if *at <= view.now.0 {
-                format!(
-                    "retry due since {}",
-                    text::clock(Timestamp(*at), view.now, view.utc_offset_secs)
-                )
-            } else {
-                format!("next retry in {}", text::rel(*at - view.now.0))
-            };
-            parts.push(Part::new(retry, Tone::Dim));
-        }
+        parts.push(failure_followup(account, view, *at));
     } else {
         parts.push(Part::new(
             format!("{}! {message}", " ".repeat(MAIN_INDENT)),
@@ -575,6 +578,21 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
         ));
     }
     text::wrap(Vec::new(), FAILURE_INDENT, &parts, ctx.columns())
+}
+
+pub(super) fn failure_followup(account: &AccountQuota, view: &UsageView, at: i64) -> Part {
+    if let Some(command) = text::failure_recovery_command(account, text::IdForm::Hyphenated) {
+        return Part::new(format!("run: {command}"), Tone::Plain).atom(command);
+    }
+    let retry = if at <= view.now.0 {
+        format!(
+            "retry due since {}",
+            text::clock(Timestamp(at), view.now, view.utc_offset_secs)
+        )
+    } else {
+        format!("next retry in {}", text::rel(at - view.now.0))
+    };
+    Part::new(retry, Tone::Dim)
 }
 
 fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) -> Vec<Line> {
