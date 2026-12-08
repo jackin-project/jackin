@@ -46,6 +46,7 @@ pub struct CaptureOutput {
     pub observed_identity: String,
     pub grants_verified: bool,
     pub offer_inconclusive: bool,
+    pub captured_at: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -391,6 +392,16 @@ struct StagePlan<'a> {
     stop_on_offer: bool,
 }
 
+fn is_transient_nav_context_error(message: &str) -> bool {
+    [
+        "Execution context was destroyed",
+        "Cannot find context with specified id",
+        "Inspected target navigated or closed",
+    ]
+    .iter()
+    .any(|fragment| message.contains(fragment))
+}
+
 async fn stage(
     client: &mut cdp::CdpClient,
     session_id: &str,
@@ -405,7 +416,21 @@ async fn stage(
         if cancel.is_cancelled() {
             return Err(BrowserCaptureError::Cancelled);
         }
-        let page = read_page(client, session_id, state, cancel).await?;
+        let page = match read_page(client, session_id, state, cancel).await {
+            Ok(page) => page,
+            Err(BrowserCaptureError::Protocol(message))
+                if is_transient_nav_context_error(&message)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+                    () = tokio::time::sleep(POLL_INTERVAL) => {}
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if matches!(
             extract::detect_auth_or_challenge(&page),
             extract::AuthGate::LoginRequired(_)
@@ -463,6 +488,7 @@ fn payload_output(
             .to_owned(),
         grants_verified: value["grants_verified"].as_bool().unwrap_or(false),
         offer_inconclusive: value["offer_probe"].as_str() != Some("confirmed"),
+        captured_at: value["captured_at"].as_i64().unwrap_or(0),
     })
 }
 

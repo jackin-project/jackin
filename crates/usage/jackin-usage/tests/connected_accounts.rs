@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use jackin_core::{Secret, SecretBytes};
 use jackin_usage::accounts::{
-    AccountPreferences, AccountRegistry, AcquisitionMode, CandidateIdentity, ConnectionError,
-    CredentialVault, FailureKind, UsageProvider,
+    AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault,
+    FailureKind, UsageProvider,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -652,113 +652,6 @@ fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()
     Ok(())
 }
 
-#[test]
-fn browser_profile_migration_drains_slots_clears_browser_failures_and_drops_legacy_state()
--> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let legacy_dir = temp.path().join("legacy");
-    std::fs::create_dir(&legacy_dir)?;
-    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
-    let path = legacy_dir.join("accounts.sqlite3");
-    let vault = Arc::new(Vault::default());
-    *vault
-        .retired_delete_lock_path
-        .lock()
-        .map_err(|_| "vault lock poisoned")? = Some(legacy_dir.join("credentials.lock"));
-    let browser_id = Uuid::new_v4();
-    let other_id = Uuid::new_v4();
-    let browser_slot = Uuid::new_v4();
-    let other_slot = Uuid::new_v4();
-    vault.store(browser_slot, &bytes("old browser session"))?;
-    vault.store(other_slot, &bytes("other account"))?;
-    let raw = rusqlite::Connection::open(&path)?;
-    raw.execute_batch(
-        "CREATE TABLE accounts (
-            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
-            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
-            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
-        );
-        CREATE TABLE refresh_failures (
-            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
-            retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
-        );
-        CREATE TABLE browser_profiles (
-            id TEXT PRIMARY KEY, signed_in_at INTEGER NOT NULL, browser TEXT NOT NULL
-        );
-        CREATE TABLE retired_slots (slot TEXT PRIMARY KEY);
-        CREATE TRIGGER clear_removed_browser_profile AFTER DELETE ON accounts BEGIN
-            DELETE FROM browser_profiles WHERE id=OLD.id;
-        END;",
-    )?;
-    raw.execute(
-        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position)
-         VALUES (?1,'openai-platform','Browser','browser-snapshot','org-browser',?2,0)",
-        rusqlite::params![browser_id.to_string(), browser_slot.to_string()],
-    )?;
-    raw.execute(
-        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position)
-         VALUES (?1,'claude','Other','oauth','other-user',?2,1)",
-        rusqlite::params![other_id.to_string(), other_slot.to_string()],
-    )?;
-    raw.execute(
-        "INSERT INTO browser_profiles VALUES (?1,100,'chrome')",
-        rusqlite::params![browser_id.to_string()],
-    )?;
-    raw.execute(
-        "INSERT INTO refresh_failures VALUES (?1,?2,'service',1,200,'browser failure',100)",
-        rusqlite::params![browser_id.to_string(), browser_slot.to_string()],
-    )?;
-    raw.execute(
-        "INSERT INTO refresh_failures VALUES (?1,?2,'network',1,200,'other failure',100)",
-        rusqlite::params![other_id.to_string(), other_slot.to_string()],
-    )?;
-    drop(raw);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    let registry = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
-    assert_eq!(
-        registry
-            .list()?
-            .into_iter()
-            .find(|row| row.id == browser_id)
-            .map(|row| row.acquisition),
-        Some(AcquisitionMode::BrowserCapture)
-    );
-    assert!(!vault.values.lock().unwrap().contains_key(&browser_slot));
-    assert!(vault.retired_delete_lock_held.load(Ordering::Acquire));
-    assert!(vault.values.lock().unwrap().contains_key(&other_slot));
-    let migrated = rusqlite::Connection::open(&path)?;
-    let table_exists: bool = migrated.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
-        [],
-        |row| row.get(0),
-    )?;
-    let trigger_exists: bool = migrated.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='clear_removed_browser_profile')",
-        [],
-        |row| row.get(0),
-    )?;
-    let browser_failures: i64 = migrated.query_row(
-        "SELECT count(*) FROM refresh_failures WHERE id=?1",
-        rusqlite::params![browser_id.to_string()],
-        |row| row.get(0),
-    )?;
-    let other_failures: i64 = migrated.query_row(
-        "SELECT count(*) FROM refresh_failures WHERE id=?1",
-        rusqlite::params![other_id.to_string()],
-        |row| row.get(0),
-    )?;
-    assert!(!table_exists);
-    assert!(!trigger_exists);
-    assert_eq!(browser_failures, 0);
-    assert_eq!(other_failures, 1);
-    drop(migrated);
-    drop(registry);
-    let reopened = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
-    assert_eq!(reopened.list()?.len(), 2);
-    assert!(vault.values.lock().unwrap().contains_key(&other_slot));
-    Ok(())
-}
-
 #[tokio::test]
 async fn hub_transport_limits_upstream_requests_to_the_mirrored_provider() -> Result<()> {
     use jackin_core::Provider;
@@ -1116,8 +1009,7 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     let raw = rusqlite::Connection::open(&delete_path)?;
     raw.execute_batch(
         "PRAGMA journal_mode=DELETE;
-         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);
-         CREATE TABLE browser_profiles (id TEXT PRIMARY KEY, signed_in_at INTEGER NOT NULL, browser TEXT NOT NULL);",
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
     )?;
     drop(raw);
     #[cfg(unix)]

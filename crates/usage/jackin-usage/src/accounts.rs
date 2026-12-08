@@ -271,41 +271,12 @@ impl AccountRegistry {
                 [],
             )?;
         }
-        let mut registry = Self {
+        let registry = Self {
             db,
             directory,
             vault,
             lock_wait: LOCK_WAIT,
         };
-        let has_browser_profiles: bool = registry.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_browser_profiles {
-            let _lock = registry.mutation_lock(Some(registry.lock_wait))?;
-            let still_has_browser_profiles: bool = registry.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_profiles')",
-                [],
-                |row| row.get(0),
-            )?;
-            if still_has_browser_profiles {
-                let tx = registry
-                    .db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
-                tx.execute_batch(
-                    "INSERT OR IGNORE INTO retired_slots(slot)
-                     SELECT accounts.slot FROM accounts
-                     INNER JOIN browser_profiles ON browser_profiles.id=accounts.id;
-                     DELETE FROM refresh_failures
-                     WHERE id IN (SELECT id FROM accounts WHERE kind='browser-snapshot');
-                     DROP TRIGGER IF EXISTS clear_removed_browser_profile;
-                     DROP TABLE IF EXISTS browser_profiles;",
-                )?;
-                tx.commit()?;
-                registry.drain_retired()?;
-            }
-        }
         Ok(registry)
     }
 

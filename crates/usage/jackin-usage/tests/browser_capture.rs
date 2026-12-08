@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -55,6 +55,7 @@ struct MockState {
     response_bodies: HashMap<String, String>,
     fetch_status: u16,
     fetch_body: Option<Value>,
+    transient_nav_errors: VecDeque<String>,
 }
 
 struct Harness {
@@ -117,6 +118,16 @@ async fn respond(socket: &mut WebSocketStream<TcpStream>, id: u64, result: Value
         .await
         .ok()?;
     Some(())
+}
+
+async fn respond_error(socket: &mut WebSocketStream<TcpStream>, id: u64, message: &str) {
+    let _sent = socket
+        .send(Message::Text(
+            json!({"id": id, "error": {"message": message}})
+                .to_string()
+                .into(),
+        ))
+        .await;
 }
 
 async fn event(
@@ -546,6 +557,11 @@ async fn runtime_evaluate(
             *count += 1;
             *count
         };
+        let transient_nav_error = lock_state(state).transient_nav_errors.pop_front();
+        if let Some(message) = transient_nav_error {
+            respond_error(socket, id, &message).await;
+            return;
+        }
         let page = page_for(scenario, &url, context.as_deref(), page_read);
         let _sent = respond(socket, id, json!({"result": {"value": page}})).await;
     }
@@ -732,6 +748,60 @@ async fn openai_dom_headline_waits_for_api_grants_settle_window() -> TestResult 
     assert_eq!(payload["balance"]["available_minor"], 1000.0);
     assert_eq!(payload["grants_verified"], false);
     assert_eq!(payload["offer_probe"], "confirmed");
+    harness.task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn transient_navigation_context_error_retries_page_read() -> TestResult {
+    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+    lock_state(&harness.state).transient_nav_errors = VecDeque::from([
+        "Execution context was destroyed".to_owned(),
+        "Cannot find context with specified id".to_owned(),
+        "Inspected target navigated or closed".to_owned(),
+    ]);
+    let result = capture_single(
+        &harness.discovery,
+        &target(UsageProvider::OpenAiPlatform, "org-expected"),
+        AttachMode::Interactive,
+        &test_clock(),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        lock_state(&harness.state)
+            .page_reads
+            .values()
+            .any(|reads| *reads > 3)
+    );
+    harness.task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_protocol_error_does_not_retry_page_read() -> TestResult {
+    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+    lock_state(&harness.state)
+        .transient_nav_errors
+        .push_back("unrelated protocol error".to_owned());
+    assert!(matches!(
+        capture_single(
+            &harness.discovery,
+            &target(UsageProvider::OpenAiPlatform, "org-expected"),
+            AttachMode::Interactive,
+            &test_clock(),
+            &CancellationToken::new(),
+        )
+        .await,
+        Err(BrowserCaptureError::Protocol(message)) if message == "unrelated protocol error"
+    ));
+    assert!(
+        lock_state(&harness.state)
+            .page_reads
+            .values()
+            .all(|reads| *reads == 1)
+    );
     harness.task.abort();
     Ok(())
 }
@@ -1020,6 +1090,72 @@ async fn same_second_browser_capture_and_refresh_succeeds() -> TestResult {
         snapshot["resources"]["platformCredits"]["available"],
         1000.0
     );
+    harness.task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn superseded_batch_snapshot_is_ignored_without_failure() -> TestResult {
+    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+    let temp = TempDir::new()?;
+    let path = temp.path().join("usage/accounts.db");
+    let clock = Arc::new(test_clock());
+    clock.advance(Duration::from_secs(1000));
+    let fetched_at = jackin_core::Clock::now(clock.as_ref()).0 + 1;
+    let service = OwnedLogin::new(
+        path.clone(),
+        ProviderEndpoints::real(),
+        clock,
+        MemoryVault::shared(),
+    )
+    .with_browser_attach_discovery(harness.discovery.clone());
+    let existing = json!({
+        "identity": "org-expected",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 5000.0,
+                "unit": "usd",
+                "exponent": 2
+            }
+        }
+    });
+    let persisted = existing.clone();
+    let id = service
+        .with_registry(move |mut db| {
+            let id = db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                "Platform",
+                "org-expected",
+            )?;
+            let version = db.version(id)?;
+            db.put_snapshot(id, version, fetched_at, &persisted)?;
+            Ok(id)
+        })
+        .await?;
+    let account = service
+        .open_registry()?
+        .list()?
+        .into_iter()
+        .find(|account| account.id == id)
+        .ok_or("missing browser account")?;
+    let outcomes = service
+        .refresh_browser_accounts(
+            std::slice::from_ref(&account),
+            RefreshTrigger::Manual,
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(outcomes.get(&id), Some(Ok(None))));
+    let db = service.open_registry()?;
+    assert!(db.failure(id)?.is_none());
+    let (_, fetched, payload) = db
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .ok_or("missing browser snapshot")?;
+    assert_eq!(fetched, Some(fetched_at));
+    assert_eq!(payload, Some(existing));
     harness.task.abort();
     Ok(())
 }
@@ -1314,6 +1450,40 @@ mod restored_extraction_regressions {
             ExtractOutcome::IdentityMismatch { .. }
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn openai_data_sharing_api_preserves_offer_value_and_unit() -> Result<()> {
+        let page = PageSnapshot {
+            url: "https://platform.openai.com/settings/organization/billing/overview".to_owned(),
+            title: "Billing".to_owned(),
+            text: "Credit balance\n$20.00".to_owned(),
+        };
+        let grants = CapturedResponse {
+            url: "https://api.openai.com/v1/dashboard/billing/credit_grants".to_owned(),
+            status: 200,
+            request_org_header: Some("org-alpha".to_owned()),
+            body: json!({"total_available": 20.0}).to_string(),
+        };
+        let offer = CapturedResponse {
+            url: "https://api.openai.com/v1/dashboard/data_sharing/status".to_owned(),
+            status: 200,
+            request_org_header: Some("org-alpha".to_owned()),
+            body: json!({"state": "eligible", "value": 1_000_000, "unit": "tokens"}).to_string(),
+        };
+        let ExtractOutcome::Ready(bytes) = extract_openai_platform(
+            "org-alpha",
+            &page,
+            &[grants, offer],
+            &["org-alpha".to_owned()],
+            NOW,
+        ) else {
+            return Err("expected OpenAI data-sharing extraction".into());
+        };
+        let value: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(value["offer"]["value"], 1_000_000.0);
+        assert_eq!(value["offer"]["unit"], "tokens");
         Ok(())
     }
     #[test]
@@ -2259,6 +2429,49 @@ mod restored_extraction_regressions {
         let value: Value = serde_json::from_slice(&bytes)?;
         assert!(value["balance"]["expires_at"].is_null());
         assert_eq!(value["grants_verified"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn gcp_uses_newest_balance_and_trial_metadata_across_responses() -> Result<()> {
+        let page = PageSnapshot {
+            url: "https://console.cloud.google.com/billing/012345-ABCDEF-678901".to_owned(),
+            title: "Billing".to_owned(),
+            text: "Loading".to_owned(),
+        };
+        let older = CapturedResponse {
+            url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits"
+                .to_owned(),
+            status: 200,
+            request_org_header: None,
+            body: json!({
+                "remainingAmount": {"currencyCode": "USD", "units": 100},
+                "expirationTime": NOW + 1000,
+                "trialActive": true
+            })
+            .to_string(),
+        };
+        let newer = CapturedResponse {
+            url: "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits"
+                .to_owned(),
+            status: 200,
+            request_org_header: None,
+            body: json!({
+                "remainingAmount": {"currencyCode": "USD", "units": 80},
+                "expirationTime": NOW + 2000,
+                "trialActive": false
+            })
+            .to_string(),
+        };
+        let ExtractOutcome::Ready(bytes) =
+            extract_google_cloud_billing("012345-ABCDEF-678901", &page, &[older, newer], NOW)
+        else {
+            return Err("expected GCP network extraction".into());
+        };
+        let value: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(value["balance"]["available_minor"], 8000.0);
+        assert_eq!(value["balance"]["expires_at"], NOW + 1000);
+        assert_eq!(value["trial_active"], false);
         Ok(())
     }
 

@@ -878,6 +878,11 @@ impl OwnedLogin {
                 Ok((identity, version, fetched, snapshot))
             })
             .await?;
+        if fetched.is_some_and(|existing_fetched| {
+            output.captured_at > 0 && output.captured_at < existing_fetched
+        }) {
+            return Ok(());
+        }
         let now = self.clock.now().0;
         let (captured_at, incoming) = crate::snapshot::build_snapshot(
             account.provider,

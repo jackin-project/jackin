@@ -17,14 +17,16 @@ pub(crate) struct CreditBalanceReading {
     pub grants_verified: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OfferReading {
     pub state: String,
     pub detail: String,
     pub expires_at: Option<i64>,
+    pub value: Option<f64>,
+    pub unit: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OfferProbe {
     Pending,
     Confirmed(Option<OfferReading>),
@@ -552,6 +554,10 @@ fn parse_openai_data_sharing(
                     .to_owned(),
                 expires_at: first_nested_value(&value, &["expires_at", "expiresAt"])
                     .and_then(parse_flexible_timestamp),
+                value: first_nested_value(&value, &["value"]).and_then(flexible_number),
+                unit: first_nested_value(&value, &["unit"])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             }));
         }
         if state.as_deref().is_some_and(|state| {
@@ -690,6 +696,8 @@ pub(crate) fn parse_openai_data_sharing_dom(page: &PageSnapshot) -> OfferProbe {
                 .unwrap_or_default()
                 .to_owned(),
             expires_at: parse_expiry_from_text(text, 0),
+            value: None,
+            unit: None,
         }))
     })
 }
@@ -897,6 +905,12 @@ pub(crate) fn finalize_openai_accumulator(
         }
         if let Some(expiry) = offer.expires_at {
             json_offer["expires_at"] = json!(expiry);
+        }
+        if let Some(value) = offer.value {
+            json_offer["value"] = json!(value);
+        }
+        if let Some(unit) = &offer.unit {
+            json_offer["unit"] = json!(unit);
         }
         payload["offer"] = json_offer;
     }
@@ -1485,7 +1499,7 @@ fn merge_gcp_evidence(
     let mut generic_trial = None;
     let mut specific_label = None;
     let mut generic_label = None;
-    for response in responses.iter().filter(|response| {
+    for response in responses.iter().rev().filter(|response| {
         response.status < 400
             && is_gcp_billing_api_url(&response.url)
             && gcp_response_matches_account(expected_billing_id, response)

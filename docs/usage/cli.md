@@ -122,6 +122,8 @@ Claude                                                                2 accounts
 
 Open Chrome's remote debugging settings at `chrome://inspect/#remote-debugging` and enable remote debugging. Keep Chrome running with the billing account signed in, then capture an OpenAI Platform or Google Cloud Billing account:
 
+Disable remote debugging again after the capture finishes.
+
 ```sh
 jackin usage capture "$account_id"
 ```
