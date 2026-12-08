@@ -570,18 +570,22 @@ pub fn truncate(text: &str, columns: usize) -> String {
     if columns == 0 {
         return String::new();
     }
-    let keep = columns - 1;
+    let end = fitting_prefix(text, columns - 1);
+    let mut cut = text.get(..end).unwrap_or_default().to_owned();
+    cut.push('…');
+    cut
+}
+
+pub(super) fn fitting_prefix(text: &str, columns: usize) -> usize {
     let mut end = 0;
     for (index, ch) in text.char_indices() {
         let next = index + ch.len_utf8();
-        if text.get(..next).is_none_or(|head| width(head) > keep) {
+        if text.get(..next).is_none_or(|head| width(head) > columns) {
             break;
         }
         end = next;
     }
-    let mut cut = text.get(..end).unwrap_or_default().to_owned();
-    cut.push('…');
-    cut
+    end
 }
 
 pub fn width(text: &str) -> usize {
@@ -612,6 +616,10 @@ impl Part {
     pub fn atom(mut self, atom: impl Into<String>) -> Part {
         self.atoms.push(atom.into());
         self
+    }
+
+    pub(super) fn atom_width(&self) -> usize {
+        self.atoms.iter().map(|atom| width(atom)).max().unwrap_or(0)
     }
 }
 
@@ -707,16 +715,17 @@ fn tokens<'a>(text: &'a str, atoms: &[String]) -> Vec<Token<'a>> {
     out
 }
 
-struct Flow {
+struct Flow<'a> {
     lines: Vec<Line>,
     spans: Vec<Span>,
     used: usize,
     indent: usize,
     columns: usize,
     started: bool,
+    hanging: Option<&'a str>,
 }
 
-impl Flow {
+impl Flow<'_> {
     fn push(&mut self, text: String, tone: Tone) {
         self.used += width(&text);
         match self.spans.last_mut() {
@@ -728,21 +737,28 @@ impl Flow {
 
     fn turn(&mut self) {
         self.lines.push(Line::of(std::mem::take(&mut self.spans)));
-        self.spans = vec![Span::plain(" ".repeat(self.indent))];
+        self.spans = vec![
+            self.hanging
+                .map_or_else(|| Span::plain(" ".repeat(self.indent)), Span::dim),
+        ];
         self.used = self.indent;
         self.started = false;
     }
 
     fn dedent(&mut self, width: usize) {
         let room = self.columns.saturating_sub(width);
-        if self.used + width > self.columns && room >= MIN_HANG {
+        if self.hanging.is_none() && self.used + width > self.columns && room >= MIN_HANG {
             self.spans = vec![Span::plain(" ".repeat(room))];
             self.used = room;
         }
     }
 
     fn blank(&self) -> bool {
-        self.spans.iter().all(|span| span.text.trim().is_empty())
+        if self.hanging.is_some() {
+            !self.started
+        } else {
+            self.spans.iter().all(|span| span.text.trim().is_empty())
+        }
     }
 
     fn relocate(&mut self, width: usize) {
@@ -751,9 +767,66 @@ impl Flow {
         } else {
             0
         };
-        self.spans = vec![Span::plain(" ".repeat(hang))];
+        if self.hanging.is_none() || hang != self.indent {
+            self.spans = vec![Span::plain(" ".repeat(hang))];
+        }
         self.used = hang;
         self.started = false;
+    }
+
+    fn split_word<'a>(&mut self, mut word: &'a str, tone: Tone, mut room: usize) -> &'a str {
+        while width(word) > room {
+            let split = fitting_prefix(word, room);
+            if split > 0 {
+                let (piece, rest) = word.split_at(split);
+                self.push(piece.to_owned(), tone);
+                word = rest;
+            }
+            self.turn();
+            room = self.columns - self.indent;
+        }
+        word
+    }
+
+    fn put_overflow_token(
+        &mut self,
+        token: Token<'_>,
+        tone: Tone,
+        chunk: &mut String,
+        empty: &mut bool,
+    ) {
+        if token.atomic {
+            if !*empty || !self.blank() {
+                self.push(std::mem::take(chunk), tone);
+                self.turn();
+            }
+            chunk.clear();
+            self.relocate(width(token.text));
+            chunk.push_str(token.text);
+            *empty = false;
+            return;
+        }
+        if !*empty {
+            self.push(std::mem::take(chunk), tone);
+            self.turn();
+        }
+        let room = self.columns.saturating_sub(self.used + width(chunk));
+        if room == 0 && !self.blank() {
+            if !chunk.is_empty() {
+                self.push(std::mem::take(chunk), tone);
+            }
+            self.turn();
+        }
+        let room = self.columns.saturating_sub(self.used + width(chunk));
+        if self.hanging.is_some() && self.columns.saturating_sub(self.indent) >= 2 {
+            if !chunk.is_empty() {
+                self.push(std::mem::take(chunk), tone);
+            }
+            chunk.push_str(self.split_word(token.text, tone, room));
+        } else {
+            chunk.push_str(&truncate(token.text, room));
+        }
+        *empty = false;
     }
 
     fn put(&mut self, part: &Part) {
@@ -762,7 +835,9 @@ impl Flow {
             self.push(text.to_owned(), tone);
             return;
         }
-        if let Some((head, tail)) = text.split_once(": ") {
+        if self.hanging.is_none()
+            && let Some((head, tail)) = text.split_once(": ")
+        {
             let head = format!("{head}:");
             if self.used + width(&head) <= self.columns && self.indent + width(tail) <= self.columns
             {
@@ -790,33 +865,9 @@ impl Flow {
                 chunk.push_str(&" ".repeat(gap));
                 chunk.push_str(token.text);
                 empty = false;
-                continue;
+            } else {
+                self.put_overflow_token(token, tone, &mut chunk, &mut empty);
             }
-            if token.atomic {
-                if !empty || !self.blank() {
-                    self.push(std::mem::take(&mut chunk), tone);
-                    self.turn();
-                }
-                chunk.clear();
-                self.relocate(width(token.text));
-                chunk.push_str(token.text);
-                empty = false;
-                continue;
-            }
-            if !empty {
-                self.push(std::mem::take(&mut chunk), tone);
-                self.turn();
-            }
-            let room = self.columns.saturating_sub(self.used + width(&chunk));
-            if room == 0 && !self.blank() {
-                if !chunk.is_empty() {
-                    self.push(std::mem::take(&mut chunk), tone);
-                }
-                self.turn();
-            }
-            let room = self.columns.saturating_sub(self.used + width(&chunk));
-            chunk.push_str(&truncate(token.text, room));
-            empty = false;
         }
         if !chunk.is_empty() {
             self.push(chunk, tone);
@@ -825,6 +876,25 @@ impl Flow {
 }
 
 pub fn wrap(prefix: Vec<Span>, indent: usize, parts: &[Part], columns: usize) -> Vec<Line> {
+    wrap_parts(prefix, indent, None, parts, columns)
+}
+
+pub(super) fn wrap_hanging(
+    prefix: Vec<Span>,
+    hanging: &str,
+    parts: &[Part],
+    columns: usize,
+) -> Vec<Line> {
+    wrap_parts(prefix, width(hanging), Some(hanging), parts, columns)
+}
+
+fn wrap_parts(
+    prefix: Vec<Span>,
+    indent: usize,
+    hanging: Option<&str>,
+    parts: &[Part],
+    columns: usize,
+) -> Vec<Line> {
     let used = prefix.iter().map(Span::width).sum();
     let mut flow = Flow {
         lines: Vec::new(),
@@ -833,6 +903,7 @@ pub fn wrap(prefix: Vec<Span>, indent: usize, parts: &[Part], columns: usize) ->
         indent,
         columns,
         started: false,
+        hanging,
     };
     for (position, part) in parts.iter().enumerate() {
         let size = width(&part.text);

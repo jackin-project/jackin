@@ -331,6 +331,13 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                     "unit": "USD",
                     "available": 200.0,
                     "expiresAt": USAGE_VIEW_NOW + HOUR
+                },
+                "lateCredit": {
+                    "kind": "balance",
+                    "label": "Late credit",
+                    "unit": "USD",
+                    "available": 500.0,
+                    "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
                 }
             },
             "resets": [{
@@ -338,6 +345,11 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                 "usable": true,
                 "remaining": 2,
                 "expiresAt": USAGE_VIEW_NOW + 6 * HOUR
+            }, {
+                "kind": "full",
+                "usable": true,
+                "remaining": 3,
+                "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
             }]
         }),
     )?;
@@ -353,6 +365,13 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                     "used": 90.0,
                     "limit": 100.0,
                     "resetsAt": USAGE_VIEW_NOW + 3 * HOUR
+                },
+                "monthly": {
+                    "kind": "quota",
+                    "unit": "percent",
+                    "used": 50.0,
+                    "limit": 100.0,
+                    "resetsAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
                 }
             }
         }),
@@ -375,14 +394,32 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 1, "parallel_count": 2, "account_id": budget,
                 "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
-                "spendable": "200 USD · Prepaid + 2 resets", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)"
+                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
+                "recommendation": "1. Spend 200 USD before Today 23:37",
+                "steps": [
+                    {
+                        "kind": "expiring_balance",
+                        "spendable": "200 USD · Prepaid",
+                        "deadline": "24 Nov (in 1h 0m)",
+                        "deadline_at": USAGE_VIEW_NOW + HOUR,
+                        "recommendation": "1. Spend 200 USD before Today 23:37"
+                    },
+                    {
+                        "kind": "reset_credit",
+                        "spendable": "2 ready full resets",
+                        "deadline": "25 Nov (in 6h 0m)",
+                        "deadline_at": USAGE_VIEW_NOW + 6 * HOUR,
+                        "recommendation": "2. Claim & burn before expiry"
+                    }
+                ]
             },
             {
                 "rank": 1, "parallel_count": 2, "account_id": usage,
                 "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
-                "spendable": "Weekly 10% left", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)"
+                "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
+                "recommendation": "Low slack; save for bursts"
             }
         ]);
         let commands = [
