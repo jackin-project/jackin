@@ -16,6 +16,12 @@ pub enum Tone {
     Crit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
@@ -145,7 +151,16 @@ pub fn markup(lines: &[Line]) -> String {
 pub(super) fn table<const N: usize>(
     headers: [&str; N],
     rows: &[[(&str, Tone); N]],
-    fit: impl FnOnce(&mut [usize; N]),
+    shrink: impl FnOnce(&mut [usize; N]),
+) -> Vec<Line> {
+    table_aligned(headers, [Align::Left; N], rows, shrink)
+}
+
+pub(super) fn table_aligned<const N: usize>(
+    headers: [&str; N],
+    aligns: [Align; N],
+    rows: &[[(&str, Tone); N]],
+    shrink: impl FnOnce(&mut [usize; N]),
 ) -> Vec<Line> {
     let mut widths = headers.map(text::width);
     for row in rows {
@@ -153,22 +168,46 @@ pub(super) fn table<const N: usize>(
             *width = (*width).max(text::width(cell));
         }
     }
-    fit(&mut widths);
+    shrink(&mut widths);
     let mut lines = vec![
         Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]),
         Line::of(row_spans(
             &widths,
+            &aligns,
             &headers.map(|header| (header, Tone::Strong)),
         )),
         Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]),
     ];
-    lines.extend(rows.iter().map(|row| Line::of(row_spans(&widths, row))));
+    lines.extend(
+        rows.iter()
+            .map(|row| Line::of(row_spans(&widths, &aligns, row))),
+    );
     lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
     lines
 }
 
 pub(super) fn table_width(widths: &[usize]) -> usize {
     widths.iter().map(|width| width + 3).sum::<usize>() + 1
+}
+
+pub(super) fn shrink_columns<const N: usize>(
+    widths: &mut [usize; N],
+    columns: usize,
+    minimums: [usize; N],
+) {
+    let excess = table_width(widths).saturating_sub(columns);
+    for _ in 0..excess {
+        let Some((index, _)) = widths
+            .iter()
+            .zip(&minimums)
+            .enumerate()
+            .filter(|(_, (width, minimum))| width > minimum)
+            .max_by_key(|(_, (width, minimum))| *width - *minimum)
+        else {
+            break;
+        };
+        widths[index] -= 1;
+    }
 }
 
 fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
@@ -183,12 +222,19 @@ fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
     out
 }
 
-fn row_spans(widths: &[usize], cells: &[(&str, Tone)]) -> Vec<Span> {
+fn row_spans(widths: &[usize], aligns: &[Align], cells: &[(&str, Tone)]) -> Vec<Span> {
     let mut spans = Vec::new();
-    for (&width, &(cell, tone)) in widths.iter().zip(cells) {
+    for ((&width, &align), &(cell, tone)) in widths.iter().zip(aligns).zip(cells) {
         spans.push(Span::plain("│ "));
         let shown = text::truncate(cell, width);
-        spans.push(Span::new(text::pad(&shown, width), tone));
+        let padded = match align {
+            Align::Left => text::pad(&shown, width),
+            Align::Right => format!(
+                "{}{shown}",
+                " ".repeat(width.saturating_sub(text::width(&shown)))
+            ),
+        };
+        spans.push(Span::new(padded, tone));
         spans.push(Span::plain(" "));
     }
     spans.push(Span::plain("│"));

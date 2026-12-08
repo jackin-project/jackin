@@ -19,6 +19,7 @@ const MONTHS: [&str; 12] = [
 const SCALES: [(f64, &str); 4] = [(1e3, "K"), (1e6, "M"), (1e9, "B"), (1e12, "T")];
 const COMPACT_FROM: f64 = 100_000.0;
 const NEARBY_DAYS: i64 = 7;
+pub(super) const DAY: i64 = 86_400;
 const BOUNDARY: f64 = 1e-9;
 const SEPARATOR: &str = " · ";
 const MIN_HANG: usize = 2;
@@ -276,6 +277,38 @@ pub fn date(at: Timestamp, now: Timestamp, utc_offset_secs: i32) -> String {
         format!("{} {}", then.day(), month_name(then.date()))
     } else {
         format!("{} {} {}", then.day(), month_name(then.date()), then.year())
+    }
+}
+
+pub(super) fn deadline_date(at: Timestamp, now: Timestamp, utc_offset_secs: i32) -> String {
+    let (Some(then), Some(today)) = (local(at, utc_offset_secs), local(now, utc_offset_secs))
+    else {
+        return at.rfc3339();
+    };
+    match (then.date() - today.date()).whole_days() {
+        0 => format!("Today {}", hours_minutes(then)),
+        days if (1..NEARBY_DAYS).contains(&days) && then.year() == today.year() => {
+            format!("{} {}", day_name(then), hours_minutes(then))
+        }
+        _ => date(at, now, utc_offset_secs),
+    }
+}
+
+pub(super) fn deadline_tone(seconds: i64) -> Tone {
+    if seconds <= DAY {
+        Tone::Crit
+    } else if seconds <= 3 * DAY {
+        Tone::Warn
+    } else {
+        deadline_date_tone(seconds)
+    }
+}
+
+pub(super) fn deadline_date_tone(seconds: i64) -> Tone {
+    if seconds > 14 * DAY {
+        Tone::Dim
+    } else {
+        Tone::Plain
     }
 }
 

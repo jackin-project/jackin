@@ -4,9 +4,10 @@
 use jackin_core::Timestamp;
 use jackin_testkit::assert_golden;
 use jackin_usage::accounts::UsageProvider;
-use jackin_usage::view::render::{self, Ctx};
+use jackin_usage::view::render::{self, Ctx, Tone};
 use jackin_usage::view::{
-    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows, report,
+    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
+    balances_lines, report,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use unicode_width::UnicodeWidthStr;
@@ -263,6 +264,43 @@ fn balances_table_threshold_is_120_columns() -> Result<()> {
 }
 
 #[test]
+fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
+    let day = 86_400;
+    let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+    let mut account = platform_account("wallet", "org-wallet");
+    let cases = [
+        (10.0, Some(-1), Tone::Strong, Tone::Crit),
+        (20.0, Some(day), Tone::Strong, Tone::Crit),
+        (30.0, Some(14 * day), Tone::Strong, Tone::Warn),
+        (40.0, Some(14 * day + 1), Tone::Plain, Tone::Plain),
+        (0.0, None, Tone::Dim, Tone::Dim),
+    ];
+    account.notes = cases
+        .iter()
+        .map(|&(amount, expires, _, _)| Note::Balance {
+            key: format!("balance-{amount}"),
+            label: format!("Wallet {amount}"),
+            amount,
+            unit: Unit::Money(Currency::USD),
+            approx: None,
+            expires_at: expires.map(|seconds| Timestamp(NOW.0 + seconds)),
+        })
+        .collect();
+    with_platform(&mut view, vec![account]);
+    let lines = balances_lines(&view, &Ctx::new(120));
+    let body = &lines[4..lines.len() - 1];
+    assert_eq!(body.len(), cases.len());
+    for (line, (amount, _, balance, expiry)) in body.iter().zip(cases) {
+        assert_eq!(line.0[10].text.trim(), format!("{amount} USD"));
+        assert_eq!(line.0[10].tone, balance, "{line:?}");
+        assert_eq!(line.0[13].tone, expiry, "{line:?}");
+    }
+    assert_eq!(body[4].0[13].text.trim(), "-");
+    Ok(())
+}
+
+#[test]
 fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_shown() -> Result<()>
 {
     let seeded = Seeded::new()?;
@@ -490,5 +528,40 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
         assert_eq!(line.width(), width, "{rendered}");
     }
     assert!(rendered.contains("reset 10m"), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn balances_deduplicate_duplicate_connections() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.clear();
+
+    let id_a = Uuid::from_u128(101);
+    let id_b = Uuid::from_u128(102);
+    let mut a = platform_account("dup-a", "org-DDDDDDDDDDDDDDDD");
+    a.id = id_a;
+    a.duplicates = vec![id_b];
+    a.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 60,
+    };
+    let mut b = platform_account("dup-b", "org-DDDDDDDDDDDDDDDD");
+    b.id = id_b;
+    b.duplicates = vec![id_a];
+    b.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 120,
+    };
+    b.notes.push(Note::Balance {
+        key: "extraWallet".to_owned(),
+        label: "Extra wallet".to_owned(),
+        amount: 50.0,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: Some(Timestamp(NOW.0 + 2 * 86_400)),
+    });
+
+    with_platform(&mut view, vec![a, b]);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }

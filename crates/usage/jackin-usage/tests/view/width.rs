@@ -197,6 +197,29 @@ fn terminal_width_drives_layout_with_a_40_column_floor() {
 }
 
 #[test]
+fn provider_and_account_headers_stop_at_140_columns() -> Result<()> {
+    let view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
+    for kind in REPORTS {
+        for (columns, expected) in [(139, 139), (140, 140), (200, 140)] {
+            let shown = text(&view, columns, kind);
+            let heading = shown
+                .lines()
+                .find(|line| line.starts_with("Claude "))
+                .ok_or("Claude heading")?;
+            let header = shown
+                .lines()
+                .find(|line| {
+                    line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
+                })
+                .ok_or("Claude account header")?;
+            assert_eq!(heading.width(), expected, "{heading}");
+            assert_eq!(header.width(), expected, "{header}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;

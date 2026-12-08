@@ -7,6 +7,7 @@ mod exact;
 mod model;
 mod priority;
 mod render;
+mod resets;
 mod rows;
 mod width;
 

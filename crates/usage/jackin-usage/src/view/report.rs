@@ -5,7 +5,7 @@ use super::card::{self, reset_phrase};
 use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
-use super::{balances, priority};
+use super::{balances, priority, resets};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const TAG_WIDTH: usize = 10;
@@ -54,6 +54,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         for section in [
             priority::spend_priority_lines(view, ctx),
             balances::balances_lines(view, ctx),
+            resets::resets_lines(view, ctx),
         ] {
             if !section.is_empty() {
                 lines.push(Line::blank());
