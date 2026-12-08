@@ -4,7 +4,7 @@ import { join } from 'node:path'
 const docsRoot = join(import.meta.dirname, '..')
 const outPath = join(docsRoot, 'content', '(public)', 'commands', 'reference.mdx')
 const runner = (
-  process.env.JACKIN_HELP_CMD ?? 'mise exec -- mbx +1.99.1 run -p jackin --'
+  process.env.JACKIN_HELP_CMD ?? 'mise exec -- mbx +1.100.1 run -p jackin --'
 ).split(' ')
 
 type Help = { path: string[]; text: string; children: string[] }
