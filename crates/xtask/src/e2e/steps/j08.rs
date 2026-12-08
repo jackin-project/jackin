@@ -554,10 +554,7 @@ impl Run<'_> {
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let files = self.b.gateway.read_files(sandbox, &paths).await?;
-        let chain = files[0]
-            .clone()
-            .map(|bytes| text_of(&bytes))
-            .unwrap_or_default();
+        let chain = files[0].clone().map_or_default(|bytes| text_of(&bytes));
         let body = files[1].clone().unwrap_or_default();
         self.capture("J08 reflection response", &body);
         let mut problems = Vec::new();

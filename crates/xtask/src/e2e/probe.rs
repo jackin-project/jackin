@@ -319,8 +319,7 @@ pub fn schema_step_drift(schema: &Value) -> Option<String> {
     let known: BTreeSet<String> = schema
         .pointer("/properties/steps/properties")
         .and_then(Value::as_object)
-        .map(|steps| steps.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|steps| steps.keys().cloned().collect());
     let runner: BTreeSet<String> = STEP_IDS.iter().map(|id| (*id).to_owned()).collect();
     (known != runner).then(|| {
         format!(

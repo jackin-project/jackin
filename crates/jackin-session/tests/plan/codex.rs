@@ -118,9 +118,7 @@ fn codex_non_lead_gets_its_exact_home_config_and_the_lead_claude_gets_none()
             .ok_or("no codex home config")?;
         assert_eq!(file.mode, FileMode(0o600), "{id}");
         assert!(file.text.ends_with('\n'), "{id}");
-        let web_search = web_search
-            .map(|value| format!("web_search = \"{value}\"\n"))
-            .unwrap_or_default();
+        let web_search = web_search.map_or_default(|value| format!("web_search = \"{value}\"\n"));
         let expected: toml::Table = toml::from_str(&format!(
             "model = \"{model}\"\nmodel_provider = \"{id}\"\n{web_search}\n[model_providers.{id}]\nname = \"{name}\"\nbase_url = \"{base_url}\"\nenv_key = \"{env_key}\"\nwire_api = \"responses\"\n\n[projects.\"/sandbox/work/codex/project\"]\ntrust_level = \"trusted\"\n"
         ))?;

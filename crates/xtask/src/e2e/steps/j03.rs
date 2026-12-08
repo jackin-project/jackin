@@ -197,8 +197,7 @@ impl Run<'_> {
             .w
             .load1
             .as_ref()
-            .map(|o| o.sandboxes.clone())
-            .unwrap_or_default();
+            .map_or_default(|o| o.sandboxes.clone());
         let mut problems = Vec::new();
         if !load2_ok {
             problems.push(format!(
@@ -207,7 +206,7 @@ impl Run<'_> {
             ));
         }
         let found = self.find_launch(&launch).await?;
-        let labels = found.first().map(labels_of).unwrap_or_default();
+        let labels = found.first().map_or_default(labels_of);
         let image = self.w.image_id.clone().unwrap_or_default();
         let account =
             AccountName::parse(&self.names.a1).map_err(|error| fail(error.to_string()))?;

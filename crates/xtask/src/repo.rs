@@ -307,7 +307,7 @@ fn read_members(path: &Path) -> Result<(PathBuf, Vec<Member>), CiError> {
 
 fn member_of(package: MetaPackage, workspace_root: &Path) -> Result<Member, CiError> {
     let manifest = relative(&package.manifest_path, workspace_root)?;
-    let dir = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = manifest.parent().map_or_default(Path::to_path_buf);
     let dependencies = package
         .dependencies
         .into_iter()

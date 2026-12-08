@@ -11,7 +11,7 @@ export function InstallBlock() {
         <div className="landing-install">
           <div className="landing-install-line"><span className="k">brew</span> install openshell</div>
           <div className="landing-install-line"><span className="k">git</span> clone https://github.com/jackin-project/jackin.git && cd jackin</div>
-          <div className="landing-install-line"><span className="k">mise</span> install && mise exec -- mbx +1.99.1 build -p jackin --release</div>
+          <div className="landing-install-line"><span className="k">mise</span> install && mise exec -- mbx +1.100.1 build -p jackin --release</div>
         </div>
 
         <div className="landing-install-warning">

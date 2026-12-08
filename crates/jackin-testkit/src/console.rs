@@ -371,8 +371,7 @@ impl ConsoleRig {
             .shell
             .status
             .get()
-            .map(|(text, _)| text.to_owned())
-            .unwrap_or_default()
+            .map_or_default(|(text, _)| text.to_owned())
     }
 
     pub fn status_is_neutral(&mut self) -> bool {

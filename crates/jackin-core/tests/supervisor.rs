@@ -193,8 +193,7 @@ fn supervisor_errors_show_the_words_read_from_the_sandbox_as_plain_text() {
     let shown = |text: &str| {
         SupervisorState::parse(text)
             .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default()
+            .map_or_default(|error| error.to_string())
     };
     assert_eq!(shown("pwn 1"), "unknown supervisor state word pwn");
     assert_eq!(

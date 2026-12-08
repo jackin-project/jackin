@@ -39,9 +39,7 @@ pub(super) fn exec_start(
         workspace_scope: Some(scope),
         sandbox: sandbox.to_string(),
         command,
-        workdir: workdir
-            .map(|path| path.as_str().to_owned())
-            .unwrap_or_default(),
+        workdir: workdir.map_or_default(|path| path.as_str().to_owned()),
         environment,
         ..ExecSandboxRequest::default()
     }

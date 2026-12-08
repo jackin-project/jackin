@@ -20,7 +20,7 @@ Employer contributions: confirm that you are authorized before you submit. Use y
 4. Make the change. Sign every commit with `git commit -s`.
 5. Open a pull request that describes the problem it solves. CI must pass.
 
-Run every Cargo command through `mise exec -- mbx +1.99.1`, for example `mise exec -- mbx +1.99.1 build -p jackin`. Run tests with `mise exec -- mbx +1.99.1 nextest run`. Never use `cargo test`.
+Run every Cargo command through `mise exec -- mbx +1.100.1`, for example `mise exec -- mbx +1.100.1 build -p jackin`. Run tests with `mise exec -- mbx +1.100.1 nextest run`. Never use `cargo test`.
 
 ## Git hooks
 
@@ -70,7 +70,7 @@ The documentation site is in `docs/`. Its pages are in `docs/content/`. The page
 Run the full gate when the pull request is ready to merge, not before every commit:
 
 ```sh
-mise exec -- mbx +1.99.1 xtask ci
+mise exec -- mbx +1.100.1 xtask ci
 ```
 
 For a faster pass without the docs build, add `--fast`. [COMMITS.md](COMMITS.md) lists the steps and the options.

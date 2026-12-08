@@ -30,10 +30,10 @@ The inspected revisions match both repositories' upstream heads. Jackin’s defa
 Run from the jackin repository root. The repository requires independent approval of new test plans and red/green verification. Use deterministic fixtures for external boundaries. For the console baseline changes, run its own repository gates before repinning jackin. [Engineering instructions](../../AGENTS.md) · [Gates](../../rewrite/PLAN.md#gates)
 
 ```sh
-mise exec -- mbx +1.99.1 nextest run -p jackin-usage -p jackin-tui -p jackin
-mise exec -- mbx +1.99.1 xtask ci --fast
-mise exec -- mbx +1.99.1 xtask ci
-mise exec -- mbx +1.99.1 xtask e2e --gateway jackin-local --role ../jackin-sentinel --builder orbstack --platform linux/arm64 --engine-port 2376 --engine-certs ~/.local/share/jackin-e2e-engine/client
+mise exec -- mbx +1.100.1 nextest run -p jackin-usage -p jackin-tui -p jackin
+mise exec -- mbx +1.100.1 xtask ci --fast
+mise exec -- mbx +1.100.1 xtask ci
+mise exec -- mbx +1.100.1 xtask e2e --gateway jackin-local --role ../jackin-sentinel --builder orbstack --platform linux/arm64 --engine-port 2376 --engine-certs ~/.local/share/jackin-e2e-engine/client
 ```
 
 Record execution and observed results separately for each gate, each account journey and each live integration. These commands describe the planned verification.

@@ -23,10 +23,7 @@ struct Counting {
 
 impl Counting {
     fn reads(&self) -> Vec<(usize, usize)> {
-        self.reads
-            .lock()
-            .map(|reads| reads.clone())
-            .unwrap_or_default()
+        self.reads.lock().map_or_default(|reads| reads.clone())
     }
 }
 

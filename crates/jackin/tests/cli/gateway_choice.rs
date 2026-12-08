@@ -14,9 +14,7 @@ const ENTRY: &str =
     "openshell_workspace = \"default\"\nbuilder = \"b\"\nplatform = \"linux/arm64\"\n";
 
 fn config(default: Option<&str>, gateways: &[&str]) -> String {
-    let mut text = default
-        .map(|name| format!("default_gateway = \"{name}\"\n\n"))
-        .unwrap_or_default();
+    let mut text = default.map_or_default(|name| format!("default_gateway = \"{name}\"\n\n"));
     for name in gateways {
         text.push_str(&format!("[gateways.{name}]\n{ENTRY}\n"));
     }

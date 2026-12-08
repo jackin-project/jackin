@@ -75,33 +75,25 @@ async fn use_codex(lab: &mut Lab) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn spend_labels(lab: &mut Lab, id: &str) -> Vec<Option<String>> {
-    lab.world()
-        .accounts
-        .get(id)
-        .map(|account| {
-            account
-                .usage
-                .windows
-                .iter()
-                .map(|window| window.spend_label.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+    lab.world().accounts.get(id).map_or_default(|account| {
+        account
+            .usage
+            .windows
+            .iter()
+            .map(|window| window.spend_label.clone())
+            .collect()
+    })
 }
 
 fn windows(lab: &mut Lab, id: &str) -> Vec<(&'static str, Option<u8>, WindowCategory)> {
-    lab.world()
-        .accounts
-        .get(id)
-        .map(|account| {
-            account
-                .usage
-                .windows
-                .iter()
-                .map(|w| (w.id, w.used_pct, w.category))
-                .collect()
-        })
-        .unwrap_or_default()
+    lab.world().accounts.get(id).map_or_default(|account| {
+        account
+            .usage
+            .windows
+            .iter()
+            .map(|w| (w.id, w.used_pct, w.category))
+            .collect()
+    })
 }
 
 async fn rejected_and_unsupported(lab: &Lab) -> TestResult {

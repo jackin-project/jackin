@@ -142,8 +142,7 @@ pub(crate) fn arrived(host: &Path, sandbox_root: &Path, dirty: &[&str]) -> TestR
     assert_eq!(lines(&status), expected, "status");
     let bundles = sandbox_root.join(".jackin/bundle");
     let left: Vec<_> = std::fs::read_dir(&bundles)
-        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
-        .unwrap_or_default();
+        .map_or_default(|entries| entries.flatten().map(|entry| entry.file_name()).collect());
     assert!(left.is_empty(), "bundle left in the sandbox: {left:?}");
     git(
         &project,

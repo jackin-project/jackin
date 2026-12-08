@@ -18,8 +18,7 @@ fn provider_name(provider: &openshell_sdk::raw::proto::Provider) -> String {
     provider
         .metadata
         .as_ref()
-        .map(|meta| meta.name.clone())
-        .unwrap_or_default()
+        .map_or_default(|meta| meta.name.clone())
 }
 
 fn redacted(
