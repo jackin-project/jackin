@@ -6,24 +6,31 @@ mod local;
 mod ls;
 mod overview;
 mod providers;
+mod refresh_live;
 
 pub(super) use overview::overview;
 pub(super) use providers::show as providers;
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::{IsTerminal, Stdin};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jackin_core::{HostPath, Secret, TerminalText, plain};
-use jackin_usage::SkipReason;
+use jackin_core::{Clock, HostPath, Secret, TerminalText, plain};
+use jackin_usage::accounts::hubs::Hub;
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
 use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_bridge_host};
 use jackin_usage::dashboard::DashboardMemory;
 use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
 use jackin_usage::state::AcquisitionMode;
+use jackin_usage::view::{self, Ctx, ViewFilter};
+use jackin_usage::{LastOutcome, SkipReason};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -32,7 +39,10 @@ use crate::cli::{
     BrowserBridgeArgs, BrowserBridgeCommand, UsageAccountCommand, UsageCommand, UsageFilter,
 };
 use crate::error::CommandError;
-use crate::terminal::TerminalInput;
+use crate::output::Io;
+use crate::terminal::{Terminal, TerminalInput};
+
+use self::refresh_live::{LiveRefresh, Status};
 
 fn database(app: &App) -> Result<PathBuf, CommandError> {
     Ok(app
@@ -579,11 +589,13 @@ async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), C
         .map(providers::connector)
         .transpose()?;
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
-    let outcome = refresh_selected(app, &db, &filter, provider, json).await?;
+    let (outcome, streamed) = refresh_selected(app, &db, &filter, provider, json).await?;
     if json {
         return overview::emit(app, Some(&db), &filter, provider, Some(&outcome));
     }
-    overview::refreshed(app, &db, &filter, provider, &outcome)?;
+    if !streamed {
+        overview::refreshed(app, &db, &filter, provider, &outcome)?;
+    }
     let accounts = outcome.messages.len();
     match outcome.first_error {
         None => Ok(()),
@@ -594,10 +606,10 @@ async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), C
 fn failure_summary(accounts: usize, hubs: usize) -> String {
     let mut parts = Vec::new();
     if accounts > 0 {
-        parts.push(jackin_usage::view::text::plural(accounts, "account"));
+        parts.push(view::text::plural(accounts, "account"));
     }
     if hubs > 0 {
-        parts.push(jackin_usage::view::text::plural(hubs, "hub"));
+        parts.push(view::text::plural(hubs, "hub"));
     }
     format!("refresh failed for {}", parts.join(" and "))
 }
@@ -606,8 +618,8 @@ fn failure_summary(accounts: usize, hubs: usize) -> String {
 pub(super) struct RefreshOutcome {
     pub(super) first_error: Option<CommandError>,
     pub(super) total: usize,
-    pub(super) skipped: std::collections::BTreeMap<Uuid, SkipReason>,
-    pub(super) messages: std::collections::BTreeMap<Uuid, String>,
+    pub(super) skipped: BTreeMap<Uuid, SkipReason>,
+    pub(super) messages: BTreeMap<Uuid, String>,
     pub(super) hubs_failed: usize,
 }
 
@@ -627,6 +639,23 @@ impl RefreshOutcome {
     pub(super) fn failed(&self, id: Uuid) -> bool {
         self.messages.contains_key(&id)
     }
+
+    fn record(&mut self, id: Uuid, result: Result<Option<SkipReason>, LoginError>) {
+        match result {
+            Ok(Some(reason)) => {
+                self.skipped.insert(id, reason);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                if let Some(reason) = error.skip_reason() {
+                    self.skipped.insert(id, reason);
+                } else {
+                    self.messages.insert(id, error.to_string());
+                    self.first_error.get_or_insert_with(|| failure(error));
+                }
+            }
+        }
+    }
 }
 
 async fn refresh_selected(
@@ -634,107 +663,386 @@ async fn refresh_selected(
     db: &AccountRegistry,
     filter: &UsageFilter,
     provider: Option<UsageProvider>,
-    noisy: bool,
-) -> Result<RefreshOutcome, CommandError> {
-    let mut outcome = RefreshOutcome::default();
+    json: bool,
+) -> Result<(RefreshOutcome, bool), CommandError> {
     let owned = service(app)?;
-    if provider.is_none() && filter.account.is_none() {
-        for hub in db.hubs().map_err(failure)? {
-            if let Err(error) = owned.sync_hub(hub.id, &app.cancel).await {
-                if app.cancel.is_cancelled() {
-                    return Err(cancelled());
-                }
-                let text = format!("{}: {error}", hub.id);
-                if noisy {
-                    app.io.note(&text);
-                } else {
-                    overview::note(app, &text, &[hub.id.to_string()]);
-                }
-                outcome.hubs_failed += 1;
-                outcome.first_error.get_or_insert_with(|| failure(error));
-            }
+    let use_live =
+        !json && app.io.color() && app.terminal.as_ref().is_some_and(|t| t.live_progress());
+    let matching_accounts = || {
+        Ok::<Vec<_>, CommandError>(
+            db.list()
+                .map_err(failure)?
+                .into_iter()
+                .filter(|account| selected(account, filter, provider))
+                .collect(),
+        )
+    };
+    let initial = use_live.then(matching_accounts).transpose()?;
+    let mut run = RefreshRun {
+        owned,
+        db,
+        clock: app.deps.host.clock.as_ref(),
+        cancel: &app.cancel,
+        output: RefreshOutput::Quiet {
+            io: &mut app.io,
+            terminal: app.terminal.as_deref_mut(),
+            json,
+        },
+        outcome: RefreshOutcome::default(),
+        metadata: BTreeMap::new(),
+    };
+    if let Some(accounts) = &initial {
+        run.output = run.output.start(accounts.len())?;
+    }
+    let hubs = if provider.is_none() && filter.account.is_none() {
+        db.hubs().map_err(failure)?
+    } else {
+        Vec::new()
+    };
+    run.sync_hubs(&hubs).await?;
+    let accounts = match initial {
+        Some(accounts) if hubs.is_empty() => accounts,
+        _ => matching_accounts()?,
+    };
+    let total = accounts.len();
+    run.outcome.total = total;
+    if use_live {
+        run.output = run.output.start(total)?;
+        if let Some(live) = run.output.live() {
+            live.set_total(total);
+            run.index_accounts(
+                &accounts,
+                &ViewFilter {
+                    provider,
+                    account: filter.account,
+                },
+            )?;
         }
     }
-    let accounts: Vec<_> = db
-        .list()
-        .map_err(failure)?
-        .into_iter()
-        .filter(|a| selected(a, filter, provider))
-        .collect();
-    outcome.total = accounts.len();
-    let (browser_accounts, accounts): (Vec<_>, Vec<_>) = accounts
+    let (browser, polled): (Vec<_>, Vec<_>) = accounts
         .into_iter()
         .partition(|account| account.acquisition == AcquisitionMode::BrowserCapture);
-    let mut accounts = accounts.into_iter();
-    let mut tasks = tokio::task::JoinSet::new();
-    loop {
-        while tasks.len() < 4 {
-            let Some(account) = accounts.next() else {
-                break;
-            };
-            let service = owned.clone();
-            let cancel = app.cancel.clone();
-            tasks.spawn(async move {
+    run.poll_accounts(polled).await?;
+    run.capture_accounts(&browser).await?;
+    let streamed = if let Some(live) = run.output.live().filter(|_| total > 0) {
+        live.settle()?;
+        true
+    } else {
+        false
+    };
+    Ok((run.outcome, streamed))
+}
+
+enum RefreshOutput<'a> {
+    Quiet {
+        io: &'a mut Io,
+        terminal: Option<&'a mut (dyn Terminal + 'static)>,
+        json: bool,
+    },
+    Live(LiveRefresh<'a>),
+}
+
+impl<'a> RefreshOutput<'a> {
+    fn start(self, total: usize) -> Result<Self, CommandError> {
+        match self {
+            Self::Quiet {
+                io,
+                terminal: Some(terminal),
+                ..
+            } if total > 0 => Ok(Self::Live(LiveRefresh::new(io, terminal, total)?)),
+            output => Ok(output),
+        }
+    }
+
+    fn live(&mut self) -> Option<&mut LiveRefresh<'a>> {
+        match self {
+            Self::Live(live) => Some(live),
+            Self::Quiet { .. } => None,
+        }
+    }
+
+    fn interrupted(&mut self) -> CommandError {
+        if let Some(live) = self.live() {
+            let _reported = live.cancel();
+        }
+        cancelled()
+    }
+
+    fn hub_finished(&mut self, id: Uuid, error: Option<&LoginError>) -> Result<(), CommandError> {
+        if let Some(live) = self.live() {
+            return live.finish_hub(id, error.map(ToString::to_string).as_deref());
+        }
+        let (Self::Quiet { io, terminal, json }, Some(error)) = (self, error) else {
+            return Ok(());
+        };
+        let text = format!("{id}: {error}");
+        if *json {
+            io.note(&text);
+        } else {
+            let width = terminal
+                .as_ref()
+                .map_or(view::render::WIDE, |t| t.size().cols.get());
+            overview::wrapped_note(io, &text, &[id.to_string()], Ctx::new(width).columns());
+        }
+        Ok(())
+    }
+
+    async fn tick(&mut self) -> Result<(), CommandError> {
+        if let Some(live) = self.live() {
+            live.tick().await
+        } else {
+            std::future::pending().await
+        }
+    }
+
+    async fn wait<F: Future>(
+        &mut self,
+        work: F,
+        cancel: &CancellationToken,
+    ) -> Result<F::Output, CommandError> {
+        let Some(live) = self.live() else {
+            return Ok(work.await);
+        };
+        live.redraw()?;
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(self.interrupted()),
+                result = &mut work => return Ok(result),
+                result = self.tick() => result?,
+            }
+        }
+    }
+}
+
+struct RefreshAccount {
+    provider: UsageProvider,
+    acquisition: AcquisitionMode,
+    display: Option<(String, view::AccountQuota)>,
+}
+
+struct RefreshRun<'a> {
+    owned: OwnedLogin,
+    db: &'a AccountRegistry,
+    clock: &'a dyn Clock,
+    cancel: &'a CancellationToken,
+    output: RefreshOutput<'a>,
+    outcome: RefreshOutcome,
+    metadata: BTreeMap<Uuid, RefreshAccount>,
+}
+
+impl RefreshRun<'_> {
+    fn index_accounts(
+        &mut self,
+        accounts: &[ConnectedAccount],
+        filter: &ViewFilter,
+    ) -> Result<(), CommandError> {
+        let view = view::build(
+            self.db,
+            filter,
+            self.clock.now(),
+            self.clock.utc_offset_secs(),
+        )
+        .map_err(failure)?;
+        let quotas: BTreeMap<_, _> = view
+            .accounts()
+            .map(|(group, quota)| (quota.id, (group, quota)))
+            .collect();
+        self.metadata = accounts
+            .iter()
+            .map(|account| {
+                let display = quotas
+                    .get(&account.id)
+                    .map(|&(group, quota)| (overview::account_name(group, quota), quota.clone()));
                 (
                     account.id,
-                    service.refresh_outcome(&account, true, &cancel).await,
+                    RefreshAccount {
+                        provider: account.provider,
+                        acquisition: account.acquisition,
+                        display,
+                    },
                 )
-            });
+            })
+            .collect();
+        Ok(())
+    }
+
+    async fn sync_hubs(&mut self, hubs: &[Hub]) -> Result<(), CommandError> {
+        for (index, hub) in hubs.iter().enumerate() {
+            if let Some(live) = self.output.live() {
+                live.start_hub(index + 1, hubs.len());
+            }
+            let work = self.owned.sync_hub(hub.id, self.cancel);
+            let result = self.output.wait(work, self.cancel).await?;
+            if result.is_err() && self.cancel.is_cancelled() {
+                return Err(self.output.interrupted());
+            }
+            self.output.hub_finished(hub.id, result.as_ref().err())?;
+            if let Err(error) = result {
+                self.outcome.hubs_failed += 1;
+                self.outcome
+                    .first_error
+                    .get_or_insert_with(|| failure(error));
+            }
         }
-        let next = tokio::select! {
-            biased;
-            () = app.cancel.cancelled() => return Err(cancelled()),
-            next = tasks.join_next() => next,
+        Ok(())
+    }
+
+    async fn poll_accounts(&mut self, accounts: Vec<ConnectedAccount>) -> Result<(), CommandError> {
+        let mut accounts = accounts.into_iter();
+        let mut tasks = JoinSet::new();
+        loop {
+            while tasks.len() < 4 {
+                let Some(account) = accounts.next() else {
+                    break;
+                };
+                if let Some(live) = self.output.live() {
+                    live.start_worker(
+                        account.id,
+                        self.metadata[&account.id].name(account.id).into_owned(),
+                    );
+                }
+                let service = self.owned.clone();
+                let cancel = self.cancel.clone();
+                tasks.spawn(async move {
+                    (
+                        account.id,
+                        service.refresh_outcome(&account, true, &cancel).await,
+                    )
+                });
+            }
+            if let Some(live) = self.output.live() {
+                live.redraw()?;
+            }
+            let next = loop {
+                tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => {
+                        tasks.abort_all();
+                        return Err(self.output.interrupted());
+                    }
+                    next = tasks.join_next() => break next,
+                    result = self.output.tick() => result?,
+                }
+            };
+            let Some(result) = next else { break };
+            let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
+            let elapsed = self
+                .output
+                .live()
+                .map_or(Duration::ZERO, |live| live.worker_elapsed(id));
+            self.record_account(id, result, elapsed)?;
+        }
+        Ok(())
+    }
+
+    async fn capture_accounts(
+        &mut self,
+        accounts: &[ConnectedAccount],
+    ) -> Result<(), CommandError> {
+        if self.cancel.is_cancelled() {
+            return Err(self.output.interrupted());
+        }
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        if let Some(live) = self.output.live() {
+            live.start_browser(accounts.len());
+        }
+        let work =
+            self.owned
+                .refresh_browser_accounts(accounts, RefreshTrigger::Manual, self.cancel);
+        let results = self.output.wait(work, self.cancel).await?;
+        if self.cancel.is_cancelled() {
+            return Err(self.output.interrupted());
+        }
+        let elapsed = self
+            .output
+            .live()
+            .map_or(Duration::ZERO, LiveRefresh::finish_browser);
+        for (id, result) in results {
+            self.record_account(id, result, elapsed)?;
+        }
+        Ok(())
+    }
+
+    fn record_account(
+        &mut self,
+        id: Uuid,
+        result: Result<Option<SkipReason>, LoginError>,
+        elapsed: Duration,
+    ) -> Result<(), CommandError> {
+        if let RefreshOutput::Quiet { io, json: true, .. } = &mut self.output
+            && let Err(error) = &result
+        {
+            io.note(&format!("{id}: {error}"));
+        }
+        self.outcome.record(id, result);
+        let Some(live) = self.output.live() else {
+            return Ok(());
         };
-        let Some(result) = next else { break };
-        let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
-        match result {
-            Ok(Some(reason)) => {
-                outcome.skipped.insert(id, reason);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                if noisy {
-                    app.io.note(&format!("{id}: {error}"));
-                }
-                if let Some(reason) = error.skip_reason() {
-                    outcome.skipped.insert(id, reason);
-                } else {
-                    outcome.messages.insert(id, error.to_string());
-                    outcome.first_error.get_or_insert_with(|| failure(error));
-                }
-            }
+        let account = self
+            .metadata
+            .get_mut(&id)
+            .ok_or_else(|| failure(LoginError::Worker))?;
+        if let Some(reason) = self.outcome.skipped_reason(id) {
+            let text =
+                overview::skip_reason_text(reason, self.clock.now(), self.clock.utc_offset_secs());
+            let command = (reason == SkipReason::BrowserSignInRequired)
+                .then(|| view::text::capture_command(id, view::text::IdForm::Hyphenated));
+            live.complete(
+                &account.name(id),
+                elapsed,
+                Status::Skipped {
+                    reason,
+                    text: &text,
+                    recovery: command.as_deref().map(|command| (id, command)),
+                },
+            )
+        } else if let Some(error) = self.outcome.message(id) {
+            let command = account.recovery(self.db, id)?;
+            live.complete(
+                &account.name(id),
+                elapsed,
+                Status::Failed {
+                    error,
+                    recovery: command.as_deref().map(|command| (id, command)),
+                },
+            )
+        } else {
+            live.complete(&account.name(id), elapsed, Status::Ok)
         }
     }
-    if app.cancel.is_cancelled() {
-        return Err(cancelled());
-    }
-    let browser_outcomes = owned
-        .refresh_browser_accounts(&browser_accounts, RefreshTrigger::Manual, &app.cancel)
-        .await;
-    if app.cancel.is_cancelled() {
-        return Err(cancelled());
-    }
-    for (id, result) in browser_outcomes {
-        match result {
-            Ok(Some(reason)) => {
-                outcome.skipped.insert(id, reason);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                if noisy {
-                    app.io.note(&format!("{id}: {error}"));
-                }
-                if let Some(reason) = error.skip_reason() {
-                    outcome.skipped.insert(id, reason);
-                } else {
-                    outcome.messages.insert(id, error.to_string());
-                    outcome.first_error.get_or_insert_with(|| failure(error));
-                }
-            }
+}
+
+impl RefreshAccount {
+    fn name(&self, id: Uuid) -> Cow<'_, str> {
+        if let Some((name, _)) = &self.display {
+            return Cow::Borrowed(name);
         }
+        let group = jackin_usage::catalog::providers()
+            .find(|product| product.provider == self.provider)
+            .map_or_else(|| self.provider.metric_group(), |product| product.name);
+        Cow::Owned(format!("{group} · #{}", view::short_id(id)))
     }
-    Ok(outcome)
+
+    fn recovery(&mut self, db: &AccountRegistry, id: Uuid) -> Result<Option<String>, CommandError> {
+        let Some((_, quota)) = &mut self.display else {
+            return Ok(None);
+        };
+        let stored = db.failure(id).map_err(failure)?;
+        if stored.is_some()
+            || self.acquisition != AcquisitionMode::BrowserCapture
+            || !matches!(quota.outcome, LastOutcome::Failed { retry_at: None, .. })
+        {
+            quota.outcome = LastOutcome::from_stored(stored.as_ref(), None, None);
+        }
+        Ok(view::text::failure_recovery_command(
+            quota,
+            view::text::IdForm::Hyphenated,
+        ))
+    }
 }
 
 fn selected(

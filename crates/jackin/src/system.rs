@@ -373,6 +373,10 @@ impl Terminal for SystemTerminal {
         }
     }
 
+    fn live_progress(&self) -> bool {
+        true
+    }
+
     fn enter_raw(&mut self) -> io::Result<RawMode> {
         let saved = termios::tcgetattr(io::stdin())?;
         let mut raw = saved.clone();
