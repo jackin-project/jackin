@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::Timestamp;
-use jackin_usage::accounts::{FailureKind, UsageProvider};
+use jackin_usage::accounts::{
+    AccountPreferences, ConnectedAccount, FailureKind, SnapshotBundle, UsageProvider,
+};
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Meter, Note, PositiveAmount, ProviderGroup, Report, ResetCredit,
     ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Unit, UsageView, Used,
-    UsedFraction, ViewFilter, report, spend_priority_lines, spend_priority_rows, text,
+    UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines, spend_priority_rows,
+    text,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{NOW, OFFSET, Result, Seeded};
@@ -60,6 +64,7 @@ fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> Accou
         duplicates: Vec::new(),
         main: meters.next(),
         secondary: meters.collect(),
+        hidden_meters: Vec::new(),
         notes,
         facts: Vec::new(),
     }
@@ -436,6 +441,49 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
             ("weekly_open", "Weekly · 50% left"),
         ],
     );
+
+    let mut hidden = std::collections::BTreeSet::new();
+    hidden.insert("weekly".to_owned());
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id: Uuid::from_u128(35),
+                    provider: UsageProvider::ChatGpt,
+                    label: "hidden_weekly".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences {
+                        hidden,
+                        ..AccountPreferences::default()
+                    },
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({
+                    "resources": {
+                        "session": {
+                            "kind": "consumption",
+                            "unit": "percent",
+                            "used": 50.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + HOUR,
+                        },
+                        "weekly": {
+                            "kind": "consumption",
+                            "unit": "percent",
+                            "used": 100.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + 2 * DAY,
+                        },
+                    }
+                })),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let built = build_from_bundle(&bundle, &ViewFilter::default(), NOW, OFFSET);
+    assert!(spend_priority_rows(&built).is_empty(), "{built:?}");
 }
 
 #[test]

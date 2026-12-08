@@ -139,6 +139,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         duplicates: Vec::new(),
         main: None,
         secondary: Vec::new(),
+        hidden_meters: Vec::new(),
         notes: vec![Note::Balance {
             key: "platformCredits".to_owned(),
             label: "API credit balance".to_owned(),

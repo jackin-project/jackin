@@ -28,6 +28,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         duplicates: Vec::new(),
         main: Some(meter.clone()),
         secondary: Vec::new(),
+        hidden_meters: Vec::new(),
         notes: Vec::new(),
         facts: Vec::new(),
     };

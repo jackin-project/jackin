@@ -289,7 +289,7 @@ fn blocked_by_limit(
     if candidate.role == Role::Addon {
         return false;
     }
-    account.meters().any(|other| {
+    account.meters().chain(&account.hidden_meters).any(|other| {
         let same_scope = other.role == Role::Overall
             || (other.role == Role::Scoped
                 && candidate.role == Role::Scoped

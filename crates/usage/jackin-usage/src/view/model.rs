@@ -39,6 +39,7 @@ pub struct AccountQuota {
     pub duplicates: Vec<Uuid>,
     pub main: Option<Meter>,
     pub secondary: Vec<Meter>,
+    pub hidden_meters: Vec<Meter>,
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
 }

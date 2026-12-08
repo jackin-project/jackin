@@ -166,9 +166,9 @@ fn quota(
 ) -> AccountQuota {
     let body = source.payload.as_ref();
     let hidden = &source.account.preferences.hidden;
-    let mut meters = body
+    let (mut meters, hidden_meters) = body
         .map(|body| {
-            meters(
+            split_meters(
                 body,
                 source.account.provider,
                 source.fetched_at,
@@ -234,6 +234,7 @@ fn quota(
             .collect(),
         main,
         secondary: meters,
+        hidden_meters,
         notes: body
             .map(|body| {
                 notes(
@@ -353,16 +354,26 @@ fn best<K: Ord>(
     found.map(|(position, _)| position)
 }
 
-fn meters(
+fn split_meters(
     body: &Value,
     provider: UsageProvider,
     fetched_at: Option<i64>,
     now: Timestamp,
     hidden: &BTreeSet<String>,
-) -> Vec<Meter> {
-    visible_resources(body, hidden)
-        .filter_map(|(key, resource)| meter(key, resource, provider, fetched_at, now))
-        .collect()
+) -> (Vec<Meter>, Vec<Meter>) {
+    let mut shown = Vec::new();
+    let mut masked = Vec::new();
+    for (key, resource) in body["resources"].as_object().into_iter().flatten() {
+        let Some(entry) = meter(key, resource, provider, fetched_at, now) else {
+            continue;
+        };
+        if hidden.contains(key.as_str()) {
+            masked.push(entry);
+        } else {
+            shown.push(entry);
+        }
+    }
+    (shown, masked)
 }
 
 fn visible_resources<'a>(
