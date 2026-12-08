@@ -792,7 +792,7 @@ impl OwnedLogin {
         match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
             None => Ok(()),
             Some(SkipReason::BrowserNotConnected) => Err(LoginError::Capture(
-                "browser extension bridge is not connected; run jackin usage browser-bridge install --extension-id <id> and open Chrome with the extension installed".to_owned(),
+                "browser extension bridge is not connected; run jackin usage browser-bridge install --extension-id <id> and open a Chromium browser with the extension installed".to_owned(),
             )),
             Some(SkipReason::BrowserSignInRequired) => Err(LoginError::Capture(
                 "sign in to the provider in your browser with the jackin extension installed and retry".to_owned(),

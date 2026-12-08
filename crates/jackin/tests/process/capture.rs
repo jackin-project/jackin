@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::time::Duration;
+use std::{io::Write, process::Stdio};
 
 use jackin_core::SecretBytes;
 use jackin_testkit::{MemoryVault, TestResult, guard_within};
@@ -10,6 +11,55 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+async fn piped_stdin_capture_cancels_before_the_writer_closes() -> TestResult {
+    guard_within(LIMIT, async {
+        let home = TempDir::new()?;
+        let xdg = TempDir::new()?;
+        let db_path = xdg.path().join("jackin").join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+        let id =
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "OpenAI", "org-piped")?;
+        drop(db);
+
+        let (reader, mut writer) = std::io::pipe()?;
+        let observer = reader.try_clone()?;
+        writer.write_all(b"{")?;
+        let child = tokio::process::Command::new("/usr/bin/env")
+            .arg(env!("CARGO_BIN_EXE_jackin"))
+            .args(["usage", "capture", &id.to_string()])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", xdg.path())
+            .current_dir(home.path())
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        while rustix::io::ioctl_fionread(&observer)? != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid =
+            rustix::process::Pid::from_raw(child.id().ok_or("missing process id")?.try_into()?)
+                .ok_or("invalid process id")?;
+        rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
+        let output = tokio::time::timeout(Duration::from_secs(3), child.wait_with_output())
+            .await
+            .map_err(|_| "capture did not cancel while stdin was open")??;
+        drop(writer);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(130), "{stderr}");
+        assert!(stderr.contains("usage operation cancelled"), "{stderr}");
+        let db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+        assert!(db.snapshots()?[0].2.is_none());
+        assert!(db.failure(id)?.is_none());
+        Ok(())
+    })
+    .await
+}
 
 #[tokio::test]
 async fn piped_stdin_capture_imports_json_and_guides_claude_payload_imports() -> TestResult {

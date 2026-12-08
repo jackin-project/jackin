@@ -205,7 +205,12 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     let write = jackin_core::CriticalWrite::begin();
     let secret = SecretBytes::new(b"fixture".to_vec());
     for provider in UsageProvider::ALL {
-        let snapshot = CandidateIdentity::BrowserSnapshot("org-fixture".into());
+        let identity = if provider == UsageProvider::GoogleCloudBilling {
+            "012345-ABCDEF-678901"
+        } else {
+            "org-fixture"
+        };
+        let snapshot = CandidateIdentity::BrowserSnapshot(identity.into());
         let added = db.add(&write, provider, "x", &snapshot, &secret);
         if matches!(
             provider,
@@ -222,8 +227,6 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     for kind in [
         CandidateIdentity::OAuth(Some("org-fixture".into())),
         CandidateIdentity::api_key(&Secret::new("sk-fixture".into())),
-        CandidateIdentity::BrowserSnapshot(String::new()),
-        CandidateIdentity::BrowserSnapshot("  ".into()),
     ] {
         for provider in [
             UsageProvider::OpenAiPlatform,
@@ -232,6 +235,23 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
             assert!(matches!(
                 db.add(&write, provider, "x", &kind, &secret),
                 Err(ConnectionError::CredentialKind)
+            ));
+        }
+    }
+    for identity in ["", "  "] {
+        for provider in [
+            UsageProvider::OpenAiPlatform,
+            UsageProvider::GoogleCloudBilling,
+        ] {
+            assert!(matches!(
+                db.add(
+                    &write,
+                    provider,
+                    "x",
+                    &CandidateIdentity::BrowserSnapshot(identity.into()),
+                    &secret
+                ),
+                Err(ConnectionError::Invalid)
             ));
         }
     }
@@ -255,7 +275,7 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
     let google = db.add_browser_snapshot_account(
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )?;
     let listed = db.list()?;
     for id in [openai, google] {
@@ -385,12 +405,12 @@ async fn google_snapshot_uses_currency_exponent_and_trial_offer_gate() -> Result
         &service,
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )
     .await?;
     let payload = serde_json::to_vec(&json!({
         "source": "browser-snapshot",
-        "identity": "billing-fixture",
+        "identity": "012345-ABCDEF-678901",
         "captured_at": NOW,
         "balance": {"available_minor": 30000, "currency": "SGD", "expires_at": NOW + 30 * DAY, "label": "Welcome credit"},
         "offer": {"kind": "free-trial-upgrade", "state": "eligible"},
@@ -562,7 +582,7 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
         &service,
         UsageProvider::GoogleCloudBilling,
         "Cloud billing",
-        "billing-fixture",
+        "012345-ABCDEF-678901",
     )
     .await?;
     let db = registry(&path)?;

@@ -84,6 +84,9 @@ pub enum ExtractOutcome {
 pub(crate) fn parse_https_host(url: &str, expected_host: &str) -> Option<Url> {
     let parsed = Url::parse(url).ok()?;
     (parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
         && parsed
             .host_str()
             .is_some_and(|host| host.eq_ignore_ascii_case(expected_host)))
@@ -219,24 +222,25 @@ pub(crate) fn parse_openai_api_org_evidence(
     let mut member_orgs = Vec::new();
     let mut default_orgs = Vec::new();
     let mut active_orgs = Vec::new();
-    for header in observed_org_headers {
-        push_unique(&mut active_orgs, header);
-    }
+    let mut billing_orgs = Vec::new();
     for response in responses {
+        if !(200..300).contains(&response.status) {
+            continue;
+        }
         let Some(parsed_url) = parse_https_host(&response.url, "api.openai.com") else {
             continue;
         };
-        if let Some(header) = &response.request_org_header {
-            push_unique(&mut active_orgs, header);
-        }
         let path_lower = parsed_url.path().to_ascii_lowercase();
+        let is_billing_endpoint = is_openai_billing_api_path(&path_lower);
+        if is_billing_endpoint && let Some(header) = &response.request_org_header {
+            push_unique(&mut billing_orgs, header);
+        }
         let is_single_org_endpoint =
             path_lower.ends_with("/organization") || path_lower.contains("/organizations/org-");
         let is_org_list_endpoint = !is_single_org_endpoint
             && (path_lower.contains("/organizations")
                 || path_lower.contains("/v1/me")
                 || path_lower.contains("/onboarding/login"));
-        let is_billing_endpoint = path_lower.contains("/dashboard/billing");
         if !(is_org_list_endpoint || is_single_org_endpoint || is_billing_endpoint) {
             continue;
         }
@@ -289,6 +293,14 @@ pub(crate) fn parse_openai_api_org_evidence(
         for orgs in org_arrays.into_iter().flatten() {
             record_org_list_entries(orgs, &mut member_orgs, &mut default_orgs);
         }
+    }
+    for header in observed_org_headers {
+        if billing_orgs.iter().any(|org| org == header.trim()) {
+            push_unique(&mut active_orgs, header);
+        }
+    }
+    for header in billing_orgs {
+        push_unique(&mut active_orgs, &header);
     }
     OpenAiOrgEvidence {
         member_orgs,
@@ -347,20 +359,7 @@ pub(crate) fn verify_openai_org_evidence(
 ) -> OpenAiOrgVerification {
     let evidence = parse_openai_api_org_evidence(responses, observed_org_headers);
     let explicit_active_match = evidence.active_orgs.iter().any(|org| org == expected_org);
-    let any_other_header_seen = observed_org_headers
-        .iter()
-        .any(|header| !header.trim().is_empty() && header.trim() != expected_org)
-        || responses.iter().any(|response| {
-            response
-                .request_org_header
-                .as_deref()
-                .is_some_and(|header| !header.trim().is_empty() && header.trim() != expected_org)
-        });
-    let any_other_active_org_seen = any_other_header_seen
-        || evidence
-            .active_orgs
-            .iter()
-            .any(|org| !org.is_empty() && org != expected_org);
+    let any_other_active_org_seen = evidence.active_orgs.iter().any(|org| org != expected_org);
     let dom_orgs = if explicit_active_match {
         Vec::new()
     } else {
@@ -405,9 +404,9 @@ fn response_matches_org(
     }
 }
 
-fn is_openai_credit_billing_path(path_lower: &str, value: &Value) -> bool {
-    path_lower.contains("credit_grants")
-        || (path_lower.contains("/dashboard/billing") && value.get("total_available").is_some())
+fn is_openai_billing_api_path(path: &str) -> bool {
+    let path = path.strip_prefix("/v1").unwrap_or(path);
+    path == "/dashboard/billing" || path.starts_with("/dashboard/billing/")
 }
 
 pub(crate) fn parse_openai_credit_grants(
@@ -417,7 +416,7 @@ pub(crate) fn parse_openai_credit_grants(
     now: i64,
 ) -> Option<CreditBalanceReading> {
     for response in responses.iter().rev() {
-        if response.status >= 400
+        if !(200..300).contains(&response.status)
             || !response_matches_org(response, expected_org, any_other_org_seen)
         {
             continue;
@@ -426,12 +425,12 @@ pub(crate) fn parse_openai_credit_grants(
             continue;
         };
         let path_lower = parsed_url.path().to_ascii_lowercase();
+        if !is_openai_billing_api_path(&path_lower) {
+            continue;
+        }
         let Ok(value) = serde_json::from_str::<Value>(strip_xssi(&response.body)) else {
             continue;
         };
-        if !is_openai_credit_billing_path(&path_lower, &value) {
-            continue;
-        }
         let Some(total_available) = value["total_available"].as_f64().or_else(|| {
             value["total_available"]
                 .as_str()
@@ -507,7 +506,7 @@ fn parse_openai_data_sharing(
     any_other_org_seen: bool,
 ) -> OfferProbe {
     for response in responses.iter().rev() {
-        if response.status >= 400
+        if !(200..300).contains(&response.status)
             || !response_matches_org(response, expected_org, any_other_org_seen)
         {
             continue;
@@ -765,19 +764,19 @@ pub(crate) fn parse_openai_credit_grants_dom(
     })
 }
 
-fn latest_billing_org_header(responses: &[CapturedResponse]) -> Option<&str> {
-    responses.iter().rev().find_map(|response| {
-        let parsed = parse_https_host(&response.url, "api.openai.com")?;
-        let path_lower = parsed.path().to_ascii_lowercase();
-        if !(path_lower.contains("credit_grants") || path_lower.contains("/dashboard/billing")) {
-            return None;
-        }
-        response
-            .request_org_header
-            .as_deref()
-            .map(str::trim)
-            .filter(|h| !h.is_empty())
-    })
+fn successful_billing_org_header(response: &CapturedResponse) -> Option<&str> {
+    if !(200..300).contains(&response.status) {
+        return None;
+    }
+    let parsed = parse_https_host(&response.url, "api.openai.com")?;
+    if !is_openai_billing_api_path(&parsed.path().to_ascii_lowercase()) {
+        return None;
+    }
+    response
+        .request_org_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|header| !header.is_empty())
 }
 
 pub(crate) fn step_openai_accumulator(
@@ -915,17 +914,10 @@ pub fn extract_openai_platform(
         }
     }
 
-    if let Some(latest_header) = observed_org_headers.last().map(|s| s.trim())
-        && !latest_header.is_empty()
-        && latest_header != expected_org
-    {
-        return ExtractOutcome::IdentityMismatch {
-            observed: jackin_core::plain(latest_header),
-        };
-    }
-
-    if observed_org_headers.is_empty()
-        && let Some(billing_header) = latest_billing_org_header(responses)
+    if let Some(billing_header) = responses
+        .iter()
+        .rev()
+        .find_map(successful_billing_org_header)
         && billing_header != expected_org
     {
         return ExtractOutcome::IdentityMismatch {
@@ -1341,7 +1333,7 @@ fn parse_gcp_network(
 ) -> Vec<(bool, GcpReading)> {
     let mut readings = Vec::new();
     for response in responses.iter().rev() {
-        if response.status >= 400
+        if !(200..300).contains(&response.status)
             || !is_gcp_billing_api_url(&response.url)
             || !gcp_response_matches_account(expected_billing_id, response)
         {
@@ -1504,7 +1496,7 @@ fn merge_gcp_metadata(
     let mut trial_active = None;
     let mut label = None;
     for response in responses.iter().rev().filter(|response| {
-        response.status < 400
+        (200..300).contains(&response.status)
             && is_gcp_billing_api_url(&response.url)
             && gcp_response_matches_account(expected_billing_id, response)
     }) {
@@ -1564,7 +1556,7 @@ fn merge_gcp_evidence(
     let mut specific_label = None;
     let mut generic_label = None;
     for response in responses.iter().rev().filter(|response| {
-        response.status < 400
+        (200..300).contains(&response.status)
             && is_gcp_billing_api_url(&response.url)
             && gcp_response_matches_account(expected_billing_id, response)
     }) {

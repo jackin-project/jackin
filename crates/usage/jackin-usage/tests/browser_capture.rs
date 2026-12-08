@@ -460,7 +460,9 @@ mod restored_extraction_regressions {
                 &["org-wrong".to_owned(), "org-right".to_owned()],
                 NOW,
             ),
-            ExtractOutcome::Pending
+            ExtractOutcome::IdentityMismatch {
+                observed: "org-wrong".to_owned()
+            }
         );
 
         let switcher_page = PageSnapshot {

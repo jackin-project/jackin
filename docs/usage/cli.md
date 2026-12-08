@@ -120,13 +120,17 @@ Claude                                                                2 accounts
 
 ## Capture browser usage
 
-Build the Jackin MV3 browser extension from the repository root.
+Build the Jackin Manifest V3 extension for Chromium browsers from the repository root.
 
 ```sh
 (cd extensions/jackin-usage && bun run build)
 ```
 
-Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**. Choose `extensions/jackin-usage/dist`, copy the extension ID Chrome displays, and register it with `jackin usage browser-bridge install --extension-id <id>`. Reload the extension after registration and keep Chrome open with the provider account signed in.
+Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**. Choose `extensions/jackin-usage/dist`, copy the extension ID, and register it with `jackin usage browser-bridge install --extension-id <id>`. Reload the extension after registration.
+
+With the provider account signed in, open or reload its OpenAI Platform billing page or Google Cloud Billing account page once. This lets the extension initialize the OpenAI session or learn the Google billing requests it needs for background refresh. Keep the browser and extension running for refreshes. You can close the billing tab once the page has loaded.
+
+When connecting an account, enter its OpenAI organization ID beginning with `org-`, or its Google Cloud Billing ID in the form `012345-ABCDEF-678901`. You can also paste a Google resource name beginning with `billingAccounts/`.
 
 Refresh all connected accounts or capture one OpenAI Platform or Google Cloud Billing account by its stable ID.
 

@@ -69,7 +69,7 @@ fn seed_accounts(path: &std::path::Path) -> TestResult {
         &CriticalWrite::begin(),
         UsageProvider::OpenAiPlatform,
         "acct-a",
-        &CandidateIdentity::BrowserSnapshot("acct-a".to_owned()),
+        &CandidateIdentity::BrowserSnapshot("org-acct-a".to_owned()),
         &SecretBytes::new(vec![1]),
         (
             USAGE_VIEW_NOW,
@@ -91,7 +91,7 @@ fn seed_accounts(path: &std::path::Path) -> TestResult {
         &CriticalWrite::begin(),
         UsageProvider::GoogleCloudBilling,
         "gcp-main",
-        &CandidateIdentity::BrowserSnapshot("gcp-main".to_owned()),
+        &CandidateIdentity::BrowserSnapshot("012345-ABCDEF-678901".to_owned()),
         &SecretBytes::new(vec![1]),
         (
             USAGE_VIEW_NOW,

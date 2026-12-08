@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "bun:test";
-import { classifyApiUrl, classifyPageUrl, makeCapture, normalizeIdentity, sanitizeRecipe } from "./protocol";
+import { classifyApiUrl, classifyPageUrl, makeCapture, normalizeIdentity, parseHostMessage, sanitizeRecipe } from "./protocol";
 
 test("allowlists provider billing and authentication endpoints", () => {
   for (const path of [
@@ -132,7 +132,6 @@ test("builds the snake_case wire capture from sanitized billing evidence", () =>
       },
       { url: googleRecipe.url, status: 200, body: "other provider" },
     ],
-    observedOrgs: ["org-AbC123", "org-AbC123", "Bearer fixture-observed"],
   });
   expect(capture).toEqual({
     type: "capture",
@@ -174,7 +173,6 @@ test("authentication captures keep organization evidence and discard opaque valu
       status: 200,
       body: '{"user":{"id":"user-a","metadata":"fixture-meta"},"organizations":[{"id":"org-AbC123","is_default":true}],"opaque":"fixture-token"}',
     }],
-    observedOrgs: [],
   });
   expect(capture?.page).toEqual({
     url: "https://platform.openai.com/login",
@@ -183,4 +181,34 @@ test("authentication captures keep organization evidence and discard opaque valu
   });
   expect(capture?.responses[0]?.body).toBe('{"user":{},"organizations":[{"id":"org-AbC123","is_default":true}]}');
   expect(JSON.stringify(capture)).not.toContain("fixture-");
+});
+
+
+test("fits the full UTF-8 capture frame by trimming the oldest serialized responses", () => {
+  const url = "https://api.openai.com/dashboard/billing/credit_grants";
+  const newest = "界".repeat(300_000);
+  const input = {
+    requestId: "refresh-size",
+    provider: "openai-platform" as const,
+    identity: "org-Test",
+    capturedAt: 1700000000,
+    page: { url: "https://platform.openai.com/settings/organization/billing/credit-grants" },
+  };
+  const below = makeCapture({ ...input, responses: [{ url, status: 200, body: newest }] });
+  expect(below?.responses[0]?.body === newest).toBe(true);
+  const trimmed = makeCapture({ ...input, responses: [
+    { url, status: 200, body: "\u0001".repeat(1_200_000) },
+    { url, status: 200, body: newest },
+  ] });
+  expect(new TextEncoder().encode(JSON.stringify(trimmed)).length <= 4 * 1024 * 1024).toBe(true);
+  expect(trimmed?.responses.length).toBe(1);
+  expect(trimmed?.responses[0]?.body === newest).toBe(true);
+});
+
+test("acknowledges a version-only handshake and bounds refresh targets", () => {
+  expect(parseHostMessage({ type: "hello_ack", protocol_version: 1 })).toEqual({ type: "hello_ack", protocol_version: 1 });
+  const target = { account_id: "test", provider: "openai-platform", identity: "org-Test" };
+  const message = { type: "refresh", request_id: "refresh-limit", targets: Array.from({ length: 256 }, () => target) };
+  expect(parseHostMessage(message)).toEqual(message);
+  expect(parseHostMessage({ ...message, targets: [...message.targets, target] })).toBeNull();
 });

@@ -15,7 +15,6 @@ const manifest = {
   permissions: ["alarms", "cookies", "declarativeNetRequest", "nativeMessaging", "storage", "webRequest"],
   host_permissions: [OPENAI_PAGE, OPENAI_API, GOOGLE_PAGE, GOOGLE_API].map((origin) => `${origin}/*`),
   background: { service_worker: "background.js", type: "module" },
-  browser_specific_settings: { gecko: { id: "jackin-usage@tailrocks.com" } },
   content_scripts: [
     { matches, js: ["content-main.js"], run_at: "document_start", world: "MAIN" },
     { matches, js: ["content-bridge.js"], run_at: "document_start", world: "ISOLATED" },

@@ -44,7 +44,7 @@ declare namespace chrome {
 
   namespace storage {
     interface StorageArea {
-      get(keys: string | string[]): Promise<Record<string, unknown>>;
+      get(keys: string | string[] | null): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
       remove(keys: string | string[]): Promise<void>;
     }
@@ -71,8 +71,6 @@ declare namespace chrome {
     }
 
     function get(tabId: number): Promise<Tab>;
-    function query(queryInfo: { url: string; incognito?: boolean }): Promise<Tab[]>;
-    function sendMessage(tabId: number, message: unknown, options: { frameId: number }): Promise<unknown>;
   }
 
   namespace webRequest {
@@ -82,14 +80,27 @@ declare namespace chrome {
     }
 
     interface RequestDetails {
+      requestId: string;
       url: string;
       method: string;
       tabId: number;
+      frameId: number;
       documentId?: string;
       initiator?: string;
-      originUrl?: string;
       requestHeaders?: Header[];
     }
+
+    interface CompletedDetails extends RequestDetails {
+      statusCode: number;
+    }
+
+    interface RequestEvent<Details> {
+      addListener(listener: (details: Details) => void, filter: { urls: string[] }): void;
+    }
+
+    const onCompleted: RequestEvent<CompletedDetails>;
+    const onBeforeRedirect: RequestEvent<RequestDetails>;
+    const onErrorOccurred: RequestEvent<RequestDetails>;
 
     const onBeforeSendHeaders: {
       addListener(

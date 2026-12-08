@@ -72,6 +72,15 @@ impl ConnectedExtension {
     }
 
     pub(super) async fn answer_refresh(&mut self, captures: &[Value]) -> TestResult {
+        self.answer_refresh_with_status(captures, BridgeTargetStatus::NotSignedIn)
+            .await
+    }
+
+    async fn answer_refresh_with_status(
+        &mut self,
+        captures: &[Value],
+        missing_capture: BridgeTargetStatus,
+    ) -> TestResult {
         let BridgeToExtension::Refresh {
             request_id,
             targets,
@@ -90,7 +99,7 @@ impl ConnectedExtension {
                 self.send(&capture).await?;
                 BridgeTargetStatus::Captured
             } else {
-                BridgeTargetStatus::NotSignedIn
+                missing_capture
             };
             results.push(BridgeTargetResult {
                 account_id: target.account_id,
@@ -170,29 +179,129 @@ async fn usage_capture_through_connected_extension_saves_snapshot_and_guides_sig
         assert!(signed_out.stderr.contains("sign in to the provider in your browser"), "{}", signed_out.stderr);
         assert_eq!(db.snapshots()?[0].2.as_ref(), Some(snapshot));
         assert!(db.failure(id)?.is_none());
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
+        let (failed, ()) = tokio::try_join!(
+            invocation.run(),
+            extension.answer_refresh_with_status(&[], BridgeTargetStatus::Error),
+        )?;
+        assert_eq!(failed.exit, ExitClass::Failure);
+        assert!(failed.stderr.contains("browser extension could not refresh the billing snapshot"), "{}", failed.stderr);
+        assert_eq!(db.snapshots()?[0].2.as_ref(), Some(snapshot));
         Ok(())
     })
     .await
 }
 
 #[tokio::test]
-async fn browser_account_connect_rejects_invalid_identity() -> TestResult {
+async fn browser_account_connect_validates_and_normalizes_provider_ids() -> TestResult {
     guard(async {
         let world = World::builder().build()?;
         let cli = Harness::new(&world);
-        let terminal = ScriptedTerminal::new(vec![
-            Step::Line("../evil?x=1".to_owned()),
-            Step::Line("Bad".to_owned()),
-        ])?
-        .0
-        .sized(80)?;
-        let ran = cli
-            .command(&["account", "usage", "connect", "openai-platform"])
-            .terminal(terminal)
-            .run()
-            .await?;
-        assert_ne!(ran.exit, ExitClass::Ok);
-        assert!(ran.stderr.contains("invalid"), "{}", ran.stderr);
+        for (provider, input, expected) in [
+            ("openai-platform", "../evil?x=1", None),
+            ("openai-platform", "workspace", None),
+            ("openai-platform", "org-", None),
+            ("google-cloud-billing", "012345-ABCDEF-GHIJKL", None),
+            ("google-cloud-billing", "012345-abcdef-678901", None),
+            ("openai-platform", "org-platform", Some("org-platform")),
+            (
+                "google-cloud-billing",
+                "billingAccounts/012345-ABCDEF-678901",
+                Some("012345-ABCDEF-678901"),
+            ),
+        ] {
+            let terminal = ScriptedTerminal::new(vec![
+                Step::Line(input.to_owned()),
+                Step::Line("Billing".to_owned()),
+            ])?
+            .0
+            .sized(80)?;
+            let ran = cli
+                .command(&["account", "usage", "connect", provider])
+                .terminal(terminal)
+                .run()
+                .await?;
+            if let Some(expected) = expected {
+                ran.ok()?;
+                let db = AccountRegistry::with_vault(
+                    &cli.config_path.as_path().with_file_name(DATABASE_PATH),
+                    Arc::clone(&cli.usage_vault),
+                )?;
+                let id = ran.stdout.trim().parse()?;
+                assert_eq!(
+                    db.identities()?.get(&id).map(String::as_str),
+                    Some(expected)
+                );
+            } else {
+                assert_ne!(ran.exit, ExitClass::Ok);
+                assert!(ran.stderr.contains("invalid"), "{}: {}", input, ran.stderr);
+            }
+        }
+        let db = AccountRegistry::with_vault(
+            &cli.config_path.as_path().with_file_name(DATABASE_PATH),
+            Arc::clone(&cli.usage_vault),
+        )?;
+        assert_eq!(db.list()?.len(), 2);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn capture_uses_only_successful_billing_request_headers_as_org_evidence() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let mut cli = Harness::new(&world);
+        cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
+        let path = dir.path().join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+        let id =
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+        let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
+        let account = id.to_string();
+
+        let mut page = platform_capture("org-cli");
+        let responses = page["responses"].as_array_mut().ok_or("missing responses")?;
+        responses.push(json!({
+            "url": "https://api.openai.com/v1/models",
+            "status": 200,
+            "request_org_header": "org-other",
+            "body": "{}",
+        }));
+        responses.push(json!({
+            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+            "status": 403,
+            "request_org_header": "org-other",
+            "body": "{}",
+        }));
+        page["observed_orgs"] = json!(["org-cli", "org-other"]);
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
+        let pages = [page];
+        let (captured, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&pages))?;
+        captured.ok()?;
+        let snapshot = db.snapshots()?;
+        assert_eq!(
+            snapshot[0].2.as_ref().ok_or("missing snapshot")?["resources"]["platformCredits"]["available"],
+            13500.0
+        );
+
+        let mut conflicting = platform_capture("org-cli");
+        let other = platform_capture("org-other");
+        conflicting["responses"]
+            .as_array_mut()
+            .ok_or("missing responses")?
+            .push(other["responses"][0].clone());
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
+        let pages = [conflicting];
+        let (rejected, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&pages))?;
+        assert_ne!(rejected.exit, ExitClass::Ok);
+        let after = db.snapshots()?;
+        assert_eq!((&after[0].1, &after[0].2), (&snapshot[0].1, &snapshot[0].2));
         Ok(())
     })
     .await

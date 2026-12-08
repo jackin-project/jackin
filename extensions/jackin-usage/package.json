@@ -6,6 +6,6 @@
   "scripts": {
     "build": "bun run build.ts",
     "test": "bun test",
-    "typecheck": "bun x --no-install tsc --noEmit"
+    "check": "bun test && bun run build"
   }
 }

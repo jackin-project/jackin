@@ -10,7 +10,10 @@ mod providers;
 pub(super) use overview::overview;
 pub(super) use providers::show as providers;
 
+use std::io::{IsTerminal, Stdin};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use jackin_core::{HostPath, Secret, TerminalText, plain};
 use jackin_usage::SkipReason;
@@ -19,8 +22,9 @@ use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_b
 use jackin_usage::dashboard::DashboardMemory;
 use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
 use jackin_usage::state::AcquisitionMode;
-use std::sync::Arc;
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::app::App;
@@ -46,6 +50,65 @@ fn failure(e: impl std::fmt::Display) -> CommandError {
 
 fn cancelled() -> CommandError {
     CommandError::Cancelled("usage operation cancelled".into())
+}
+
+struct NonblockingStdin {
+    input: Stdin,
+    restore: Option<OFlags>,
+}
+
+impl NonblockingStdin {
+    fn open() -> std::io::Result<Self> {
+        let input = std::io::stdin();
+        let flags = fcntl_getfl(&input)?;
+        let restore = if flags.contains(OFlags::NONBLOCK) {
+            None
+        } else {
+            fcntl_setfl(&input, flags | OFlags::NONBLOCK)?;
+            Some(flags)
+        };
+        Ok(Self { input, restore })
+    }
+}
+
+impl Drop for NonblockingStdin {
+    fn drop(&mut self) {
+        if let Some(flags) = self.restore {
+            let _restored = fcntl_setfl(&self.input, flags);
+        }
+    }
+}
+
+async fn read_usage_stdin(
+    cancel: &CancellationToken,
+    too_large: &str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CommandError> {
+    const LIMIT: usize = 1024 * 1024;
+    let stdin = NonblockingStdin::open().map_err(failure)?;
+    let mut input = zeroize::Zeroizing::new(Vec::new());
+    let mut buffer = zeroize::Zeroizing::new([0_u8; 8192]);
+    loop {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let remaining = (LIMIT + 1 - input.len()).min(buffer.len());
+        match rustix::io::read(&stdin.input, &mut buffer[..remaining]) {
+            Ok(0) => return Ok(input),
+            Ok(n) => {
+                input.extend_from_slice(&buffer[..n]);
+                if input.len() > LIMIT {
+                    return Err(CommandError::Argument(too_large.to_owned()));
+                }
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) => tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(cancelled()),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            },
+            Err(error) => return Err(failure(error)),
+        }
+    }
 }
 
 fn input_secret(bytes: &[u8], optional: bool) -> Result<Secret, CommandError> {
@@ -345,24 +408,13 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         UsageCommand::AntigravityStatusline {
             database: destination,
         } => {
-            use std::io::{IsTerminal, Read};
             if std::io::stdin().is_terminal() {
                 return Err(CommandError::Argument(
                     "Pipe an Antigravity status-line payload on stdin. Direct quota sign-in is jackin account usage connect antigravity.".into(),
                 ));
             }
-            const LIMIT: u64 = 1024 * 1024;
-            let mut input = zeroize::Zeroizing::new(Vec::new());
-            std::io::stdin()
-                .lock()
-                .take(LIMIT + 1)
-                .read_to_end(&mut input)
-                .map_err(failure)?;
-            if input.len() as u64 > LIMIT {
-                return Err(CommandError::Argument(
-                    "Antigravity status line exceeds 1 MiB".into(),
-                ));
-            }
+            let input =
+                read_usage_stdin(&app.cancel, "Antigravity status line exceeds 1 MiB").await?;
             let destination = destination.map_or_else(|| database(app), Ok)?;
             let stored = jackin_usage::onboarding::receive_antigravity_statusline(
                 &destination,
@@ -447,8 +499,6 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
 }
 
 async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
-    use std::io::{IsTerminal, Read};
-
     const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account while the browser extension is connected";
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
     let owned = service(app)?;
@@ -458,18 +508,7 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
         .map_err(failure)?
         .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
     if !has_tty {
-        const LIMIT: u64 = 1024 * 1024;
-        let mut input = Vec::new();
-        std::io::stdin()
-            .lock()
-            .take(LIMIT + 1)
-            .read_to_end(&mut input)
-            .map_err(failure)?;
-        if input.len() as u64 > LIMIT {
-            return Err(CommandError::Argument(
-                "browser-capture payload exceeds 1 MiB".into(),
-            ));
-        }
+        let input = read_usage_stdin(&app.cancel, "browser-capture payload exceeds 1 MiB").await?;
         if !input.iter().all(u8::is_ascii_whitespace) {
             owned
                 .import_browser_snapshot(account, &input)

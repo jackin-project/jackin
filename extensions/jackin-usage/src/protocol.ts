@@ -6,7 +6,6 @@ export const PROTOCOL_VERSION = 1;
 export const EXTENSION_VERSION = "0.1.0";
 export const MAIN_SOURCE = "jackin-usage-main";
 export const BRIDGE_SOURCE = "jackin-usage-bridge";
-export const BACKGROUND_SOURCE = "jackin-usage-background";
 
 export const OPENAI_PAGE = "https://platform.openai.com";
 export const OPENAI_API = "https://api.openai.com";
@@ -14,7 +13,7 @@ export const GOOGLE_PAGE = "https://console.cloud.google.com";
 export const GOOGLE_API = "https://cloudbilling.clients6.google.com";
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+export const MAX_BRIDGE_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_URL_LENGTH = 2048;
 const MAX_REQUEST_BODY = 64 * 1024;
 const encoder = new TextEncoder();
@@ -74,15 +73,13 @@ export type ExtensionMessage =
   | { type: "pong"; id: string };
 
 export type HostMessage =
-  | { type: "hello_ack"; protocol_version: typeof PROTOCOL_VERSION; targets: Target[] }
+  | { type: "hello_ack"; protocol_version: typeof PROTOCOL_VERSION }
   | { type: "refresh"; request_id: string; targets: Target[] }
   | { type: "ping"; id: string };
 
-export interface BridgeSnapshot {
+export interface RefreshHint {
   source: typeof BRIDGE_SOURCE;
-  page: PageSnapshot;
-  responses: ObservedResponse[];
-  observedOrgs: string[];
+  pageUrl: string;
   recipes: RequestRecipe[];
 }
 
@@ -143,6 +140,11 @@ export function classifyApiUrl(value: string): Provider | null {
   return null;
 }
 
+export function isOpenAiCreditGrantsUrl(value: string): boolean {
+  const url = safeHttpsUrl(value);
+  return url?.origin === OPENAI_API && /^\/(?:v1\/)?dashboard\/billing\/credit_grants\/?$/.test(decodeURIComponent(url.pathname));
+}
+
 export function isOpenAiDataSharingUrl(value: string): boolean {
   const url = safeHttpsUrl(value);
   if (!url || url.origin !== OPENAI_API) return false;
@@ -174,7 +176,7 @@ export function normalizeIdentity(provider: Provider, value: unknown): string | 
   if (typeof value !== "string" || value.length > 128) return null;
   if (provider === "openai-platform") return /^org-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value) ? value : null;
   const id = value.replace(/^billingAccounts\//i, "");
-  return /^[a-z\d]{6}(?:-[a-z\d]{6}){2}$/i.test(id) ? id.toUpperCase() : null;
+  return /^[a-f\d]{6}(?:-[a-f\d]{6}){2}$/i.test(id) ? id.toUpperCase() : null;
 }
 
 export function pageIdentity(value: string): string | null {
@@ -189,6 +191,12 @@ export function pageIdentity(value: string): string | null {
     if (identity) return identity;
   }
   return null;
+}
+
+export function billingPageUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const page = sanitizePage({ url: value });
+  return page && !authPagePath.test(decodeURIComponent(new URL(page.url).pathname)) ? page.url : null;
 }
 
 function redact(value: string): string {
@@ -284,7 +292,9 @@ export function sanitizeResponse(value: unknown): ObservedResponse | null {
   return {
     url: url.origin + (authPath ?? url.pathname),
     status: record.status,
-    requestOrgHeader: provider === "openai-platform" ? normalizeIdentity(provider, record.requestOrgHeader) : null,
+    requestOrgHeader: record.status >= 200 && record.status < 300 &&
+      (isOpenAiCreditGrantsUrl(record.url) || isOpenAiDataSharingUrl(record.url))
+      ? normalizeIdentity("openai-platform", record.requestOrgHeader) : null,
     body: cleanResponseBody(record.body, orgEvidenceOnly),
   };
 }
@@ -382,6 +392,7 @@ export function sanitizeRecipe(value: unknown): RequestRecipe | null {
   url.hash = "";
   const method = record.method.toUpperCase();
   const identityHint = normalizeIdentity(provider, record.identityHint);
+  if (record.identityHint != null && !identityHint) return null;
   if (provider === "openai-platform") {
     if (method !== "GET" || !isOpenAiDataSharingUrl(record.url)) return null;
     const pathIdentity = decodeURIComponent(url.pathname).split("/")
@@ -421,7 +432,6 @@ export function makeCapture(input: {
   capturedAt: number;
   page: unknown;
   responses: unknown[];
-  observedOrgs: unknown[];
 }): CaptureMessage | null {
   const page = sanitizePage(input.page);
   if (!page || classifyPageUrl(page.url) !== input.provider || !Number.isSafeInteger(input.capturedAt) || input.capturedAt < 0) return null;
@@ -430,42 +440,42 @@ export function makeCapture(input: {
   if (input.identity !== null && !requested) return null;
   if (requested && inUrl && requested !== inUrl) return null;
 
-  const orgs = new Set<string>();
-  if (input.provider === "openai-platform") {
-    for (const value of input.observedOrgs.slice(-256)) {
-      const org = normalizeIdentity(input.provider, value);
-      if (org) orgs.add(org);
-    }
-  }
-
+  const knownIdentity = requested ?? inUrl;
   const responses: CaptureMessage["responses"] = [];
   let bytes = 0;
   for (const value of input.responses.slice(-256).reverse()) {
     const response = sanitizeResponse(value);
-    if (!response || classifyApiUrl(response.url) !== input.provider) continue;
-    if (response.requestOrgHeader) orgs.add(response.requestOrgHeader);
-    const size = byteLength(response.url) + byteLength(response.body);
-    if (bytes + size > MAX_BUFFER_BYTES) break;
-    bytes += size;
-    responses.push({
+    if (!response || classifyApiUrl(response.url) !== input.provider ||
+        (knownIdentity && response.requestOrgHeader && response.requestOrgHeader !== knownIdentity)) continue;
+    const wire = {
       url: response.url,
       status: response.status,
       request_org_header: response.requestOrgHeader,
       body: response.body,
-    });
+    };
+    bytes += byteLength(JSON.stringify(wire)) + 1;
+    if (bytes > MAX_BRIDGE_FRAME_BYTES) break;
+    responses.push(wire);
   }
+  responses.reverse();
 
-  const identity = requested ?? inUrl ?? (orgs.size === 1 ? [...orgs][0] ?? null : null);
-  return {
-    type: "capture",
-    request_id: input.requestId,
-    provider: input.provider,
-    identity,
-    captured_at: input.capturedAt,
-    page,
-    responses: responses.reverse(),
-    observed_orgs: [...orgs],
-  };
+  for (;;) {
+    const orgs = new Set(responses.flatMap(({ url, request_org_header }) =>
+      request_org_header && isOpenAiCreditGrantsUrl(url) ? [request_org_header] : []));
+    const capture: CaptureMessage = {
+      type: "capture",
+      request_id: input.requestId,
+      provider: input.provider,
+      identity: knownIdentity ?? (orgs.size === 1 ? [...orgs][0] ?? null : null),
+      captured_at: input.capturedAt,
+      page,
+      responses,
+      observed_orgs: [...orgs],
+    };
+    if (byteLength(JSON.stringify(capture)) <= MAX_BRIDGE_FRAME_BYTES) return capture;
+    if (!responses.length) return null;
+    responses.shift();
+  }
 }
 
 function messageId(value: unknown): value is string {
@@ -476,7 +486,10 @@ export function parseHostMessage(value: unknown): HostMessage | null {
   const record = asRecord(value);
   if (!record) return null;
   if (record.type === "ping" && messageId(record.id)) return { type: "ping", id: record.id };
-  if (record.type !== "hello_ack" && record.type !== "refresh") return null;
+  if (record.type === "hello_ack" && record.protocol_version === PROTOCOL_VERSION) {
+    return { type: "hello_ack", protocol_version: PROTOCOL_VERSION };
+  }
+  if (record.type !== "refresh" || !messageId(record.request_id)) return null;
   if (!Array.isArray(record.targets) || record.targets.length > 256) return null;
   const targets: Target[] = [];
   for (const item of record.targets) {
@@ -488,11 +501,5 @@ export function parseHostMessage(value: unknown): HostMessage | null {
     ) return null;
     targets.push({ account_id: target.account_id, provider: target.provider, identity: target.identity });
   }
-  if (record.type === "hello_ack" && record.protocol_version === PROTOCOL_VERSION) {
-    return { type: "hello_ack", protocol_version: PROTOCOL_VERSION, targets };
-  }
-  if (record.type === "refresh" && messageId(record.request_id)) {
-    return { type: "refresh", request_id: record.request_id, targets };
-  }
-  return null;
+  return { type: "refresh", request_id: record.request_id, targets };
 }

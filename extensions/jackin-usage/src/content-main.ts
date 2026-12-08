@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  billingPageUrl,
   classifyApiUrl,
+  classifyPageUrl,
+  isOpenAiCreditGrantsUrl,
   isTextContentType,
   MAIN_SOURCE,
   normalizeIdentity,
   pageIdentity,
-  readResponseText,
-  sanitizePage,
   sanitizeRecipe,
-  sanitizeResponse,
   type Provider,
 } from "./protocol";
 
@@ -37,8 +37,9 @@ function requestUrl(value: string | URL): string {
 }
 
 function observePage(provider: Provider): Pick<ObservedRequest, "pageUrl" | "identityHint"> {
-  const pageUrl = sanitizePage({ url: window.location.href })?.url ?? null;
-  const identityHint = pageUrl ? normalizeIdentity(provider, pageIdentity(pageUrl)) : null;
+  const current = billingPageUrl(window.location.href);
+  const pageUrl = current && classifyPageUrl(current) === provider ? current : null;
+  const identityHint = pageUrl ? pageIdentity(pageUrl) : null;
   return { pageUrl, identityHint };
 }
 
@@ -46,10 +47,12 @@ function observeRequest(value: string | URL, method: string): ObservedRequest | 
   const url = requestUrl(value);
   const provider = classifyApiUrl(url);
   if (!provider) return null;
+  const page = observePage(provider);
+  if (!page.pageUrl) return null;
   return {
     url,
     provider,
-    ...observePage(provider),
+    ...page,
     method: method.toUpperCase(),
     contentType: null,
     hasOrgHeader: false,
@@ -148,49 +151,30 @@ function publish(
   request: ObservedRequest,
   responseUrl: string,
   status: number,
-  body: string | null,
   requestBody: string | null | undefined,
-  redirected = false,
 ): void {
-  const url = responseUrl ? requestUrl(responseUrl) : request.url;
-  if (classifyApiUrl(url) !== request.provider || status === 0) return;
-  const response = body === null && status !== 401 && status !== 403
-    ? null
-    : sanitizeResponse({ url, status, requestOrgHeader: request.requestOrgHeader, body: body ?? "" });
-  const recipe = !redirected && url === request.url && status >= 200 && status < 300 &&
-      requestBody !== undefined
-    ? sanitizeRecipe({
-      provider: request.provider,
-      identityHint: request.requestOrgHeader ?? request.identityHint,
-      url: request.url,
-      method: request.method,
-      contentType: request.contentType,
-      requestBody,
-      authUser: request.authUser,
-    })
-    : null;
-  if (response || recipe || request.requestOrgHeader) {
-    window.postMessage({
-      source: MAIN_SOURCE,
-      pageUrl: request.pageUrl,
-      response,
-      recipe,
-      requestOrgHeader: request.requestOrgHeader,
-    }, window.location.origin);
+  if (status < 200 || status >= 300 || !responseUrl || requestUrl(responseUrl) !== request.url) return;
+  const recipe = requestBody === undefined ? null : sanitizeRecipe({
+    provider: request.provider,
+    identityHint: request.requestOrgHeader ?? request.identityHint,
+    url: request.url,
+    method: request.method,
+    contentType: request.contentType,
+    requestBody,
+    authUser: request.authUser,
+  });
+  if (recipe || (request.method === "GET" && isOpenAiCreditGrantsUrl(request.url))) {
+    window.postMessage({ source: MAIN_SOURCE, pageUrl: request.pageUrl, recipe }, window.location.origin);
   }
 }
 
-async function captureFetch(
+async function observeFetch(
   result: Promise<Response>,
   request: ObservedRequest,
   requestBody: Promise<string | null | undefined>,
 ): Promise<void> {
   const response = await result;
-  if (response.url && classifyApiUrl(response.url) !== request.provider) return;
-  const body = isTextContentType(response.headers.get("Content-Type"))
-    ? await readResponseText(response.clone())
-    : null;
-  publish(request, response.url, response.status, body, await requestBody, response.redirected);
+  if (!response.redirected) publish(request, response.url, response.status, await requestBody);
 }
 
 const nativeFetch = window.fetch;
@@ -220,7 +204,7 @@ window.fetch = function (this: Window, ...args: [RequestInfo | URL, RequestInit?
     request = null;
   }
   const result: Promise<Response> = Reflect.apply(nativeFetch, this, args);
-  if (request) void captureFetch(result, request, requestBody).catch(() => undefined);
+  if (request) void observeFetch(result, request, requestBody).catch(() => undefined);
   return result;
 };
 
@@ -269,19 +253,6 @@ xhr.setRequestHeader = function (this: XMLHttpRequest, ...args: [string, string]
   }
 };
 
-function xhrResponseText(result: XMLHttpRequest): string | null {
-  if (!isTextContentType(result.getResponseHeader("Content-Type"))) return null;
-  switch (result.responseType) {
-    case "":
-    case "text":
-      return result.responseText;
-    case "json":
-      return result.response === null ? null : JSON.stringify(result.response) ?? null;
-    default:
-      return null;
-  }
-}
-
 xhr.send = function (this: XMLHttpRequest, ...args: [(Document | XMLHttpRequestBodyInit | null)?]): void {
   const observed = requests.get(this);
   if (!observed || observed.onEnd) {
@@ -298,9 +269,8 @@ xhr.send = function (this: XMLHttpRequest, ...args: [(Document | XMLHttpRequestB
     if (requests.get(this) !== observed) return;
     try {
       const { responseURL, status } = this;
-      const responseBody = xhrResponseText(this);
       void requestBody.then((sentBody) => {
-        publish(sentRequest, responseURL, status, responseBody, sentBody);
+        publish(sentRequest, responseURL, status, sentBody);
       }).catch(() => undefined);
     } catch {
       return;
