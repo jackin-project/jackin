@@ -18,6 +18,7 @@ const SPINNERS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "
 const GRACE: Duration = Duration::from_millis(80);
 const TICK: Duration = Duration::from_millis(100);
 const MAX_COLUMNS: usize = 100;
+const MAX_ACTIVITY_CHARS: usize = MAX_COLUMNS * 4;
 
 #[derive(Debug)]
 pub(super) enum Status<'a> {
@@ -108,8 +109,12 @@ struct Activity {
 
 impl Activity {
     fn new(label: String) -> Self {
+        let end = label
+            .char_indices()
+            .nth(MAX_ACTIVITY_CHARS)
+            .map_or(label.len(), |(index, _)| index);
         Self {
-            label: one_line(&label),
+            label: one_line(&label[..end]),
             started: Instant::now(),
         }
     }
@@ -607,17 +612,15 @@ fn one_line(text: &str) -> String {
 fn wrapped_rows(line: &str, columns: usize) -> usize {
     let columns = columns.max(1);
     let mut rows = 1_usize;
-    let mut start = 0_usize;
-    for (index, ch) in line.char_indices() {
-        let next = index + ch.len_utf8();
-        if index > start
-            && line
-                .get(start..next)
-                .is_some_and(|slice| text::width(slice) > columns)
-        {
+    let mut col = 0_usize;
+    let mut encoded = [0_u8; 4];
+    for ch in line.chars() {
+        let width = text::width(ch.encode_utf8(&mut encoded));
+        if width > 0 && col + width > columns && col > 0 {
             rows += 1;
-            start = index;
+            col = 0;
         }
+        col += width;
     }
     rows
 }

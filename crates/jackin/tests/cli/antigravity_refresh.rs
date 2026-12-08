@@ -592,12 +592,36 @@ struct LogicalLine {
 #[derive(Clone, Debug, Default)]
 struct ScreenRow {
     cells: Vec<(char, usize)>,
+    width: usize,
     wrapped: bool,
 }
 
 impl ScreenRow {
     fn width(&self) -> usize {
-        self.cells.iter().map(|(_, width)| *width).sum()
+        self.width
+    }
+
+    fn push(&mut self, ch: char, width: usize) {
+        self.cells.push((ch, width));
+        self.width += width;
+    }
+
+    fn truncate_before(&mut self, limit: usize) {
+        let mut used = 0;
+        let keep = self
+            .cells
+            .iter()
+            .take_while(|(_, cell_width)| {
+                if used + *cell_width <= limit {
+                    used += *cell_width;
+                    true
+                } else {
+                    false
+                }
+            })
+            .count();
+        self.cells.truncate(keep);
+        self.width = used;
     }
 
     fn text(&self) -> String {
@@ -664,44 +688,18 @@ impl ScreenState {
         }
         let row = &mut self.visible[self.row];
         if self.col < row.width() {
-            let mut used = 0;
-            let keep = row
-                .cells
-                .iter()
-                .take_while(|(_, cell_width)| {
-                    if used + *cell_width <= self.col {
-                        used += *cell_width;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .count();
-            row.cells.truncate(keep);
+            row.truncate_before(self.col);
         }
         while row.width() < self.col {
-            row.cells.push((' ', 1));
+            row.push(' ', 1);
         }
-        row.cells.push((ch, width));
+        row.push(ch, width);
         self.col += width;
     }
 
     fn erase_to_end(&mut self) {
         let row = &mut self.visible[self.row];
-        let mut used = 0;
-        let keep = row
-            .cells
-            .iter()
-            .take_while(|(_, cell_width)| {
-                if used + *cell_width <= self.col {
-                    used += *cell_width;
-                    true
-                } else {
-                    false
-                }
-            })
-            .count();
-        row.cells.truncate(keep);
+        row.truncate_before(self.col);
         row.wrapped = false;
         for below in (self.row + 1)..self.rows {
             self.visible[below] = ScreenRow::default();
@@ -898,7 +896,7 @@ fn reflow_logical(logical: Vec<LogicalLine>, new_cols: usize) -> (Vec<ScreenRow>
                 physical.push(row);
                 row = ScreenRow::default();
             }
-            row.cells.push((ch, width));
+            row.push(ch, width);
             seen_cells += 1;
             if line.cursor == Some(seen_cells) {
                 cursor_row = physical.len();
@@ -1242,9 +1240,8 @@ async fn live_refresh_bounds_transient_footer_to_short_terminal_height() -> Test
     .await
 }
 
-async fn run_poll_width_case(cols: u16, hold_tenths: bool) -> Result<(), Failure> {
-    let long_label = "Very long provider name · 山川 🌕 account with controls\n\t".repeat(3);
-    let lab = Lab::open_as(&long_label).await?;
+async fn run_poll_width_case(cols: u16, label: &str, hold_tenths: bool) -> Result<(), Failure> {
+    let lab = Lab::open_as(label).await?;
     let held = lab.server.hold(Provider::Antigravity, Method::Post, QUOTA);
     let recorder = TerminalRecorder::new(cols, 30);
     let terminal = ScriptedTerminal::new(Vec::new())?
@@ -1299,9 +1296,12 @@ async fn run_poll_width_case(cols: u16, hold_tenths: bool) -> Result<(), Failure
 #[tokio::test]
 async fn live_refresh_footer_layout_fits_widths_and_sanitizes_poll_labels() -> TestResult {
     guard(async {
+        let long_label = "Very long provider name · 山川 🌕 account with controls\n\t".repeat(3);
         for cols in [40_u16, 50, 60, 70, 100] {
-            run_poll_width_case(cols, cols == 70).await?;
+            run_poll_width_case(cols, &long_label, cols == 70).await?;
         }
+        let zero_width_label = format!("Mark{}", "\u{0301}".repeat(100_000));
+        run_poll_width_case(40, &zero_width_label, false).await?;
         Ok(())
     })
     .await
