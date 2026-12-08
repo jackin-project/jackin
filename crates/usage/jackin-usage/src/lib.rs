@@ -5,6 +5,7 @@ pub mod accounts;
 mod antigravity_quota;
 pub mod antigravity_statusline;
 pub mod browser;
+pub mod browser_bridge;
 pub mod browser_capture;
 mod cache;
 pub mod catalog;

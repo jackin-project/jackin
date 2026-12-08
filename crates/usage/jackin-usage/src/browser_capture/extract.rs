@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{Date, Month, PrimitiveDateTime, Time};
 use url::Url;
@@ -52,14 +52,14 @@ pub(crate) struct GcpAccumulator {
     pub credits_page_visited: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PageSnapshot {
     pub url: String,
     pub title: String,
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CapturedResponse {
     pub url: String,
     pub status: u16,

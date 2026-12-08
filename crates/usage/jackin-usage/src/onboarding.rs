@@ -28,6 +28,7 @@ use crate::accounts::{
     FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
+use crate::browser_bridge;
 use crate::browser_capture::{self, BrowserCaptureError};
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
@@ -429,7 +430,7 @@ impl OwnedLogin {
         .await
     }
 
-    async fn account_lease(
+    pub(crate) async fn account_lease(
         &self,
         id: Uuid,
         cancel: &CancellationToken,
@@ -784,6 +785,31 @@ impl OwnedLogin {
         progress: Option<mpsc::Sender<String>>,
         cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
+        let account = self
+            .with_registry(move |db| {
+                db.list()?
+                    .into_iter()
+                    .find(|account| account.id == id)
+                    .ok_or(ConnectionError::Changed)
+            })
+            .await?;
+        if let Some(mut outcomes) =
+            browser_bridge::refresh_connected_bridges(self, std::slice::from_ref(&account), cancel)
+                .await
+        {
+            if cancel.is_cancelled() {
+                return Err(LoginError::Cancelled);
+            }
+            return match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
+                None => Ok(()),
+                Some(SkipReason::BrowserSignInRequired) => {
+                    Err(BrowserCaptureError::BrowserSignInRequired.into())
+                }
+                Some(_) => Err(LoginError::Capture(
+                    "browser extension disconnected".to_owned(),
+                )),
+            };
+        }
         let _lease = tokio::time::timeout(
             std::time::Duration::from_secs(120),
             self.account_lease(id, cancel),
@@ -936,6 +962,11 @@ impl OwnedLogin {
                 .into_iter()
                 .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
                 .collect();
+        }
+        if let Some(outcomes) =
+            browser_bridge::refresh_connected_bridges(self, &browser_accounts, cancel).await
+        {
+            return outcomes;
         }
         let identities = match self.with_registry(|db| db.identities()).await {
             Ok(identities) => identities,
