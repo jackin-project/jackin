@@ -12,7 +12,8 @@ use crate::state::LastOutcome;
 
 use super::balances::{balance_text, expiry_text};
 use super::model::{
-    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Unit, UsageView, UsedFraction,
+    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
+    UsedFraction,
 };
 use super::render::{self, Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -270,17 +271,35 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> BTreeMap<(&str, Times
     by_bucket
 }
 
+fn blocked_by_overall(
+    account: &AccountQuota,
+    candidate: &Meter,
+    at: Timestamp,
+    now: Timestamp,
+) -> bool {
+    if candidate.role == Role::Addon {
+        return false;
+    }
+    account.meters().any(|other| {
+        !other.rolled_over
+            && other.role == Role::Overall
+            && other.live(now)
+            && other.fraction().get() >= 1.0 - EPSILON
+            && other.resets_at.is_none_or(|block_at| at <= block_at)
+    })
+}
+
 fn quota_window(account: &AccountQuota, now: Timestamp) -> Option<(&Meter, Timestamp, f64)> {
     account
         .meters()
         .filter_map(|meter| {
             let at = meter.resets_at?;
             let used = meter.fraction().get();
-            (!meter.rolled_over && at > now && used <= MAX_USED + EPSILON).then_some((
-                meter,
-                at,
-                (1.0 - used).max(0.0),
-            ))
+            (!meter.rolled_over
+                && at > now
+                && used <= MAX_USED + EPSILON
+                && !blocked_by_overall(account, meter, at, now))
+            .then_some((meter, at, (1.0 - used).max(0.0)))
         })
         .min_by(
             |(left, left_at, left_remaining), (right, right_at, right_remaining)| {

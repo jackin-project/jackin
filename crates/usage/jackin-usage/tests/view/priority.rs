@@ -369,6 +369,55 @@ fn spend_priority_handles_extreme_timestamps_and_leading_spaces_at_narrow_width(
 }
 
 #[test]
+fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
+    let blocked = account(
+        30,
+        "blocked",
+        Vec::new(),
+        vec![
+            meter("Session", Role::Overall, 0.5, Some(at(HOUR))),
+            meter("Scoped", Role::Scoped, 0.1, Some(at(HOUR))),
+            meter("Weekly", Role::Overall, 1.0, Some(at(2 * DAY))),
+        ],
+    );
+    let session_hit_but_weekly_has_headroom = account(
+        31,
+        "weekly_open",
+        Vec::new(),
+        vec![
+            meter("Session", Role::Overall, 1.0, Some(at(HOUR))),
+            meter("Weekly", Role::Overall, 0.5, Some(at(2 * DAY))),
+        ],
+    );
+    let addon_still_available = account(
+        32,
+        "addon_open",
+        Vec::new(),
+        vec![
+            meter("Weekly", Role::Overall, 1.0, Some(at(2 * DAY))),
+            meter("Extra usage", Role::Addon, 0.2, Some(at(DAY))),
+        ],
+    );
+
+    let rows = spend_priority_rows(&view(vec![
+        blocked,
+        session_hit_but_weekly_has_headroom,
+        addon_still_available,
+    ]));
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|row| (row.account.as_str(), row.spendable.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("addon_open", "Extra usage · 80% left"),
+            ("weekly_open", "Weekly · 50% left"),
+        ],
+    );
+}
+
+#[test]
 fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts() {
     let expiring = |label, seconds| balance(label, 10.0, USD, Some(at(seconds)));
     let view = view(vec![
