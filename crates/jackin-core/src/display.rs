@@ -4,18 +4,25 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use unicode_general_category::{GeneralCategory, get_general_category};
+
 pub fn plain(value: impl Display) -> String {
     let text = value.to_string();
     let mut out = String::with_capacity(text.len());
-    let mut run = 0;
-    for (index, c) in text.char_indices() {
-        if matches!(c, '"' | '\'' | '\\') {
-            out.extend(text[run..index].escape_debug());
+    for c in text.chars() {
+        if matches!(c, '"' | '\'' | '\\')
+            || matches!(
+                get_general_category(c),
+                GeneralCategory::EnclosingMark
+                    | GeneralCategory::NonspacingMark
+                    | GeneralCategory::SpacingMark
+            )
+        {
             out.push(c);
-            run = index + c.len_utf8();
+        } else {
+            out.extend(c.escape_debug());
         }
     }
-    out.extend(text[run..].escape_debug());
     out
 }
 
