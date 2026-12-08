@@ -441,7 +441,10 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
             ("weekly_open", "Weekly · 50% left"),
         ],
     );
+}
 
+#[test]
+fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
     let mut hidden = std::collections::BTreeSet::new();
     hidden.insert("weekly".to_owned());
     let bundle = SnapshotBundle {
@@ -484,6 +487,53 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
     };
     let built = build_from_bundle(&bundle, &ViewFilter::default(), NOW, OFFSET);
     assert!(spend_priority_rows(&built).is_empty(), "{built:?}");
+
+    let minimax_bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id: Uuid::from_u128(36),
+                    provider: UsageProvider::MiniMax,
+                    label: "minimax_model_pair".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({
+                    "resources": {
+                        "image-01/interval": {
+                            "kind": "consumption",
+                            "unit": "count",
+                            "used": 50.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + HOUR,
+                        },
+                        "image-01/weekly": {
+                            "kind": "consumption",
+                            "unit": "count",
+                            "used": 100.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + 2 * DAY,
+                        },
+                        "speech-01/interval": {
+                            "kind": "consumption",
+                            "unit": "count",
+                            "used": 25.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + HOUR,
+                        },
+                    }
+                })),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let minimax_view = build_from_bundle(&minimax_bundle, &ViewFilter::default(), NOW, OFFSET);
+    let minimax_rows = spend_priority_rows(&minimax_view);
+    assert_eq!(minimax_rows.len(), 1, "{minimax_rows:?}");
+    assert_eq!(minimax_rows[0].spendable, "speech-01/interval · 75% left");
 }
 
 #[test]

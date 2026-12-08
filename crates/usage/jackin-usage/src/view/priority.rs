@@ -276,7 +276,10 @@ fn scoped_group(key: &str) -> &str {
         "spark" | "sparkWeekly" => "spark",
         "3p-5h" | "3p-weekly" => "3p",
         "gemini-5h" | "gemini-weekly" => "gemini",
-        _ => key,
+        _ => key
+            .strip_suffix("/interval")
+            .or_else(|| key.strip_suffix("/weekly"))
+            .unwrap_or(key),
     }
 }
 

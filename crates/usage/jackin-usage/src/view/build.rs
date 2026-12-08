@@ -421,7 +421,12 @@ fn identify(key: &str, resource: &Value) -> (String, Role) {
     }
     let role = if key.starts_with("general/") {
         Role::Overall
-    } else if key.starts_with("spark") || key.starts_with("3p-") || key.starts_with("gemini-") {
+    } else if key.starts_with("spark")
+        || key.starts_with("3p-")
+        || key.starts_with("gemini-")
+        || key.ends_with("/interval")
+        || key.ends_with("/weekly")
+    {
         Role::Scoped
     } else {
         Role::Addon
