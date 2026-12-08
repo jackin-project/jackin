@@ -788,6 +788,47 @@ impl Flow<'_> {
         word
     }
 
+    fn put_overflow_token(
+        &mut self,
+        token: Token<'_>,
+        tone: Tone,
+        chunk: &mut String,
+        empty: &mut bool,
+    ) {
+        if token.atomic {
+            if !*empty || !self.blank() {
+                self.push(std::mem::take(chunk), tone);
+                self.turn();
+            }
+            chunk.clear();
+            self.relocate(width(token.text));
+            chunk.push_str(token.text);
+            *empty = false;
+            return;
+        }
+        if !*empty {
+            self.push(std::mem::take(chunk), tone);
+            self.turn();
+        }
+        let room = self.columns.saturating_sub(self.used + width(chunk));
+        if room == 0 && !self.blank() {
+            if !chunk.is_empty() {
+                self.push(std::mem::take(chunk), tone);
+            }
+            self.turn();
+        }
+        let room = self.columns.saturating_sub(self.used + width(chunk));
+        if self.hanging.is_some() && self.columns.saturating_sub(self.indent) >= 2 {
+            if !chunk.is_empty() {
+                self.push(std::mem::take(chunk), tone);
+            }
+            chunk.push_str(self.split_word(token.text, tone, room));
+        } else {
+            chunk.push_str(&truncate(token.text, room));
+        }
+        *empty = false;
+    }
+
     fn put(&mut self, part: &Part) {
         let (text, tone) = (part.text.as_str(), part.tone);
         if self.used + width(text) <= self.columns {
@@ -824,40 +865,9 @@ impl Flow<'_> {
                 chunk.push_str(&" ".repeat(gap));
                 chunk.push_str(token.text);
                 empty = false;
-                continue;
-            }
-            if token.atomic {
-                if !empty || !self.blank() {
-                    self.push(std::mem::take(&mut chunk), tone);
-                    self.turn();
-                }
-                chunk.clear();
-                self.relocate(width(token.text));
-                chunk.push_str(token.text);
-                empty = false;
-                continue;
-            }
-            if !empty {
-                self.push(std::mem::take(&mut chunk), tone);
-                self.turn();
-            }
-            let room = self.columns.saturating_sub(self.used + width(&chunk));
-            if room == 0 && !self.blank() {
-                if !chunk.is_empty() {
-                    self.push(std::mem::take(&mut chunk), tone);
-                }
-                self.turn();
-            }
-            let room = self.columns.saturating_sub(self.used + width(&chunk));
-            if self.hanging.is_some() && self.columns.saturating_sub(self.indent) >= 2 {
-                if !chunk.is_empty() {
-                    self.push(std::mem::take(&mut chunk), tone);
-                }
-                chunk.push_str(self.split_word(token.text, tone, room));
             } else {
-                chunk.push_str(&truncate(token.text, room));
+                self.put_overflow_token(token, tone, &mut chunk, &mut empty);
             }
-            empty = false;
         }
         if !chunk.is_empty() {
             self.push(chunk, tone);
