@@ -615,6 +615,8 @@ struct ScreenState {
     col: usize,
     cursor_visible: bool,
     saw_hidden: bool,
+    wrapped_live_row: bool,
+    live_frames: Vec<Vec<String>>,
     pending: Vec<u8>,
     unexpected: Vec<String>,
 }
@@ -632,6 +634,8 @@ impl ScreenState {
             col: 0,
             cursor_visible: true,
             saw_hidden: false,
+            wrapped_live_row: false,
+            live_frames: Vec::new(),
             pending: Vec::new(),
             unexpected: Vec::new(),
         }
@@ -653,6 +657,9 @@ impl ScreenState {
         let width = text::width(ch.encode_utf8(&mut encoded));
         if width > 0 && self.col + width > self.cols && self.col > 0 {
             self.visible[self.row].wrapped = true;
+            if !self.cursor_visible && self.cols >= 2 {
+                self.wrapped_live_row = true;
+            }
             self.newline();
         }
         let row = &mut self.visible[self.row];
@@ -767,7 +774,19 @@ impl ScreenState {
                 let count = self.parse_cuu(params, seq);
                 self.row = self.row.saturating_sub(count);
             }
-            (b"" | b"0", b'J') => self.erase_to_end(),
+            (b"" | b"0", b'J') => {
+                if !self.cursor_visible {
+                    let frame: Vec<String> = self.visible[self.row..self.rows]
+                        .iter()
+                        .map(ScreenRow::text)
+                        .filter(|line| !line.is_empty())
+                        .collect();
+                    if !frame.is_empty() {
+                        self.live_frames.push(frame);
+                    }
+                }
+                self.erase_to_end();
+            }
             _ => self.unexpected.push(format!(
                 "unexpected CSI: {:?}",
                 String::from_utf8_lossy(seq)
@@ -939,6 +958,21 @@ impl TerminalRecorder {
             .saw_hidden
     }
 
+    fn live_frames(&self) -> Vec<Vec<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live_frames
+            .clone()
+    }
+
+    fn wrapped_live_row(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wrapped_live_row
+    }
+
     fn unexpected(&self) -> Vec<String> {
         self.0
             .lock()
@@ -951,6 +985,9 @@ impl TerminalRecorder {
         let unexpected = self.unexpected();
         if !unexpected.is_empty() {
             return Err(format!("unexpected terminal sequences: {unexpected:?}").into());
+        }
+        if self.wrapped_live_row() {
+            return Err("live refresh emitted a line wider than the terminal".into());
         }
         if !self.cursor_visible() {
             return Err("cursor remained hidden".into());
@@ -1195,6 +1232,178 @@ async fn live_refresh_bounds_transient_footer_to_short_terminal_height() -> Test
     guard(async {
         for rows in [5_u16, 2, 1] {
             run_short_height_case(rows).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn run_poll_width_case(cols: u16, hold_tenths: bool) -> Result<(), Failure> {
+    let long_label = "Very long provider name · 山川 🌕 account with controls\n\t".repeat(3);
+    let lab = Lab::open_as(&long_label).await?;
+    let held = lab.server.hold(Provider::Antigravity, Method::Post, QUOTA);
+    let recorder = TerminalRecorder::new(cols, 30);
+    let terminal = ScriptedTerminal::new(Vec::new())?
+        .0
+        .sized_rows(cols, 30)?
+        .live();
+    let refresh = lab
+        .cli
+        .command(&["usage", "refresh"])
+        .terminal(terminal)
+        .run_with_writer(Box::new(recorder.clone()));
+    let marker = if cols > 50 {
+        "0/1 · 1 active"
+    } else {
+        "0/1 (1 active)"
+    };
+    let gate = async {
+        held.arrived().await;
+        let ready = until(|| !recorder.cursor_visible() && recorder.text().contains(marker)).await;
+        if hold_tenths {
+            tokio::time::sleep(Duration::from_millis(1050)).await;
+        }
+        held.release();
+        ready
+    };
+    let (ran, ready) = tokio::join!(refresh, gate);
+    ready?;
+    ran?.ok()?;
+    recorder.assert_settled()?;
+    let frames = recorder.live_frames();
+    assert!(!frames.is_empty(), "cols={cols}: missing live frames");
+    for frame in &frames {
+        for line in frame {
+            assert!(
+                text::width(line) < usize::from(cols) && !line.contains(['\n', '\r', '\t']),
+                "cols={cols}: {line:?}"
+            );
+        }
+    }
+    if hold_tenths {
+        assert!(
+            frames.iter().flatten().any(|line| {
+                line.rsplit_once(" · ")
+                    .is_some_and(|(_, elapsed)| elapsed.ends_with('s') && elapsed.contains('.'))
+            }),
+            "expected tenths-of-seconds elapsed in {frames:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_refresh_footer_layout_fits_widths_and_sanitizes_poll_labels() -> TestResult {
+    guard(async {
+        for cols in [40_u16, 50, 60, 70, 100] {
+            run_poll_width_case(cols, cols == 70).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn run_live_hub_case(cols: u16, rows: u16) -> Result<(), Failure> {
+    let world = World::builder().build()?;
+    let (mut cli, server) = failing_hub_lab(&world).await?;
+    cli.env.retain(|(key, _)| key != "NO_COLOR");
+    let listing = "/v0/management/auth-files";
+    let held = server.hold(Provider::Claude, Method::Get, listing);
+    let recorder = TerminalRecorder::new(cols, rows);
+    let terminal = ScriptedTerminal::new(Vec::new())?
+        .0
+        .sized_rows(cols, rows)?
+        .live();
+    let refresh = cli
+        .command(&["usage", "refresh"])
+        .terminal(terminal)
+        .run_with_writer(Box::new(recorder.clone()));
+    let gate = async {
+        held.arrived().await;
+        let ready =
+            until(|| !recorder.cursor_visible() && recorder.text().contains("Syncing hub 1/1"))
+                .await;
+        held.release();
+        ready
+    };
+    let (ran, ready) = tokio::join!(refresh, gate);
+    ready?;
+    let ran = ran?;
+    assert_ne!(ran.exit, ExitClass::Ok, "{ran:?}");
+    recorder.assert_settled()?;
+    assert!(
+        recorder
+            .live_frames()
+            .iter()
+            .flatten()
+            .any(|line| line.contains("Syncing hub 1/1")),
+        "{:?}",
+        recorder.live_frames()
+    );
+    Ok(())
+}
+
+async fn run_live_browser_case(cols: u16, rows: u16) -> Result<(), Failure> {
+    use jackin_core::HostPath;
+    use jackin_usage::accounts::DATABASE_PATH;
+
+    use super::usage_capture::{ConnectedExtension, platform_capture};
+
+    let world = World::builder().build()?;
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let mut cli = Harness::new(&world);
+    cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
+    let path = dir.path().join(DATABASE_PATH);
+    let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+    db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "OpenAI",
+        "org-connected-refresh",
+    )?;
+    drop(db);
+
+    let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
+    let recorder = TerminalRecorder::new(cols, rows);
+    let terminal = ScriptedTerminal::new(Vec::new())?
+        .0
+        .sized_rows(cols, rows)?
+        .live();
+    let refresh = cli
+        .command(&["usage", "refresh"])
+        .terminal(terminal)
+        .run_with_writer(Box::new(recorder.clone()));
+    let bridge = async {
+        until(|| !recorder.cursor_visible() && recorder.text().contains("Browser capture")).await?;
+        extension
+            .answer_refresh(&[platform_capture("org-connected-refresh")])
+            .await
+    };
+    let (ran, ()) = tokio::try_join!(refresh, bridge)?;
+    ran.ok()?;
+    recorder.assert_settled()?;
+    assert!(
+        recorder
+            .live_frames()
+            .iter()
+            .flatten()
+            .any(|line| line.contains("Browser capture")),
+        "{:?}",
+        recorder.live_frames()
+    );
+    assert!(
+        recorder.text().contains("Refreshed 1 of 1 account · "),
+        "{:?}",
+        recorder.text()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_refresh_hub_and_browser_phases_render_and_clear_live_footers() -> TestResult {
+    guard(async {
+        for (cols, rows) in [(100_u16, 30_u16), (40, 3)] {
+            run_live_hub_case(cols, rows).await?;
+            run_live_browser_case(cols, rows).await?;
         }
         Ok(())
     })
