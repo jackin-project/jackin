@@ -45,6 +45,11 @@ const SOCKET_ROOT: &str = "/private/tmp";
 #[cfg(not(target_os = "macos"))]
 const SOCKET_ROOT: &str = "/tmp";
 const SOCKET_PREFIX: &str = "host-";
+const MAX_SOCKET_PATH_BYTES: usize = 100;
+const SOCKET_DIR_FILE: &str = "socket-dir";
+const SOCKET_LEAF_PREFIX: &str = "jbb-";
+const SOCKET_LEAF_ENTROPY_BYTES: usize = 16;
+const MAX_SOCKET_DIR_BYTES: u64 = 64;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(150);
 const UDS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const EXTENSION_TARGET_TIMEOUT: Duration = Duration::from_secs(8);
@@ -315,11 +320,11 @@ fn usage_directory(database: &Path) -> io::Result<&Path> {
         .ok_or_else(|| invalid_data("usage database must have a parent directory"))
 }
 
+#[derive(Clone)]
 struct BridgePaths {
     database: PathBuf,
     database_id: String,
     launcher_directory: PathBuf,
-    socket_directory: PathBuf,
 }
 
 impl BridgePaths {
@@ -331,28 +336,183 @@ impl BridgePaths {
             .join("browser-bridge")
             .join("hosts")
             .join(&database_id);
-        let user = rustix::process::geteuid().as_raw();
-        let socket_directory =
-            Path::new(SOCKET_ROOT).join(format!("jackin-bb-{user}-{database_id}"));
         Ok(Self {
             database,
             database_id,
             launcher_directory,
-            socket_directory,
         })
     }
 
+    fn resolve_socket_directory(&self, create: bool) -> io::Result<Option<PathBuf>> {
+        if let Some(dir) = runtime_socket_directory(
+            std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+            &self.database_id,
+        ) {
+            return Ok(Some(dir));
+        }
+        let Some(leaf) = resolve_socket_leaf(&self.database, &self.launcher_directory, create)?
+        else {
+            return Ok(None);
+        };
+        let directory = Path::new(SOCKET_ROOT).join(leaf);
+        ensure_socket_path_limit(&directory)?;
+        Ok(Some(directory))
+    }
+
     fn discover(&self) -> io::Result<Vec<PathBuf>> {
-        let dir = match open_socket_directory(&self.database, &self.socket_directory, false) {
+        let Some(socket_directory) = self.resolve_socket_directory(false)? else {
+            return Ok(Vec::new());
+        };
+        let dir = match open_socket_directory(&self.database, &socket_directory, false) {
             Ok(dir) => dir,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
         Ok(socket_entries(&dir)?
             .into_iter()
-            .map(|(name, _)| self.socket_directory.join(name))
+            .map(|(name, _)| socket_directory.join(name))
             .collect())
     }
+}
+
+fn ensure_socket_path_limit(directory: &Path) -> io::Result<()> {
+    let worst = directory.join(format!("{SOCKET_PREFIX}{}.sock", u32::MAX));
+    if worst.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
+        Ok(())
+    } else {
+        Err(invalid_data(
+            "browser-bridge socket path exceeds platform limit",
+        ))
+    }
+}
+
+fn runtime_socket_directory(runtime_dir: Option<&OsStr>, database_id: &str) -> Option<PathBuf> {
+    let base = Path::new(runtime_dir.filter(|value| !value.is_empty())?);
+    if !base.is_absolute() || verified_directory(base, false, true).is_err() {
+        return None;
+    }
+    let short_id = &database_id[..database_id.len().min(22)];
+    let candidate = base.join(format!("{SOCKET_LEAF_PREFIX}{short_id}"));
+    ensure_socket_path_limit(&candidate)
+        .ok()
+        .map(|()| candidate)
+}
+
+fn parse_socket_leaf(bytes: &[u8]) -> io::Result<String> {
+    let expected_len = SOCKET_LEAF_PREFIX.len() + 22;
+    let text = std::str::from_utf8(bytes)
+        .map(str::trim)
+        .map_err(|_| invalid_data("browser-bridge socket identifier is not UTF-8"))?;
+    let Some(encoded) = text.strip_prefix(SOCKET_LEAF_PREFIX) else {
+        return Err(invalid_data("invalid browser-bridge socket identifier"));
+    };
+    if text.len() != expected_len
+        || !encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err(invalid_data("invalid browser-bridge socket identifier"));
+    }
+    Ok(text.to_owned())
+}
+
+fn read_verified_socket_leaf(file: &File) -> io::Result<String> {
+    let metadata = file.metadata()?;
+    let user = rustix::process::geteuid().as_raw();
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != user
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "browser-bridge socket identifier must be a private regular file",
+        ));
+    }
+    verify_acl(file)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOCKET_DIR_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > usize::try_from(MAX_SOCKET_DIR_BYTES).unwrap_or(usize::MAX) {
+        return Err(invalid_data(
+            "browser-bridge socket identifier exceeds maximum length",
+        ));
+    }
+    parse_socket_leaf(&bytes)
+}
+
+fn write_socket_leaf(launcher_dir: &File) -> io::Result<Option<String>> {
+    let mut entropy = [0_u8; SOCKET_LEAF_ENTROPY_BYTES];
+    getrandom::fill(&mut entropy)
+        .map_err(|_| io::Error::other("could not generate browser-bridge socket identifier"))?;
+    let leaf = format!("{SOCKET_LEAF_PREFIX}{}", URL_SAFE_NO_PAD.encode(entropy));
+    let temporary = format!(".{SOCKET_DIR_FILE}-{}", Uuid::new_v4());
+    let fd = unix_fs::openat(
+        launcher_dir,
+        temporary.as_str(),
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let mut file = File::from(fd);
+    let published = (|| {
+        file.write_all(leaf.as_bytes())?;
+        file.sync_all()?;
+        match unix_fs::renameat_with(
+            launcher_dir,
+            temporary.as_str(),
+            launcher_dir,
+            SOCKET_DIR_FILE,
+            unix_fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(Some(leaf)),
+            Err(Errno::EXIST) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    })();
+    if !matches!(published, Ok(Some(_))) {
+        unix_fs::unlinkat(launcher_dir, temporary.as_str(), AtFlags::empty()).unwrap_or_default();
+    }
+    published
+}
+
+fn resolve_socket_leaf(
+    database: &Path,
+    launcher_directory: &Path,
+    create: bool,
+) -> io::Result<Option<String>> {
+    match verified_directory(usage_directory(database)?, create, false) {
+        Ok(_) => {}
+        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let dir = match verified_directory(launcher_directory, create, true) {
+        Ok(dir) => dir,
+        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    for _ in 0..2 {
+        match unix_fs::openat(
+            &dir,
+            SOCKET_DIR_FILE,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let file = File::from(fd);
+                return read_verified_socket_leaf(&file).map(Some);
+            }
+            Err(Errno::NOENT) if create => {
+                if let Some(leaf) = write_socket_leaf(&dir)? {
+                    return Ok(Some(leaf));
+                }
+            }
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(io::Error::other(
+        "could not resolve browser-bridge socket identifier",
+    ))
 }
 
 fn open_socket_directory(database: &Path, directory: &Path, create: bool) -> io::Result<File> {
@@ -434,8 +594,11 @@ struct BoundSocket {
     lock: File,
 }
 
-fn open_socket_lock(database: &Path, directory: &Path) -> io::Result<(File, File)> {
-    let dir = open_socket_directory(database, directory, true)?;
+fn open_socket_lock(paths: &BridgePaths) -> io::Result<(File, File, PathBuf)> {
+    let directory = paths
+        .resolve_socket_directory(true)?
+        .ok_or_else(|| io::Error::other("missing browser-bridge socket directory"))?;
+    let dir = open_socket_directory(&paths.database, &directory, true)?;
     let lock = File::from(unix_fs::openat(
         &dir,
         "host.lock",
@@ -454,15 +617,15 @@ fn open_socket_lock(database: &Path, directory: &Path) -> io::Result<(File, File
         ));
     }
     verify_acl(&lock)?;
-    Ok((dir, lock))
+    Ok((dir, lock, directory))
 }
 
 impl BoundSocket {
     async fn bind(paths: &BridgePaths, name: &str) -> io::Result<Self> {
-        let database = paths.database.clone();
-        let directory = paths.socket_directory.clone();
+        let paths_for_lock = paths.clone();
         let name = OsString::from(format!("{SOCKET_PREFIX}{name}"));
-        let (dir, lock) = blocking_io(move || open_socket_lock(&database, &directory)).await?;
+        let (dir, lock, socket_directory) =
+            blocking_io(move || open_socket_lock(&paths_for_lock)).await?;
         loop {
             let attempt = || unix_fs::flock(&lock, FlockOperation::NonBlockingLockExclusive);
             match rustix::io::retry_on_intr(attempt) {
@@ -474,7 +637,7 @@ impl BoundSocket {
         let entry_dir = dir.try_clone()?;
         let stale_entries = blocking_io(move || socket_entries(&entry_dir)).await?;
         for (name, meta) in stale_entries {
-            let path = paths.socket_directory.join(&name);
+            let path = socket_directory.join(&name);
             if let Some(Err(error)) = UnixStream::connect(path).now_or_never()
                 && matches!(
                     error.kind(),
@@ -484,7 +647,7 @@ impl BoundSocket {
                 remove_socket(&dir, &name, &meta);
             }
         }
-        let path = paths.socket_directory.join(&name);
+        let path = socket_directory.join(&name);
         let listener = UnixListener::bind(path)?;
         let metadata = unix_fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW)?;
         rustix::io::retry_on_intr(|| unix_fs::flock(&lock, FlockOperation::Unlock))?;
@@ -1798,7 +1961,10 @@ mod tests {
 
     impl SocketDirectoryCleanup {
         fn new(owned: &OwnedLogin) -> io::Result<Self> {
-            Ok(Self(BridgePaths::new(owned.database())?.socket_directory))
+            let dir = BridgePaths::new(owned.database())?
+                .resolve_socket_directory(true)?
+                .ok_or_else(|| io::Error::other("missing socket directory"))?;
+            Ok(Self(dir))
         }
     }
 
@@ -1832,10 +1998,10 @@ mod tests {
     }
 
     fn socket_path(owned: &OwnedLogin, name: &str) -> TestResult<PathBuf> {
-        let paths = BridgePaths::new(owned.database())?;
-        Ok(paths
-            .socket_directory
-            .join(format!("{SOCKET_PREFIX}{name}")))
+        let dir = BridgePaths::new(owned.database())?
+            .resolve_socket_directory(false)?
+            .ok_or("missing browser-bridge socket directory")?;
+        Ok(dir.join(format!("{SOCKET_PREFIX}{name}")))
     }
 
     async fn receive(browser: &mut DuplexStream) -> TestResult<Value> {
@@ -3036,6 +3202,76 @@ mod tests {
         assert!(snapshots.iter().all(|(_, _, snapshot)| snapshot.is_some()));
         cancel.cancel();
         task.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn socket_directory_uses_runtime_dir_or_unpredictable_leaf() -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let runtime = root.path().join("runtime");
+        DirBuilder::new().mode(0o700).create(&runtime)?;
+        let db_id = "abcdefghijklmnopqrstuvwxyz012345";
+        let resolved = runtime_socket_directory(Some(runtime.as_os_str()), db_id)
+            .ok_or("expected private runtime directory to be accepted")?;
+        assert!(resolved.starts_with(&runtime));
+        ensure_socket_path_limit(&resolved)?;
+
+        let unsafe_runtime = root.path().join("shared-runtime");
+        DirBuilder::new().mode(0o755).create(&unsafe_runtime)?;
+        assert!(runtime_socket_directory(Some(unsafe_runtime.as_os_str()), db_id).is_none());
+
+        let first_db = root.path().join("usage-a/accounts.db");
+        let second_db = root.path().join("usage-b/accounts.db");
+        let first_paths = BridgePaths::new(&first_db)?;
+        let second_paths = BridgePaths::new(&second_db)?;
+        assert!(
+            resolve_socket_leaf(
+                &first_paths.database,
+                &first_paths.launcher_directory,
+                false
+            )?
+            .is_none()
+        );
+        let first_leaf =
+            resolve_socket_leaf(&first_paths.database, &first_paths.launcher_directory, true)?
+                .ok_or("expected random leaf on create")?;
+        let second_leaf = resolve_socket_leaf(
+            &second_paths.database,
+            &second_paths.launcher_directory,
+            true,
+        )?
+        .ok_or("expected random leaf for second db")?;
+        assert_ne!(first_leaf, second_leaf);
+        assert_eq!(
+            resolve_socket_leaf(
+                &first_paths.database,
+                &first_paths.launcher_directory,
+                false
+            )?
+            .as_deref(),
+            Some(first_leaf.as_str())
+        );
+
+        let token_file = first_paths.launcher_directory.join(SOCKET_DIR_FILE);
+        fs::set_permissions(&token_file, fs::Permissions::from_mode(0o644))?;
+        assert!(matches!(
+            resolve_socket_leaf(
+                &first_paths.database,
+                &first_paths.launcher_directory,
+                false
+            ),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+        fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600))?;
+        fs::write(&token_file, b"../escape")?;
+        assert!(matches!(
+            resolve_socket_leaf(
+                &first_paths.database,
+                &first_paths.launcher_directory,
+                false
+            ),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
         Ok(())
     }
 }
