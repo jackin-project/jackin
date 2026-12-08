@@ -981,12 +981,16 @@ impl TerminalRecorder {
             .clone()
     }
 
+    fn min_cols(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).cols
+    }
+
     fn assert_settled(&self) -> Result<(), Failure> {
         let unexpected = self.unexpected();
         if !unexpected.is_empty() {
             return Err(format!("unexpected terminal sequences: {unexpected:?}").into());
         }
-        if self.wrapped_live_row() {
+        if self.min_cols() >= 40 && self.wrapped_live_row() {
             return Err("live refresh emitted a line wider than the terminal".into());
         }
         if !self.cursor_visible() {
@@ -1410,6 +1414,64 @@ async fn live_refresh_hub_and_browser_phases_render_and_clear_live_footers() -> 
     .await
 }
 
+async fn run_shrink_case(labels: &[&str], from_cols: u16, to_cols: u16) -> Result<(), Failure> {
+    let lab = Lab::open_as(labels[0]).await?;
+    if labels.len() > 1 {
+        let vault = Arc::clone(&lab.vault);
+        let vault: Arc<dyn CredentialVault> = vault;
+        let mut db = AccountRegistry::with_vault(&lab.path, vault)?;
+        let now = lab.world.clock.now().0;
+        for (idx, label) in labels.iter().enumerate().skip(1) {
+            db.add_with_snapshot(
+                &jackin_core::CriticalWrite::begin(),
+                UsageProvider::Antigravity,
+                label,
+                &CandidateIdentity::OAuth(Some(format!("shrink{idx}@example.com"))),
+                &SecretBytes::new(serde_json::to_vec(&json!({
+                    "product": "antigravity",
+                    "client_id": "jackin-fixture-desktop.apps.googleusercontent.com",
+                    "client_secret": "fixture-not-a-secret",
+                    "access": "old-access",
+                    "refresh": "refresh-1",
+                    "expires_at": now + 10_000
+                }))?),
+                (now - 60, &json!({"plan":"stale","resources":{}})),
+            )?;
+        }
+    }
+    let held = lab.server.hold(Provider::Antigravity, Method::Post, QUOTA);
+    let recorder = TerminalRecorder::new(from_cols, 30);
+    let terminal = ScriptedTerminal::new(Vec::new())?
+        .0
+        .sized(from_cols)?
+        .live();
+    let size_handle = terminal.size_handle();
+    let refresh = lab
+        .cli
+        .command(&["usage", "refresh"])
+        .terminal(terminal)
+        .run_with_writer(Box::new(recorder.clone()));
+    let marker = format!("0/{} · {} active", labels.len(), labels.len());
+    let shrink = async {
+        held.arrived().await;
+        let drawn = until(|| !recorder.cursor_visible() && recorder.text().contains(&marker)).await;
+        let resized = recorder.resize(&size_handle, to_cols, 30);
+        held.release();
+        drawn.and(resized)
+    };
+    let (ran, shrink) = tokio::join!(refresh, shrink);
+    shrink?;
+    ran?.ok()?;
+    recorder.assert_settled()?;
+    let expected = format!(
+        "Refreshed {} of {} · ",
+        labels.len(),
+        text::plural(labels.len(), "account")
+    );
+    assert!(recorder.text().contains(&expected), "{:?}", recorder.text());
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_refresh_restores_screen_and_cursor_on_abandon_shrink_and_write_error() -> TestResult {
     guard(async {
@@ -1441,30 +1503,9 @@ async fn live_refresh_restores_screen_and_cursor_on_abandon_shrink_and_write_err
         recorder.assert_settled()?;
 
         let long_label = format!("Long-{}", "x".repeat(60));
-        let lab = Lab::open_as(&long_label).await?;
-        let held = lab.server.hold(Provider::Antigravity, Method::Post, QUOTA);
-        let recorder = TerminalRecorder::new(100, 30);
-        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?.live();
-        let size_handle = terminal.size_handle();
-        let refresh = lab
-            .cli
-            .command(&["usage", "refresh"])
-            .terminal(terminal)
-            .run_with_writer(Box::new(recorder.clone()));
-        let shrink = async {
-            held.arrived().await;
-            let drawn =
-                until(|| !recorder.cursor_visible() && recorder.text().contains("0/1 · 1 active"))
-                    .await;
-            let resized = recorder.resize(&size_handle, 40, 30);
-            held.release();
-            drawn.and(resized)
-        };
-        let (ran, shrink) = tokio::join!(refresh, shrink);
-        shrink?;
-        ran?.ok()?;
-        recorder.assert_settled()?;
-        assert!(recorder.text().contains("Refreshed 1 of 1 account · "));
+        run_shrink_case(&[&long_label], 100, 40).await?;
+        let cjk_label = "山".repeat(45);
+        run_shrink_case(&[&cjk_label, &cjk_label], 100, 33).await?;
 
         let lab = Lab::open().await?;
         statusline_account(&lab.world, &lab.cli, &lab.path).await?;

@@ -36,7 +36,7 @@ pub(super) enum Status<'a> {
 #[derive(Debug)]
 struct Cursor<'a> {
     io: &'a mut Io,
-    footer_widths: Vec<usize>,
+    footer_lines: Vec<String>,
     columns: usize,
     hidden: bool,
 }
@@ -45,7 +45,7 @@ impl<'a> Cursor<'a> {
     fn hide(io: &'a mut Io, columns: usize) -> Result<Self, CommandError> {
         let cursor = Self {
             io,
-            footer_widths: Vec::new(),
+            footer_lines: Vec::new(),
             columns: columns.max(1),
             hidden: true,
         };
@@ -54,14 +54,14 @@ impl<'a> Cursor<'a> {
     }
 
     fn has_footer(&self) -> bool {
-        !self.footer_widths.is_empty()
+        !self.footer_lines.is_empty()
     }
 
     fn erase(&mut self, columns: usize) -> Result<(), CommandError> {
         self.columns = columns.max(1);
-        let lines: usize = std::mem::take(&mut self.footer_widths)
+        let lines: usize = std::mem::take(&mut self.footer_lines)
             .into_iter()
-            .map(|width| width.max(1).div_ceil(self.columns))
+            .map(|line| wrapped_rows(&line, self.columns))
             .sum();
         if lines > 0 {
             self.io.data(&format!("\r\x1b[{lines}A\x1b[0J"))?;
@@ -71,12 +71,12 @@ impl<'a> Cursor<'a> {
 
     fn footer(&mut self, lines: &[Line], columns: usize) -> Result<(), CommandError> {
         self.columns = columns.max(1);
-        let widths: Vec<usize> = lines.iter().map(Line::width).collect();
-        self.footer_widths.clear();
+        let rendered: Vec<String> = lines.iter().map(Line::text).collect();
+        self.footer_lines.clear();
         if !lines.is_empty() {
             self.io.lines(lines)?;
         }
-        self.footer_widths = widths;
+        self.footer_lines = rendered;
         Ok(())
     }
 
@@ -602,4 +602,22 @@ fn one_line(text: &str) -> String {
     TerminalText::sanitize(text.as_bytes())
         .as_str()
         .replace(['\n', '\t'], " ")
+}
+
+fn wrapped_rows(line: &str, columns: usize) -> usize {
+    let columns = columns.max(1);
+    let mut rows = 1_usize;
+    let mut start = 0_usize;
+    for (index, ch) in line.char_indices() {
+        let next = index + ch.len_utf8();
+        if index > start
+            && line
+                .get(start..next)
+                .is_some_and(|slice| text::width(slice) > columns)
+        {
+            rows += 1;
+            start = index;
+        }
+    }
+    rows
 }
