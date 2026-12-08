@@ -13,21 +13,18 @@ use crate::accounts::{ConnectionError, FailureKind, RefreshFailure, UsageProvide
 pub enum AcquisitionMode {
     PolledApi,
     PushStatusLine,
-    BrowserSession,
-    ManualBrowserCapture,
+    BrowserCapture,
 }
 
 impl AcquisitionMode {
     pub const POLLED_TTL_SECS: i64 = 600;
-    pub const BROWSER_SESSION_TTL_SECS: i64 = 3600;
     pub const BROWSER_CAPTURE_TTL_SECS: i64 = 86_400;
 
     pub fn from_account_kind(kind: &str) -> Result<Self, ConnectionError> {
         match kind {
             "oauth" | "key" | "hub" => Ok(Self::PolledApi),
             "statusline" => Ok(Self::PushStatusLine),
-            "browser-session" => Ok(Self::BrowserSession),
-            "browser-snapshot" => Ok(Self::ManualBrowserCapture),
+            "browser-snapshot" => Ok(Self::BrowserCapture),
             _ => Err(ConnectionError::Invalid),
         }
     }
@@ -36,36 +33,32 @@ impl AcquisitionMode {
         match self {
             Self::PolledApi => "polled_api",
             Self::PushStatusLine => "push_status_line",
-            Self::BrowserSession => "browser_session",
-            Self::ManualBrowserCapture => "manual_browser_capture",
+            Self::BrowserCapture => "browser_capture",
         }
     }
 
     pub const fn supports_active_refresh(self) -> bool {
-        matches!(self, Self::PolledApi | Self::BrowserSession)
+        matches!(self, Self::PolledApi | Self::BrowserCapture)
     }
 
     pub const fn freshness_ttl_secs(self) -> i64 {
         match self {
             Self::PolledApi | Self::PushStatusLine => Self::POLLED_TTL_SECS,
-            Self::BrowserSession => Self::BROWSER_SESSION_TTL_SECS,
-            Self::ManualBrowserCapture => Self::BROWSER_CAPTURE_TTL_SECS,
+            Self::BrowserCapture => Self::BROWSER_CAPTURE_TTL_SECS,
         }
     }
 
     pub const fn skip_reason(self) -> Option<SkipReason> {
         match self {
-            Self::PolledApi | Self::BrowserSession => None,
+            Self::PolledApi | Self::BrowserCapture => None,
             Self::PushStatusLine => Some(SkipReason::PushFeedOnly),
-            Self::ManualBrowserCapture => Some(SkipReason::CaptureRequired),
         }
     }
 
     pub const fn tracking_label(self) -> &'static str {
         match self {
             Self::PolledApi => "live",
-            Self::BrowserSession => "live (web)",
-            Self::ManualBrowserCapture => "manual",
+            Self::BrowserCapture => "browser",
             Self::PushStatusLine => "hook",
         }
     }
@@ -73,8 +66,7 @@ impl AcquisitionMode {
     pub const fn source_description(self) -> &'static str {
         match self {
             Self::PolledApi => "live API",
-            Self::BrowserSession => "live browser session",
-            Self::ManualBrowserCapture => "manual browser snapshot (not auto-refreshed)",
+            Self::BrowserCapture => "browser capture",
             Self::PushStatusLine => "Antigravity status-line hook",
         }
     }
@@ -82,10 +74,9 @@ impl AcquisitionMode {
     pub const fn recovery_action(self, kind: FailureKind) -> RecoveryAction {
         match (self, kind) {
             (Self::PolledApi, FailureKind::Authentication) => RecoveryAction::Reconnect,
-            (
-                Self::BrowserSession | Self::ManualBrowserCapture,
-                FailureKind::Parse | FailureKind::Authentication,
-            ) => RecoveryAction::Recapture,
+            (Self::BrowserCapture, FailureKind::Parse | FailureKind::Authentication) => {
+                RecoveryAction::Recapture
+            }
             (Self::PushStatusLine, _) => RecoveryAction::WaitForStatusLine,
             _ => RecoveryAction::RetryOrWait,
         }
@@ -210,7 +201,6 @@ pub enum LastOutcome {
         retry_at: Option<i64>,
         failed_at: Option<i64>,
     },
-    CaptureRequired,
     RefreshSkipped {
         reason: SkipReason,
     },
@@ -246,7 +236,9 @@ impl LastOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     PushFeedOnly,
-    CaptureRequired,
+    BrowserNotConnected,
+    BrowserSignInRequired,
+    BrowserOnDemandOnly,
     WithinPollCooldown,
     RateLimitHold { retry_at: i64 },
 }

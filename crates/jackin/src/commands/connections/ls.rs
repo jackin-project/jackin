@@ -138,8 +138,7 @@ fn flags(quota: &AccountQuota) -> Vec<Span> {
     match quota.acquisition {
         AcquisitionMode::PolledApi => {}
         AcquisitionMode::PushStatusLine => flags.push(Span::dim("status-line")),
-        AcquisitionMode::BrowserSession => flags.push(Span::dim("browser-session")),
-        AcquisitionMode::ManualBrowserCapture => flags.push(Span::dim("browser-snapshot")),
+        AcquisitionMode::BrowserCapture => flags.push(Span::dim("browser-capture")),
     }
     let mut cell = Vec::new();
     for flag in flags {
@@ -325,17 +324,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         .collect();
     if wide {
         for quota in &recapturing {
-            let command = if matches!(
-                quota.outcome,
-                LastOutcome::Failed {
-                    kind: jackin_usage::accounts::FailureKind::Authentication,
-                    ..
-                }
-            ) {
-                text::capture_login_command(quota.id, text::IdForm::Hyphenated)
-            } else {
-                text::capture_command(quota.id, text::IdForm::Hyphenated)
-            };
+            let command = text::capture_command(quota.id, text::IdForm::Hyphenated);
             lines.extend(flagged(
                 &format!("! {} needs capture: {command}", quota.label),
                 &[command],
@@ -370,14 +359,14 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         ));
     }
     let captured = view.accounts().any(|(_, quota)| {
-        quota.acquisition == AcquisitionMode::ManualBrowserCapture
+        quota.acquisition == AcquisitionMode::BrowserCapture
             && !matches!(quota.freshness, FreshnessState::Fresh { .. })
             && matches!(quota.outcome, LastOutcome::Ok)
     });
     if captured {
         lines.extend(indented(
             &format!(
-                "browser-snapshot accounts update from imported captures ({CAPTURE_HINT}); refresh cannot read them"
+                "browser-capture accounts refresh when Chrome remote debugging is open; capture with {CAPTURE_HINT}"
             ),
             &[CAPTURE_HINT.to_owned()],
             Tone::Dim,

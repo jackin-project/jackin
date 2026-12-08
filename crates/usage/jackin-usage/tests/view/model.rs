@@ -16,7 +16,7 @@ use jackin_usage::view::{
     AccountQuota, Attention, Currency, Fact, Note, OfferState, ResetStatus, Role, TodayTokens,
     Unit, UsageView, Used, ViewFilter, build,
 };
-use jackin_usage::{FreshnessState, LastOutcome};
+use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -1374,7 +1374,7 @@ fn compact_account_and_plan_labels_strip_redundant_prefixes_and_individual_org()
 }
 
 #[test]
-fn manual_browser_capture_failure_renders_capture_failed_and_login_command() -> Result<()> {
+fn browser_capture_failure_renders_capture_failed_and_capture_command() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let mut registry = AccountRegistry::with_vault(
         &dir.path().join(DATABASE_PATH),
@@ -1416,7 +1416,7 @@ fn manual_browser_capture_failure_renders_capture_failed_and_login_command() -> 
         &jackin_usage::view::Ctx::new(120),
         jackin_usage::view::Report::Usage,
     ));
-    let expected_cmd = format!("jackin usage capture {id} --login");
+    let expected_cmd = format!("jackin usage capture {id}");
     assert!(
         rendered.contains("! capture failed: browser window was closed before sign-in finished"),
         "{rendered}"
@@ -1436,7 +1436,7 @@ fn manual_browser_capture_failure_renders_capture_failed_and_login_command() -> 
     assert!(
         summary
             .iter()
-            .any(|line| line.contains(&format!("jackin usage capture {} --login", id.simple()))),
+            .any(|line| line.contains(&format!("jackin usage capture {}", id.simple()))),
         "{summary:?}"
     );
     Ok(())
@@ -1504,7 +1504,7 @@ fn claimable_attention_includes_offer_label_and_detail() -> Result<()> {
 }
 
 #[test]
-fn manual_browser_capture_under_24h_triggers_manual_banner_not_stale_banner() -> Result<()> {
+fn fresh_browser_capture_has_no_warning_banner_or_capture_footer() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let mut registry = AccountRegistry::with_vault(
         &dir.path().join(DATABASE_PATH),
@@ -1535,44 +1535,196 @@ fn manual_browser_capture_under_24h_triggers_manual_banner_not_stale_banner() ->
     let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
     let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
         &view,
-        &jackin_usage::view::Ctx::new(120),
+        &jackin_usage::view::Ctx::new(80),
         jackin_usage::view::Report::Usage,
     ));
-    assert!(rendered.contains("Manual"), "{rendered}");
     assert!(
-        rendered.contains("manual · captured 1h 0m ago"),
+        rendered.contains("browser · captured 1h 0m ago"),
         "{rendered}"
     );
-    assert!(
-        rendered.contains(&format!("run: jackin usage capture {id} --login")),
-        "{rendered}"
-    );
-    assert!(!rendered.contains("Stale"), "{rendered}");
+    assert!(!rendered.contains("Browser  "), "{rendered}");
+    assert!(!rendered.contains("jackin usage capture"), "{rendered}");
     assert!(!rendered.contains("jackin usage refresh"), "{rendered}");
     Ok(())
 }
 
 #[test]
-fn board_value_strips_manual_and_dup_prefixes() {
+fn never_captured_browser_account_shows_capture_banner() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "alexey@example.com",
+        "org-AAAAAAAAAAAAAAAAAAAA",
+    )?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(80),
+        jackin_usage::view::Report::Usage,
+    ));
+    assert!(rendered.contains("Browser"), "{rendered}");
+    assert!(
+        rendered.contains("1 account awaiting capture"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("jackin usage capture {id}")),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "alexey@example.com",
+        "org-AAAAAAAAAAAAAAAAAAAA",
+    )?;
+    let version = registry.version(id)?;
+    registry.put_snapshot(
+        id,
+        version,
+        NOW.0 - 2 * 86_400,
+        &json!({
+            "resources": {
+                "platformCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "scale": 100,
+                    "available": 12500.0,
+                    "label": "API credit balance"
+                }
+            }
+        }),
+    )?;
+    let view = build(&registry, &ViewFilter::default(), NOW, 0)?;
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(120),
+        jackin_usage::view::Report::Usage,
+    ));
+    let normalized = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        normalized.contains("Browser 1 account, captured 2d 0h ago"),
+        "{rendered}"
+    );
+    assert!(normalized.contains("jackin usage refresh or"), "{rendered}");
+    assert!(
+        normalized.contains(&format!("jackin usage capture {id}")),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("Stale"), "{rendered}");
+    assert!(!normalized.contains("refresh or ·"), "{rendered}");
+    assert!(
+        normalized.contains(&format!(
+            "jackin usage refresh or jackin usage capture {id}"
+        )),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
+    let seeded = Seeded::new()?;
+    let mut registry = AccountRegistry::with_vault(
+        &seeded.dir.path().join(DATABASE_PATH),
+        jackin_testkit::MemoryVault::shared(),
+    )?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Browser",
+        "org-stale-banner",
+    )?;
+    let version = registry.version(id)?;
+    registry.put_snapshot(
+        id,
+        version,
+        NOW.0,
+        &json!({
+            "resources": {
+                "platformCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "scale": 100,
+                    "available": 12500.0,
+                    "label": "API credit balance"
+                }
+            }
+        }),
+    )?;
+    let polled_count = registry
+        .list()?
+        .into_iter()
+        .filter(|account| account.acquisition == AcquisitionMode::PolledApi)
+        .count();
+    let view = build(
+        &registry,
+        &ViewFilter::default(),
+        Timestamp(NOW.0 + 365 * 86_400),
+        0,
+    )?;
+    assert_eq!(view.refreshable_count(), polled_count);
+    assert_eq!(view.refreshable_stale_ages().len(), polled_count);
+    let rendered = jackin_usage::view::render::plain(&jackin_usage::view::report(
+        &view,
+        &jackin_usage::view::Ctx::new(160),
+        jackin_usage::view::Report::Usage,
+    ));
+    let normalized = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized.contains("Stale"), "{rendered}");
+    assert!(
+        normalized.contains("Browser 1 account, captured"),
+        "{rendered}"
+    );
+    assert!(
+        normalized.contains(&format!(
+            "jackin usage refresh or jackin usage capture {id}"
+        )),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+#[test]
+fn board_value_strips_browser_stale_dup_and_failed_prefixes() {
     assert_eq!(
-        presentation::board_value("manual · dup · 50% used · resets in 1h".to_owned()),
+        presentation::board_value("browser · dup · 50% used · resets in 1h".to_owned()),
         "50% used · resets in 1h"
     );
     assert_eq!(
-        presentation::board_value("manual · 50% used".to_owned()),
+        presentation::board_value("browser · 50% used".to_owned()),
+        "50% used"
+    );
+    assert_eq!(
+        presentation::board_value("failed · dup · 50% used".to_owned()),
+        "50% used"
+    );
+    assert_eq!(
+        presentation::board_value("stale · 50% used".to_owned()),
         "50% used"
     );
 }
 
 #[test]
-fn failure_recovery_command_uses_login_for_manual_parse_failure_and_none_for_ok() {
+fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_ok() {
     let id = Uuid::from_u128(99);
     let mut account = AccountQuota {
         id,
         label: "alexey".to_owned(),
         identity: Some("org-123".to_owned()),
         plan: None,
-        acquisition: jackin_usage::AcquisitionMode::ManualBrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
         freshness: FreshnessState::Fresh {
             fetched_at: NOW.0 - 60,
         },
@@ -1601,6 +1753,6 @@ fn failure_recovery_command_uses_login_for_manual_parse_failure_and_none_for_ok(
             &account,
             jackin_usage::view::text::IdForm::Hyphenated
         ),
-        Some(format!("jackin usage capture {id} --login"))
+        Some(format!("jackin usage capture {id}"))
     );
 }

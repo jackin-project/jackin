@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-pub const EXPORT_SCHEMA: u32 = 2;
+pub const EXPORT_SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UsageExportReport {
@@ -93,13 +93,6 @@ impl OutcomeExport {
                 retry_at,
                 recovery: mode.recovery_action(kind),
             },
-            LastOutcome::CaptureRequired
-            | LastOutcome::RefreshSkipped {
-                reason: SkipReason::CaptureRequired,
-            } => Self::Skipped {
-                reason: "capture_required",
-                retry_at: None,
-            },
             LastOutcome::RefreshSkipped {
                 reason: SkipReason::PushFeedOnly,
             } => Self::Skipped {
@@ -117,6 +110,24 @@ impl OutcomeExport {
             } => Self::Skipped {
                 reason: "rate_limit_hold",
                 retry_at: Some(retry_at),
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::BrowserNotConnected,
+            } => Self::Skipped {
+                reason: "browser_not_connected",
+                retry_at: None,
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::BrowserSignInRequired,
+            } => Self::Skipped {
+                reason: "browser_sign_in_required",
+                retry_at: None,
+            },
+            LastOutcome::RefreshSkipped {
+                reason: SkipReason::BrowserOnDemandOnly,
+            } => Self::Skipped {
+                reason: "browser_on_demand_only",
+                retry_at: None,
             },
         }
     }

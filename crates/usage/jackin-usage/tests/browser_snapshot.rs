@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::error::Error;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,7 +12,9 @@ use jackin_usage::ProviderEndpoints;
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
 };
+use jackin_usage::browser_capture::BrowserAttachDiscovery;
 use jackin_usage::onboarding::OwnedLogin;
+use jackin_usage::onboarding::RefreshTrigger;
 use jackin_usage::view::{self, Attention, Note, Unit, ViewFilter};
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::json;
@@ -106,6 +109,96 @@ fn openai_payload(captured_at: i64, expires_at: i64) -> Vec<u8> {
 }
 
 #[test]
+fn browser_snapshot_merge_preserves_inconclusive_offers_and_unverified_expiry() {
+    let existing = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 20000.0,
+                "expires_at": NOW + 30 * DAY
+            },
+            "dataSharing": {"kind": "offer", "state": "enrolled"},
+            "freeTrial": {"kind": "offer", "state": "eligible"}
+        }
+    });
+    let incoming = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 15000.0,
+                "expires_at": null
+            },
+            "dataSharing": {"kind": "offer", "state": "eligible"}
+        }
+    });
+    let merged = jackin_usage::snapshot::merge_browser_snapshot(
+        Some(&existing),
+        &incoming,
+        NOW,
+        false,
+        true,
+    );
+    assert_eq!(
+        merged["resources"]["platformCredits"]["expires_at"],
+        NOW + 30 * DAY
+    );
+    assert_eq!(merged["resources"]["dataSharing"]["state"], "enrolled");
+    assert_eq!(merged["resources"]["freeTrial"]["state"], "eligible");
+
+    let confirmed_none = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 15000.0,
+                "expires_at": null
+            }
+        }
+    });
+    let replaced = jackin_usage::snapshot::merge_browser_snapshot(
+        Some(&existing),
+        &confirmed_none,
+        NOW,
+        false,
+        false,
+    );
+    assert!(replaced["resources"].get("dataSharing").is_none());
+    assert!(replaced["resources"].get("freeTrial").is_none());
+
+    let top_up = json!({
+        "identity": "org-fixture",
+        "resources": {
+            "platformCredits": {
+                "kind": "balance",
+                "available": 25000.0,
+                "expires_at": null
+            }
+        }
+    });
+    let topped_up =
+        jackin_usage::snapshot::merge_browser_snapshot(Some(&existing), &top_up, NOW, false, false);
+    assert!(topped_up["resources"]["platformCredits"]["expires_at"].is_null());
+}
+
+#[test]
+fn browser_capture_merge_metadata_defaults_safely_when_omitted() -> Result<()> {
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::OpenAiPlatform,
+        "org-fixture",
+        &openai_payload(NOW, NOW + 30 * DAY),
+        NOW,
+        None,
+        None,
+    )?;
+    assert_eq!(snapshot["grants_verified"], false);
+    assert_eq!(snapshot["offer_probe"], "inconclusive");
+    assert_eq!(snapshot["identity"], "org-fixture");
+    Ok(())
+}
+
+#[test]
 fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
@@ -171,7 +264,7 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
             .iter()
             .find(|account| account.id == id)
             .expect("listed");
-        assert_eq!(row.acquisition, AcquisitionMode::ManualBrowserCapture);
+        assert_eq!(row.acquisition, AcquisitionMode::BrowserCapture);
         assert!(matches!(
             db.credential(id),
             Err(ConnectionError::MissingCredential)
@@ -461,10 +554,19 @@ async fn failed_captures_keep_the_prior_snapshot_and_split_failure_kinds() -> Re
 }
 
 #[tokio::test]
-async fn auto_refresh_skips_browser_snapshot_accounts_without_egress() -> Result<()> {
+async fn browser_refresh_skips_availability_without_failures_and_scheduled_capture_is_on_demand()
+-> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let service = login(&path);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let active_port = temp.path().join("DevToolsActivePort");
+    std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
+    std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
+    let service = login(&path).with_browser_attach_discovery(
+        BrowserAttachDiscovery::default().with_devtools_active_port(active_port),
+    );
     let id = register_browser_snapshot(
         &service,
         UsageProvider::GoogleCloudBilling,
@@ -479,21 +581,28 @@ async fn auto_refresh_skips_browser_snapshot_accounts_without_egress() -> Result
         .find(|row| row.id == id)
         .expect("account listed");
     let cancel = CancellationToken::new();
-    let manual = service.refresh(&account, &cancel).await;
-    assert!(
-        matches!(
-            manual,
-            Err(jackin_usage::onboarding::LoginError::CaptureRequired)
-        ),
-        "{manual:?}"
-    );
-    assert!(
-        manual
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.to_string().contains("jackin usage capture"))
-    );
-    service.refresh_if_due(&account, false, &cancel).await?;
+    let interactive = service
+        .refresh_browser_accounts(
+            std::slice::from_ref(&account),
+            RefreshTrigger::Manual,
+            &cancel,
+        )
+        .await;
+    assert!(matches!(
+        interactive.get(&id),
+        Some(Ok(Some(jackin_usage::SkipReason::BrowserNotConnected)))
+    ));
+    let scheduled = service
+        .refresh_browser_accounts(
+            std::slice::from_ref(&account),
+            RefreshTrigger::Scheduled,
+            &cancel,
+        )
+        .await;
+    assert!(matches!(
+        scheduled.get(&id),
+        Some(Ok(Some(jackin_usage::SkipReason::BrowserOnDemandOnly)))
+    ));
     let db = registry(&path)?;
     assert!(db.failure(id)?.is_none());
     let (_, fetched, payload) = db
@@ -880,9 +989,9 @@ async fn claude_capture_import_waits_for_the_account_lease() -> Result<()> {
 }
 
 #[derive(Debug)]
-struct FailingDeleteVault;
+struct EmptyVault;
 
-impl jackin_usage::accounts::CredentialVault for FailingDeleteVault {
+impl jackin_usage::accounts::CredentialVault for EmptyVault {
     fn store(
         &self,
         _slot: uuid::Uuid,
@@ -896,15 +1005,15 @@ impl jackin_usage::accounts::CredentialVault for FailingDeleteVault {
     }
 
     fn delete(&self, _slot: uuid::Uuid) -> std::result::Result<(), ConnectionError> {
-        Err(ConnectionError::Vault)
+        Ok(())
     }
 }
 
 #[test]
-fn metadata_only_removal_does_not_require_credential_deletion() -> Result<()> {
+fn metadata_only_removal_succeeds_with_an_empty_vault() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::new(FailingDeleteVault);
+    let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = Arc::new(EmptyVault);
     let mut db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
     let id = db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,

@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use jackin_core::{Secret, SecretBytes};
 use jackin_usage::accounts::{
-    AccountPreferences, AccountRegistry, AcquisitionMode, CandidateIdentity, ConnectionError,
-    CredentialVault, FailureKind, UsageProvider,
+    AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault,
+    FailureKind, UsageProvider,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -21,6 +21,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Default, Debug)]
 struct Vault {
     values: Mutex<HashMap<Uuid, Vec<u8>>>,
+    retired_delete_lock_path: Mutex<Option<PathBuf>>,
+    retired_delete_lock_held: AtomicBool,
     lock_write: AtomicBool,
     lock_delete: AtomicBool,
     stall: Mutex<Option<Uuid>>,
@@ -90,6 +92,21 @@ impl CredentialVault for Vault {
             .ok_or(ConnectionError::MissingCredential)
     }
     fn delete(&self, slot: Uuid) -> std::result::Result<(), ConnectionError> {
+        if let Some(path) = self
+            .retired_delete_lock_path
+            .lock()
+            .map_err(|_| ConnectionError::Vault)?
+            .as_ref()
+        {
+            let held = rustix::fs::open(
+                path,
+                rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map(std::fs::File::from)
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            self.retired_delete_lock_held.store(held, Ordering::Release);
+        }
         if self.lock_delete.load(Ordering::Acquire) {
             return Err(ConnectionError::Vault);
         }
@@ -380,6 +397,48 @@ fn a_failed_add_leaves_no_row_and_no_orphaned_slot() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn removing_browser_snapshot_accounts_cleans_legacy_vault_slots() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut registry = db(&path, &vault)?;
+    let id = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Platform",
+        "org-legacy",
+    )?;
+    let slot: String = rusqlite::Connection::open(&path)?.query_row(
+        "SELECT slot FROM accounts WHERE id=?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    let slot = Uuid::parse_str(&slot)?;
+    vault
+        .values
+        .lock()
+        .map_err(|_| "vault poisoned")?
+        .insert(slot, b"legacy browser session".to_vec());
+
+    registry.remove(id)?;
+
+    assert!(
+        !vault
+            .values
+            .lock()
+            .map_err(|_| "vault poisoned")?
+            .contains_key(&slot)
+    );
+    let missing_entry = registry.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        "Platform",
+        "org-missing-entry",
+    )?;
+    registry.remove(missing_entry)?;
+    assert!(registry.list()?.is_empty());
+    Ok(())
+}
+
 #[path = "dashboard/tests.rs"]
 mod dashboard_tests;
 
@@ -632,48 +691,6 @@ fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()
     )?
     .ok_or("missing registry")?;
     assert!(read_only.failure(id)?.is_none());
-    Ok(())
-}
-
-#[test]
-fn a_database_without_browser_profiles_initializes_the_table_on_read_only_open() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let legacy_dir = temp.path().join("legacy");
-    std::fs::create_dir(&legacy_dir)?;
-    std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
-    let legacy_path = legacy_dir.join("accounts.db");
-    let raw = rusqlite::Connection::open(&legacy_path)?;
-    raw.execute_batch(
-        "CREATE TABLE accounts (
-            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
-            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
-            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT
-        );
-        CREATE TABLE refresh_failures (
-            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
-            retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
-        );",
-    )?;
-    let id = Uuid::new_v4();
-    let slot = Uuid::new_v4();
-    raw.execute(
-        "INSERT INTO accounts (id,provider,label,kind,identity,slot,position) VALUES (?1,'openai-platform','Platform','browser-snapshot','org-fixture',?2,0)",
-        rusqlite::params![id.to_string(), slot.to_string()],
-    )?;
-    drop(raw);
-    std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o600))?;
-    let read_only = AccountRegistry::open_read_only_with_vault(
-        &legacy_path,
-        jackin_testkit::MemoryVault::shared(),
-    )?
-    .ok_or("missing registry")?;
-    let listed = read_only.list()?;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, id);
-    assert_eq!(listed[0].acquisition, AcquisitionMode::ManualBrowserCapture);
-    let snapshots = read_only.snapshots()?;
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].0.id, id);
     Ok(())
 }
 
@@ -1034,8 +1051,7 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     let raw = rusqlite::Connection::open(&delete_path)?;
     raw.execute_batch(
         "PRAGMA journal_mode=DELETE;
-         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);
-         CREATE TABLE browser_profiles (id TEXT PRIMARY KEY, signed_in_at INTEGER NOT NULL, browser TEXT NOT NULL);",
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
     )?;
     drop(raw);
     #[cfg(unix)]

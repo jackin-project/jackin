@@ -149,7 +149,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         label: "Platform".into(),
         position: 0,
         preferences: AccountPreferences::default(),
-        acquisition: AcquisitionMode::ManualBrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
     };
     let openai_snapshot = json!({
         "captured_at": 1_800_000_000,
@@ -182,7 +182,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         Some(&openai_snapshot),
         1_800_000_100,
     );
-    assert_eq!(public_openai["acquisition"], "manual_browser_capture");
+    assert_eq!(public_openai["acquisition"], "browser_capture");
     assert_eq!(public_openai["freshness"], "fresh");
     assert_eq!(public_openai["stale"], false);
     assert_eq!(public_openai["expires_at"], 1_800_000_000 + 86_400);
@@ -233,7 +233,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         label: "Cloud".into(),
         position: 1,
         preferences: AccountPreferences::default(),
-        acquisition: AcquisitionMode::ManualBrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
     };
     let google_snapshot = json!({
         "captured_at": 1_800_000_000,

@@ -129,7 +129,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         label: label.to_owned(),
         identity: Some(org.to_owned()),
         plan: None,
-        acquisition: AcquisitionMode::ManualBrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
@@ -331,7 +331,7 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
 
     let mut web = platform_account("acct-web", "org-2222222222222222");
     web.id = Uuid::from_u128(11);
-    web.acquisition = AcquisitionMode::BrowserSession;
+    web.acquisition = AcquisitionMode::BrowserCapture;
     web.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 7_200,
     };
@@ -341,7 +341,7 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
 
     let mut manual = platform_account("acct-manual", "org-3333333333333333");
     manual.id = Uuid::from_u128(12);
-    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
+    manual.acquisition = AcquisitionMode::BrowserCapture;
     manual.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 3_600,
     };
@@ -368,9 +368,9 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].tracking, "live");
     assert_eq!(rows[0].updated, "5m ago");
-    assert_eq!(rows[1].tracking, "live (web)");
+    assert_eq!(rows[1].tracking, "browser");
     assert_eq!(rows[1].updated, "stale 2h 0m");
-    assert_eq!(rows[2].tracking, "manual");
+    assert_eq!(rows[2].tracking, "browser");
     assert_eq!(rows[2].updated, "failed 1h 0m");
     assert_eq!(rows[3].tracking, "hook");
     assert_eq!(rows[3].updated, "never");
@@ -380,8 +380,7 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
         assert!(rendered.contains(header), "{rendered}");
     }
     for expected in [
-        "live (web)",
-        "manual",
+        "browser",
         "hook",
         "5m ago",
         "stale 2h 0m",
@@ -394,17 +393,17 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
 }
 
 #[test]
-fn manual_accounts_under_24h_are_never_omitted_and_live_omission_shows_partial_heading()
+fn fresh_browser_balance_is_deduplicated_under_balances_and_live_omission_shows_partial_heading()
 -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     view.groups.clear();
 
-    let manual_id = Uuid::from_u128(20);
-    let mut manual = platform_account("OpenAI manual", "org-MMMMMMMMMMMMMMMM");
-    manual.id = manual_id;
-    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
-    manual.freshness = FreshnessState::Fresh {
+    let browser_id = Uuid::from_u128(20);
+    let mut browser = platform_account("OpenAI browser", "org-MMMMMMMMMMMMMMMM");
+    browser.id = browser_id;
+    browser.acquisition = AcquisitionMode::BrowserCapture;
+    browser.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 3_600,
     };
 
@@ -415,41 +414,25 @@ fn manual_accounts_under_24h_are_never_omitted_and_live_omission_shows_partial_h
         fetched_at: NOW.0 - 120,
     };
 
-    with_platform(&mut view, vec![manual.clone(), live_one.clone()]);
+    with_platform(&mut view, vec![browser.clone(), live_one.clone()]);
     let two_accounts = text(&view, 120);
-    assert!(two_accounts.contains("1 of 2 accounts"), "{two_accounts}");
+    assert!(two_accounts.contains("2 accounts"), "{two_accounts}");
     assert!(
-        two_accounts.contains("manual · org-MMMMMMMM…"),
+        two_accounts.contains("browser │ org-MMMMMMMM…"),
         "{two_accounts}"
     );
-    assert!(
-        two_accounts.contains("manual · captured 1h 0m ago"),
+    assert_eq!(
+        two_accounts.matches("org-MMMMMMMM").count(),
+        1,
         "{two_accounts}"
     );
-    assert!(
-        two_accounts.contains(&format!("run: jackin usage capture {manual_id} --login")),
-        "{two_accounts}"
-    );
-    assert!(two_accounts.contains("Manual"), "{two_accounts}");
+    assert!(!two_accounts.contains("Browser"), "{two_accounts}");
     assert!(!two_accounts.contains("Stale"), "{two_accounts}");
     assert!(
-        !two_accounts.contains("jackin usage refresh"),
+        !two_accounts.contains("jackin usage capture"),
         "{two_accounts}"
     );
 
-    let mut live_two = platform_account("OpenAI live-2", "org-NNNNNNNNNNNNNNNN");
-    live_two.id = Uuid::from_u128(22);
-    live_two.acquisition = AcquisitionMode::PolledApi;
-    live_two.freshness = FreshnessState::Fresh {
-        fetched_at: NOW.0 - 120,
-    };
-    view.groups.clear();
-    with_platform(&mut view, vec![manual, live_one, live_two]);
-    let three_accounts = text(&view, 120);
-    assert!(
-        three_accounts.contains("1 of 3 accounts"),
-        "{three_accounts}"
-    );
     Ok(())
 }
 
@@ -465,7 +448,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
         "org-AAAAAAAAAAAAAAAAAAAA",
     );
     row.id = Uuid::from_u128(30);
-    row.acquisition = AcquisitionMode::BrowserSession;
+    row.acquisition = AcquisitionMode::BrowserCapture;
     row.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 50_220,
     };

@@ -29,7 +29,7 @@ pub struct Deps {
     pub limits: LaunchLimits,
     pub usage_endpoints: ProviderEndpoints,
     pub usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
-    pub usage_browser_launcher: jackin_usage::browser_capture::SystemBrowserLauncher,
+    pub usage_browser_attach: jackin_usage::browser_capture::BrowserAttachDiscovery,
     pub console: Arc<dyn ConsoleHost>,
 }
 

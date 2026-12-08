@@ -311,7 +311,11 @@ pub(super) fn refreshed(
                 SkipReason::PushFeedOnly => {
                     "updated by the Antigravity status-line hook".to_owned()
                 }
-                SkipReason::CaptureRequired => "browser sign-in required".to_owned(),
+                SkipReason::BrowserNotConnected => "Chrome remote debugging is not open".to_owned(),
+                SkipReason::BrowserSignInRequired => "browser sign-in required".to_owned(),
+                SkipReason::BrowserOnDemandOnly => {
+                    "browser capture runs only during a manual refresh".to_owned()
+                }
                 SkipReason::WithinPollCooldown => "within poll cooldown".to_owned(),
                 SkipReason::RateLimitHold { retry_at } => format!(
                     "rate-limited until {}",
@@ -329,9 +333,8 @@ pub(super) fn refreshed(
                 &[view::text::Part::new(full, Tone::Plain)],
                 columns,
             ));
-            if reason == SkipReason::CaptureRequired {
-                let command =
-                    view::text::capture_login_command(quota.id, view::text::IdForm::Hyphenated);
+            if reason == SkipReason::BrowserSignInRequired {
+                let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
                 lines.extend(view::text::wrap(
                     vec![Span::plain(" ".repeat(ENTRY_INDENT))],
                     ENTRY_INDENT,

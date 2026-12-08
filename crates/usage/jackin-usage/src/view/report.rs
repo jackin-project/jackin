@@ -6,13 +6,13 @@ use super::card::{self, reset_phrase};
 use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, Part};
-use crate::state::LastOutcome;
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const TAG_WIDTH: usize = 10;
 const DETAIL_INDENT: usize = 14;
 const BANNER: &str = "Saved readings only; no provider or credential access.";
 const STALE_TAG: &str = "Stale";
-const MANUAL_TAG: &str = "Manual";
+const BROWSER_TAG: &str = "Browser";
 const HOOK_TAG: &str = "Hook";
 const TITLE_INDENT: usize = 2;
 const REFRESH_COMMAND: &str = "jackin usage refresh";
@@ -163,39 +163,81 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         Some(REFRESH_COMMAND),
         *ctx,
     );
-    let manual = view.manual_capture_ids();
-    if !manual.is_empty() {
-        let desc = if manual.len() == 1 {
-            "1 account requires browser sign-in (skipped by refresh)".to_owned()
+    let browser_stale: Vec<_> = view
+        .accounts()
+        .filter(|(_, account)| {
+            account.acquisition == AcquisitionMode::BrowserCapture
+                && account.age(view.now).is_some_and(|age| age >= 86_400)
+                && !matches!(
+                    account.freshness,
+                    FreshnessState::NeverRead | FreshnessState::Fresh { .. }
+                )
+        })
+        .collect();
+    if !browser_stale.is_empty() {
+        let mut ages: Vec<_> = browser_stale
+            .iter()
+            .filter_map(|(_, account)| account.age(view.now))
+            .collect();
+        ages.sort_unstable();
+        let youngest = text::rel(ages[0]);
+        let oldest = text::rel(*ages.last().unwrap_or(&ages[0]));
+        let range = if youngest == oldest {
+            youngest
         } else {
-            format!(
-                "{} accounts require browser sign-in (skipped by refresh)",
-                manual.len()
-            )
+            format!("{youngest} to {oldest}")
         };
-        let parts = if let [only] = manual.as_slice() {
-            let cmd = text::capture_login_command(*only, text::IdForm::Hyphenated);
-            vec![
-                Part::new(desc, Tone::Plain),
-                Part::new(cmd.clone(), Tone::Plain).atom(cmd),
-            ]
+        let who = text::plural(browser_stale.len(), "account");
+        let command = if let [(_, account)] = browser_stale.as_slice() {
+            text::capture_command(account.id, text::IdForm::Hyphenated)
         } else {
-            vec![
-                Part::new(desc, Tone::Plain),
-                Part::new("jackin usage capture <id> --login", Tone::Plain)
-                    .atom("jackin usage capture <id> --login"),
-            ]
+            "jackin usage capture <id>".to_owned()
         };
+        let refresh_command = format!("jackin usage refresh or {command}");
+        let parts = vec![
+            Part::new(format!("{who}, captured {range} ago"), Tone::Plain),
+            Part::new(refresh_command, Tone::Plain).atom(command),
+        ];
         lines.extend(text::wrap(
-            vec![Span::new(MANUAL_TAG, Tone::Warn), Span::plain("  ")],
-            text::width(MANUAL_TAG) + 2,
+            vec![Span::new(BROWSER_TAG, Tone::Warn), Span::plain("  ")],
+            text::width(BROWSER_TAG) + 2,
+            &parts,
+            ctx.columns(),
+        ));
+    }
+    let awaiting: Vec<_> = view
+        .accounts()
+        .filter(|(_, account)| {
+            account.acquisition == AcquisitionMode::BrowserCapture
+                && matches!(account.freshness, FreshnessState::NeverRead)
+        })
+        .collect();
+    if !awaiting.is_empty() {
+        let command = if let [(_, account)] = awaiting.as_slice() {
+            text::capture_command(account.id, text::IdForm::Hyphenated)
+        } else {
+            "jackin usage capture <id>".to_owned()
+        };
+        let parts = vec![
+            Part::new(
+                format!(
+                    "{} awaiting capture",
+                    text::plural(awaiting.len(), "account")
+                ),
+                Tone::Plain,
+            ),
+            Part::new(command.clone(), Tone::Plain).atom(command),
+        ];
+        lines.extend(text::wrap(
+            vec![Span::new(BROWSER_TAG, Tone::Warn), Span::plain("  ")],
+            text::width(BROWSER_TAG) + 2,
             &parts,
             ctx.columns(),
         ));
     }
     let hook_total = view
         .accounts()
-        .filter(|(_, account)| account.acquisition == crate::state::AcquisitionMode::PushStatusLine)
+        .filter(|(_, account)| account.acquisition == AcquisitionMode::PushStatusLine)
         .count();
     lines.extend(age_range_banner(
         HOOK_TAG,

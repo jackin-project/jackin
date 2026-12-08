@@ -28,10 +28,7 @@ use crate::accounts::{
     FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
-use crate::browser_capture::{
-    self, BrowserCaptureError, BrowserCaptureRequest, BrowserSessionState, CaptureMode,
-    SystemBrowserLauncher,
-};
+use crate::browser_capture::{self, BrowserCaptureError};
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
@@ -43,8 +40,7 @@ pub struct OwnedLogin {
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
-    browser_launcher: SystemBrowserLauncher,
-    browser_slots: Arc<tokio::sync::Semaphore>,
+    browser_discovery: browser_capture::BrowserAttachDiscovery,
     store_wait: std::time::Duration,
 }
 
@@ -86,17 +82,12 @@ pub enum LoginError {
     Worker,
     #[error("{}", plain(.0))]
     Capture(String),
-    #[error(
-        "this account is updated from a browser snapshot; import a new capture with jackin usage capture"
-    )]
-    CaptureRequired,
 }
 
 impl LoginError {
     pub const fn skip_reason(&self) -> Option<SkipReason> {
         match self {
             Self::NotDirect => Some(SkipReason::PushFeedOnly),
-            Self::CaptureRequired => Some(SkipReason::CaptureRequired),
             Self::Wait(retry_at) => Some(SkipReason::RateLimitHold {
                 retry_at: *retry_at,
             }),
@@ -338,15 +329,17 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
-            browser_launcher: SystemBrowserLauncher::default(),
-            browser_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            browser_discovery: browser_capture::BrowserAttachDiscovery::default(),
             store_wait: std::time::Duration::from_secs(30),
         }
     }
 
     #[must_use]
-    pub fn with_browser_launcher(mut self, launcher: SystemBrowserLauncher) -> Self {
-        self.browser_launcher = launcher;
+    pub fn with_browser_attach_discovery(
+        mut self,
+        discovery: browser_capture::BrowserAttachDiscovery,
+    ) -> Self {
+        self.browser_discovery = discovery;
         self
     }
 
@@ -530,7 +523,7 @@ impl OwnedLogin {
         {
             return Err(ConnectionError::HubManaged.into());
         }
-        if provider.default_acquisition() == AcquisitionMode::ManualBrowserCapture {
+        if provider.default_acquisition() == AcquisitionMode::BrowserCapture {
             if replace.is_some() {
                 return Err(ProviderError::Unsupported(
                     "browser-snapshot accounts are updated with a new capture, not reconnect",
@@ -785,257 +778,232 @@ impl OwnedLogin {
         })
     }
 
-    async fn browser_proxy_url(&self) -> Result<Option<String>, LoginError> {
-        let Some(proxy) = self.with_registry(|db| db.proxy()).await? else {
-            return Ok(None);
-        };
-        let raw = std::str::from_utf8(proxy.expose()).map_err(|_| LoginError::Encoding)?;
-        let validated = browser_capture::profile::validate_proxy_url(raw)?;
-        Ok(Some(validated))
-    }
-
-    async fn load_browser_session(
-        &self,
-        id: Uuid,
-    ) -> Result<Option<BrowserSessionState>, LoginError> {
-        match self.read_credential(id).await {
-            Ok((_, bytes)) => Ok(Some(decode_browser_session(&bytes)?)),
-            Err(LoginError::Store(ConnectionError::MissingCredential)) => {
-                self.with_registry(move |mut db| db.clear_browser_profile(id))
-                    .await?;
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn load_browser_context(&self, id: Uuid) -> Result<BrowserAccountContext, LoginError> {
-        self.with_registry(move |db| {
-            let account = db
-                .list()?
-                .into_iter()
-                .find(|row| row.id == id)
-                .ok_or(ConnectionError::Changed)?;
-            if !matches!(
-                account.provider,
-                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
-            ) {
-                return Err(ConnectionError::CredentialKind);
-            }
-            let expected = db.identities()?.get(&id).cloned().unwrap_or_default();
-            let version = db.version(id)?;
-            let stored_profile = db.browser_profile(id)?;
-            let last_fetched_at = db
-                .snapshots()?
-                .into_iter()
-                .find(|(row, _, _)| row.id == id)
-                .and_then(|(_, fetched, _)| fetched);
-            let auth_failed = db
-                .failure(id)?
-                .is_some_and(|failure| failure.kind == FailureKind::Authentication);
-            Ok(BrowserAccountContext {
-                account,
-                expected,
-                version,
-                stored_profile,
-                last_fetched_at,
-                auth_failed,
-            })
-        })
-        .await
-    }
-
-    async fn record_browser_failure(
-        &self,
-        id: Uuid,
-        version: CredentialVersion,
-        error: &LoginError,
-    ) -> Result<(), LoginError> {
-        let Some((kind, delay)) = error.failure_class() else {
-            return Ok(());
-        };
-        let now = self.clock.now().0;
-        let message = error.to_string();
-        self.with_registry(move |mut db| db.record_failure(id, version, now, kind, delay, &message))
-            .await
-    }
-
-    async fn store_browser_session(
-        &self,
-        id: Uuid,
-        expected: CredentialVersion,
-        material: SecretBytes,
-        reading: (i64, Value),
-        profile: Option<(i64, String)>,
-        lease: &std::fs::File,
-    ) -> Result<CredentialVersion, LoginError> {
-        let guard = lease.try_clone().map_err(ConnectionError::from)?;
-        let write = CriticalWrite::begin();
-        self.with_registry(move |mut db| {
-            let _lease = guard;
-            db.store_browser_session(
-                &write,
-                id,
-                expected,
-                &material,
-                (reading.0, &reading.1),
-                profile
-                    .as_ref()
-                    .map(|(at, browser)| (*at, browser.as_str())),
-            )
-        })
-        .await
-    }
-
     pub async fn capture_browser_account(
         &self,
         id: Uuid,
-        mode: Option<CaptureMode>,
-        notes: Option<mpsc::Sender<String>>,
+        progress: Option<mpsc::Sender<String>>,
         cancel: &CancellationToken,
-    ) -> Result<CaptureMode, LoginError> {
-        let lease = tokio::time::timeout(
+    ) -> Result<(), LoginError> {
+        let _lease = tokio::time::timeout(
             std::time::Duration::from_secs(120),
             self.account_lease(id, cancel),
         )
         .await
         .map_err(|_| LoginError::Timeout)??;
-        let ctx = self.load_browser_context(id).await?;
-        let (resolved_mode, restored_session) = match mode {
-            Some(CaptureMode::InteractiveLogin) => (CaptureMode::InteractiveLogin, None),
-            Some(CaptureMode::AttachExisting) => (CaptureMode::AttachExisting, None),
-            Some(CaptureMode::Headless) => {
-                if ctx.stored_profile.is_none() {
-                    return Err(LoginError::CaptureRequired);
-                }
-                let session = match self.load_browser_session(id).await {
-                    Ok(Some(session)) => session,
-                    Ok(None) => return Err(LoginError::CaptureRequired),
-                    Err(error) => {
-                        let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
-                        return Err(error);
-                    }
-                };
-                (CaptureMode::Headless, Some(session))
-            }
-            None => {
-                if ctx.stored_profile.is_some() && !ctx.auth_failed {
-                    match self.load_browser_session(id).await {
-                        Ok(Some(session)) => (CaptureMode::Headless, Some(session)),
-                        Ok(None) => (CaptureMode::InteractiveLogin, None),
-                        Err(error) => {
-                            let _recorded =
-                                self.record_browser_failure(id, ctx.version, &error).await;
-                            return Err(error);
-                        }
-                    }
-                } else {
-                    (CaptureMode::InteractiveLogin, None)
-                }
-            }
+        let (account, identity, version, fetched_at, existing) = self
+            .with_registry(move |db| {
+                let account = db
+                    .list()?
+                    .into_iter()
+                    .find(|account| account.id == id)
+                    .ok_or(ConnectionError::Changed)?;
+                let identity = db
+                    .identities()?
+                    .remove(&id)
+                    .ok_or(ConnectionError::Changed)?;
+                let version = db.version(id)?;
+                let (fetched_at, snapshot) = db
+                    .snapshots()?
+                    .into_iter()
+                    .find(|(row, _, _)| row.id == id)
+                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
+                Ok((account, identity, version, fetched_at, snapshot))
+            })
+            .await?;
+        let target = browser_capture::BrowserAttachTarget {
+            account_id: id,
+            provider: account.provider,
+            identity: identity.clone(),
         };
-        let proxy_url = match self.browser_proxy_url().await {
-            Ok(proxy) => proxy,
-            Err(error) => {
-                let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
-                return Err(error);
-            }
-        };
-        if resolved_mode == CaptureMode::InteractiveLogin
-            && let Some(tx) = &notes
-        {
-            let _sent = tx
-                .send(format!(
-                    "Opened isolated browser for {}. Sign in to finish setup; jackin will capture automatically.",
-                    ctx.account.label
-                ))
-                .await;
-        } else if resolved_mode == CaptureMode::AttachExisting
-            && let Some(tx) = &notes
-        {
-            let _sent = tx
-                .send(format!(
-                    "Attached to running browser for {}. Waiting for billing capture.",
-                    ctx.account.label
-                ))
+        if let Some(progress) = progress {
+            let _sent = progress
+                .send("Waiting for Chrome remote debugging".to_owned())
                 .await;
         }
-        let _permit = if resolved_mode == CaptureMode::Headless {
-            Some(tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(LoginError::Cancelled),
-                permit = Arc::clone(&self.browser_slots).acquire_owned() => {
-                    permit.map_err(|_| LoginError::Worker)?
-                }
-            })
-        } else {
-            None
-        };
-        let request = BrowserCaptureRequest {
-            account_id: id,
-            provider: ctx.account.provider,
-            expected_identity: ctx.expected.clone(),
-            preferred_browser: ctx.stored_profile.map(|(_, browser)| browser),
-            mode: resolved_mode,
-            proxy_url,
-            session: restored_session,
-        };
-        let output = match browser_capture::capture(
-            &self.browser_launcher,
-            request,
+        let output = browser_capture::capture_single(
+            &self.browser_discovery,
+            &target,
+            browser_capture::AttachMode::Interactive,
             self.clock.as_ref(),
-            notes,
             cancel,
         )
+        .await?;
+        let now = self.clock.now().0;
+        let (captured_at, incoming) = crate::snapshot::build_snapshot(
+            account.provider,
+            &identity,
+            &output.payload,
+            now,
+            fetched_at,
+            None,
+        )
+        .map_err(|error| LoginError::Capture(error.message))?;
+        let merged = crate::snapshot::merge_browser_snapshot(
+            existing.as_ref(),
+            &incoming,
+            now,
+            output.grants_verified,
+            output.offer_inconclusive,
+        );
+        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
+            .await?;
+        Ok(())
+    }
+
+    async fn save_browser_snapshot(
+        &self,
+        account: &ConnectedAccount,
+        output: &browser_capture::CaptureOutput,
+        cancel: &CancellationToken,
+    ) -> Result<(), LoginError> {
+        let id = account.id;
+        let _lease = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            self.account_lease(id, cancel),
+        )
         .await
-        {
-            Ok(output) => output,
+        .map_err(|_| LoginError::Timeout)??;
+        let (identity, version, fetched, existing) = self
+            .with_registry(move |db| {
+                let identity = db
+                    .identities()?
+                    .remove(&id)
+                    .ok_or(ConnectionError::Changed)?;
+                let version = db.version(id)?;
+                let (fetched, snapshot) = db
+                    .snapshots()?
+                    .into_iter()
+                    .find(|(row, _, _)| row.id == id)
+                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
+                Ok((identity, version, fetched, snapshot))
+            })
+            .await?;
+        if fetched.is_some_and(|existing_fetched| {
+            output.captured_at > 0 && output.captured_at < existing_fetched
+        }) {
+            return Ok(());
+        }
+        let now = self.clock.now().0;
+        let (captured_at, incoming) = crate::snapshot::build_snapshot(
+            account.provider,
+            &identity,
+            &output.payload,
+            now,
+            fetched,
+            None,
+        )
+        .map_err(|error| LoginError::Capture(error.message))?;
+        let merged = crate::snapshot::merge_browser_snapshot(
+            existing.as_ref(),
+            &incoming,
+            now,
+            output.grants_verified,
+            output.offer_inconclusive,
+        );
+        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
+            .await?;
+        Ok(())
+    }
+
+    async fn record_browser_failure(&self, id: Uuid, error: &LoginError) -> Result<(), LoginError> {
+        let Some((kind, delay)) = error.failure_class() else {
+            return Ok(());
+        };
+        let now = self.clock.now().0;
+        let message = error.to_string();
+        self.with_registry(move |mut db| {
+            let version = db.version(id)?;
+            db.record_failure(id, version, now, kind, delay, &message)
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn refresh_browser_accounts(
+        &self,
+        accounts: &[ConnectedAccount],
+        trigger: RefreshTrigger,
+        cancel: &CancellationToken,
+    ) -> std::collections::BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
+        use std::collections::BTreeMap;
+        let browser_accounts: Vec<_> = accounts
+            .iter()
+            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+            .cloned()
+            .collect();
+        if trigger == RefreshTrigger::Scheduled {
+            return browser_accounts
+                .into_iter()
+                .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
+                .collect();
+        }
+        let identities = match self.with_registry(|db| db.identities()).await {
+            Ok(identities) => identities,
             Err(error) => {
-                let login_err = LoginError::BrowserCapture(error);
-                let _recorded = self
-                    .record_browser_failure(id, ctx.version, &login_err)
-                    .await;
-                return Err(login_err);
+                let message = error.to_string();
+                return browser_accounts
+                    .into_iter()
+                    .map(|account| (account.id, Err(LoginError::Capture(message.clone()))))
+                    .collect();
             }
         };
-        let finish_now = self.clock.now().0;
-        match crate::snapshot::build_snapshot(
-            ctx.account.provider,
-            &ctx.expected,
-            &output.payload_json,
-            finish_now,
-            ctx.last_fetched_at,
-            None,
-        ) {
-            Ok((captured_at, snapshot)) => {
-                let session_secret = encode_browser_session(&output.session)?;
-                if let Err(error) = self
-                    .store_browser_session(
-                        id,
-                        ctx.version,
-                        session_secret,
-                        (captured_at, snapshot),
-                        Some((finish_now, output.browser)),
-                        &lease,
-                    )
-                    .await
-                {
-                    let _recorded = self.record_browser_failure(id, ctx.version, &error).await;
-                    return Err(error);
-                }
-                Ok(resolved_mode)
-            }
-            Err(error) => {
-                let message = error.message.clone();
-                let kind = error.kind;
-                let _recorded = self
-                    .with_registry(move |mut db| {
-                        db.record_failure(id, ctx.version, finish_now, kind, None, &message)
+        let targets: Vec<_> = browser_accounts
+            .iter()
+            .filter_map(|account| {
+                identities
+                    .get(&account.id)
+                    .map(|identity| browser_capture::BrowserAttachTarget {
+                        account_id: account.id,
+                        provider: account.provider,
+                        identity: identity.clone(),
                     })
-                    .await;
-                Err(LoginError::Capture(error.message))
+            })
+            .collect();
+        let outcomes = browser_capture::capture_batch(
+            &self.browser_discovery,
+            &targets,
+            browser_capture::AttachMode::Opportunistic,
+            self.clock.as_ref(),
+            cancel,
+        )
+        .await;
+        let mut results = BTreeMap::new();
+        for account in browser_accounts {
+            let Some(outcome) = outcomes.get(&account.id) else {
+                results.insert(account.id, Err(LoginError::Store(ConnectionError::Changed)));
+                continue;
+            };
+            match outcome {
+                browser_capture::BrowserBatchOutcome::Skipped(reason) => {
+                    results.insert(account.id, Ok(Some(*reason)));
+                }
+                browser_capture::BrowserBatchOutcome::Captured(output) => {
+                    let result = self
+                        .save_browser_snapshot(&account, output, cancel)
+                        .await
+                        .map(|()| None);
+                    if let Err(error) = &result
+                        && let Err(store_error) =
+                            self.record_browser_failure(account.id, error).await
+                    {
+                        results.insert(account.id, Err(store_error));
+                        continue;
+                    }
+                    results.insert(account.id, result);
+                }
+                browser_capture::BrowserBatchOutcome::Failed(error) => {
+                    let login_error = LoginError::BrowserCapture(error.clone());
+                    if let Err(store_error) =
+                        self.record_browser_failure(account.id, &login_error).await
+                    {
+                        results.insert(account.id, Err(store_error));
+                        continue;
+                    }
+                    results.insert(account.id, Err(login_error));
+                }
             }
         }
+        results
     }
 
     pub async fn import_browser_snapshot(
@@ -1182,12 +1150,16 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
     ) -> Result<Option<SkipReason>, LoginError> {
+        if account.acquisition == AcquisitionMode::BrowserCapture {
+            return self
+                .refresh_browser_accounts(std::slice::from_ref(account), trigger, cancel)
+                .await
+                .remove(&account.id)
+                .unwrap_or(Ok(Some(SkipReason::BrowserOnDemandOnly)));
+        }
         if let Some(reason) = account.acquisition.skip_reason() {
             return match reason {
                 SkipReason::PushFeedOnly => Err(LoginError::NotDirect),
-                SkipReason::CaptureRequired if trigger == RefreshTrigger::Manual => {
-                    Err(LoginError::CaptureRequired)
-                }
                 _ => Ok(Some(reason)),
             };
         }
@@ -1210,11 +1182,7 @@ impl OwnedLogin {
                 }))
             };
         }
-        let poll_cooldown = if account.acquisition == AcquisitionMode::BrowserSession {
-            900
-        } else {
-            300
-        };
+        let poll_cooldown = 300;
         if !manual
             && db.snapshots()?.iter().any(|(row, at, _)| {
                 row.id == id && at.is_some_and(|t| now < t.saturating_add(poll_cooldown))
@@ -1223,12 +1191,6 @@ impl OwnedLogin {
             return Ok(Some(SkipReason::WithinPollCooldown));
         }
         let mut version = db.version(id)?;
-        if account.acquisition == AcquisitionMode::BrowserSession {
-            drop(db);
-            return self
-                .refresh_browser_session(account, version, manual, deadline, &lease, cancel)
-                .await;
-        }
         let attempt = tokio::time::timeout_at(deadline, async {
             let mut delays = [2, 4, 8, 16, 32].into_iter();
             loop {
@@ -1268,119 +1230,6 @@ impl OwnedLogin {
             )?;
         }
         result.map(|()| None)
-    }
-
-    async fn refresh_browser_session(
-        &self,
-        account: &ConnectedAccount,
-        version: CredentialVersion,
-        manual: bool,
-        deadline: tokio::time::Instant,
-        lease: &std::fs::File,
-        cancel: &CancellationToken,
-    ) -> Result<Option<SkipReason>, LoginError> {
-        let id = account.id;
-        let loaded = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(LoginError::Cancelled),
-            result = tokio::time::timeout_at(deadline, self.load_browser_session(id)) => {
-                result.unwrap_or(Err(LoginError::Timeout))
-            }
-        };
-        let Some(restored_session) = (match loaded {
-            Ok(session) => session,
-            Err(error) => {
-                self.record_browser_failure(id, version, &error).await?;
-                return Err(error);
-            }
-        }) else {
-            return if manual {
-                Err(LoginError::CaptureRequired)
-            } else {
-                Ok(Some(SkipReason::CaptureRequired))
-            };
-        };
-        let proxy_url = match self.browser_proxy_url().await {
-            Ok(proxy) => proxy,
-            Err(error) => {
-                self.record_browser_failure(id, version, &error).await?;
-                return Err(error);
-            }
-        };
-        let ctx = self.load_browser_context(id).await?;
-        let attempt = tokio::time::timeout_at(deadline, async {
-            let _permit = Arc::clone(&self.browser_slots)
-                .acquire_owned()
-                .await
-                .map_err(|_| LoginError::Worker)?;
-            let request = BrowserCaptureRequest {
-                account_id: id,
-                provider: account.provider,
-                expected_identity: ctx.expected.clone(),
-                preferred_browser: ctx.stored_profile.map(|(_, browser)| browser),
-                mode: CaptureMode::Headless,
-                proxy_url,
-                session: Some(restored_session),
-            };
-            let output = browser_capture::capture(
-                &self.browser_launcher,
-                request,
-                self.clock.as_ref(),
-                None,
-                cancel,
-            )
-            .await?;
-            Ok::<_, LoginError>(output)
-        });
-        let result = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(LoginError::Cancelled),
-            result = attempt => result.unwrap_or(Err(LoginError::Timeout)),
-        };
-        let output = match result {
-            Ok(output) => output,
-            Err(error) => {
-                self.record_browser_failure(id, version, &error).await?;
-                return Err(error);
-            }
-        };
-        let finish_now = self.clock.now().0;
-        match crate::snapshot::build_snapshot(
-            account.provider,
-            &ctx.expected,
-            &output.payload_json,
-            finish_now,
-            ctx.last_fetched_at,
-            None,
-        ) {
-            Ok((captured_at, snapshot)) => {
-                let session_secret = encode_browser_session(&output.session)?;
-                if let Err(error) = self
-                    .store_browser_session(
-                        id,
-                        version,
-                        session_secret,
-                        (captured_at, snapshot),
-                        None,
-                        lease,
-                    )
-                    .await
-                {
-                    self.record_browser_failure(id, version, &error).await?;
-                    return Err(error);
-                }
-                Ok(None)
-            }
-            Err(error) => {
-                let message = error.message.clone();
-                let kind = error.kind;
-                self.with_registry(move |mut db| {
-                    db.record_failure(id, version, finish_now, kind, None, &message)
-                })
-                .await?;
-                Err(LoginError::Capture(error.message))
-            }
-        }
     }
 
     async fn fetch_into(
@@ -1523,8 +1372,8 @@ impl OwnedLogin {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RefreshTrigger {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshTrigger {
     Scheduled,
     Manual,
     Redemption,
@@ -1643,16 +1492,6 @@ fn device_provider(provider: UsageProvider) -> Result<DeviceProvider, LoginError
     })
 }
 
-fn encode_browser_session(session: &BrowserSessionState) -> Result<SecretBytes, LoginError> {
-    serde_json::to_vec(session)
-        .map(SecretBytes::new)
-        .map_err(|_| LoginError::Encoding)
-}
-
-fn decode_browser_session(bytes: &SecretBytes) -> Result<BrowserSessionState, LoginError> {
-    serde_json::from_slice(bytes.expose()).map_err(|_| LoginError::Encoding)
-}
-
 fn pack(tokens: &Tokens, org: Option<&str>) -> Result<SecretBytes, LoginError> {
     serde_json::to_vec(&(
         tokens.access.expose(),
@@ -1699,15 +1538,13 @@ impl LoginError {
             Self::BrowserCapture(error) => match error {
                 BrowserCaptureError::AuthRequired(_) => FailureKind::Authentication,
                 BrowserCaptureError::Parse(_) => FailureKind::Parse,
-                BrowserCaptureError::Timeout => FailureKind::Timeout,
-                BrowserCaptureError::BrowserNotFound | BrowserCaptureError::UnsupportedProxy => {
-                    FailureKind::Limitation
-                }
-                BrowserCaptureError::Protocol(_) | BrowserCaptureError::PrivateProfile => {
-                    FailureKind::Service
-                }
-                BrowserCaptureError::Cancelled => return None,
+                BrowserCaptureError::BrowserNotConnected
+                | BrowserCaptureError::BrowserSignInRequired
+                | BrowserCaptureError::Protocol(_)
+                | BrowserCaptureError::Timeout
+                | BrowserCaptureError::Cancelled => return None,
             },
+            Self::Capture(_) => FailureKind::Parse,
             Self::Timeout
             | Self::CredentialStoreTimeout
             | Self::Store(ConnectionError::StoreBusy) => FailureKind::Timeout,
@@ -1715,15 +1552,6 @@ impl LoginError {
         };
         Some((kind, None))
     }
-}
-
-struct BrowserAccountContext {
-    account: ConnectedAccount,
-    expected: String,
-    version: CredentialVersion,
-    stored_profile: Option<(i64, String)>,
-    last_fetched_at: Option<i64>,
-    auth_failed: bool,
 }
 
 async fn renew_tokens(

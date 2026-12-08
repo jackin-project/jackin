@@ -2283,6 +2283,14 @@
               "manifest": null
             },
             {
+              "name": "zeroize",
+              "kind": "normal",
+              "manifest": null,
+              "features": [
+                "derive"
+              ]
+            },
+            {
               "name": "async-trait",
               "kind": "dev",
               "manifest": null
@@ -3285,7 +3293,7 @@
     "crates/usage/jackin-usage-provider-opencode/Cargo.toml": "9407c38d4d49990f32090a78162e44f0fef7d9556180e87fc80e7db3a8a7cce3",
     "crates/usage/jackin-usage-provider-openrouter/Cargo.toml": "be1a7c49fcb5964c7e90a271020a206a4cfb4dfc6faa4f6526e7f2ff7da062aa",
     "crates/usage/jackin-usage-provider-zai/Cargo.toml": "96721af941ffee4a68c58efbc6bd0473921a6fa73edc1bd80a9ed4e54bc84381",
-    "crates/usage/jackin-usage/Cargo.toml": "399e75aaafca819ea30b8b4bbd19808387f4e6fb9854be456dfe4e1133e51b53",
+    "crates/usage/jackin-usage/Cargo.toml": "c84f14b34cffeb30db91c3d51759c81d3909a4f8f8cfa5563cd7241d76c1b464",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
   "layout": "a475d07c5dcf3b9bb59a3920e89009e84b989062bac3c7603bd0382749fc3881"

@@ -198,7 +198,7 @@ pub fn board_value(value: String) -> String {
     let mut start = 0;
     while start < parts.len() {
         match parts[start] {
-            "stale" | "dup" | "manual" => start += 1,
+            "stale" | "dup" | "browser" => start += 1,
             "failed" if parts.get(start + 1) == Some(&"dup") => start += 1,
             _ => break,
         }
@@ -316,7 +316,10 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
                     view.now,
                 ));
             }
-            (AcquisitionMode::ManualBrowserCapture, _) => {
+            (
+                AcquisitionMode::BrowserCapture,
+                FreshnessState::Stale { .. } | FreshnessState::NeverRead,
+            ) => {
                 lines.push(text::capture_note(
                     account.id,
                     account.fetched_at(),
@@ -392,13 +395,13 @@ fn inspector(view: &UsageView, account: &AccountQuota, window: Option<u32>) -> V
 fn marks(account: &AccountQuota) -> Option<String> {
     let state = if matches!(account.outcome, LastOutcome::Failed { .. }) {
         Some("failed")
-    } else if account.acquisition == AcquisitionMode::ManualBrowserCapture {
-        Some("manual")
     } else if matches!(
         account.freshness,
         FreshnessState::Stale { .. } | FreshnessState::PastReset { .. }
     ) {
         Some("stale")
+    } else if account.acquisition == AcquisitionMode::BrowserCapture {
+        Some("browser")
     } else {
         None
     };
