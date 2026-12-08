@@ -35,7 +35,7 @@ kind = "mise-task"
 id = "dependency-usage"
 name = "Dependency usage"
 task = "check:dependency-usage"
-tools = ["cargo-shear", "rust"]
+tools = ["cargo-shear", "mr-boxington", "rust"]
 timeout_minutes = 20
 
 [[lint]]
@@ -43,7 +43,7 @@ kind = "mise-task"
 id = "repository-steps"
 name = "Repository steps"
 task = "check:repository-steps"
-tools = ["rust"]
+tools = ["mr-boxington", "rust"]
 timeout_minutes = 20
 
 [[lint]]
