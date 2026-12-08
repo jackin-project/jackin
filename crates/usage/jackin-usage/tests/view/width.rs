@@ -197,30 +197,28 @@ fn terminal_width_drives_layout_with_a_40_column_floor() {
 }
 
 #[test]
-fn provider_and_account_headers_stop_at_140_columns() -> Result<()> {
+fn detail_card_provider_and_account_headers_stop_at_140_columns() -> Result<()> {
     let view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
-    for kind in REPORTS {
-        for (columns, expected) in [(139, 139), (140, 140), (200, 140)] {
-            let shown = text(&view, columns, kind);
-            let heading = shown
-                .lines()
-                .find(|line| line.starts_with("Claude "))
-                .ok_or("Claude heading")?;
-            let header = shown
-                .lines()
-                .find(|line| {
-                    line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
-                })
-                .ok_or("Claude account header")?;
-            assert_eq!(heading.width(), expected, "{heading}");
-            assert_eq!(header.width(), expected, "{header}");
-        }
+    for (columns, expected) in [(139, 139), (140, 140), (200, 140)] {
+        let shown = text(&view, columns, Report::Details);
+        let heading = shown
+            .lines()
+            .find(|line| line.starts_with("Claude "))
+            .ok_or("Claude heading")?;
+        let header = shown
+            .lines()
+            .find(|line| {
+                line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
+            })
+            .ok_or("Claude account header")?;
+        assert_eq!(heading.width(), expected, "{heading}");
+        assert_eq!(header.width(), expected, "{header}");
     }
     Ok(())
 }
 
 #[test]
-fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
+fn long_note_labels_are_never_ellipsis_truncated_in_cards() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let account = &mut view.groups[0].accounts[0];
@@ -247,8 +245,8 @@ fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
         records: Some(1),
         lines: Vec::new(),
     });
-    for width in [80u16, 120] {
-        let shown = text(&view, width, Report::Usage);
+    for (width, kind) in [(80, Report::Usage), (120, Report::Details)] {
+        let shown = text(&view, width, kind);
         for label in [
             "Prepaid · Acme Labs International",
             "Data-sharing free tokens",
@@ -266,7 +264,7 @@ fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
 fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
-    for width in [40u16, 50, 60, 80, 120] {
+    for width in [40u16, 50, 60, 80, 119] {
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
         for plan in ["Google AI Ultra", "Muse Code Max Usage", "SuperGrok Heavy"] {

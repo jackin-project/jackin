@@ -41,8 +41,8 @@ fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
     }
     let attention = wide.find("Needs attention").ok_or("missing attention")?;
     let balances = wide.find("Balances (").ok_or("missing balances")?;
-    let cards = wide.find("\nClaude").ok_or("missing cards")?;
-    assert!(attention < balances && balances < cards, "{wide}");
+    let accounts = wide.find("\nAccounts (").ok_or("missing accounts")?;
+    assert!(attention < balances && balances < accounts, "{wide}");
     let table: Vec<&str> = table_lines(&wide).collect();
     assert!(table.len() >= 4, "{wide}");
     let width = table[0].width();
@@ -301,7 +301,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
 }
 
 #[test]
-fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_shown() -> Result<()>
+fn balance_only_accounts_are_omitted_from_the_accounts_table_when_balances_are_shown() -> Result<()>
 {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
@@ -340,15 +340,18 @@ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_s
     });
     let summary_120 = text(&view, 120);
     assert!(summary_120.contains("Balances ("), "{summary_120}");
+    let (_, accounts) = summary_120
+        .split_once("\nAccounts (")
+        .ok_or("missing accounts")?;
     assert!(
-        !summary_120.contains("  acct-a "),
-        "fresh balance-only card should be omitted at 120 cols:\n{summary_120}"
+        !accounts.contains("acct-a "),
+        "fresh balance-only account should be omitted at 120 cols:\n{summary_120}"
     );
     assert!(
-        summary_120.contains("  acct-stale "),
-        "stale balance-only card should remain visible at 120 cols:\n{summary_120}"
+        accounts.contains("acct-stale"),
+        "stale balance-only account should remain visible at 120 cols:\n{summary_120}"
     );
-    assert!(summary_120.contains("Free trial upgrade"), "{summary_120}");
+    assert!(accounts.contains("Free trial"), "{summary_120}");
     let summary_80 = text(&view, 80);
     assert!(!summary_80.contains("Balances ("), "{summary_80}");
     assert!(summary_80.contains("OpenAI Platform"), "{summary_80}");

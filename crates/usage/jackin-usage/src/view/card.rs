@@ -10,6 +10,7 @@ use super::model::{
 };
 use super::render::{Ctx, Depth, Line, Span, Tone};
 use super::text::{self, Part};
+use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const MAIN_INDENT: usize = 4;
@@ -117,24 +118,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
             )
         },
     );
-    let shown_identity = provider
-        .filter(|p| {
-            matches!(
-                p,
-                crate::accounts::UsageProvider::OpenAiPlatform
-                    | crate::accounts::UsageProvider::GoogleCloudBilling
-            )
-        })
-        .and(account.identity.as_deref())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(text::short_identity);
-    let subtitle = match (account.plan.as_deref(), shown_identity.as_deref()) {
-        (Some(plan), Some(id)) => Some(format!("{plan} · {id}")),
-        (Some(plan), None) => Some(plan.to_owned()),
-        (None, Some(id)) => Some(id.to_owned()),
-        (None, None) => None,
-    };
+    let subtitle = account_subtitle(provider, account);
     let right = text::freshness(
         account.acquisition,
         account.freshness,
@@ -206,6 +190,28 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         return vec![build(display_label, None)];
     }
     wrapped_label(&display_label)
+}
+
+pub(super) fn account_subtitle(
+    provider: Option<UsageProvider>,
+    account: &AccountQuota,
+) -> Option<String> {
+    let shown_identity = provider
+        .filter(|p| {
+            matches!(
+                p,
+                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+            )
+        })
+        .and(account.identity.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(text::short_identity);
+    match (account.plan.as_deref(), shown_identity) {
+        (Some(plan), Some(id)) => Some(format!("{plan} · {id}")),
+        (Some(plan), None) => Some(plan.to_owned()),
+        (None, id) => id,
+    }
 }
 
 fn meter_block(
@@ -564,19 +570,7 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
             ),
             Tone::Crit,
         ));
-        if let Some(command) = text::failure_recovery_command(account, text::IdForm::Hyphenated) {
-            parts.push(Part::new(format!("run: {command}"), Tone::Plain).atom(command));
-        } else {
-            let retry = if *at <= view.now.0 {
-                format!(
-                    "retry due since {}",
-                    text::clock(Timestamp(*at), view.now, view.utc_offset_secs)
-                )
-            } else {
-                format!("next retry in {}", text::rel(*at - view.now.0))
-            };
-            parts.push(Part::new(retry, Tone::Dim));
-        }
+        parts.push(failure_followup(account, view, *at));
     } else {
         parts.push(Part::new(
             format!("{}! {message}", " ".repeat(MAIN_INDENT)),
@@ -584,6 +578,21 @@ fn failure_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line
         ));
     }
     text::wrap(Vec::new(), FAILURE_INDENT, &parts, ctx.columns())
+}
+
+pub(super) fn failure_followup(account: &AccountQuota, view: &UsageView, at: i64) -> Part {
+    if let Some(command) = text::failure_recovery_command(account, text::IdForm::Hyphenated) {
+        return Part::new(format!("run: {command}"), Tone::Plain).atom(command);
+    }
+    let retry = if at <= view.now.0 {
+        format!(
+            "retry due since {}",
+            text::clock(Timestamp(at), view.now, view.utc_offset_secs)
+        )
+    } else {
+        format!("next retry in {}", text::rel(at - view.now.0))
+    };
+    Part::new(retry, Tone::Dim)
 }
 
 fn feed_lines(account: &AccountQuota, view: &UsageView, ctx: Ctx, depth: Depth) -> Vec<Line> {

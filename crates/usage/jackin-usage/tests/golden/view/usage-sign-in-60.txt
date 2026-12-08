@@ -19,27 +19,27 @@ Stale  all 13 readings, fetched 13h 57m to 1d 5h ago
        jackin usage refresh
 Hook  the reading, updated 1d 7h ago
 
-Spend first (10)
-  1  MiniMax · MiniMax Token Plan · Weekly 66% left
+Spend first (9)
+  1  MiniMax · MiniMax Token Plan · Weekly 34% used
      in 8h 27m (Wed 07:04) · Use or lose; prioritize now
-  2  Claude · work@example.com · Weekly 91% left + 3 resets
-     in 2d 15h (Fri 13:59) · Burn weekly; 3 reset buffer
-  3  Antigravity (Google AI) · personal@… · Weekly >99% left
+  2  Claude · work@example.com · Weekly 9% used
+     in 2d 15h (Fri 13:59) · Behind pace; shift work here
+  3  Antigravity (Google AI) · personal@e… · Weekly <1% used
      in 3d 20h (Sat 19:05) · Untouched; route work here
-  3  ChatGPT / Codex · work@exa… · Weekly 99% left + 1 reset
-     in 4d 6h (Sun 05:12) · Untouched; burn weekly first
-  3  ChatGPT / Codex · home@ex… · Weekly 98% left + 2 resets
-     in 4d 12h (Sun 11:35) · Untouched; burn weekly first
-  4  Z.AI · Z.ai Account · Weekly 100% left + 1 reset
-     in 5d 0h (Sun 22:49) · Untouched; burn weekly first
-  4  Claude · work2@example.com · Weekly 98% left + 2 resets
-     in 5d 3h (Mon 02:00) · Untouched; burn weekly first
-  4  OpenCode · work@example.com · Weekly 92% left
+  3  ChatGPT / Codex · work@example.com · Weekly 1% used
+     in 4d 6h (Sun 05:12) · Untouched; route work here
+  3  ChatGPT / Codex · home@example.com · Weekly 2% used
+     in 4d 12h (Sun 11:35) · 1. Burn weekly first
+     └─ 1 ready full reset · in 7d 7h (2 Dec)
+        2. Reset buffer; claim at cap
+  4  Z.AI · Z.ai Account · Weekly 0% used
+     in 5d 0h (Sun 22:49) · Untouched; route work here
+  4  Claude · work2@example.com · Weekly 2% used
+     in 5d 3h (Mon 02:00) · Untouched; route work here
+  4  OpenCode · work@example.com · Weekly 8% used
      in 5d 8h (Mon 07:00) · On pace; keep steady
-  4  Kimi · Kimi Code · Weekly >99% left
+  4  Kimi · Kimi Code · Weekly <1% used
      in 5d 22h (Mon 21:33) · On pace; keep steady
-  5  MiMo · MiMo Token Plan · Token Plan 62% left
-     in 17d 8h (12 Dec) · On pace; keep steady
 
 Claude                                            2 accounts
   work@example.com · Ultra                     stale 13h 57m
