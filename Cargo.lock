@@ -2729,7 +2729,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "clap",
- "futures",
  "jackin-core",
  "jackin-image",
  "jackin-openshell",
@@ -2743,7 +2742,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "uuid",
  "zeroize",
@@ -2946,7 +2944,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "toml 1.2.0+spec-1.1.0",
  "unicode-width 0.2.3",
@@ -2954,7 +2951,6 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows-native-keyring-store",
- "zeroize",
 ]
 
 [[package]]

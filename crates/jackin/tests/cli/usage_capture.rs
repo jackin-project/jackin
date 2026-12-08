@@ -1,262 +1,198 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
 use jackin::ExitClass;
+use jackin_core::HostPath;
 use jackin_testkit::{TestResult, World, guard};
 use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
-use jackin_usage::browser_capture::BrowserAttachDiscovery;
+use jackin_usage::browser_bridge::{
+    BridgeTargetResult, BridgeTargetStatus, BridgeToExtension, read_frame, write_frame,
+};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use super::support::{Harness, ScriptedTerminal, Step};
+use super::support::{Failure, Harness, ScriptedTerminal, Step};
 
-#[derive(Default)]
-struct CliWsRecorder {
-    created_targets: Mutex<Vec<String>>,
-    closed_targets: Mutex<Vec<String>>,
-    browser_closed: Mutex<bool>,
+pub(super) struct ConnectedExtension {
+    input: ChildStdin,
+    output: ChildStdout,
+    _host: Child,
 }
 
-async fn handle_cli_eval(
-    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-    sid: &str,
-    expr: &str,
-) -> Value {
-    if expr.contains("data-controls/sharing") || expr.contains("share inputs") {
-        return json!({
-            "result": {
-                "type": "object",
-                "value": {
-                    "url": "https://platform.openai.com/settings/organization/data-controls/sharing",
-                    "title": "Data sharing",
-                    "text": "Data sharing\nDisable sharing"
-                }
-            }
-        });
-    }
-    for ev in [
-        json!({
-            "method": "Network.requestWillBeSent",
-            "sessionId": sid,
-            "params": {
-                "requestId": "r1",
-                "request": {
-                    "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
-                    "headers": {"OpenAI-Organization": "org-cli"}
-                }
-            }
-        }),
-        json!({
-            "method": "Network.responseReceived",
-            "sessionId": sid,
-            "params": {"requestId": "r1", "response": {"status": 200}}
-        }),
-        json!({
-            "method": "Network.loadingFinished",
-            "sessionId": sid,
-            "params": {"requestId": "r1"}
-        }),
-    ] {
-        let _sent = ws.send(Message::Text(ev.to_string().into())).await;
-    }
-    json!({
-        "result": {
-            "type": "object",
-            "value": {
-                "url": "https://platform.openai.com/settings/organization/billing/overview",
-                "title": "Billing",
-                "text": "Credit balance\n$135.00"
-            }
+impl ConnectedExtension {
+    pub(super) async fn start(database: &Path, home: &Path) -> Result<Self, Failure> {
+        let mut host = Command::new("/usr/bin/env")
+            .arg(env!("CARGO_BIN_EXE_jackin"))
+            .args(["usage", "browser-bridge", "--database"])
+            .arg(database)
+            .env_clear()
+            .env("HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut extension = Self {
+            input: host.stdin.take().ok_or("missing native host stdin")?,
+            output: host.stdout.take().ok_or("missing native host stdout")?,
+            _host: host,
+        };
+        extension
+            .send(&json!({
+                "type": "hello",
+                "protocol_version": 1,
+                "extension_version": "0.1.0",
+                "browser": "chromium",
+            }))
+            .await?;
+        if !matches!(
+            extension.receive().await?,
+            BridgeToExtension::HelloAck { .. }
+        ) {
+            return Err("native host did not accept the extension".into());
         }
+        Ok(extension)
+    }
+
+    async fn send(&mut self, message: &Value) -> TestResult {
+        write_frame(&mut self.input, &message.to_string()).await?;
+        Ok(())
+    }
+
+    async fn receive(&mut self) -> Result<BridgeToExtension, Failure> {
+        let frame = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut self.output))
+            .await
+            .map_err(|_| "timed out waiting for the native host")??
+            .ok_or("native host closed the connection")?;
+        Ok(serde_json::from_str(&frame)?)
+    }
+
+    pub(super) async fn answer_refresh(&mut self, captures: &[Value]) -> TestResult {
+        let BridgeToExtension::Refresh {
+            request_id,
+            targets,
+        } = self.receive().await?
+        else {
+            return Err("expected refresh from the native host".into());
+        };
+        let mut results = Vec::new();
+        for target in targets {
+            let capture = captures
+                .iter()
+                .find(|page| page["identity"] == target.identity);
+            let status = if let Some(mut capture) = capture.cloned() {
+                capture["type"] = json!("capture");
+                capture["request_id"] = json!(request_id);
+                self.send(&capture).await?;
+                BridgeTargetStatus::Captured
+            } else {
+                BridgeTargetStatus::NotSignedIn
+            };
+            results.push(BridgeTargetResult {
+                account_id: target.account_id,
+                status,
+            });
+        }
+        self.send(&json!({
+            "type": "refresh_done",
+            "request_id": request_id,
+            "results": results,
+        }))
+        .await
+    }
+}
+
+pub(super) fn platform_capture(identity: &str) -> Value {
+    json!({
+        "provider": "openai-platform",
+        "identity": identity,
+        "page": {
+            "url": "https://platform.openai.com/settings/organization/billing/overview",
+            "title": "Billing",
+            "text": "Credit balance\n$135.00",
+        },
+        "responses": [{
+            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+            "status": 200,
+            "request_org_header": identity,
+            "body": json!({"total_available": 135, "grants": []}).to_string(),
+        }],
+        "observed_orgs": [identity],
     })
 }
 
-async fn serve_cli_ws_connection(
-    stream: tokio::net::TcpStream,
-    rec: Arc<CliWsRecorder>,
-    seq: Arc<std::sync::atomic::AtomicU64>,
-) {
-    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-        return;
-    };
-    while let Some(Ok(msg)) = ws.next().await {
-        let Message::Text(text) = msg else {
-            if matches!(msg, Message::Close(_)) {
-                break;
-            }
-            continue;
-        };
-        let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
-            continue;
-        };
-        let id = req["id"].as_u64().unwrap_or(0);
-        let method = req["method"].as_str().unwrap_or_default();
-        let sid = req["sessionId"].as_str().unwrap_or("s1");
-        if method == "Browser.close" {
-            *rec.browser_closed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            break;
-        }
-        let result = match method {
-            "Target.createTarget" => {
-                let next = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                let tid = format!("cli-tab-{next}");
-                rec.created_targets
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(tid.clone());
-                json!({"targetId": tid})
-            }
-            "Target.closeTarget" => {
-                if let Some(tid) = req["params"]["targetId"].as_str() {
-                    rec.closed_targets
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(tid.to_owned());
-                }
-                json!({"success": true})
-            }
-            "Target.getTargets" => json!({"targetInfos": []}),
-            "Target.attachToTarget" => json!({"sessionId": "s1"}),
-            "Page.navigate" => json!({"frameId": "f1"}),
-            "Network.getResponseBody" => json!({
-                "body": json!({
-                    "total_available": 135.0,
-                    "grants": {
-                        "data": [{
-                            "grant_amount": 135.0,
-                            "used_amount": 0.0,
-                            "expires_at": 2_000_000_000_i64
-                        }]
-                    }
-                }).to_string(),
-                "base64Encoded": false
-            }),
-            "Runtime.evaluate" => {
-                let expr = req["params"]["expression"].as_str().unwrap_or_default();
-                handle_cli_eval(&mut ws, sid, expr).await
-            }
-            _ => json!({}),
-        };
-        let resp = json!({"id": id, "result": result});
-        if ws
-            .send(Message::Text(resp.to_string().into()))
-            .await
-            .is_err()
-        {
-            break;
-        }
-    }
-}
-
-async fn spawn_cli_ws_cdp() -> Result<(u16, String, Arc<CliWsRecorder>), Box<dyn std::error::Error>>
+#[tokio::test]
+async fn usage_capture_through_connected_extension_saves_snapshot_and_guides_sign_in() -> TestResult
 {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    let ws_path = "/devtools/browser/cli-attach".to_owned();
-    let rec = Arc::new(CliWsRecorder::default());
-    let rec_clone = Arc::clone(&rec);
-    tokio::spawn(async move {
-        let seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve_cli_ws_connection(
-                stream,
-                Arc::clone(&rec_clone),
-                Arc::clone(&seq),
-            ));
-        }
-    });
-    Ok((port, ws_path, rec))
+    guard(async {
+        let world = World::builder().build()?;
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let mut cli = Harness::new(&world);
+        cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
+        let path = dir.path().join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+        let id =
+            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let account = id.to_string();
+        let disconnected = cli.command(&["usage", "capture", &account]).terminal(terminal).run().await?;
+        assert_ne!(disconnected.exit, ExitClass::Ok);
+        assert!(disconnected.stderr.contains("browser extension bridge is not connected"), "{}", disconnected.stderr);
+        assert!(disconnected.stderr.contains("usage browser-bridge install"), "{}", disconnected.stderr);
+        assert!(db.failure(id)?.is_none());
+
+        let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
+        let captures = [platform_capture("org-cli")];
+        let (captured, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&captures))?;
+        captured.ok()?;
+        assert!(
+            captured.stdout.contains(
+                "jackin usage refresh will update this account while the browser extension is connected"
+            ),
+            "{}",
+            captured.stdout
+        );
+        let snapshots = db.snapshots()?;
+        let snapshot = snapshots[0].2.as_ref().ok_or("missing saved snapshot")?;
+        assert_eq!(snapshot["resources"]["platformCredits"]["available"], 13500.0);
+
+        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
+        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
+        let (signed_out, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&[]))?;
+        assert_ne!(signed_out.exit, ExitClass::Ok);
+        assert!(signed_out.stderr.contains("sign in to the provider in your browser"), "{}", signed_out.stderr);
+        assert_eq!(db.snapshots()?[0].2.as_ref(), Some(snapshot));
+        assert!(db.failure(id)?.is_none());
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
-async fn usage_capture_attaches_to_running_chrome_and_connect_rejects_bad_identity() -> TestResult {
+async fn browser_account_connect_rejects_invalid_identity() -> TestResult {
     guard(async {
         let world = World::builder().build()?;
-        let (port, ws_path, rec) = spawn_cli_ws_cdp().await?;
-
-        let port_dir = tempfile::TempDir::new()?;
-        let port_file = port_dir.path().join("DevToolsActivePort");
-        std::fs::write(&port_file, format!("{port}\n{ws_path}\n"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&port_file, std::fs::Permissions::from_mode(0o600))?;
-        }
-
-        let mut cli = Harness::new(&world);
-        cli.usage_browser_attach =
-            BrowserAttachDiscovery::default().with_devtools_active_port(port_file);
-
-        let bad_connect_tty = ScriptedTerminal::new(vec![
+        let cli = Harness::new(&world);
+        let terminal = ScriptedTerminal::new(vec![
             Step::Line("../evil?x=1".to_owned()),
             Step::Line("Bad".to_owned()),
         ])?
         .0
         .sized(80)?;
-        let bad_connect = cli
+        let ran = cli
             .command(&["account", "usage", "connect", "openai-platform"])
-            .terminal(bad_connect_tty)
-            .run()
-            .await?;
-        assert_ne!(bad_connect.exit, ExitClass::Ok);
-        assert!(
-            bad_connect.stderr.contains("invalid"),
-            "{}",
-            bad_connect.stderr
-        );
-
-        let path = cli
-            .config_path
-            .as_path()
-            .parent()
-            .ok_or("config dir")?
-            .join(DATABASE_PATH);
-        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
-        let id =
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
-        drop(db);
-
-        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
-        let attached = cli
-            .command(&["usage", "capture", &id.to_string()])
             .terminal(terminal)
             .run()
             .await?;
-        assert_eq!(attached.exit, ExitClass::Ok, "{}", attached.stderr);
-        assert!(
-            attached.stdout.contains(
-                "jackin usage refresh will update this account when Chrome remote debugging is open"
-            ),
-            "{}",
-            attached.stdout
-        );
-        assert_eq!(
-            rec.created_targets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_slice(),
-            ["cli-tab-1"]
-        );
-        assert_eq!(
-            rec.closed_targets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_slice(),
-            ["cli-tab-1"]
-        );
-        assert!(
-            !*rec
-                .browser_closed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        );
-
+        assert_ne!(ran.exit, ExitClass::Ok);
+        assert!(ran.stderr.contains("invalid"), "{}", ran.stderr);
         Ok(())
     })
     .await

@@ -233,6 +233,29 @@ async fn browser_bridge_help_and_install_errors_are_actionable() -> TestResult {
                 .contains(extensions.to_string_lossy().as_ref())
         );
 
+        let dist = extensions.join("jackin-usage/dist");
+        std::fs::create_dir_all(&dist)?;
+        let missing_with_dist = harness.run(&["usage", "browser-bridge", "install"]).await?;
+        assert_eq!(missing_with_dist.exit, ExitClass::Usage);
+        assert!(
+            missing_with_dist
+                .stderr
+                .contains(dist.to_string_lossy().as_ref())
+        );
+
+        let capture = harness.run(&["usage", "capture", "--help"]).await?;
+        assert_eq!(capture.exit, ExitClass::Ok);
+        assert!(
+            capture.stdout.contains("Jackin browser extension bridge"),
+            "{}",
+            capture.stdout
+        );
+        assert!(
+            capture.stdout.contains("JSON on stdin"),
+            "{}",
+            capture.stdout
+        );
+
         let invalid_id = "invalid-extension-id";
         let invalid = harness
             .run(&[

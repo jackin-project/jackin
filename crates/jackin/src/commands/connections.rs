@@ -176,7 +176,6 @@ fn service_with_database(app: &App, database: PathBuf) -> OwnedLogin {
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
-    .with_browser_attach_discovery(app.deps.usage_browser_attach.clone())
 }
 
 async fn connect(
@@ -409,7 +408,14 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
                     .as_path()
                     .ancestors()
                     .filter(|directory| directory.join("crates/jackin/Cargo.toml").is_file())
-                    .map(|directory| directory.join("extensions"))
+                    .map(|directory| {
+                        let dist = directory.join("extensions/jackin-usage/dist");
+                        if dist.is_dir() {
+                            dist
+                        } else {
+                            directory.join("extensions")
+                        }
+                    })
                     .find(|path| path.is_dir())
                 {
                     message.push_str(&format!(
@@ -443,7 +449,7 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
 async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     use std::io::{IsTerminal, Read};
 
-    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account when Chrome remote debugging is open or the browser extension is connected";
+    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account while the browser extension is connected";
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
     let owned = service(app)?;
     let row = owned
@@ -464,7 +470,7 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
                 "browser-capture payload exceeds 1 MiB".into(),
             ));
         }
-        if !input.is_empty() {
+        if !input.iter().all(u8::is_ascii_whitespace) {
             owned
                 .import_browser_snapshot(account, &input)
                 .await
@@ -486,33 +492,17 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
                 .into(),
         ));
     }
-    if !has_tty {
-        if row.acquisition != AcquisitionMode::BrowserCapture {
-            return Err(CommandError::Argument(
-                "this usage account is not configured for browser capture".into(),
-            ));
-        }
-        let result = owned
-            .refresh_via_bridge(&[row], &app.cancel)
-            .await
-            .remove(&account);
-        if app.cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        return match result.transpose().map_err(failure)? {
-            Some(None) => app.io.line(CAPTURED),
-            Some(Some(SkipReason::BrowserSignInRequired)) => Err(failure(
-                "sign in to the selected provider account in the connected browser and retry",
-            )),
-            _ => Err(failure("connect the Jackin browser extension and retry")),
-        };
+    if row.acquisition != AcquisitionMode::BrowserCapture {
+        return Err(CommandError::Argument(
+            "this usage account is not configured for browser capture".into(),
+        ));
     }
 
     let (tx, mut rx) = mpsc::channel(8);
     let cancel = app.cancel.child_token();
-    let work = owned.capture_browser_account(account, Some(tx), &cancel);
+    let work = owned.capture_browser_account(account, has_tty.then_some(tx), &cancel);
     tokio::pin!(work);
-    let mut notes_open = true;
+    let mut notes_open = has_tty;
     loop {
         tokio::select! {
             biased;

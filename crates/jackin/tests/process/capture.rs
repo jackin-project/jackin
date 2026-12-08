@@ -39,84 +39,98 @@ async fn piped_stdin_capture_imports_json_and_guides_claude_payload_imports() ->
             .as_secs()
             .cast_signed();
 
-        let openai_payload = serde_json::to_vec(&json!({
-            "source": "browser-snapshot",
-            "identity": "org-piped",
-            "captured_at": now - 5,
-            "balance": {"available_minor": 12300, "currency": "USD"}
-        }))?;
-        let openai_out = crate::jackin_with_stdin(
-            home.path(),
-            xdg.path(),
-            &["usage", "capture", &openai_id.to_string()],
-            &openai_payload,
-        )
-        .await?;
-        assert_eq!(
-            openai_out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&openai_out.stderr)
-        );
-        assert!(String::from_utf8_lossy(&openai_out.stdout).contains("snapshot imported"));
-
-        let gcp_payload = serde_json::to_vec(&json!({
-            "source": "browser-snapshot",
-            "identity": "012345-ABCDEF-678901",
-            "captured_at": now - 5,
-            "balance": {"available_minor": 45600, "currency": "USD"}
-        }))?;
-        let gcp_out = crate::jackin_with_stdin(
-            home.path(),
-            xdg.path(),
-            &["usage", "capture", &gcp_id.to_string()],
-            &gcp_payload,
-        )
-        .await?;
-        assert_eq!(
-            gcp_out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&gcp_out.stderr)
-        );
-        assert!(String::from_utf8_lossy(&gcp_out.stdout).contains("snapshot imported"));
-
-        let claude_payload = serde_json::to_vec(&json!({
-            "source": "browser-snapshot",
-            "identity": "22222222-2222-4222-8222-222222222222",
-            "captured_at": now - 5,
-            "balance": {"available_minor": 78900, "currency": "USD"}
-        }))?;
-        let claude_out = crate::jackin_with_stdin(
-            home.path(),
-            xdg.path(),
-            &["usage", "capture", &claude_id.to_string()],
-            &claude_payload,
-        )
-        .await?;
-        assert_eq!(
-            claude_out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&claude_out.stderr)
-        );
-        assert!(String::from_utf8_lossy(&claude_out.stdout).contains("snapshot imported"));
-
-        let claude_empty = crate::jackin_with_stdin(
-            home.path(),
-            xdg.path(),
-            &["usage", "capture", &claude_id.to_string()],
-            &[],
-        )
-        .await?;
-        let attach_err = String::from_utf8_lossy(&claude_empty.stderr);
-        assert_eq!(claude_empty.status.code(), Some(2), "{attach_err}");
-        assert!(
-            attach_err.contains(
-                "pipe a browser-capture payload JSON on stdin for Claude prepaid credits"
+        let imports = [
+            (openai_id, "org-piped", "platformCredits", 12300.0),
+            (gcp_id, "012345-ABCDEF-678901", "cloudCredits", 45600.0),
+            (
+                claude_id,
+                "22222222-2222-4222-8222-222222222222",
+                "prepaidCredits/22222222-2222-4222-8222-222222222222",
+                78900.0,
             ),
-            "{attach_err}"
-        );
+        ];
+        for (id, identity, _, amount) in imports {
+            let input = serde_json::to_vec(&json!({
+                "source": "browser-snapshot",
+                "identity": identity,
+                "captured_at": now - 5,
+                "balance": {"available_minor": amount, "currency": "USD"}
+            }))?;
+            let imported = crate::jackin_with_stdin(
+                home.path(),
+                xdg.path(),
+                &["usage", "capture", &id.to_string()],
+                &input,
+            )
+            .await?;
+            assert_eq!(
+                imported.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&imported.stderr)
+            );
+            assert!(String::from_utf8_lossy(&imported.stdout).contains("snapshot imported"));
+        }
+
+        let db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+        let snapshots = db.snapshots()?;
+        for (id, _, resource, amount) in imports {
+            let payload = snapshots
+                .iter()
+                .find(|(row, _, _)| row.id == id)
+                .and_then(|(_, _, payload)| payload.as_ref())
+                .ok_or("missing imported snapshot")?;
+            assert_eq!(payload["resources"][resource]["available"], amount);
+        }
+        for input in [b"".as_slice(), b" \t\r\n\x0c".as_slice()] {
+            let disconnected = crate::jackin_with_stdin(
+                home.path(),
+                xdg.path(),
+                &["usage", "capture", &openai_id.to_string()],
+                input,
+            )
+            .await?;
+            assert!(
+                db.failure(openai_id)?.is_none(),
+                "empty input recorded a failure"
+            );
+            let error = String::from_utf8_lossy(&disconnected.stderr);
+            assert_eq!(disconnected.status.code(), Some(1), "{error}");
+            assert!(
+                error.contains("browser extension bridge is not connected"),
+                "{error}"
+            );
+
+            let claude_empty = crate::jackin_with_stdin(
+                home.path(),
+                xdg.path(),
+                &["usage", "capture", &claude_id.to_string()],
+                input,
+            )
+            .await?;
+            assert!(
+                db.failure(claude_id)?.is_none(),
+                "empty input recorded a failure"
+            );
+            let error = String::from_utf8_lossy(&claude_empty.stderr);
+            assert_eq!(claude_empty.status.code(), Some(2), "{error}");
+            assert!(
+                error.contains(
+                    "pipe a browser-capture payload JSON on stdin for Claude prepaid credits"
+                ),
+                "{error}"
+            );
+        }
+        let after = db.snapshots()?;
+        assert_eq!(after.len(), snapshots.len());
+        for ((before_row, before_at, before_payload), (after_row, after_at, after_payload)) in
+            snapshots.into_iter().zip(after)
+        {
+            assert_eq!(
+                (after_row.id, after_at, after_payload),
+                (before_row.id, before_at, before_payload)
+            );
+        }
         Ok(())
     })
     .await

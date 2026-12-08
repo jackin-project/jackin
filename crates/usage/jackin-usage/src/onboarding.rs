@@ -28,8 +28,6 @@ use crate::accounts::{
     FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
-use crate::browser_bridge;
-use crate::browser_capture::{self, BrowserCaptureError};
 use crate::connected::KeyConnection;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
@@ -41,7 +39,6 @@ pub struct OwnedLogin {
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
-    browser_discovery: browser_capture::BrowserAttachDiscovery,
     store_wait: std::time::Duration,
 }
 
@@ -65,8 +62,6 @@ pub enum LoginError {
     Provider(#[from] ProviderError),
     #[error(transparent)]
     Browser(#[from] BrowserError),
-    #[error(transparent)]
-    BrowserCapture(#[from] BrowserCaptureError),
     #[error(transparent)]
     Device(#[from] DeviceLoginError),
     #[error(transparent)]
@@ -330,18 +325,8 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
-            browser_discovery: browser_capture::BrowserAttachDiscovery::default(),
             store_wait: std::time::Duration::from_secs(30),
         }
-    }
-
-    #[must_use]
-    pub fn with_browser_attach_discovery(
-        mut self,
-        discovery: browser_capture::BrowserAttachDiscovery,
-    ) -> Self {
-        self.browser_discovery = discovery;
-        self
     }
 
     #[must_use]
@@ -793,156 +778,29 @@ impl OwnedLogin {
                     .ok_or(ConnectionError::Changed)
             })
             .await?;
-        if let Some(mut outcomes) =
-            browser_bridge::refresh_connected_bridges(self, std::slice::from_ref(&account), cancel)
-                .await
-        {
-            if cancel.is_cancelled() {
-                return Err(LoginError::Cancelled);
-            }
-            return match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
-                None => Ok(()),
-                Some(SkipReason::BrowserSignInRequired) => {
-                    Err(BrowserCaptureError::BrowserSignInRequired.into())
-                }
-                Some(_) => Err(LoginError::Capture(
-                    "browser extension disconnected".to_owned(),
-                )),
-            };
-        }
-        let _lease = tokio::time::timeout(
-            std::time::Duration::from_secs(120),
-            self.account_lease(id, cancel),
-        )
-        .await
-        .map_err(|_| LoginError::Timeout)??;
-        let (account, identity, version, fetched_at, existing) = self
-            .with_registry(move |db| {
-                let account = db
-                    .list()?
-                    .into_iter()
-                    .find(|account| account.id == id)
-                    .ok_or(ConnectionError::Changed)?;
-                let identity = db
-                    .identities()?
-                    .remove(&id)
-                    .ok_or(ConnectionError::Changed)?;
-                let version = db.version(id)?;
-                let (fetched_at, snapshot) = db
-                    .snapshots()?
-                    .into_iter()
-                    .find(|(row, _, _)| row.id == id)
-                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
-                Ok((account, identity, version, fetched_at, snapshot))
-            })
-            .await?;
-        let target = browser_capture::BrowserAttachTarget {
-            account_id: id,
-            provider: account.provider,
-            identity: identity.clone(),
-        };
         if let Some(progress) = progress {
             let _sent = progress
-                .send("Waiting for Chrome remote debugging".to_owned())
+                .send("Checking connected browser extension".to_owned())
                 .await;
         }
-        let output = browser_capture::capture_single(
-            &self.browser_discovery,
-            &target,
-            browser_capture::AttachMode::Interactive,
-            self.clock.as_ref(),
-            cancel,
-        )
-        .await?;
-        let now = self.clock.now().0;
-        let (captured_at, incoming) = crate::snapshot::build_snapshot(
-            account.provider,
-            &identity,
-            &output.payload,
-            now,
-            fetched_at,
-            None,
-        )
-        .map_err(|error| LoginError::Capture(error.message))?;
-        let merged = crate::snapshot::merge_browser_snapshot(
-            existing.as_ref(),
-            &incoming,
-            now,
-            output.grants_verified,
-            output.offer_inconclusive,
-        );
-        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
-            .await?;
-        Ok(())
-    }
-
-    async fn save_browser_snapshot(
-        &self,
-        account: &ConnectedAccount,
-        output: &browser_capture::CaptureOutput,
-        cancel: &CancellationToken,
-    ) -> Result<(), LoginError> {
-        let id = account.id;
-        let _lease = tokio::time::timeout(
-            std::time::Duration::from_secs(120),
-            self.account_lease(id, cancel),
-        )
-        .await
-        .map_err(|_| LoginError::Timeout)??;
-        let (identity, version, fetched, existing) = self
-            .with_registry(move |db| {
-                let identity = db
-                    .identities()?
-                    .remove(&id)
-                    .ok_or(ConnectionError::Changed)?;
-                let version = db.version(id)?;
-                let (fetched, snapshot) = db
-                    .snapshots()?
-                    .into_iter()
-                    .find(|(row, _, _)| row.id == id)
-                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
-                Ok((identity, version, fetched, snapshot))
-            })
-            .await?;
-        if fetched.is_some_and(|existing_fetched| {
-            output.captured_at > 0 && output.captured_at < existing_fetched
-        }) {
-            return Ok(());
+        let mut outcomes = self
+            .refresh_via_bridge(std::slice::from_ref(&account), cancel)
+            .await;
+        if cancel.is_cancelled() {
+            return Err(LoginError::Cancelled);
         }
-        let now = self.clock.now().0;
-        let (captured_at, incoming) = crate::snapshot::build_snapshot(
-            account.provider,
-            &identity,
-            &output.payload,
-            now,
-            fetched,
-            None,
-        )
-        .map_err(|error| LoginError::Capture(error.message))?;
-        let merged = crate::snapshot::merge_browser_snapshot(
-            existing.as_ref(),
-            &incoming,
-            now,
-            output.grants_verified,
-            output.offer_inconclusive,
-        );
-        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
-            .await?;
-        Ok(())
-    }
-
-    async fn record_browser_failure(&self, id: Uuid, error: &LoginError) -> Result<(), LoginError> {
-        let Some((kind, delay)) = error.failure_class() else {
-            return Ok(());
-        };
-        let now = self.clock.now().0;
-        let message = error.to_string();
-        self.with_registry(move |mut db| {
-            let version = db.version(id)?;
-            db.record_failure(id, version, now, kind, delay, &message)
-        })
-        .await?;
-        Ok(())
+        match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
+            None => Ok(()),
+            Some(SkipReason::BrowserNotConnected) => Err(LoginError::Capture(
+                "browser extension bridge is not connected; run jackin usage browser-bridge install --extension-id <id> and open Chrome with the extension installed".to_owned(),
+            )),
+            Some(SkipReason::BrowserSignInRequired) => Err(LoginError::Capture(
+                "sign in to the provider in your browser with the jackin extension installed and retry".to_owned(),
+            )),
+            Some(_) => Err(LoginError::Capture(
+                "browser extension did not capture a snapshot".to_owned(),
+            )),
+        }
     }
 
     pub async fn refresh_browser_accounts(
@@ -951,90 +809,14 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
     ) -> std::collections::BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
-        use std::collections::BTreeMap;
-        let browser_accounts: Vec<_> = accounts
-            .iter()
-            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
-            .cloned()
-            .collect();
         if trigger == RefreshTrigger::Scheduled {
-            return browser_accounts
-                .into_iter()
+            return accounts
+                .iter()
+                .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
                 .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
                 .collect();
         }
-        if let Some(outcomes) =
-            browser_bridge::refresh_connected_bridges(self, &browser_accounts, cancel).await
-        {
-            return outcomes;
-        }
-        let identities = match self.with_registry(|db| db.identities()).await {
-            Ok(identities) => identities,
-            Err(error) => {
-                let message = error.to_string();
-                return browser_accounts
-                    .into_iter()
-                    .map(|account| (account.id, Err(LoginError::Capture(message.clone()))))
-                    .collect();
-            }
-        };
-        let targets: Vec<_> = browser_accounts
-            .iter()
-            .filter_map(|account| {
-                identities
-                    .get(&account.id)
-                    .map(|identity| browser_capture::BrowserAttachTarget {
-                        account_id: account.id,
-                        provider: account.provider,
-                        identity: identity.clone(),
-                    })
-            })
-            .collect();
-        let outcomes = browser_capture::capture_batch(
-            &self.browser_discovery,
-            &targets,
-            browser_capture::AttachMode::Opportunistic,
-            self.clock.as_ref(),
-            cancel,
-        )
-        .await;
-        let mut results = BTreeMap::new();
-        for account in browser_accounts {
-            let Some(outcome) = outcomes.get(&account.id) else {
-                results.insert(account.id, Err(LoginError::Store(ConnectionError::Changed)));
-                continue;
-            };
-            match outcome {
-                browser_capture::BrowserBatchOutcome::Skipped(reason) => {
-                    results.insert(account.id, Ok(Some(*reason)));
-                }
-                browser_capture::BrowserBatchOutcome::Captured(output) => {
-                    let result = self
-                        .save_browser_snapshot(&account, output, cancel)
-                        .await
-                        .map(|()| None);
-                    if let Err(error) = &result
-                        && let Err(store_error) =
-                            self.record_browser_failure(account.id, error).await
-                    {
-                        results.insert(account.id, Err(store_error));
-                        continue;
-                    }
-                    results.insert(account.id, result);
-                }
-                browser_capture::BrowserBatchOutcome::Failed(error) => {
-                    let login_error = LoginError::BrowserCapture(error.clone());
-                    if let Err(store_error) =
-                        self.record_browser_failure(account.id, &login_error).await
-                    {
-                        results.insert(account.id, Err(store_error));
-                        continue;
-                    }
-                    results.insert(account.id, Err(login_error));
-                }
-            }
-        }
-        results
+        self.refresh_via_bridge(accounts, cancel).await
     }
 
     pub async fn import_browser_snapshot(
@@ -1566,15 +1348,6 @@ impl LoginError {
             },
             Self::Store(ConnectionError::MissingCredential)
             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
-            Self::BrowserCapture(error) => match error {
-                BrowserCaptureError::AuthRequired(_) => FailureKind::Authentication,
-                BrowserCaptureError::Parse(_) => FailureKind::Parse,
-                BrowserCaptureError::BrowserNotConnected
-                | BrowserCaptureError::BrowserSignInRequired
-                | BrowserCaptureError::Protocol(_)
-                | BrowserCaptureError::Timeout
-                | BrowserCaptureError::Cancelled => return None,
-            },
             Self::Capture(_) => FailureKind::Parse,
             Self::Timeout
             | Self::CredentialStoreTimeout

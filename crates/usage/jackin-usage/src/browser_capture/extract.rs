@@ -37,8 +37,6 @@ pub(crate) enum OfferProbe {
 pub(crate) struct OpenAiAccumulator {
     pub expected_org: String,
     pub verified_org: bool,
-    pub api_grants_verified: bool,
-    pub fallback_used: bool,
     pub balance: Option<CreditBalanceReading>,
     pub data_sharing: OfferProbe,
 }
@@ -49,7 +47,6 @@ pub(crate) struct GcpAccumulator {
     pub verified_account: bool,
     pub balance: Option<CreditBalanceReading>,
     pub trial_active: Option<bool>,
-    pub credits_page_visited: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -796,29 +793,11 @@ pub(crate) fn step_openai_accumulator(
         responses,
         observed_org_headers,
     );
-    let has_other_org = verification.any_other_active_org_seen || accumulator.fallback_used;
-    let allow_headerless_fallback = !accumulator.fallback_used
-        && !verification.any_other_active_org_seen
-        && (verification.allow_headerless_fallback || accumulator.verified_org);
+    let has_other_org = verification.any_other_active_org_seen;
+    let allow_headerless_fallback =
+        !has_other_org && (verification.allow_headerless_fallback || accumulator.verified_org);
     let api_balance =
         parse_openai_credit_grants(&accumulator.expected_org, responses, has_other_org, now);
-    if api_balance
-        .as_ref()
-        .is_some_and(|balance| balance.grants_verified)
-        && responses.iter().any(|response| {
-            parse_https_host(&response.url, "api.openai.com")
-                .is_some_and(|url| url.path().to_ascii_lowercase().contains("credit_grants"))
-                && parse_openai_credit_grants(
-                    &accumulator.expected_org,
-                    std::slice::from_ref(response),
-                    has_other_org,
-                    now,
-                )
-                .is_some_and(|balance| balance.grants_verified)
-        })
-    {
-        accumulator.api_grants_verified = true;
-    }
     let balance = api_balance
         .or_else(|| {
             allow_headerless_fallback
@@ -991,8 +970,6 @@ pub fn extract_openai_platform(
     let mut accumulator = OpenAiAccumulator {
         expected_org: expected_org.to_owned(),
         verified_org: verification.verified,
-        api_grants_verified: false,
-        fallback_used: false,
         balance: None,
         data_sharing: OfferProbe::Inconclusive,
     };
@@ -1684,8 +1661,6 @@ pub(crate) fn step_gcp_accumulator(
     responses: &[CapturedResponse],
     now: i64,
 ) -> Result<(), String> {
-    accumulator.credits_page_visited |= parse_https_host(&page.url, "console.cloud.google.com")
-        .is_some_and(|parsed| parsed.path().to_ascii_lowercase().contains("credits"));
     let Some(reading) = merge_gcp_evidence(&accumulator.expected_billing_id, page, responses, now)?
     else {
         let metadata = merge_gcp_metadata(&accumulator.expected_billing_id, page, responses, now);
@@ -1806,7 +1781,6 @@ pub fn extract_google_cloud_billing(
         verified_account: true,
         balance: None,
         trial_active: None,
-        credits_page_visited: false,
     };
     if let Err(error) = step_gcp_accumulator(&mut accumulator, page, responses, now) {
         return ExtractOutcome::ParseError(error);
@@ -2358,7 +2332,6 @@ mod tests {
             verified_account: true,
             balance: None,
             trial_active: None,
-            credits_page_visited: false,
         };
         let initial = gcp_response(json!({
             "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
@@ -2402,7 +2375,6 @@ mod tests {
             verified_account: true,
             balance: None,
             trial_active: None,
-            credits_page_visited: false,
         };
         let initial = gcp_response(json!({
             "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
@@ -2449,8 +2421,6 @@ mod tests {
         let mut accumulator = OpenAiAccumulator {
             expected_org: "org-example".to_owned(),
             verified_org: true,
-            api_grants_verified: false,
-            fallback_used: false,
             balance: None,
             data_sharing: OfferProbe::Pending,
         };

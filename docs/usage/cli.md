@@ -116,19 +116,26 @@ Claude                                                                2 accounts
       Limit resets   3 ready · next expires 11 Dec
 ```
 
-`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Active refresh contacts providers that support polling and batches browser-capture accounts through the connected Chrome remote debugging session. Missing Chrome, signed-out browser profiles and scheduled browser refreshes are skipped without writing refresh failures. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates connected accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
+`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Manual refresh contacts providers that support polling and batches browser-capture accounts through the Jackin browser extension bridge. Jackin skips browser capture when the extension is disconnected, the provider requires sign-in, or a refresh runs on a schedule. These skips leave the last refresh status intact. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates polling accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
 
 ## Capture browser usage
 
-Open Chrome's remote debugging settings at `chrome://inspect/#remote-debugging` and enable remote debugging. Keep Chrome running with the billing account signed in, then capture an OpenAI Platform or Google Cloud Billing account:
-
-Disable remote debugging again after the capture finishes.
+Build the Jackin MV3 browser extension from the repository root.
 
 ```sh
+(cd extensions/jackin-usage && bun run build)
+```
+
+Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**. Choose `extensions/jackin-usage/dist`, copy the extension ID Chrome displays, and register it with `jackin usage browser-bridge install --extension-id <id>`. Reload the extension after registration and keep Chrome open with the provider account signed in.
+
+Refresh all connected accounts or capture one OpenAI Platform or Google Cloud Billing account by its stable ID.
+
+```sh
+jackin usage refresh
 jackin usage capture "$account_id"
 ```
 
-The command attaches to the running Chrome browser and captures a snapshot. To import a saved browser-capture payload, pipe its JSON to the same command. Claude prepaid-credit captures use this stdin import path.
+To import a saved browser-capture payload, pipe its JSON to `jackin usage capture`. Claude prepaid-credit captures use this stdin import path.
 
 ```sh
 cat capture.json | jackin usage capture "$account_id"

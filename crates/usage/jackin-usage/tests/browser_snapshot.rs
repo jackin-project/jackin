@@ -12,7 +12,6 @@ use jackin_usage::ProviderEndpoints;
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
 };
-use jackin_usage::browser_capture::BrowserAttachDiscovery;
 use jackin_usage::onboarding::OwnedLogin;
 use jackin_usage::onboarding::RefreshTrigger;
 use jackin_usage::view::{self, Attention, Note, Unit, ViewFilter};
@@ -558,15 +557,7 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
 -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    let active_port = temp.path().join("DevToolsActivePort");
-    std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
-    std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
-    let service = login(&path).with_browser_attach_discovery(
-        BrowserAttachDiscovery::default().with_devtools_active_port(active_port),
-    );
+    let service = login(&path);
     let id = register_browser_snapshot(
         &service,
         UsageProvider::GoogleCloudBilling,
@@ -968,7 +959,6 @@ async fn claude_capture_import_waits_for_the_account_lease() -> Result<()> {
     let id = seed_claude(&path)?;
     let service = login(&path);
     let lock_path = temp.path().join("usage").join(format!("renew-{id}.lock"));
-    use std::os::unix::fs::PermissionsExt;
     let lock_file = std::fs::File::create(&lock_path)?;
     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
     lock_file.lock()?;

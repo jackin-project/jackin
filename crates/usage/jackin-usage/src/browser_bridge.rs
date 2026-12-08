@@ -477,22 +477,6 @@ impl OwnedLogin {
         }
         Ok(saved)
     }
-
-    pub async fn refresh_via_bridge(
-        &self,
-        accounts: &[ConnectedAccount],
-        cancel: &CancellationToken,
-    ) -> RefreshResults {
-        refresh_connected_bridges(self, accounts, cancel)
-            .await
-            .unwrap_or_else(|| {
-                accounts
-                    .iter()
-                    .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
-                    .map(|account| (account.id, Ok(Some(SkipReason::BrowserNotConnected))))
-                    .collect()
-            })
-    }
 }
 
 fn redact_offer(snapshot: &mut Value) {
@@ -754,81 +738,79 @@ fn bridge_outcomes(
         .collect()
 }
 
-pub(crate) async fn refresh_connected_bridges(
-    owned: &OwnedLogin,
-    accounts: &[ConnectedAccount],
-    cancel: &CancellationToken,
-) -> Option<RefreshResults> {
-    let accounts: Vec<_> = accounts
-        .iter()
-        .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
-        .collect();
-    if !accounts.iter().any(|account| bridge_account(account)) {
-        return None;
-    }
-    let sockets = match bridge_directory(owned.database()).and_then(|dir| socket_entries(&dir)) {
-        Ok(sockets) => sockets,
-        Err(error) => {
-            return Some(bridge_outcomes(&accounts, || {
-                Err(LoginError::Capture(plain(&error)))
-            }));
+impl OwnedLogin {
+    pub async fn refresh_via_bridge(
+        &self,
+        accounts: &[ConnectedAccount],
+        cancel: &CancellationToken,
+    ) -> RefreshResults {
+        let accounts: Vec<_> = accounts
+            .iter()
+            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+            .collect();
+        let mut outcomes = bridge_outcomes(&accounts, || Ok(Some(SkipReason::BrowserNotConnected)));
+        if !accounts.iter().any(|account| bridge_account(account)) {
+            return outcomes;
         }
-    };
-    let probes = sockets
-        .into_iter()
-        .map(|(path, _)| async move { connect_socket(&path).await })
-        .collect::<FuturesUnordered<_>>();
-    let streams: Vec<_> = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Some(bridge_outcomes(&accounts, || Err(LoginError::Cancelled))),
-        streams = probes.filter_map(|result| async move { result.ok() }).collect() => streams,
-    };
-    if streams.is_empty() {
-        return None;
-    }
-    let mut outcomes = bridge_outcomes(&accounts, || Ok(Some(SkipReason::BrowserNotConnected)));
-    let mut targets = match owned.with_registry(|db| targets(&db)).await {
-        Ok(targets) => targets,
-        Err(error) => {
-            return Some(bridge_outcomes(&accounts, || {
-                Err(LoginError::Capture(plain(&error)))
-            }));
-        }
-    };
-    targets.retain(|target| outcomes.contains_key(&target.account_id));
-    if targets.is_empty() {
-        return Some(outcomes);
-    }
-    let requested: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
-    let mut requests = JoinSet::new();
-    for stream in streams {
-        requests.spawn(request_refresh(stream, targets.clone()));
-    }
-    while let Some(response) = tokio::select! {
-        biased;
-        () = cancel.cancelled() => None,
-        response = requests.join_next() => response,
-    } {
-        let Ok(Ok(results)) = response else { continue };
-        for result in results {
-            if !requested.contains(&result.account_id) {
-                continue;
+        let sockets = match bridge_directory(self.database()).and_then(|dir| socket_entries(&dir)) {
+            Ok(sockets) => sockets,
+            Err(error) => {
+                return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
             }
-            let Some(current) = outcomes.get_mut(&result.account_id) else {
-                continue;
-            };
-            match result.status {
-                BridgeTargetStatus::Captured => *current = Ok(None),
-                BridgeTargetStatus::NotSignedIn | BridgeTargetStatus::IdentityMismatch
-                    if matches!(current, Ok(Some(SkipReason::BrowserNotConnected))) =>
-                {
-                    *current = Ok(Some(SkipReason::BrowserSignInRequired));
+        };
+        let probes = sockets
+            .into_iter()
+            .map(|(path, _)| async move { connect_socket(&path).await })
+            .collect::<FuturesUnordered<_>>();
+        let streams: Vec<_> = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return bridge_outcomes(&accounts, || Err(LoginError::Cancelled)),
+            streams = probes.filter_map(|result| async move { result.ok() }).collect() => streams,
+        };
+        if streams.is_empty() {
+            return outcomes;
+        }
+        let mut targets = match self.with_registry(|db| targets(&db)).await {
+            Ok(targets) => targets,
+            Err(error) => {
+                return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
+            }
+        };
+        targets.retain(|target| outcomes.contains_key(&target.account_id));
+        if targets.is_empty() {
+            return outcomes;
+        }
+        let requested: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
+        let mut requests = JoinSet::new();
+        for stream in streams {
+            requests.spawn(request_refresh(stream, targets.clone()));
+        }
+        while let Some(response) = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            response = requests.join_next() => response,
+        } {
+            let Ok(Ok(results)) = response else { continue };
+            for result in results {
+                if !requested.contains(&result.account_id) {
+                    continue;
                 }
-                _ => {}
+                let Some(current) = outcomes.get_mut(&result.account_id) else {
+                    continue;
+                };
+                match result.status {
+                    BridgeTargetStatus::Captured => *current = Ok(None),
+                    BridgeTargetStatus::NotSignedIn | BridgeTargetStatus::IdentityMismatch
+                        if matches!(current, Ok(Some(SkipReason::BrowserNotConnected))) =>
+                    {
+                        *current = Ok(Some(SkipReason::BrowserSignInRequired));
+                    }
+                    _ => {}
+                }
             }
         }
+        outcomes
     }
-    Some(outcomes)
 }
 
 async fn request_refresh(
@@ -1241,7 +1223,8 @@ mod tests {
         }
 
         assert_eq!(fs::metadata(&wrapper)?.mode() & 0o777, 0o755);
-        let output = tokio::process::Command::new(&wrapper)
+        let output = tokio::process::Command::new("/bin/sh")
+            .arg(&wrapper)
             .args(["origin with spaces", "--browser-arg"])
             .output()
             .await?;
