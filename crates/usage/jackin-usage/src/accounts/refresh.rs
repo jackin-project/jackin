@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AccountRegistry, ConnectionError, CredentialVersion};
+use super::{AccountRegistry, ConnectionError, CredentialVersion, uuid};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -33,7 +33,59 @@ impl RefreshFailure {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BrowserRefreshRevision {
+    version: CredentialVersion,
+    fetched_at: Option<i64>,
+    observed_at_ms: Option<i64>,
+}
+
+fn browser_refresh_revision(
+    db: &rusqlite::Connection,
+    id: Uuid,
+) -> Result<Option<BrowserRefreshRevision>, ConnectionError> {
+    Ok(db
+        .query_row(
+            "SELECT slot, fetched_at, json_extract(snapshot, '$.observed_at_ms') FROM accounts
+             WHERE id=?1 AND kind='browser-snapshot'",
+            [id.to_string()],
+            |row| {
+                Ok(BrowserRefreshRevision {
+                    version: CredentialVersion(uuid(row, 0)?),
+                    fetched_at: row.get(1)?,
+                    observed_at_ms: row.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
 impl AccountRegistry {
+    pub(crate) fn browser_refresh_revision(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<BrowserRefreshRevision>, ConnectionError> {
+        browser_refresh_revision(&self.db, id)
+    }
+
+    pub(crate) fn record_browser_failure(
+        &mut self,
+        id: Uuid,
+        expected: &BrowserRefreshRevision,
+        now: i64,
+        kind: FailureKind,
+        message: &str,
+    ) -> Result<(), ConnectionError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if browser_refresh_revision(&tx, id)?.as_ref() == Some(expected) {
+            write_failure(&tx, id, expected.version, now, kind, None, message)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn failure(&self, id: Uuid) -> Result<Option<RefreshFailure>, ConnectionError> {
         let row = self
             .db

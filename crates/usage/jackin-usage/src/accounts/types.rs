@@ -153,14 +153,34 @@ impl CandidateIdentity {
             (Self::ApiKey(key), Zai | OpenRouter | Mimo | MiniMax | Kimi) => {
                 Ok(("key", Some(&key.0)))
             }
-            (Self::BrowserSnapshot(id), OpenAiPlatform | GoogleCloudBilling)
-                if !id.trim().is_empty() =>
-            {
-                let trimmed = id.trim();
-                if !crate::browser_capture::is_valid_identity_segment(trimmed) {
+            (Self::BrowserSnapshot(id), OpenAiPlatform) => {
+                let id = id.trim();
+                let valid = id.strip_prefix("org-").is_some_and(|suffix| {
+                    suffix
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                });
+                if id.len() > 128 || !valid {
                     return Err(ConnectionError::Invalid);
                 }
-                Ok(("browser-snapshot", Some(trimmed)))
+                Ok(("browser-snapshot", Some(id)))
+            }
+            (Self::BrowserSnapshot(id), GoogleCloudBilling) => {
+                let id = id.trim();
+                let id = id.strip_prefix("billingAccounts/").unwrap_or(id);
+                if id.len() != 20
+                    || !id.bytes().enumerate().all(|(index, byte)| match index {
+                        6 | 13 => byte == b'-',
+                        _ => byte.is_ascii_digit() || matches!(byte, b'A'..=b'F'),
+                    })
+                {
+                    return Err(ConnectionError::Invalid);
+                }
+                Ok(("browser-snapshot", Some(id)))
             }
             _ => Err(ConnectionError::CredentialKind),
         }

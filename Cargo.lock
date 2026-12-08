@@ -2729,7 +2729,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "clap",
- "futures",
  "jackin-core",
  "jackin-image",
  "jackin-openshell",
@@ -2743,7 +2742,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "uuid",
  "zeroize",
@@ -2782,6 +2780,10 @@ dependencies = [
  "x509-parser",
  "zeroize",
 ]
+
+[[package]]
+name = "jackin-darwin-acl"
+version = "0.1.0"
 
 [[package]]
 name = "jackin-image"
@@ -2923,6 +2925,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gio",
  "jackin-core",
+ "jackin-darwin-acl",
  "jackin-testkit",
  "jackin-usage-provider-claude",
  "jackin-usage-provider-codex",
@@ -2946,7 +2949,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "toml 1.2.0+spec-1.1.0",
  "unicode-width 0.2.3",
@@ -2954,7 +2956,6 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows-native-keyring-store",
- "zeroize",
 ]
 
 [[package]]

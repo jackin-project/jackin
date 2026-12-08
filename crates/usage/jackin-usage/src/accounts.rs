@@ -762,6 +762,31 @@ impl AccountRegistry {
         write_snapshot(&self.db, id, expected, fetched_at, payload)
     }
 
+    pub(crate) fn put_browser_snapshot(
+        &mut self,
+        id: Uuid,
+        version: CredentialVersion,
+        fetched_at: i64,
+        payload: &Value,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool, ConnectionError> {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        write_snapshot(&tx, id, version, fetched_at, payload)?;
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
         let mut stmt = self.db.prepare(&format!(
             "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts ORDER BY accounts.position, accounts.id"

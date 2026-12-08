@@ -1084,7 +1084,7 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
                 .await?;
             assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
             assert!(
-                tty.stdout.contains("Chrome remote debugging is not open"),
+                tty.stdout.contains("browser extension is not connected"),
                 "{}",
                 tty.stdout
             );
@@ -1184,13 +1184,13 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
         assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
         assert!(
             tty.stdout
-                .contains("OpenAI Platform · acct-a: Chrome remote debugging is not open"),
+                .contains("OpenAI Platform · acct-a: browser extension is not connected"),
             "{}",
             tty.stdout
         );
         assert!(
             tty.stdout
-                .contains("Google Cloud · acct-b: Chrome remote debugging is not open"),
+                .contains("Google Cloud · acct-b: browser extension is not connected"),
             "{}",
             tty.stdout
         );
@@ -1204,6 +1204,70 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
             "{}",
             tty.stdout
         );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn manual_refresh_saves_connected_browser_accounts_and_skips_signed_out_accounts()
+-> TestResult {
+    use jackin_core::HostPath;
+    use jackin_usage::accounts::DATABASE_PATH;
+
+    use super::usage_capture::{ConnectedExtension, platform_capture};
+
+    guard(async {
+        let world = World::builder().build()?;
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let mut cli = Harness::new(&world);
+        cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
+        let path = dir.path().join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+        let openai = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "OpenAI",
+            "org-connected-refresh",
+        )?;
+        let gcp = db.add_browser_snapshot_account(
+            UsageProvider::GoogleCloudBilling,
+            "Google Cloud",
+            "012345-6789AB-CDEF01",
+        )?;
+
+        let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
+        let captures = [platform_capture("org-connected-refresh")];
+        let (ran, ()) = tokio::try_join!(
+            cli.run(&["usage", "refresh", "--json"]),
+            extension.answer_refresh(&captures),
+        )?;
+        ran.ok()?;
+        let body = ran.value()?;
+        assert_eq!(body["summary"]["refreshed"], 1);
+        assert_eq!(body["summary"]["skipped"], 1);
+        assert_eq!(body["summary"]["failed"], 0);
+        let accounts = body["accounts"]
+            .as_array()
+            .ok_or("missing refresh outcomes")?;
+        let skipped = accounts
+            .iter()
+            .find(|row| row["account"]["id"] == gcp.to_string())
+            .ok_or("missing Google Cloud refresh outcome")?;
+        assert_eq!(skipped["outcome"]["reason"], "browser_sign_in_required");
+
+        for (account, _, snapshot) in db.snapshots()? {
+            if account.id == openai {
+                let snapshot = snapshot.ok_or("missing OpenAI snapshot")?;
+                assert_eq!(
+                    snapshot["resources"]["platformCredits"]["available"],
+                    13500.0
+                );
+            } else {
+                assert_eq!(account.id, gcp);
+                assert!(snapshot.is_none());
+            }
+            assert!(db.failure(account.id)?.is_none());
+        }
         Ok(())
     })
     .await

@@ -311,7 +311,7 @@ pub(super) fn refreshed(
                 SkipReason::PushFeedOnly => {
                     "updated by the Antigravity status-line hook".to_owned()
                 }
-                SkipReason::BrowserNotConnected => "Chrome remote debugging is not open".to_owned(),
+                SkipReason::BrowserNotConnected => "browser extension is not connected".to_owned(),
                 SkipReason::BrowserSignInRequired => "browser sign-in required".to_owned(),
                 SkipReason::BrowserOnDemandOnly => {
                     "browser capture runs only during a manual refresh".to_owned()

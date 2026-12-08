@@ -165,9 +165,9 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
             waiting.stdout
         );
         assert!(
-            waiting
-                .stdout
-                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
+            waiting.stdout.contains(
+                "browser-capture accounts refresh while the browser extension is connected"
+            ),
             "{}",
             waiting.stdout
         );
@@ -192,9 +192,9 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
         let fresh = harness.run(&["account", "usage", "ls"]).await?;
         fresh.ok()?;
         assert!(
-            !fresh
-                .stdout
-                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
+            !fresh.stdout.contains(
+                "browser-capture accounts refresh while the browser extension is connected"
+            ),
             "{}",
             fresh.stdout
         );

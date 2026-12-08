@@ -366,7 +366,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     if captured {
         lines.extend(indented(
             &format!(
-                "browser-capture accounts refresh when Chrome remote debugging is open; capture with {CAPTURE_HINT}"
+                "browser-capture accounts refresh while the browser extension is connected; capture with {CAPTURE_HINT}"
             ),
             &[CAPTURE_HINT.to_owned()],
             Tone::Dim,

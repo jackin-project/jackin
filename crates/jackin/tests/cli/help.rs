@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use clap::CommandFactory;
@@ -31,6 +31,8 @@ const COMMANDS: &[&str] = &[
     "ls",
     "usage",
     "usage antigravity-statusline",
+    "usage browser-bridge",
+    "usage browser-bridge install",
     "usage capture",
     "usage details",
     "usage host",
@@ -123,6 +125,154 @@ fn every_command_and_argument_has_attribute_help_and_the_command_set_is_the_docu
 #[test]
 fn the_clap_definition_is_consistent() {
     Cli::command().debug_assert();
+}
+
+#[test]
+fn browser_bridge_parses_browser_callers_and_install_options() -> Result<(), Failure> {
+    let database = "/tmp/Jackin Usage/accounts.sqlite3";
+    let chromium_id = "abcdefghijklmnopabcdefghijklmnop";
+    let chromium_caller = format!("chrome-extension://{chromium_id}/");
+    for caller_args in [
+        &[chromium_caller.as_str(), "--parent-window=0"][..],
+        &[
+            "/tmp/Browser Hosts/com.tailrocks.jackin.json",
+            "jackin-usage@tailrocks.com",
+        ][..],
+    ] {
+        let mut args = vec!["jackin", "usage", "browser-bridge", "--database", database];
+        args.extend(caller_args);
+        let matches = Cli::command().try_get_matches_from(args)?;
+        let bridge = matches
+            .subcommand_matches("usage")
+            .and_then(|usage| usage.subcommand_matches("browser-bridge"))
+            .ok_or("missing browser-bridge command")?;
+        assert!(bridge.subcommand().is_none());
+        assert_eq!(
+            bridge.get_one::<PathBuf>("database"),
+            Some(&PathBuf::from(database))
+        );
+        let parsed_args = bridge
+            .get_many::<String>("_caller_args")
+            .ok_or("missing browser arguments")?
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(parsed_args, caller_args);
+    }
+
+    let other_id = "ppaabbccddeeffgghhiijjkkllmmnnoo";
+    let matches = Cli::command().try_get_matches_from([
+        "jackin",
+        "usage",
+        "browser-bridge",
+        "install",
+        "--database",
+        database,
+        "--extension-id",
+        chromium_id,
+        "--extension-id",
+        other_id,
+    ])?;
+    let install = matches
+        .subcommand_matches("usage")
+        .and_then(|usage| usage.subcommand_matches("browser-bridge"))
+        .and_then(|bridge| bridge.subcommand_matches("install"))
+        .ok_or("missing install command")?;
+    assert_eq!(
+        install.get_one::<PathBuf>("database"),
+        Some(&PathBuf::from(database))
+    );
+    let ids = install
+        .get_many::<String>("extension_ids")
+        .ok_or("missing extension IDs")?
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [chromium_id, other_id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn browser_bridge_help_and_install_errors_are_actionable() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let harness = Harness::new(&world);
+        let root = world.home().as_path();
+        let crate_dir = root.join("crates/jackin");
+        std::fs::create_dir_all(&crate_dir)?;
+        std::fs::write(crate_dir.join("Cargo.toml"), "")?;
+        let extensions = root.join("extensions");
+        std::fs::create_dir(&extensions)?;
+
+        let help = harness.run(&["--help"]).await?;
+        assert_eq!(help.exit, ExitClass::Ok);
+        assert!(help.stdout.contains("usage"), "{}", help.stdout);
+
+        let help = harness.run(&["usage", "browser-bridge", "--help"]).await?;
+        assert_eq!(help.exit, ExitClass::Ok);
+        assert!(help.stdout.contains("install"), "{}", help.stdout);
+        assert!(!help.stdout.to_ascii_lowercase().contains("caller_args"));
+        assert!(help.stderr.is_empty(), "{}", help.stderr);
+
+        let help = harness
+            .run(&["usage", "browser-bridge", "install", "--help"])
+            .await?;
+        assert_eq!(help.exit, ExitClass::Ok);
+        assert!(
+            help.stdout.contains("--extension-id <ID>"),
+            "{}",
+            help.stdout
+        );
+
+        let missing = harness.run(&["usage", "browser-bridge", "install"]).await?;
+        assert_eq!(missing.exit, ExitClass::Usage);
+        assert!(missing.stdout.is_empty());
+        assert!(missing.stderr.contains("Load the unpacked extension"));
+        assert!(missing.stderr.contains("--extension-id <id>"));
+        assert!(
+            missing
+                .stderr
+                .contains(extensions.to_string_lossy().as_ref())
+        );
+
+        let dist = extensions.join("jackin-usage/dist");
+        std::fs::create_dir_all(&dist)?;
+        let missing_with_dist = harness.run(&["usage", "browser-bridge", "install"]).await?;
+        assert_eq!(missing_with_dist.exit, ExitClass::Usage);
+        assert!(
+            missing_with_dist
+                .stderr
+                .contains(dist.to_string_lossy().as_ref())
+        );
+
+        let capture = harness.run(&["usage", "capture", "--help"]).await?;
+        assert_eq!(capture.exit, ExitClass::Ok);
+        assert!(
+            capture.stdout.contains("Jackin browser extension bridge"),
+            "{}",
+            capture.stdout
+        );
+        assert!(
+            capture.stdout.contains("JSON on stdin"),
+            "{}",
+            capture.stdout
+        );
+
+        let invalid_id = "invalid-extension-id";
+        let invalid = harness
+            .run(&[
+                "usage",
+                "browser-bridge",
+                "install",
+                "--extension-id",
+                invalid_id,
+            ])
+            .await?;
+        assert_eq!(invalid.exit, ExitClass::Usage);
+        assert!(invalid.stdout.is_empty());
+        assert!(invalid.stderr.contains("32 lowercase letters"));
+        assert!(!invalid.stderr.contains(invalid_id));
+        Ok(())
+    })
+    .await
 }
 
 fn clean_git(cmd: &mut Command) -> &mut Command {

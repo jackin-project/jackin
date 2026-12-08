@@ -155,6 +155,7 @@ pub const LAYERS: &[LayerRule] = &[
         member: "jackin-usage",
         depends: &[
             "jackin-core",
+            "jackin-darwin-acl",
             "jackin-usage-provider-core",
             "jackin-usage-provider-claude",
             "jackin-usage-provider-codex",
