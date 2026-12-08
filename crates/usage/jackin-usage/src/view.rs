@@ -10,6 +10,7 @@ pub mod model;
 pub mod priority;
 pub mod render;
 pub mod report;
+pub mod resets;
 pub mod text;
 
 pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines};
@@ -26,3 +27,4 @@ pub use priority::{
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;
+pub use resets::{RESETS_MIN_WIDTH, resets_lines};

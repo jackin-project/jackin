@@ -375,20 +375,14 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 1, "parallel_count": 2, "account_id": budget,
                 "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
-                "spendable": "Prepaid · 200 USD", "deadline": "24 Nov (in 1h 0m)",
+                "spendable": "200 USD · Prepaid + 2 resets", "deadline": "24 Nov (in 1h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)"
             },
             {
                 "rank": 1, "parallel_count": 2, "account_id": usage,
                 "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
-                "spendable": "Weekly · 10% left", "deadline": "in 3h 0m · Wed 01:37",
+                "spendable": "Weekly 10% left", "deadline": "in 3h 0m · Wed 01:37",
                 "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)"
-            },
-            {
-                "rank": 2, "parallel_count": 1, "account_id": budget,
-                "kind": "reset_credit", "provider": "OpenAI Platform", "account": "budget",
-                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next"
             }
         ]);
         let commands = [

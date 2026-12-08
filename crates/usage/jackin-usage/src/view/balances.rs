@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
+
 use jackin_core::Timestamp;
+use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
-use super::model::{Note, Unit, UsageView};
+use super::model::{AccountQuota, Note, ProviderGroup, Unit, UsageView};
 use super::render::{self, Ctx, Line, Span, Tone};
-use super::text;
+use super::text::{self, DAY};
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
 
@@ -30,7 +34,9 @@ pub struct BalanceRow {
     pub account: String,
     pub wallet: String,
     pub balance: String,
+    pub balance_tone: Tone,
     pub expiry: String,
+    pub expiry_tone: Tone,
     pub tracking: String,
     pub tracking_tone: Tone,
     pub updated: String,
@@ -38,7 +44,7 @@ pub struct BalanceRow {
     pub expires_at: Option<Timestamp>,
 }
 
-fn org_id(account: &super::model::AccountQuota) -> Option<String> {
+fn org_id(account: &AccountQuota) -> Option<String> {
     account
         .identity
         .as_deref()
@@ -47,16 +53,14 @@ fn org_id(account: &super::model::AccountQuota) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn platform_codex_links(
-    view: &UsageView,
-) -> std::collections::HashMap<(uuid::Uuid, String), String> {
+fn platform_codex_links(view: &UsageView) -> HashMap<(Uuid, String), String> {
     let codex: Vec<&str> = view
         .groups
         .iter()
         .filter(|group| group.provider == UsageProvider::ChatGpt)
         .flat_map(|group| group.accounts.iter().map(|account| account.label.as_str()))
         .collect();
-    let platforms: Vec<(uuid::Uuid, String)> = view
+    let platforms: Vec<(Uuid, String)> = view
         .accounts()
         .filter(|(group, account)| {
             group.provider == UsageProvider::OpenAiPlatform && org_id(account).is_some()
@@ -111,50 +115,109 @@ fn platform_codex_links(
         .collect()
 }
 
+type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
+
+struct RankedBalance {
+    rank: AccountRank,
+    row: BalanceRow,
+}
+
+fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
+    (
+        !matches!(account.outcome, LastOutcome::Failed { .. }),
+        account.is_healthy_live(),
+        account.fetched_at().map(|ts| ts.0),
+        Reverse(index),
+    )
+}
+
+fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
+    account
+        .is_duplicate()
+        .then(|| {
+            std::iter::once(account.id)
+                .chain(account.duplicates.iter().copied())
+                .min()
+        })
+        .flatten()
+}
+
+fn build_balance_row(
+    view: &UsageView,
+    group: &ProviderGroup,
+    account: &AccountQuota,
+    note: &Note,
+    links: &HashMap<(Uuid, String), String>,
+) -> Option<(String, BalanceRow)> {
+    let Note::Balance {
+        key,
+        label,
+        amount,
+        unit,
+        approx,
+        expires_at,
+    } = note
+    else {
+        return None;
+    };
+    let (updated, updated_tone) = balance_updated(account, view);
+    let (balance_tone, expiry_tone) = balance_tones(*amount, *expires_at, view.now);
+    let wallet = if group.provider == UsageProvider::OpenAiPlatform {
+        let base = org_id(account).map_or_else(|| label.clone(), |org| text::short_identity(&org));
+        match links.get(&(account.id, account.label.clone())) {
+            Some(codex) => format!("{codex} · {base}"),
+            None => base,
+        }
+    } else {
+        label.clone()
+    };
+    Some((
+        key.clone(),
+        BalanceRow {
+            provider: group.name.to_owned(),
+            account: text::table_account_label(group, account),
+            wallet,
+            balance: balance_text(*amount, *unit, *approx),
+            balance_tone,
+            expiry: expiry_text(*expires_at, view),
+            expiry_tone,
+            tracking: account.acquisition.tracking_label().to_owned(),
+            tracking_tone: Tone::Dim,
+            updated,
+            updated_tone,
+            expires_at: *expires_at,
+        },
+    ))
+}
+
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
     let links = platform_codex_links(view);
-    let mut rows: Vec<BalanceRow> = view
-        .accounts()
-        .flat_map(|(group, account)| {
-            let links = &links;
-            account.notes.iter().filter_map(move |note| match note {
-                Note::Balance {
-                    label,
-                    amount,
-                    unit,
-                    approx,
-                    expires_at,
-                    ..
-                } => {
-                    let tracking = account.acquisition.tracking_label().to_owned();
-                    let tracking_tone = Tone::Dim;
-                    let (updated, updated_tone) = balance_updated(account, view);
-                    Some(BalanceRow {
-                        provider: group.name.to_owned(),
-                        account: text::table_account_label(group, account),
-                        wallet: if group.provider == UsageProvider::OpenAiPlatform {
-                            let base = org_id(account)
-                                .map_or_else(|| label.clone(), |org| text::short_identity(&org));
-                            match links.get(&(account.id, account.label.clone())) {
-                                Some(codex) => format!("{codex} · {base}"),
-                                None => base,
-                            }
-                        } else {
-                            label.clone()
-                        },
-                        balance: balance_text(*amount, *unit, *approx),
-                        expiry: expiry_text(*expires_at, view),
-                        tracking,
-                        tracking_tone,
-                        updated,
-                        updated_tone,
-                        expires_at: *expires_at,
-                    })
+    let mut rows = Vec::new();
+    let mut deduplicated: BTreeMap<(&'static str, Uuid, String), RankedBalance> = BTreeMap::new();
+    for group in &view.groups {
+        for (index, account) in group.accounts.iter().enumerate() {
+            let cluster = duplicate_cluster(account);
+            let rank = account_rank(account, index);
+            for (key, row) in account
+                .notes
+                .iter()
+                .filter_map(|note| build_balance_row(view, group, account, note, &links))
+            {
+                let Some(cluster_id) = cluster else {
+                    rows.push(row);
+                    continue;
+                };
+                let dedup_key = (group.provider.as_str(), cluster_id, key);
+                if deduplicated
+                    .get(&dedup_key)
+                    .is_none_or(|existing| rank > existing.rank)
+                {
+                    deduplicated.insert(dedup_key, RankedBalance { rank, row });
                 }
-                _ => None,
-            })
-        })
-        .collect();
+            }
+        }
+    }
+    rows.extend(deduplicated.into_values().map(|entry| entry.row));
     rows.sort_by(|left, right| {
         match (left.expires_at, right.expires_at) {
             (Some(a), Some(b)) => a.0.cmp(&b.0),
@@ -169,7 +232,29 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
     rows
 }
 
-fn balance_updated(account: &super::model::AccountQuota, view: &UsageView) -> (String, Tone) {
+fn balance_tones(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> (Tone, Tone) {
+    let seconds = expires_at.map(|at| at.0.saturating_sub(now.0));
+    let balance = if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
+        Tone::Strong
+    } else if amount == 0.0 {
+        Tone::Dim
+    } else {
+        Tone::Plain
+    };
+    let expiry = match seconds {
+        Some(seconds) if seconds <= DAY => Tone::Crit,
+        Some(seconds) if seconds <= 14 * DAY => Tone::Warn,
+        Some(_) => Tone::Plain,
+        None => Tone::Dim,
+    };
+    (balance, expiry)
+}
+
+pub(super) fn short_amount(amount: f64, unit: Unit) -> String {
+    text::amount(amount, unit)
+}
+
+fn balance_updated(account: &AccountQuota, view: &UsageView) -> (String, Tone) {
     if matches!(account.outcome, LastOutcome::Failed { .. }) {
         let text = match account.age(view.now) {
             Some(age) => format!("failed {}", text::rel(age)),
@@ -204,7 +289,7 @@ pub(super) fn balance_text(
     unit: Unit,
     approx: Option<(f64, super::model::Currency)>,
 ) -> String {
-    let base = text::amount(amount, unit);
+    let base = short_amount(amount, unit);
     match approx {
         Some((value, currency)) => format!("{base} ≈ {}", text::money(value, currency)),
         None => base,
@@ -259,8 +344,8 @@ fn row_cells(row: &BalanceRow) -> [(&str, Tone); 7] {
         (&row.provider, Tone::Plain),
         (&row.account, Tone::Plain),
         (&row.wallet, Tone::Plain),
-        (&row.balance, Tone::Plain),
-        (&row.expiry, Tone::Plain),
+        (&row.balance, row.balance_tone),
+        (&row.expiry, row.expiry_tone),
         (&row.tracking, row.tracking_tone),
         (&row.updated, row.updated_tone),
     ]

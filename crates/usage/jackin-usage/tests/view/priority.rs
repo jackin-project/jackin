@@ -8,7 +8,7 @@ use jackin_usage::accounts::{
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Meter, Note, PositiveAmount, ProviderGroup, Report, ResetCredit,
-    ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Unit, UsageView, Used,
+    ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Tone, Unit, UsageView, Used,
     UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines, spend_priority_rows,
     text,
 };
@@ -22,8 +22,18 @@ const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
 const USD: Unit = Unit::Money(Currency::USD);
 
-fn at(seconds: i64) -> Timestamp {
+pub(super) fn at(seconds: i64) -> Timestamp {
     Timestamp(NOW.0 + seconds)
+}
+
+fn reset(kind: &str, expires_at: Timestamp, remaining: u64) -> Note {
+    Note::Resets(vec![ResetCredit {
+        kind: kind.to_owned(),
+        status: ResetStatus::Ready,
+        expires_at,
+        remaining,
+        index: 0,
+    }])
 }
 
 fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>) -> Note {
@@ -37,9 +47,9 @@ fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>) 
     }
 }
 
-fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Meter {
+pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Meter {
     Meter {
-        key: name.to_owned(),
+        key: name.to_ascii_lowercase(),
         name: name.to_owned(),
         role,
         window_secs: None,
@@ -49,7 +59,7 @@ fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Met
     }
 }
 
-fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
+pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
     let mut meters = meters.into_iter();
     AccountQuota {
         id: Uuid::from_u128(id),
@@ -70,7 +80,7 @@ fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> Accou
     }
 }
 
-fn view(accounts: Vec<AccountQuota>) -> UsageView {
+pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
     UsageView {
         now: NOW,
         utc_offset_secs: OFFSET,
@@ -86,8 +96,8 @@ fn view(accounts: Vec<AccountQuota>) -> UsageView {
 }
 
 #[test]
-fn spend_priority_sorts_positive_balances_by_expiry_then_normalized_amount() {
-    let view = view(vec![account(
+fn spend_priority_aggregates_positive_expiring_balances_on_one_account() {
+    let budget = account(
         1,
         "work",
         vec![
@@ -98,28 +108,23 @@ fn spend_priority_sorts_positive_balances_by_expiry_then_normalized_amount() {
             balance("Zero", 0.0, USD, Some(at(DAY))),
             balance("Negative", -1.0, USD, Some(at(DAY))),
             balance("Undated", 5.0, USD, None),
+            balance("payAsYouGo", 50.0, USD, Some(at(HOUR))),
         ],
         Vec::new(),
-    )]);
+    );
+    let view = view(vec![budget]);
 
     let rows = spend_priority_rows(&view);
-    let found: Vec<_> = rows
-        .iter()
-        .map(|row| (row.kind, row.spendable.as_str(), row.deadline_at))
-        .collect();
-    assert_eq!(
-        found,
-        [
-            (SpendKind::ExpiringBalance, "Prepaid · 100 USD", at(3 * DAY)),
-            (
-                SpendKind::ExpiringBalance,
-                "Cents · 4,000 cents",
-                at(3 * DAY)
-            ),
-            (SpendKind::ExpiringBalance, "Later · 1,000 USD", at(5 * DAY)),
-        ],
-    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
+    assert_eq!(rows[0].deadline_at, at(3 * DAY));
     assert_eq!(rows[0].deadline, "27 Nov (in 3d 0h)");
+    for amount in ["100 USD", "4,000 cents", "1,000 USD"] {
+        assert!(rows[0].spendable.contains(amount), "{rows:?}");
+    }
+    for excluded in ["Expired", "Zero", "Negative", "Undated", "payAsYouGo"] {
+        assert!(!rows[0].spendable.contains(excluded), "{rows:?}");
+    }
 }
 
 #[test]
@@ -200,35 +205,37 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
         found,
         [
             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
-            (at(4 * HOUR), SpendKind::ResetCredit, "mixed"),
-            (at(4 * HOUR), SpendKind::QuotaWindow, "mixed"),
             (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
-            (at(5 * HOUR), SpendKind::ResetCredit, "mixed"),
-            (at(6 * HOUR), SpendKind::ResetCredit, "mixed"),
         ],
     );
-    assert_eq!(rows[1].spendable, "2 ready full resets");
-    assert_eq!(rows[4].spendable, "1 ready scoped reset");
-    assert_eq!(rows[5].spendable, "3 ready full resets");
-    assert_eq!(rows[2].spendable, "Weekly · 50% left");
-    assert_eq!(rows[2].deadline, "in 4h 0m · Wed 02:37");
-    assert_eq!(rows[3].spendable, "Ending soon · 10% left");
+    assert_eq!(rows[0].spendable, "Weekly 50% left + 6 resets + 100 USD");
+    assert_eq!(rows[0].recommendation, "Burn 50% + reset, then 100 USD");
+    assert_eq!(rows[0].recommendation_tone, Tone::Crit);
+    assert_eq!(rows[1].spendable, "Ending soon 10% left");
 }
 
 #[test]
 fn spend_priority_excludes_infinity_and_prefers_usd_over_unrelated_units() {
     let jpy = Unit::Money(Currency::new("JPY").expect("JPY"));
-    let view = view(vec![account(
-        1,
-        "treasury",
-        vec![
-            balance("Infinite", f64::INFINITY, USD, Some(at(DAY))),
-            balance("Yen", 120.0, jpy, Some(at(DAY))),
-            balance("Dollars", 100.0, USD, Some(at(DAY))),
-            balance("Credits", 1_000.0, Unit::Credits, Some(at(DAY))),
-        ],
-        Vec::new(),
-    )]);
+    let view = view(
+        [
+            ("Infinite", f64::INFINITY, USD),
+            ("Yen", 120.0, jpy),
+            ("Dollars", 100.0, USD),
+            ("Credits", 1_000.0, Unit::Credits),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, amount, unit))| {
+            account(
+                index as u128,
+                label,
+                vec![balance(label, amount, unit, Some(at(DAY)))],
+                Vec::new(),
+            )
+        })
+        .collect(),
+    );
 
     let spendable: Vec<_> = spend_priority_rows(&view)
         .into_iter()
@@ -237,9 +244,9 @@ fn spend_priority_excludes_infinity_and_prefers_usd_over_unrelated_units() {
     assert_eq!(
         spendable,
         [
-            "Dollars · 100 USD",
-            "Credits · 1,000 credits",
-            "Yen · 120 JPY",
+            "100 USD · Dollars",
+            "1,000 credits · Credits",
+            "120 JPY · Yen",
         ],
     );
 }
@@ -334,7 +341,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
     ]);
     let exact_rows = spend_priority_rows(&single);
     assert_eq!(exact_rows.len(), 1);
-    assert_eq!(exact_rows[0].spendable, "Budget · 10% left");
+    assert_eq!(exact_rows[0].spendable, "Budget 10% left");
     assert_eq!(exact_rows[0].run, "now");
 }
 
@@ -362,10 +369,7 @@ fn spend_priority_handles_extreme_timestamps_and_leading_spaces_at_narrow_width(
     );
 
     assert_eq!(text::truncate("x", 0), "");
-    let part = text::Part::new(
-        format!("{}Budget", " ".repeat(34)),
-        jackin_usage::view::Tone::Plain,
-    );
+    let part = text::Part::new(format!("{}Budget", " ".repeat(34)), Tone::Plain);
     let wrapped = text::wrap(vec![Span::strong("  1  ")], 5, &[part], 40);
     assert!(wrapped.iter().all(|line| line.width() <= 40), "{wrapped:?}");
     let shown = render::plain(&wrapped);
@@ -408,8 +412,14 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
         "spark_blocked",
         Vec::new(),
         vec![
-            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
-            meter("sparkWeekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
+            Meter {
+                key: "spark".to_owned(),
+                ..meter("Spark", Role::Scoped, 1.0, Some(at(2 * DAY)))
+            },
+            Meter {
+                key: "sparkWeekly".to_owned(),
+                ..meter("Spark weekly", Role::Scoped, 0.5, Some(at(DAY)))
+            },
         ],
     );
     let unrelated_scope_open = account(
@@ -417,7 +427,10 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
         "other_scope",
         Vec::new(),
         vec![
-            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
+            Meter {
+                key: "sparkWeekly".to_owned(),
+                ..meter("Spark weekly", Role::Scoped, 0.5, Some(at(DAY)))
+            },
             meter("3p-weekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
         ],
     );
@@ -436,10 +449,9 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
     assert_eq!(
         summary,
         [
-            ("other_scope", "spark · 50% left"),
-            ("addon_open", "Extra usage · 80% left"),
-            ("weekly_open", "Weekly · 50% left"),
-        ],
+            ("other_scope", "Spark weekly 50% left"),
+            ("weekly_open", "Weekly 50% left")
+        ]
     );
 }
 
@@ -523,6 +535,13 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
                             "limit": 100.0,
                             "resets_at": NOW.0 + HOUR,
                         },
+                        "speech-01/weekly": {
+                            "kind": "consumption",
+                            "unit": "count",
+                            "used": 20.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + 2 * DAY,
+                        },
                     }
                 })),
             ),
@@ -533,7 +552,7 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
     let minimax_view = build_from_bundle(&minimax_bundle, &ViewFilter::default(), NOW, OFFSET);
     let minimax_rows = spend_priority_rows(&minimax_view);
     assert_eq!(minimax_rows.len(), 1, "{minimax_rows:?}");
-    assert_eq!(minimax_rows[0].spendable, "speech-01/interval · 75% left");
+    assert_eq!(minimax_rows[0].spendable, "speech-01/weekly 80% left");
 }
 
 #[test]
@@ -585,7 +604,6 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
         .collect();
     let expected = [
         ("first", 1, 1, "now"),
-        ("first", 1, 1, "now"),
         ("near leader", 2, 2, "parallel (2)"),
         ("near boundary", 2, 2, "parallel (2)"),
         ("after near", 3, 1, "next"),
@@ -603,7 +621,7 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
 }
 
 #[test]
-fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
+fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
     let label = "Development account with a long label and 日本語";
     let view = view(vec![account(
         1,
@@ -635,12 +653,13 @@ fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
         "└",
         "┴",
         "┘",
-        "Priority",
+        "#",
         "Provider",
         "Account",
         "Spendable",
-        "Deadline",
-        "Run",
+        "In",
+        "Date",
+        "Plan",
     ] {
         assert!(shown.contains(text), "{text} missing from {shown}");
     }
@@ -649,17 +668,24 @@ fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
         let ctx = Ctx::new(width);
         let narrow = spend_priority_lines(&view, &ctx);
         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
-        assert!(narrow.len() > 2, "{narrow:?}");
         assert!(
             narrow.iter().all(|line| line.width() <= ctx.columns()),
             "{narrow:?}"
         );
         let shown = render::plain(&narrow);
         assert!(!shown.contains('┌'), "{shown}");
-        let joined = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-        for text in [label, "Prepaid development budget", "200 USD", "now"] {
-            assert!(joined.contains(text), "{text} missing from {shown}");
+        assert!(narrow[1].text().contains("200 USD"), "{shown}");
+        if width >= 80 {
+            assert_eq!(narrow.len(), 3, "{narrow:?}");
+            assert!(
+                narrow[2].text().starts_with("     in 1d 0h (Wed 22:37) · "),
+                "{shown}"
+            );
+        } else {
+            assert!(narrow.len() >= 4, "{narrow:?}");
+            assert!(shown.contains("Use or lose; drain today"), "{shown}");
         }
+        assert!(!shown.contains("parallel"), "{shown}");
     }
 }
 
@@ -684,4 +710,404 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
     let details = render::plain(&report(&view, &ctx, Report::Details));
     assert!(!details.contains("Spend first ("));
     Ok(())
+}
+
+#[test]
+fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near_cap_quota() {
+    let mut daily = meter("Daily", Role::Overall, 0.1, Some(at(3 * HOUR)));
+    daily.window_secs = Some(86_400);
+    let mut short = vec![daily];
+    for key in [
+        "session",
+        "general/interval",
+        "freeRequests",
+        "3p-5h",
+        "gemini-5h",
+        "spark",
+        "model/interval",
+    ] {
+        short.push(Meter {
+            key: key.to_owned(),
+            ..meter(key, Role::Overall, 0.1, Some(at(3 * HOUR)))
+        });
+    }
+    let general = |used| Meter {
+        key: "general/weekly".to_owned(),
+        ..meter("General weekly", Role::Overall, used, Some(at(4 * HOUR)))
+    };
+    let view = view(vec![
+        account(1, "short", Vec::new(), short),
+        account(
+            2,
+            "matching",
+            vec![reset("weekly", at(3 * HOUR), 2)],
+            vec![general(0.92)],
+        ),
+        account(
+            3,
+            "unrelated",
+            vec![reset("session", at(3 * HOUR), 1)],
+            vec![general(0.92)],
+        ),
+        account(
+            4,
+            "nearly full",
+            vec![reset("weekly", at(5 * HOUR), 1)],
+            vec![general(0.99)],
+        ),
+        account(
+            5,
+            "at cap",
+            vec![reset("weekly", at(6 * HOUR), 1)],
+            vec![general(1.0)],
+        ),
+        account(
+            6,
+            "separate weekly",
+            Vec::new(),
+            vec![
+                general(0.20),
+                meter("Weekly", Role::Scoped, 0.1, Some(at(DAY))),
+            ],
+        ),
+    ]);
+    let rows = spend_priority_rows(&view);
+    assert_eq!(rows.len(), 5);
+    let row = |account| {
+        rows.iter()
+            .find(|row| row.account == account)
+            .expect("eligible account")
+    };
+    assert_eq!(row("matching").spendable, "Weekly 8% left + 2 resets");
+    assert_eq!(row("matching").recommendation, "Burn 8% + claim reset");
+    assert_eq!(row("unrelated").spendable, "1 ready session reset");
+    assert_eq!(row("nearly full").spendable, "Weekly 1% left + 1 reset");
+    assert_eq!(row("at cap").spendable, "1 ready weekly reset");
+    assert_eq!(row("separate weekly").spendable, "General weekly 80% left");
+}
+
+#[test]
+fn spend_priority_plan_follows_the_neon_decision_matrix() {
+    let credit = |seconds| balance("API credit", 200.0, USD, Some(at(seconds)));
+    let cases = [
+        (
+            Some((0.18, 2 * DAY)),
+            vec![reset("weekly", at(2 * DAY), 1)],
+            "Burn 82% + claim reset",
+            Tone::Warn,
+        ),
+        (
+            Some((0.18, 4 * DAY)),
+            vec![credit(5 * DAY)],
+            "Burn 82%, then 200 USD",
+            Tone::Warn,
+        ),
+        (
+            Some((0.18, 4 * DAY)),
+            vec![credit(3 * DAY)],
+            "Use 200 USD first, weekly next",
+            Tone::Warn,
+        ),
+        (
+            Some((0.18, 4 * DAY)),
+            vec![credit(DAY)],
+            "Use 200 USD first, weekly next",
+            Tone::Crit,
+        ),
+        (
+            Some((0.01, 2 * DAY)),
+            vec![reset("weekly", at(5 * DAY), 2)],
+            "Untouched; burn weekly first",
+            Tone::Warn,
+        ),
+        (
+            Some((0.35, DAY)),
+            vec![reset("weekly", at(4 * DAY), 2)],
+            "Use or lose; reset buffer",
+            Tone::Crit,
+        ),
+        (
+            Some((0.50, 2 * DAY)),
+            vec![reset("weekly", at(5 * DAY), 2)],
+            "Burn weekly; 2 reset buffer",
+            Tone::Plain,
+        ),
+        (
+            Some((0.75, DAY)),
+            Vec::new(),
+            "Use or lose; prioritize now",
+            Tone::Crit,
+        ),
+        (
+            Some((0.50, 36 * HOUR)),
+            Vec::new(),
+            "Use or lose; prioritize now",
+            Tone::Warn,
+        ),
+        (
+            Some((0.02, 4 * DAY)),
+            Vec::new(),
+            "Untouched; route work here",
+            Tone::Plain,
+        ),
+        (
+            Some((0.30, 2 * DAY)),
+            Vec::new(),
+            "Behind pace; shift work here",
+            Tone::Warn,
+        ),
+        (
+            Some((0.85, 2 * DAY)),
+            Vec::new(),
+            "Low slack; save for bursts",
+            Tone::Dim,
+        ),
+        (
+            Some((0.55, 4 * DAY)),
+            Vec::new(),
+            "On pace; keep steady",
+            Tone::Plain,
+        ),
+        (
+            Some((0.50, 15 * DAY)),
+            Vec::new(),
+            "On pace; keep steady",
+            Tone::Dim,
+        ),
+        (
+            None,
+            vec![credit(DAY)],
+            "Use or lose; drain today",
+            Tone::Crit,
+        ),
+        (
+            None,
+            vec![credit(3 * DAY)],
+            "Expiring soon; route API",
+            Tone::Warn,
+        ),
+        (
+            None,
+            vec![credit(7 * DAY)],
+            "Spend before 1 Dec; route API",
+            Tone::Warn,
+        ),
+        (
+            None,
+            vec![credit(15 * DAY)],
+            "Long runway; route Claude spend",
+            Tone::Dim,
+        ),
+        (
+            None,
+            vec![reset("weekly", at(DAY), 1)],
+            "Claim reset today or lose it",
+            Tone::Crit,
+        ),
+        (
+            None,
+            vec![reset("weekly", at(3 * DAY), 1)],
+            "Redeem before expiry",
+            Tone::Warn,
+        ),
+        (
+            None,
+            vec![reset("weekly", at(14 * DAY), 1)],
+            "Redeem when quota hits cap",
+            Tone::Plain,
+        ),
+        (
+            None,
+            vec![reset("weekly", at(15 * DAY), 1)],
+            "Redeem when quota hits cap",
+            Tone::Dim,
+        ),
+    ];
+    for (quota, notes, expected, tone) in cases {
+        assert_plan(quota, notes, expected, tone);
+    }
+}
+
+fn assert_plan(quota: Option<(f64, i64)>, notes: Vec<Note>, plan: &str, tone: Tone) {
+    let meters = quota.map(|(used, seconds)| Meter {
+        window_secs: Some(if seconds <= 7 * DAY {
+            604_800
+        } else {
+            2_592_000
+        }),
+        ..meter("Weekly", Role::Overall, used, Some(at(seconds)))
+    });
+    let rows = spend_priority_rows(&view(vec![account(
+        1,
+        "work",
+        notes,
+        meters.into_iter().collect(),
+    )]));
+    assert_eq!(rows.len(), 1, "{plan}");
+    assert_eq!(rows[0].recommendation, plan);
+    assert_eq!(rows[0].recommendation_tone, tone, "{plan}");
+}
+
+#[test]
+fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
+    let accounts = [
+        HOUR,
+        2 * DAY,
+        4 * DAY,
+        7 * DAY,
+        9 * DAY,
+        11 * DAY,
+        13 * DAY,
+        15 * DAY,
+        17 * DAY,
+        40 * DAY,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, expiry)| {
+        account(
+            index as u128,
+            &format!("account {index}"),
+            vec![balance("API credit", 100.0, USD, Some(at(expiry)))],
+            Vec::new(),
+        )
+    })
+    .collect();
+    let view = view(accounts);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    let rows: Vec<Vec<&str>> = shown
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .map(|line| line.split('│').collect())
+        .collect();
+    assert_eq!(rows[0][1], "  # ");
+    assert_eq!(rows[1][1], "  1 ");
+    assert_eq!(rows[10][1], " 10 ");
+    assert_eq!(rows[0][5], "     In ");
+    assert_eq!(rows[1][5], "  1h 0m ");
+    assert_eq!(rows[10][5], " 40d 0h ");
+    for date in ["Today 23:37", "Thu 22:37", "1 Dec", "3 Jan 2027"] {
+        assert!(shown.contains(date), "{shown}");
+    }
+    let narrow = spend_priority_lines(&view, &Ctx::new(99));
+    assert!(
+        narrow[1]
+            .text()
+            .starts_with("   1  Claude · account 0 · 100 USD")
+    );
+    assert_eq!(
+        narrow[2]
+            .0
+            .iter()
+            .filter(|span| matches!(span.tone, Tone::Crit | Tone::Dim))
+            .map(|span| (span.text.trim(), span.tone))
+            .collect::<Vec<_>>(),
+        [
+            ("in 1h 0m", Tone::Crit),
+            ("(Today 23:37)", Tone::Dim),
+            ("Use or lose; drain today", Tone::Crit)
+        ],
+    );
+}
+
+#[test]
+fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_plan() {
+    let early_balance = account(
+        1,
+        "early_bal",
+        vec![
+            balance("API credit", 200.0, USD, Some(at(HOUR))),
+            Note::Resets(vec![ResetCredit {
+                kind: "weekly".to_owned(),
+                status: ResetStatus::Ready,
+                expires_at: at(5 * DAY),
+                remaining: 1,
+                index: 0,
+            }]),
+        ],
+        vec![meter("Weekly", Role::Overall, 0.2, Some(at(4 * DAY)))],
+    );
+    let sooner_scoped = account(
+        2,
+        "sooner_scoped",
+        Vec::new(),
+        vec![
+            meter("Fable weekly", Role::Scoped, 0.1, Some(at(2 * HOUR))),
+            meter("Weekly", Role::Overall, 0.1, Some(at(6 * DAY))),
+        ],
+    );
+
+    let rows = spend_priority_rows(&view(vec![early_balance, sooner_scoped]));
+    assert_eq!(rows[0].account, "early_bal");
+    assert_eq!(rows[0].deadline_at, at(HOUR));
+    assert_eq!(rows[0].recommendation, "Use 200 USD first, weekly next");
+    assert_eq!(rows[0].recommendation_tone, Tone::Crit);
+    assert_eq!(rows[1].account, "sooner_scoped");
+    assert_eq!(rows[1].deadline_at, at(2 * HOUR));
+    assert!(rows[1].spendable.starts_with("Fable weekly"), "{rows:?}");
+
+    let sooner_reset_over_95 = account(
+        4,
+        "reset_first",
+        vec![
+            balance("API credit", 200.0, USD, Some(at(2 * HOUR))),
+            Note::Resets(vec![ResetCredit {
+                kind: "weekly".to_owned(),
+                status: ResetStatus::Ready,
+                expires_at: at(HOUR),
+                remaining: 1,
+                index: 0,
+            }]),
+        ],
+        vec![meter("Weekly", Role::Overall, 0.96, Some(at(4 * DAY)))],
+    );
+    let reset_rows = spend_priority_rows(&view(vec![sooner_reset_over_95]));
+    assert_eq!(reset_rows.len(), 1);
+    assert_eq!(reset_rows[0].deadline_at, at(HOUR));
+    assert_eq!(reset_rows[0].recommendation, "Claim reset today or lose it");
+    assert_eq!(reset_rows[0].recommendation_tone, Tone::Crit);
+
+    let unrelated_reset_before_collision = account(
+        5,
+        "session_reset_first",
+        vec![
+            balance("API credit", 200.0, USD, Some(at(2 * HOUR))),
+            Note::Resets(vec![
+                ResetCredit {
+                    kind: "session".to_owned(),
+                    status: ResetStatus::Ready,
+                    expires_at: at(HOUR),
+                    remaining: 1,
+                    index: 0,
+                },
+                ResetCredit {
+                    kind: "weekly".to_owned(),
+                    status: ResetStatus::Ready,
+                    expires_at: at(4 * DAY),
+                    remaining: 1,
+                    index: 1,
+                },
+            ]),
+        ],
+        vec![meter("Weekly", Role::Overall, 0.2, Some(at(4 * DAY)))],
+    );
+    let session_reset_rows = spend_priority_rows(&view(vec![unrelated_reset_before_collision]));
+    assert_eq!(session_reset_rows.len(), 1);
+    assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
+    assert_eq!(
+        session_reset_rows[0].recommendation,
+        "Claim reset today or lose it"
+    );
+
+    let narrow40 = render::plain(&spend_priority_lines(
+        &view(vec![account(
+            3,
+            "narrow40",
+            vec![balance("API credit", 200.0, USD, Some(at(HOUR)))],
+            Vec::new(),
+        )]),
+        &Ctx::new(40),
+    ));
+    assert!(narrow40.contains("Use or lose; drain today"), "{narrow40}");
 }
