@@ -39,6 +39,7 @@ pub struct AccountQuota {
     pub duplicates: Vec<Uuid>,
     pub main: Option<Meter>,
     pub secondary: Vec<Meter>,
+    pub hidden_meters: Vec<Meter>,
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
 }
@@ -77,7 +78,7 @@ pub struct UsedFraction(f64);
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct PositiveAmount(f64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unit {
     Credits,
     Tokens,
@@ -88,7 +89,7 @@ pub enum Unit {
     Money(Currency),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Currency([u8; 3]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

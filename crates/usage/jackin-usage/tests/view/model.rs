@@ -1732,6 +1732,7 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         duplicates: Vec::new(),
         main: None,
         secondary: Vec::new(),
+        hidden_meters: Vec::new(),
         notes: Vec::new(),
         facts: Vec::new(),
     };

@@ -5,6 +5,7 @@ mod balances;
 mod details;
 mod exact;
 mod model;
+mod priority;
 mod render;
 mod rows;
 mod width;

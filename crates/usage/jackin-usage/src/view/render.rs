@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use super::text;
+
 pub const WIDE: u16 = 80;
 pub const MINIMUM: u16 = 40;
 
@@ -62,7 +64,7 @@ impl Span {
     }
 
     pub fn width(&self) -> usize {
-        super::text::width(&self.text)
+        text::width(&self.text)
     }
 }
 
@@ -138,4 +140,57 @@ pub fn markup(lines: &[Line]) -> String {
         Tone::Warn => format!("[yellow]{}[/]", span.text),
         Tone::Crit => format!("[red]{}[/]", span.text),
     })
+}
+
+pub(super) fn table<const N: usize>(
+    headers: [&str; N],
+    rows: &[[(&str, Tone); N]],
+    fit: impl FnOnce(&mut [usize; N]),
+) -> Vec<Line> {
+    let mut widths = headers.map(text::width);
+    for row in rows {
+        for (width, (cell, _)) in widths.iter_mut().zip(row) {
+            *width = (*width).max(text::width(cell));
+        }
+    }
+    fit(&mut widths);
+    let mut lines = vec![
+        Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]),
+        Line::of(row_spans(
+            &widths,
+            &headers.map(|header| (header, Tone::Strong)),
+        )),
+        Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]),
+    ];
+    lines.extend(rows.iter().map(|row| Line::of(row_spans(&widths, row))));
+    lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
+    lines
+}
+
+pub(super) fn table_width(widths: &[usize]) -> usize {
+    widths.iter().map(|width| width + 3).sum::<usize>() + 1
+}
+
+fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
+    let mut out = left.to_owned();
+    for (index, width) in widths.iter().enumerate() {
+        if index > 0 {
+            out.push_str(join);
+        }
+        out.push_str(&"─".repeat(width + 2));
+    }
+    out.push_str(right);
+    out
+}
+
+fn row_spans(widths: &[usize], cells: &[(&str, Tone)]) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for (&width, &(cell, tone)) in widths.iter().zip(cells) {
+        spans.push(Span::plain("│ "));
+        let shown = text::truncate(cell, width);
+        spans.push(Span::new(text::pad(&shown, width), tone));
+        spans.push(Span::plain(" "));
+    }
+    spans.push(Span::plain("│"));
+    spans
 }

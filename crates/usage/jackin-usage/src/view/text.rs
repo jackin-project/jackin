@@ -5,7 +5,7 @@ use jackin_core::Timestamp;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{AccountQuota, Currency, Unit, UsedFraction};
+use super::model::{AccountQuota, Currency, ProviderGroup, Unit, UsedFraction};
 use super::render::{Line, Span, Tone};
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
@@ -229,7 +229,7 @@ pub fn rel(seconds: i64) -> String {
 fn local(at: Timestamp, utc_offset_secs: i32) -> Option<OffsetDateTime> {
     let utc = OffsetDateTime::from_unix_timestamp(at.0).ok()?;
     let offset = UtcOffset::from_whole_seconds(utc_offset_secs).ok()?;
-    Some(utc.to_offset(offset))
+    utc.checked_to_offset(offset)
 }
 
 fn day_name(at: OffsetDateTime) -> &'static str {
@@ -326,6 +326,15 @@ pub fn short_identity(identity: &str) -> String {
         format!("{}…", trimmed.chars().take(12).collect::<String>())
     } else {
         trimmed.to_owned()
+    }
+}
+
+pub(super) fn table_account_label(group: &ProviderGroup, account: &AccountQuota) -> String {
+    let compact = compact_account_label(group.provider, group.name, &account.label);
+    if account.is_duplicate() {
+        format!("{compact} #{}", account.short())
+    } else {
+        compact
     }
 }
 
@@ -525,7 +534,10 @@ pub fn truncate(text: &str, columns: usize) -> String {
     if width(text) <= columns {
         return text.to_owned();
     }
-    let keep = columns.max(1) - 1;
+    if columns == 0 {
+        return String::new();
+    }
+    let keep = columns - 1;
     let mut end = 0;
     for (index, ch) in text.char_indices() {
         let next = index + ch.len_utf8();
@@ -727,9 +739,18 @@ impl Flow {
                 return;
             }
         }
-        let mut chunk = " ".repeat(text.len() - text.trim_start().len());
+        let lead_end = text.len() - text.trim_start().len();
+        let lead = &text[..lead_end];
+        let parsed = tokens(text, &part.atoms);
+        let first_width = parsed.first().map_or(0, |token| width(token.text));
+        let mut chunk = if !lead.is_empty() && self.used + width(lead) + first_width <= self.columns
+        {
+            lead.to_owned()
+        } else {
+            String::new()
+        };
         let mut empty = true;
-        for token in tokens(text, &part.atoms) {
+        for token in parsed {
             let gap = usize::from(!empty && token.spaced);
             let reach = self.used + width(&chunk) + gap + width(token.text);
             if reach <= self.columns {
@@ -751,6 +772,13 @@ impl Flow {
             }
             if !empty {
                 self.push(std::mem::take(&mut chunk), tone);
+                self.turn();
+            }
+            let room = self.columns.saturating_sub(self.used + width(&chunk));
+            if room == 0 && !self.blank() {
+                if !chunk.is_empty() {
+                    self.push(std::mem::take(&mut chunk), tone);
+                }
                 self.turn();
             }
             let room = self.columns.saturating_sub(self.used + width(&chunk));

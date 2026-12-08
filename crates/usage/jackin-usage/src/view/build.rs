@@ -14,7 +14,8 @@ use super::model::{
     UsedFraction,
 };
 use crate::accounts::{
-    AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, UsageProvider,
+    AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
+    UsageProvider,
 };
 use crate::catalog;
 use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
@@ -78,27 +79,34 @@ pub fn build(
     now: Timestamp,
     utc_offset_secs: i32,
 ) -> Result<UsageView, ConnectionError> {
-    let settings = db.dashboard_settings()?;
-    let identities = db.identities()?;
+    let bundle = db.snapshot_bundle()?;
+    Ok(build_from_bundle(&bundle, filter, now, utc_offset_secs))
+}
+
+pub fn build_from_bundle(
+    bundle: &SnapshotBundle,
+    filter: &ViewFilter,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> UsageView {
     let mut sources = Vec::new();
-    for (index, (account, fetched_at, payload)) in db.snapshots()?.into_iter().enumerate() {
+    for (index, ((account, fetched_at, payload), failure)) in bundle.entries.iter().enumerate() {
         let wanted = filter
             .provider
             .is_none_or(|provider| provider == account.provider)
             && filter.account.is_none_or(|id| id == account.id);
         if wanted {
-            let failure = db.failure(account.id)?;
             sources.push(Source {
                 index,
-                identity: identities.get(&account.id).cloned(),
-                account,
-                fetched_at,
-                payload,
-                failure,
+                identity: bundle.identities.get(&account.id).cloned(),
+                account: account.clone(),
+                fetched_at: *fetched_at,
+                payload: payload.clone(),
+                failure: failure.clone(),
             });
         }
     }
-    Ok(assemble(&settings, &sources, now, utc_offset_secs))
+    assemble(&bundle.settings, &sources, now, utc_offset_secs)
 }
 
 fn threshold(remaining_percent: u8) -> UsedFraction {
@@ -158,9 +166,9 @@ fn quota(
 ) -> AccountQuota {
     let body = source.payload.as_ref();
     let hidden = &source.account.preferences.hidden;
-    let mut meters = body
+    let (mut meters, hidden_meters) = body
         .map(|body| {
-            meters(
+            split_meters(
                 body,
                 source.account.provider,
                 source.fetched_at,
@@ -226,6 +234,7 @@ fn quota(
             .collect(),
         main,
         secondary: meters,
+        hidden_meters,
         notes: body
             .map(|body| {
                 notes(
@@ -345,16 +354,26 @@ fn best<K: Ord>(
     found.map(|(position, _)| position)
 }
 
-fn meters(
+fn split_meters(
     body: &Value,
     provider: UsageProvider,
     fetched_at: Option<i64>,
     now: Timestamp,
     hidden: &BTreeSet<String>,
-) -> Vec<Meter> {
-    visible_resources(body, hidden)
-        .filter_map(|(key, resource)| meter(key, resource, provider, fetched_at, now))
-        .collect()
+) -> (Vec<Meter>, Vec<Meter>) {
+    let mut shown = Vec::new();
+    let mut masked = Vec::new();
+    for (key, resource) in body["resources"].as_object().into_iter().flatten() {
+        let Some(entry) = meter(key, resource, provider, fetched_at, now) else {
+            continue;
+        };
+        if hidden.contains(key.as_str()) {
+            masked.push(entry);
+        } else {
+            shown.push(entry);
+        }
+    }
+    (shown, masked)
 }
 
 fn visible_resources<'a>(
@@ -402,7 +421,12 @@ fn identify(key: &str, resource: &Value) -> (String, Role) {
     }
     let role = if key.starts_with("general/") {
         Role::Overall
-    } else if key.starts_with("spark") || key.starts_with("3p-") || key.starts_with("gemini-") {
+    } else if key.starts_with("spark")
+        || key.starts_with("3p-")
+        || key.starts_with("gemini-")
+        || key.ends_with("/interval")
+        || key.ends_with("/weekly")
+    {
         Role::Scoped
     } else {
         Role::Addon
