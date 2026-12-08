@@ -41,6 +41,7 @@ pub struct SpendPriorityExport {
     pub deadline: String,
     pub deadline_at: i64,
     pub run: String,
+    pub recommendation: String,
 }
 
 impl From<SpendPriorityRow> for SpendPriorityExport {
@@ -56,6 +57,7 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             deadline: row.deadline,
             deadline_at: row.deadline_at.0,
             run: row.run,
+            recommendation: row.recommendation,
         }
     }
 }

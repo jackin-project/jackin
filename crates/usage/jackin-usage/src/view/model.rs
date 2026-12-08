@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
-const SHORT_ID: usize = 8;
+pub(super) const SHORT_ID: usize = 8;
 const COMPARE_EPSILON: f64 = 1e-9;
 
 #[derive(Clone, Debug, PartialEq)]

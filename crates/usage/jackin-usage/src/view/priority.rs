@@ -8,7 +8,6 @@ use jackin_core::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::accounts::UsageProvider;
 use crate::state::LastOutcome;
 
 use super::balances::{expiry_text, short_amount};
@@ -16,13 +15,14 @@ use super::model::{
     AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
     UsedFraction,
 };
-use super::render::{self, Align, Ctx, Line, Span, Tone};
+use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
 use super::text;
 
 pub const SPEND_PRIORITY_MIN_WIDTH: u16 = 100;
 
 const DAY: i64 = 86_400;
+const SPEND_HORIZON: i64 = 14 * DAY;
 const HOUR: i64 = 3_600;
 const TWO_HOURS: i64 = 7_200;
 const MAX_USED: f64 = 0.90;
@@ -73,6 +73,19 @@ pub struct SpendPriorityRow {
 struct Candidate {
     row: SpendPriorityRow,
     remaining: Remaining,
+    steps: Vec<Step>,
+}
+
+struct Step {
+    kind: SpendKind,
+    remaining: Remaining,
+    spendable_spans: Vec<Span>,
+    plain_label: String,
+    deadline_at: Timestamp,
+    deadline_is_clock: bool,
+    deadline_tone_override: Option<Tone>,
+    plan: String,
+    plan_tone: Tone,
 }
 
 struct Balance<'a> {
@@ -88,13 +101,15 @@ struct Quota<'a> {
     used: f64,
 }
 
+struct ReadyReset<'a> {
+    kind: &'a str,
+    expires_at: Timestamp,
+    count: u128,
+}
+
 impl Quota<'_> {
     fn left(&self) -> f64 {
         1.0 - self.used
-    }
-
-    fn left_percent(&self) -> String {
-        text::percent(UsedFraction::new(self.left()))
     }
 
     fn elapsed(&self, remaining: i64) -> f64 {
@@ -106,8 +121,6 @@ impl Quota<'_> {
             })
     }
 }
-
-type ResetBuckets<'a> = BTreeMap<(&'a str, Timestamp), u128>;
 
 #[derive(Clone, Copy)]
 enum Remaining {
@@ -150,6 +163,13 @@ impl Remaining {
 }
 
 pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
+    spend_priority_candidates(view)
+        .into_iter()
+        .map(|candidate| candidate.row)
+        .collect()
+}
+
+fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
     let mut candidates: Vec<_> = canonical_accounts(view)
         .filter_map(|(group, account)| account_candidate(view, group, account))
         .collect();
@@ -164,12 +184,8 @@ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
             .then_with(|| left.row.spendable.cmp(&right.row.spendable))
             .then_with(|| left.row.account_id.cmp(&right.row.account_id))
     });
-    let mut rows: Vec<_> = candidates
-        .into_iter()
-        .map(|candidate| candidate.row)
-        .collect();
-    assign_ranks(&mut rows, view.now);
-    rows
+    assign_ranks(&mut candidates, view.now);
+    candidates
 }
 
 fn account_candidate(
@@ -178,63 +194,63 @@ fn account_candidate(
     account: &AccountQuota,
 ) -> Option<Candidate> {
     let resets = ready_resets(account, view.now);
-    let total_resets = resets.values().sum();
     let quota = quota_window(account, view.now, &resets);
     let balances = expiring_balances(account, view.now);
-    let balance = balances.first();
-    let reset = resets.keys().map(|(_, expires)| *expires).min();
-    let (deadline_at, kind, remaining) = [
-        balance.map(|balance| {
-            (
-                balance.expires_at,
-                SpendKind::ExpiringBalance,
-                balance.remaining,
-            )
-        }),
-        reset.map(|at| (at, SpendKind::ResetCredit, Remaining::Count(total_resets))),
-        quota.as_ref().map(|quota| {
-            (
-                quota.resets_at,
-                SpendKind::QuotaWindow,
-                Remaining::Fraction(quota.left()),
-            )
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .min_by_key(|(at, kind, _)| (*at, *kind))?;
-    let deadline = if kind == SpendKind::QuotaWindow {
-        let distance = text::rel(deadline_at.0.saturating_sub(view.now.0));
-        let clock = text::clock(deadline_at, view.now, view.utc_offset_secs);
+    let mut steps = match quota {
+        Some(quota) => quota_steps(view, account, &quota, &balances, &resets),
+        None => standalone_steps(view, &balances, &resets),
+    };
+    if steps.len() > 1 {
+        for (index, step) in steps.iter_mut().enumerate() {
+            step.plan = format!("{}. {}", index + 1, step.plan);
+        }
+    }
+    let first = steps.first()?;
+    let earliest = steps
+        .iter()
+        .min_by_key(|step| (step.deadline_at, step.kind))?;
+    let remaining = match earliest.remaining {
+        Remaining::Count(_) => Remaining::Count(
+            steps
+                .iter()
+                .filter_map(|step| match step.remaining {
+                    Remaining::Count(count) => Some(count),
+                    _ => None,
+                })
+                .sum(),
+        ),
+        amount => amount,
+    };
+    let at = earliest.deadline_at;
+    let deadline = if earliest.deadline_is_clock {
+        let distance = text::rel(at.0.saturating_sub(view.now.0));
+        let clock = text::clock(at, view.now, view.utc_offset_secs);
         format!("in {distance} · {clock}")
     } else {
-        expiry_text(Some(deadline_at), view)
+        expiry_text(Some(at), view)
     };
-    let (recommendation, recommendation_tone) = recommendation(
-        view,
-        group.provider,
-        quota.as_ref(),
-        balance,
-        &resets,
-        deadline_at,
-    );
     Some(Candidate {
         row: SpendPriorityRow {
             rank: 0,
             parallel_count: 0,
             account_id: account.id,
-            kind,
+            kind: earliest.kind,
             provider: group.name.to_owned(),
             account: text::table_account_label(group, account),
-            spendable: spendable(account, quota.as_ref(), &balances, &resets, total_resets),
+            spendable: first.plain_label.clone(),
             deadline,
-            deadline_at,
+            deadline_at: at,
             run: String::new(),
-            recommendation,
-            recommendation_tone,
+            recommendation: first.plan.clone(),
+            recommendation_tone: first.plan_tone,
         },
         remaining,
+        steps,
     })
+}
+
+fn in_spend_horizon(at: Timestamp, now: Timestamp) -> bool {
+    at > now && at.0.saturating_sub(now.0) <= SPEND_HORIZON
 }
 
 fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>> {
@@ -249,7 +265,11 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                 unit,
                 approx,
                 expires_at: Some(at),
-            } if key != "payAsYouGo" && amount.is_finite() && *amount > 0.0 && *at > now => {
+            } if key != "payAsYouGo"
+                && amount.is_finite()
+                && *amount > 0.0
+                && in_spend_horizon(*at, now) =>
+            {
                 Some(Balance {
                     label: label.strip_suffix(" balance").unwrap_or(label),
                     amount: short_amount(*amount, *unit),
@@ -268,63 +288,6 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
             .then_with(|| left.amount.cmp(&right.amount))
     });
     balances
-}
-
-fn spendable(
-    account: &AccountQuota,
-    quota: Option<&Quota<'_>>,
-    balances: &[Balance<'_>],
-    resets: &ResetBuckets<'_>,
-    total_resets: u128,
-) -> String {
-    let reset_kind = resets
-        .first_key_value()
-        .map(|((kind, _), _)| *kind)
-        .filter(|first| resets.keys().all(|(kind, _)| kind == first));
-    let mut pools = Vec::new();
-    if let Some(quota) = quota {
-        let name = if quota.meter.name == "General weekly"
-            && !account
-                .meters()
-                .chain(&account.hidden_meters)
-                .any(|meter| meter.name == "Weekly")
-        {
-            "Weekly"
-        } else {
-            quota.meter.name.as_str()
-        };
-        pools.push(format!("{name} {} left", quota.left_percent()));
-    }
-    if total_resets > 0 && quota.is_some() {
-        pools.push(reset_count(total_resets));
-    }
-    pools.extend(balances.iter().map(|balance| {
-        if quota.is_some() || balance.label.is_empty() {
-            balance.amount.clone()
-        } else {
-            format!("{} · {}", balance.amount, balance.label)
-        }
-    }));
-    if total_resets > 0 && quota.is_none() {
-        let summary = match (balances.is_empty(), reset_kind) {
-            (true, Some(kind)) => {
-                let kind = if kind == "reset" { "limit" } else { kind };
-                format!("{total_resets} ready {kind} {}", reset_noun(total_resets))
-            }
-            (true, None) => format!("{total_resets} ready {}", reset_noun(total_resets)),
-            (false, _) => reset_count(total_resets),
-        };
-        pools.push(summary);
-    }
-    pools.join(" + ")
-}
-
-fn reset_count(count: u128) -> String {
-    format!("{count} {}", reset_noun(count))
-}
-
-fn reset_noun(count: u128) -> &'static str {
-    if count == 1 { "reset" } else { "resets" }
 }
 
 pub(super) fn canonical_accounts(
@@ -391,25 +354,35 @@ fn balance_remaining(amount: f64, unit: Unit, approx: Option<(f64, Currency)>) -
     Remaining::Native { unit, amount }
 }
 
-fn ready_resets(account: &AccountQuota, now: Timestamp) -> ResetBuckets<'_> {
+fn ready_resets(account: &AccountQuota, now: Timestamp) -> Vec<ReadyReset<'_>> {
     let mut by_bucket = BTreeMap::new();
     for credit in reset_credits(account) {
-        if credit.status == ResetStatus::Ready && credit.remaining > 0 && credit.expires_at > now {
+        if credit.status == ResetStatus::Ready
+            && credit.remaining > 0
+            && in_spend_horizon(credit.expires_at, now)
+        {
             *by_bucket
-                .entry((credit.kind.as_str(), credit.expires_at))
+                .entry((credit.expires_at, credit.kind.as_str()))
                 .or_insert(0) += u128::from(credit.remaining);
         }
     }
     by_bucket
+        .into_iter()
+        .map(|((expires_at, kind), count)| ReadyReset {
+            kind,
+            expires_at,
+            count,
+        })
+        .collect()
 }
 
-fn matching_resets<'a>(
-    resets: &'a ResetBuckets<'_>,
+fn matching_resets<'a, 'b>(
+    resets: &'a [ReadyReset<'b>],
     meter: &'a Meter,
-) -> impl Iterator<Item = (Timestamp, u128)> + 'a {
-    resets.iter().filter_map(move |(&(kind, at), &remaining)| {
-        reset_matches_meter(kind, meter).then_some((at, remaining))
-    })
+) -> impl Iterator<Item = &'a ReadyReset<'b>> {
+    resets
+        .iter()
+        .filter(move |reset| reset_matches_meter(reset.kind, meter))
 }
 
 fn is_session_key(key: &str) -> bool {
@@ -474,7 +447,7 @@ fn blocked_by_limit(
 fn quota_window<'a>(
     account: &'a AccountQuota,
     now: Timestamp,
-    resets: &ResetBuckets<'_>,
+    resets: &[ReadyReset<'_>],
 ) -> Option<Quota<'a>> {
     account
         .meters()
@@ -483,7 +456,7 @@ fn quota_window<'a>(
             let used = meter.fraction().get();
             (is_long_window(meter)
                 && !meter.rolled_over
-                && resets_at > now
+                && in_spend_horizon(resets_at, now)
                 && used < 1.0 - EPSILON
                 && (used <= MAX_USED + EPSILON || matching_resets(resets, meter).next().is_some())
                 && !blocked_by_limit(account, meter, resets_at, now))
@@ -501,92 +474,263 @@ fn quota_window<'a>(
         })
 }
 
-fn recommendation(
+fn standalone_steps(
     view: &UsageView,
-    provider: UsageProvider,
-    quota: Option<&Quota<'_>>,
-    balance: Option<&Balance<'_>>,
-    resets: &ResetBuckets<'_>,
-    deadline_at: Timestamp,
-) -> (String, Tone) {
-    let remaining = |at: Timestamp| at.0.saturating_sub(view.now.0);
-    let Some(quota) = quota else {
-        return match balance {
-            Some(balance) if balance.expires_at == deadline_at => {
-                balance_recommendation(view, provider, balance)
-            }
-            _ => reset_recommendation(remaining(deadline_at)),
-        };
-    };
-    let quota_remaining = remaining(quota.resets_at);
-    let collision_boundary = quota.resets_at.0.saturating_add(DAY);
-    let soonest_reset = resets.keys().map(|(_, at)| *at).min();
-    let reset = matching_resets(resets, quota.meter).map(|(at, _)| at).min();
-    if let Some(balance) = balance.filter(|balance| {
-        balance.expires_at < quota.resets_at
-            && soonest_reset.is_none_or(|at| balance.expires_at <= at)
-    }) {
-        let balance_remaining = remaining(balance.expires_at);
-        let tone = if balance_remaining <= DAY {
-            Tone::Crit
-        } else if balance_remaining <= 14 * DAY {
-            Tone::Warn
-        } else {
+    balances: &[Balance<'_>],
+    resets: &[ReadyReset<'_>],
+) -> Vec<Step> {
+    let single = balances.len() + resets.len() == 1;
+    let mut steps: Vec<_> = balances
+        .iter()
+        .map(|balance| {
+            let plan = if single {
+                balance_recommendation(view, balance)
+            } else {
+                dated_balance_plan(view, balance)
+            };
+            balance_step(view, balance, plan)
+        })
+        .chain(resets.iter().map(|reset| {
+            let plan = if single {
+                reset_recommendation(seconds_left(view, reset.expires_at))
+            } else {
+                staged_reset_plan(view, reset)
+            };
+            reset_step(reset, plan, Tone::Plain, None)
+        }))
+        .collect();
+    steps.sort_by_key(|step| (step.deadline_at, step.kind));
+    steps
+}
+
+fn quota_steps(
+    view: &UsageView,
+    account: &AccountQuota,
+    quota: &Quota<'_>,
+    balances: &[Balance<'_>],
+    resets: &[ReadyReset<'_>],
+) -> Vec<Step> {
+    let name = quota_name(account, quota.meter);
+    let scope = name.to_ascii_lowercase();
+    let (collisions, buffers): (Vec<_>, Vec<_>) = matching_resets(resets, quota.meter)
+        .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
+    let cutoff = collisions.first().map(|reset| reset.expires_at);
+    let balance_split = balances.partition_point(|balance| {
+        balance.expires_at < quota.resets_at && cutoff.is_none_or(|at| balance.expires_at <= at)
+    });
+    let mut steps: Vec<_> = balances[..balance_split]
+        .iter()
+        .enumerate()
+        .map(|(index, balance)| {
+            let plan = if index == 0 {
+                "Spend prepaid first".to_owned()
+            } else {
+                dated_balance_plan(view, balance)
+            };
+            balance_step(view, balance, plan)
+        })
+        .collect();
+    if balances.is_empty()
+        && let Some(reset) = resets.iter().find(|reset| {
+            !reset_matches_meter(reset.kind, quota.meter)
+                && reset.expires_at < quota.resets_at
+                && cutoff.is_none_or(|at| reset.expires_at < at)
+        })
+    {
+        steps.push(reset_step(
+            reset,
+            staged_reset_plan(view, reset),
+            Tone::Plain,
+            None,
+        ));
+    }
+    let remaining = seconds_left(view, quota.resets_at);
+    let recommendation = quota_recommendation(quota, remaining);
+    let plan = if let Some(at) = cutoff {
+        (
+            format!("Burn {scope} before {}", deadline_date(view, at)),
+            urgent(seconds_left(view, at)),
+        )
+    } else if !steps.is_empty() {
+        (format!("Burn {scope} next"), recommendation.1)
+    } else if !balances.is_empty() || !buffers.is_empty() {
+        let tone = if !balances.is_empty() && (remaining <= DAY || recommendation.1 == Tone::Warn) {
+            urgent(remaining)
+        } else if buffers.is_empty() {
             Tone::Plain
+        } else {
+            reset_buffer_quota_tone(quota, remaining)
         };
-        return (format!("Use {} first, weekly next", balance.amount), tone);
-    }
-    let matching_collision =
-        quota.used < 0.95 && reset.is_some_and(|at| at.0 <= collision_boundary);
-    if let Some(at) = soonest_reset
-        && balance.is_none_or(|balance| at < balance.expires_at)
-        && at <= quota.resets_at
-        && (!matching_collision || reset.is_none_or(|matching| at < matching))
-    {
-        return reset_recommendation(remaining(at));
-    }
-    if matching_collision {
-        let percent = quota.left_percent();
-        let text = match balance {
-            Some(balance) => format!("Burn {percent} + reset, then {}", balance.amount),
-            None => format!("Burn {percent} + claim reset"),
-        };
-        return (text, urgent(remaining(deadline_at)));
-    }
-    if let Some(balance) =
-        balance.filter(|balance| balance.expires_at.0 <= quota.resets_at.0.saturating_add(14 * DAY))
-    {
-        let balance_remaining = remaining(balance.expires_at);
-        if quota.resets_at <= balance.expires_at {
-            let tone = if quota_remaining <= 3 * DAY || balance_remaining <= 14 * DAY {
+        (format!("Burn {scope} first"), tone)
+    } else {
+        recommendation
+    };
+    steps.push(quota_step(view, quota, name, plan));
+    let (first_collisions, later_collisions) =
+        collisions.split_at(collisions.partition_point(|reset| Some(reset.expires_at) == cutoff));
+    steps.extend(
+        first_collisions
+            .iter()
+            .map(|reset| colliding_reset_step(view, reset)),
+    );
+    let mut following: Vec<_> = balances[balance_split..]
+        .iter()
+        .map(|balance| balance_step(view, balance, dated_balance_plan(view, balance)))
+        .chain(
+            later_collisions
+                .iter()
+                .map(|reset| colliding_reset_step(view, reset)),
+        )
+        .chain(buffers.into_iter().map(|reset| {
+            let tone = if seconds_left(view, reset.expires_at) <= 3 * DAY {
                 Tone::Warn
             } else {
-                Tone::Plain
+                Tone::Dim
             };
-            return (
-                format!("Burn {}, then {}", quota.left_percent(), balance.amount),
+            reset_step(
+                reset,
+                ("Reset buffer; claim at cap".to_owned(), tone),
                 tone,
-            );
-        }
-        let tone = if balance_remaining <= DAY {
-            Tone::Crit
-        } else if balance_remaining <= 14 * DAY {
-            Tone::Warn
-        } else {
-            Tone::Plain
-        };
-        return (format!("Use {} first, weekly next", balance.amount), tone);
+                None,
+            )
+        }))
+        .collect();
+    following.sort_by_key(|step| (step.deadline_at, step.kind));
+    steps.extend(following);
+    steps
+}
+
+fn quota_name<'a>(account: &AccountQuota, meter: &'a Meter) -> &'a str {
+    if meter.name == "General weekly"
+        && !account
+            .meters()
+            .chain(&account.hidden_meters)
+            .any(|meter| meter.name == "Weekly")
+    {
+        "Weekly"
+    } else {
+        &meter.name
     }
-    if let Some(reset) = reset {
-        if reset.0 <= collision_boundary {
-            return reset_recommendation(remaining(reset));
-        }
-        let count = matching_resets(resets, quota.meter)
-            .map(|(_, count)| count)
-            .sum();
-        return reset_buffer_recommendation(quota, quota_remaining, count);
+}
+
+fn quota_step(
+    view: &UsageView,
+    quota: &Quota<'_>,
+    name: &str,
+    (plan, plan_tone): (String, Tone),
+) -> Step {
+    let fraction = UsedFraction::new(quota.used);
+    let (filled, free) = text::bar(fraction);
+    let percent = text::percent(fraction);
+    let bar_tone = text::tone_for(quota.meter.fraction(), view.warn_at, view.critical_at);
+    let pct_tone = if bar_tone == Tone::Ok {
+        Tone::Plain
+    } else {
+        bar_tone
+    };
+    Step {
+        kind: SpendKind::QuotaWindow,
+        remaining: Remaining::Fraction(quota.left()),
+        spendable_spans: vec![
+            Span::plain(format!("{name}  ")),
+            Span::new(filled, bar_tone),
+            Span::dim(free),
+            Span::plain(" "),
+            Span::new(format!("{percent:>4}"), pct_tone),
+            Span::plain(" used"),
+        ],
+        plain_label: format!("{name} {percent} used"),
+        deadline_at: quota.resets_at,
+        deadline_is_clock: true,
+        deadline_tone_override: None,
+        plan,
+        plan_tone,
     }
-    quota_recommendation(quota, quota_remaining)
+}
+
+fn balance_step(view: &UsageView, balance: &Balance<'_>, plan: String) -> Step {
+    let suffix = if balance.label.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", balance.label)
+    };
+    let tone = urgent(seconds_left(view, balance.expires_at));
+    Step {
+        kind: SpendKind::ExpiringBalance,
+        remaining: balance.remaining,
+        spendable_spans: vec![Span::strong(&balance.amount), Span::dim(&suffix)],
+        plain_label: format!("{}{suffix}", balance.amount),
+        deadline_at: balance.expires_at,
+        deadline_is_clock: false,
+        deadline_tone_override: Some(tone),
+        plan,
+        plan_tone: tone,
+    }
+}
+
+fn reset_step(
+    reset: &ReadyReset<'_>,
+    (plan, plan_tone): (String, Tone),
+    spendable_tone: Tone,
+    deadline_tone_override: Option<Tone>,
+) -> Step {
+    let kind = if reset.kind == "reset" {
+        "limit"
+    } else {
+        reset.kind
+    };
+    let noun = if reset.count == 1 { "reset" } else { "resets" };
+    let plain_label = format!("{} ready {kind} {noun}", reset.count);
+    Step {
+        kind: SpendKind::ResetCredit,
+        remaining: Remaining::Count(reset.count),
+        spendable_spans: vec![Span::new(&plain_label, spendable_tone)],
+        plain_label,
+        deadline_at: reset.expires_at,
+        deadline_is_clock: false,
+        deadline_tone_override,
+        plan,
+        plan_tone,
+    }
+}
+
+fn colliding_reset_step(view: &UsageView, reset: &ReadyReset<'_>) -> Step {
+    let tone = urgent(seconds_left(view, reset.expires_at));
+    Step {
+        deadline_is_clock: true,
+        ..reset_step(
+            reset,
+            ("Claim & burn before expiry".to_owned(), tone),
+            Tone::Plain,
+            Some(tone),
+        )
+    }
+}
+
+fn dated_balance_plan(view: &UsageView, balance: &Balance<'_>) -> String {
+    format!(
+        "Spend {} before {}",
+        balance.amount,
+        deadline_date(view, balance.expires_at)
+    )
+}
+
+fn seconds_left(view: &UsageView, at: Timestamp) -> i64 {
+    at.0.saturating_sub(view.now.0)
+}
+
+fn deadline_date(view: &UsageView, at: Timestamp) -> String {
+    text::deadline_date(at, view.now, view.utc_offset_secs)
+}
+
+fn staged_reset_plan(view: &UsageView, reset: &ReadyReset<'_>) -> (String, Tone) {
+    let remaining = seconds_left(view, reset.expires_at);
+    let plan = if remaining <= DAY {
+        "Claim & burn before expiry"
+    } else {
+        "Redeem before expiry"
+    };
+    (plan.to_owned(), text::deadline_tone(remaining))
 }
 
 fn urgent(remaining: i64) -> Tone {
@@ -605,16 +749,13 @@ fn warn_near_expiry(remaining: i64) -> Tone {
     }
 }
 
-fn reset_buffer_recommendation(quota: &Quota<'_>, remaining: i64, count: u128) -> (String, Tone) {
-    if quota.used < 0.03 && quota.elapsed(remaining) >= 0.15 {
-        (
-            "Untouched; burn weekly first".to_owned(),
-            warn_near_expiry(remaining),
-        )
-    } else if remaining <= 36 * HOUR && quota.used <= 0.70 {
-        ("Use or lose; reset buffer".to_owned(), urgent(remaining))
+fn reset_buffer_quota_tone(quota: &Quota<'_>, remaining: i64) -> Tone {
+    if remaining <= 36 * HOUR && quota.used <= 0.70 {
+        urgent(remaining)
+    } else if quota.used < 0.03 && quota.elapsed(remaining) >= 0.15 {
+        warn_near_expiry(remaining)
     } else {
-        (format!("Burn weekly; {count} reset buffer"), Tone::Plain)
+        Tone::Plain
     }
 }
 
@@ -636,26 +777,15 @@ fn quota_recommendation(quota: &Quota<'_>, remaining: i64) -> (String, Tone) {
     (text.to_owned(), tone)
 }
 
-fn balance_recommendation(
-    view: &UsageView,
-    provider: UsageProvider,
-    balance: &Balance<'_>,
-) -> (String, Tone) {
-    let remaining = balance.expires_at.0.saturating_sub(view.now.0);
+fn balance_recommendation(view: &UsageView, balance: &Balance<'_>) -> String {
+    let remaining = seconds_left(view, balance.expires_at);
     if remaining <= DAY {
-        ("Use or lose; drain today".to_owned(), Tone::Crit)
+        "Use or lose; drain today".to_owned()
     } else if remaining <= 3 * DAY {
-        ("Expiring soon; route API".to_owned(), Tone::Warn)
-    } else if remaining <= 14 * DAY {
-        let date = text::deadline_date(balance.expires_at, view.now, view.utc_offset_secs);
-        (format!("Spend before {date}; route API"), Tone::Warn)
+        "Expiring soon; route API".to_owned()
     } else {
-        let tag = match provider {
-            UsageProvider::OpenAiPlatform => "OpenAI",
-            UsageProvider::GoogleCloudBilling => "GCP",
-            _ => provider.metric_group(),
-        };
-        (format!("Long runway; route {tag} spend"), Tone::Dim)
+        let date = deadline_date(view, balance.expires_at);
+        format!("Spend before {date}; route API")
     }
 }
 
@@ -673,17 +803,19 @@ fn reset_recommendation(remaining: i64) -> (String, Tone) {
     (text.to_owned(), tone)
 }
 
-fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
+fn assign_ranks(mut candidates: &mut [Candidate], now: Timestamp) {
     let mut rank = 1;
-    while let Some(leader) = rows.first() {
-        let leader = leader.deadline_at.0;
+    while let Some(leader) = candidates.first() {
+        let leader = leader.row.deadline_at.0;
         let proximity = if leader.saturating_sub(now.0) >= DAY {
             DAY
         } else {
             TWO_HOURS
         };
-        let end = rows.partition_point(|row| row.deadline_at.0 <= leader.saturating_add(proximity));
-        let (group, rest) = rows.split_at_mut(end);
+        let end = candidates.partition_point(|candidate| {
+            candidate.row.deadline_at.0 <= leader.saturating_add(proximity)
+        });
+        let (group, rest) = candidates.split_at_mut(end);
         let parallel_count = group.len();
         let run = if parallel_count > 1 {
             format!("parallel ({parallel_count})")
@@ -692,31 +824,31 @@ fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
         } else {
             "next".to_owned()
         };
-        for row in group {
-            row.rank = rank;
-            row.parallel_count = parallel_count;
-            row.run.clone_from(&run);
+        for candidate in group {
+            candidate.row.rank = rank;
+            candidate.row.parallel_count = parallel_count;
+            candidate.row.run.clone_from(&run);
         }
-        rows = rest;
+        candidates = rest;
         rank += 1;
     }
 }
 
 pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let rows = spend_priority_rows(view);
-    if rows.is_empty() {
+    let candidates = spend_priority_candidates(view);
+    let Some(last) = candidates.last() else {
         return Vec::new();
-    }
+    };
     let mut lines = vec![Line::of(vec![Span::strong(format!(
         "Spend first ({})",
-        rows.len()
+        candidates.len()
     ))])];
     if ctx.width >= SPEND_PRIORITY_MIN_WIDTH {
-        lines.extend(table_lines(view, &rows, ctx.columns()));
+        lines.extend(table_lines(view, &candidates, ctx.columns()));
     } else {
-        let rank_width = rows.last().map_or(1, |row| row.rank.to_string().len());
-        for row in &rows {
-            lines.extend(narrow_lines(view, row, rank_width, ctx.columns()));
+        let rank_width = last.row.rank.to_string().len();
+        for candidate in &candidates {
+            lines.extend(narrow_lines(view, candidate, rank_width, ctx.columns()));
         }
     }
     lines
@@ -730,23 +862,37 @@ struct Deadline {
 }
 
 impl Deadline {
-    fn new(view: &UsageView, at: Timestamp) -> Self {
-        let seconds = at.0.saturating_sub(view.now.0);
+    fn new(view: &UsageView, step: &Step) -> Self {
+        let seconds = seconds_left(view, step.deadline_at);
         Self {
             relative: text::rel(seconds),
-            date: text::deadline_date(at, view.now, view.utc_offset_secs),
-            relative_tone: text::deadline_tone(seconds),
-            date_tone: text::deadline_date_tone(seconds),
+            date: deadline_date(view, step.deadline_at),
+            relative_tone: step
+                .deadline_tone_override
+                .unwrap_or_else(|| text::deadline_tone(seconds)),
+            date_tone: step
+                .deadline_tone_override
+                .unwrap_or_else(|| text::deadline_date_tone(seconds)),
         }
     }
 }
 
+fn tree_connector(index: usize, count: usize) -> Span {
+    Span::dim(if index + 1 == count {
+        "└─ "
+    } else {
+        "├─ "
+    })
+}
+
 fn narrow_lines(
     view: &UsageView,
-    row: &SpendPriorityRow,
+    candidate: &Candidate,
     rank_width: usize,
     columns: usize,
 ) -> Vec<Line> {
+    let row = &candidate.row;
+    let first = &candidate.steps[0];
     let rank = Span::strong(format!("  {:>rank_width$}  ", row.rank));
     let indent_width = rank.width();
     let cells = [
@@ -768,77 +914,154 @@ fn narrow_lines(
         .map(|(cell, width)| text::truncate(cell, width))
         .collect::<Vec<_>>()
         .join(" · ");
-    let deadline = Deadline::new(view, row.deadline_at);
+    let deadline = Deadline::new(view, first);
     let indent = " ".repeat(indent_width);
-    let timing = vec![
+    let mut timing = vec![
         Span::plain(indent.clone()),
         Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
-        Span::dim(format!(" ({})", deadline.date)),
+        Span::new(
+            format!(" ({})", deadline.date),
+            first.deadline_tone_override.unwrap_or(Tone::Dim),
+        ),
     ];
     let timing_width: usize = timing.iter().map(Span::width).sum();
     let plan = Span::new(row.recommendation.as_str(), row.recommendation_tone);
-    let fit = |spans: Vec<Span>| -> Line {
-        let mut room = columns;
-        Line::of(
-            spans
-                .into_iter()
-                .map(|mut span| {
-                    if span.width() > room {
-                        span.text = text::truncate(&span.text, room);
-                    }
-                    room = room.saturating_sub(span.width());
-                    span
-                })
-                .collect(),
-        )
-    };
-    if timing_width + text::width(" · ") + plan.width() <= columns {
-        let mut combined = timing;
-        combined.push(Span::plain(" · "));
-        combined.push(plan);
-        return vec![Line::of(vec![rank, Span::plain(identity)]), fit(combined)];
-    }
-    let mut lines = vec![Line::of(vec![rank, Span::plain(identity)]), fit(timing)];
-    let wrapped = text::wrap(
-        vec![Span::plain(indent)],
-        indent_width,
-        &[text::Part::new(
-            row.recommendation.as_str(),
-            row.recommendation_tone,
-        )],
+    let mut lines = vec![Line::of(render::truncate_spans(
+        vec![rank, Span::plain(identity)],
         columns,
+    ))];
+    if timing_width + text::width(" · ") + plan.width() <= columns {
+        timing.push(Span::plain(" · "));
+        timing.push(plan);
+        lines.push(Line::of(timing));
+    } else {
+        lines.push(Line::of(render::truncate_spans(timing, columns)));
+        lines.extend(text::wrap(
+            vec![Span::plain(indent.clone())],
+            indent_width,
+            &[text::Part::new(plan.text, plan.tone)],
+            columns,
+        ));
+    }
+    lines.extend(
+        candidate
+            .steps
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(index, step)| {
+                let deadline = Deadline::new(view, step);
+                Line::of(render::truncate_spans(
+                    vec![
+                        Span::plain(&indent),
+                        tree_connector(index, candidate.steps.len()),
+                        Span::plain(&step.plain_label),
+                        Span::plain(" · "),
+                        Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
+                        Span::new(
+                            format!(" ({})", deadline.date),
+                            step.deadline_tone_override.unwrap_or(Tone::Dim),
+                        ),
+                        Span::plain(" · "),
+                        Span::new(&step.plan, step.plan_tone),
+                    ],
+                    columns,
+                ))
+            }),
     );
-    lines.extend(wrapped);
     lines
 }
 
-fn table_lines(view: &UsageView, rows: &[SpendPriorityRow], columns: usize) -> Vec<Line> {
-    let formatted: Vec<_> = rows
-        .iter()
-        .map(|row| (row.rank.to_string(), Deadline::new(view, row.deadline_at)))
-        .collect();
-    let cells: Vec<_> = rows
-        .iter()
-        .zip(&formatted)
-        .map(|(row, (rank, deadline))| {
-            [
-                (rank.as_str(), Tone::Strong),
-                (row.provider.as_str(), Tone::Plain),
-                (row.account.as_str(), Tone::Plain),
-                (row.spendable.as_str(), Tone::Plain),
-                (deadline.relative.as_str(), deadline.relative_tone),
-                (deadline.date.as_str(), deadline.date_tone),
-                (row.recommendation.as_str(), row.recommendation_tone),
-            ]
-        })
-        .collect();
-    render::table_aligned(HEADERS, ALIGNMENTS, &cells, |widths| {
+fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Line> {
+    let mut rows = Vec::new();
+    let mut previous_rank = None;
+    let mut spendable_min = 26;
+    for candidate in candidates {
+        let row = &candidate.row;
+        if previous_rank.is_some_and(|rank| rank != row.rank) {
+            rows.push(RowKind::Divider);
+        }
+        previous_rank = Some(row.rank);
+        for (index, step) in candidate.steps.iter().enumerate() {
+            let identity = if index == 0 {
+                [
+                    Cell::styled(row.rank.to_string(), Tone::Strong),
+                    Cell::plain(&row.provider),
+                    Cell::styled(&row.account, Tone::Strong),
+                ]
+            } else {
+                [Cell::plain(""), Cell::plain(""), Cell::plain("")]
+            };
+            let mut spendable = step.spendable_spans.clone();
+            if index > 0 {
+                spendable.insert(0, tree_connector(index, candidate.steps.len()));
+            }
+            let mut spendable = Cell::from_spans(spendable);
+            if step.kind == SpendKind::QuotaWindow {
+                spendable = spendable.shrink_at(usize::from(index > 0));
+                if index > 0 {
+                    spendable_min = 29;
+                }
+            }
+            let [rank, provider, account] = identity;
+            let deadline = Deadline::new(view, step);
+            let cells = [
+                rank,
+                provider,
+                account,
+                spendable,
+                Cell::styled(deadline.relative, deadline.relative_tone),
+                Cell::styled(deadline.date, deadline.date_tone),
+                Cell::styled(&step.plan, step.plan_tone),
+            ];
+            rows.push(RowKind::Data(
+                cells
+                    .into_iter()
+                    .zip(ALIGNMENTS)
+                    .map(|(cell, align)| Segment {
+                        span: 1,
+                        align,
+                        cell,
+                    })
+                    .collect(),
+            ));
+        }
+    }
+    render::table_rich(HEADERS, ALIGNMENTS, &rows, |widths| {
         let locked = usize::MAX;
+        let headers = HEADERS.map(text::width);
         for minimums in [
-            [locked, 10, 10, locked, locked, locked, locked],
-            [locked, locked, locked, locked, locked, locked, 18],
-            [locked, locked, locked, 16, locked, locked, locked],
-            HEADERS.map(text::width),
+            [locked, locked, 16, locked, locked, locked, locked],
+            [locked, 13, locked, locked, locked, locked, locked],
+            [locked, locked, locked, locked, locked, locked, 22],
+            [
+                locked,
+                locked,
+                locked,
+                spendable_min,
+                locked,
+                locked,
+                locked,
+            ],
+            [
+                locked,
+                headers[1],
+                headers[2],
+                spendable_min,
+                locked,
+                locked,
+                headers[6],
+            ],
+            [
+                headers[0],
+                headers[1],
+                headers[2],
+                spendable_min,
+                headers[4],
+                headers[5],
+                headers[6],
+            ],
+            headers,
         ] {
             render::shrink_columns(widths, columns, minimums);
         }

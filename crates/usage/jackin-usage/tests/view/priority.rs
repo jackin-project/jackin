@@ -7,10 +7,10 @@ use jackin_usage::accounts::{
 };
 use jackin_usage::view::render;
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, Note, PositiveAmount, ProviderGroup, Report, ResetCredit,
-    ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Tone, Unit, UsageView, Used,
-    UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines, spend_priority_rows,
-    text,
+    AccountQuota, Ctx, Currency, Line, Meter, Note, PositiveAmount, ProviderGroup, Report,
+    ResetCredit, ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Tone, Unit,
+    UsageView, Used, UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines,
+    spend_priority_rows, text,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
@@ -96,7 +96,7 @@ pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
 }
 
 #[test]
-fn spend_priority_aggregates_positive_expiring_balances_on_one_account() {
+fn spend_priority_sequences_positive_expiring_balances_on_one_account() {
     let budget = account(
         1,
         "work",
@@ -119,11 +119,23 @@ fn spend_priority_aggregates_positive_expiring_balances_on_one_account() {
     assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
     assert_eq!(rows[0].deadline_at, at(3 * DAY));
     assert_eq!(rows[0].deadline, "27 Nov (in 3d 0h)");
-    for amount in ["100 USD", "4,000 cents", "1,000 USD"] {
-        assert!(rows[0].spendable.contains(amount), "{rows:?}");
-    }
+    assert_eq!(rows[0].spendable, "100 USD · Prepaid");
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let cells = table_body(&lines);
+    assert_eq!(
+        cells
+            .iter()
+            .map(|cells| cells[3].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "100 USD · Prepaid",
+            "├─ 4,000 cents · Cents",
+            "└─ 1,000 USD · Later"
+        ]
+    );
+    let shown = render::plain(&lines);
     for excluded in ["Expired", "Zero", "Negative", "Undated", "payAsYouGo"] {
-        assert!(!rows[0].spendable.contains(excluded), "{rows:?}");
+        assert!(!shown.contains(excluded), "{shown}");
     }
 }
 
@@ -208,10 +220,10 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
             (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
         ],
     );
-    assert_eq!(rows[0].spendable, "Weekly 50% left + 6 resets + 100 USD");
-    assert_eq!(rows[0].recommendation, "Burn 50% + reset, then 100 USD");
+    assert_eq!(rows[0].spendable, "Weekly 50% used");
+    assert_eq!(rows[0].recommendation, "1. Burn weekly before Wed 02:37");
     assert_eq!(rows[0].recommendation_tone, Tone::Crit);
-    assert_eq!(rows[1].spendable, "Ending soon 10% left");
+    assert_eq!(rows[1].spendable, "Ending soon 90% used");
 }
 
 #[test]
@@ -341,7 +353,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
     ]);
     let exact_rows = spend_priority_rows(&single);
     assert_eq!(exact_rows.len(), 1);
-    assert_eq!(exact_rows[0].spendable, "Budget 10% left");
+    assert_eq!(exact_rows[0].spendable, "Budget 90% used");
     assert_eq!(exact_rows[0].run, "now");
 }
 
@@ -358,6 +370,7 @@ fn spend_priority_handles_extreme_timestamps_and_leading_spaces_at_narrow_width(
         )],
         Vec::new(),
     )]);
+    view.now = Timestamp(253_402_300_799 - HOUR);
     view.utc_offset_secs = 7 * 3600;
 
     let rows = spend_priority_rows(&view);
@@ -449,8 +462,8 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
     assert_eq!(
         summary,
         [
-            ("other_scope", "Spark weekly 50% left"),
-            ("weekly_open", "Weekly 50% left")
+            ("other_scope", "Spark weekly 50% used"),
+            ("weekly_open", "Weekly 50% used")
         ]
     );
 }
@@ -552,7 +565,7 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
     let minimax_view = build_from_bundle(&minimax_bundle, &ViewFilter::default(), NOW, OFFSET);
     let minimax_rows = spend_priority_rows(&minimax_view);
     assert_eq!(minimax_rows.len(), 1, "{minimax_rows:?}");
-    assert_eq!(minimax_rows[0].spendable, "speech-01/weekly 80% left");
+    assert_eq!(minimax_rows[0].spendable, "speech-01/weekly 20% used");
 }
 
 #[test]
@@ -778,12 +791,15 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
             .find(|row| row.account == account)
             .expect("eligible account")
     };
-    assert_eq!(row("matching").spendable, "Weekly 8% left + 2 resets");
-    assert_eq!(row("matching").recommendation, "Burn 8% + claim reset");
+    assert_eq!(row("matching").spendable, "Weekly 92% used");
+    assert_eq!(
+        row("matching").recommendation,
+        "1. Burn weekly before Wed 01:37"
+    );
     assert_eq!(row("unrelated").spendable, "1 ready session reset");
-    assert_eq!(row("nearly full").spendable, "Weekly 1% left + 1 reset");
+    assert_eq!(row("nearly full").spendable, "Weekly 99% used");
     assert_eq!(row("at cap").spendable, "1 ready weekly reset");
-    assert_eq!(row("separate weekly").spendable, "General weekly 80% left");
+    assert_eq!(row("separate weekly").spendable, "General weekly 20% used");
 }
 
 #[test]
@@ -793,43 +809,43 @@ fn spend_priority_plan_follows_the_neon_decision_matrix() {
         (
             Some((0.18, 2 * DAY)),
             vec![reset("weekly", at(2 * DAY), 1)],
-            "Burn 82% + claim reset",
+            "1. Burn weekly before Thu 22:37",
             Tone::Warn,
         ),
         (
             Some((0.18, 4 * DAY)),
             vec![credit(5 * DAY)],
-            "Burn 82%, then 200 USD",
-            Tone::Warn,
+            "1. Burn weekly first",
+            Tone::Plain,
         ),
         (
             Some((0.18, 4 * DAY)),
             vec![credit(3 * DAY)],
-            "Use 200 USD first, weekly next",
+            "1. Spend prepaid first",
             Tone::Warn,
         ),
         (
             Some((0.18, 4 * DAY)),
             vec![credit(DAY)],
-            "Use 200 USD first, weekly next",
+            "1. Spend prepaid first",
             Tone::Crit,
         ),
         (
             Some((0.01, 2 * DAY)),
             vec![reset("weekly", at(5 * DAY), 2)],
-            "Untouched; burn weekly first",
+            "1. Burn weekly first",
             Tone::Warn,
         ),
         (
             Some((0.35, DAY)),
             vec![reset("weekly", at(4 * DAY), 2)],
-            "Use or lose; reset buffer",
+            "1. Burn weekly first",
             Tone::Crit,
         ),
         (
             Some((0.50, 2 * DAY)),
             vec![reset("weekly", at(5 * DAY), 2)],
-            "Burn weekly; 2 reset buffer",
+            "1. Burn weekly first",
             Tone::Plain,
         ),
         (
@@ -869,12 +885,6 @@ fn spend_priority_plan_follows_the_neon_decision_matrix() {
             Tone::Plain,
         ),
         (
-            Some((0.50, 15 * DAY)),
-            Vec::new(),
-            "On pace; keep steady",
-            Tone::Dim,
-        ),
-        (
             None,
             vec![credit(DAY)],
             "Use or lose; drain today",
@@ -894,12 +904,6 @@ fn spend_priority_plan_follows_the_neon_decision_matrix() {
         ),
         (
             None,
-            vec![credit(15 * DAY)],
-            "Long runway; route Claude spend",
-            Tone::Dim,
-        ),
-        (
-            None,
             vec![reset("weekly", at(DAY), 1)],
             "Claim reset today or lose it",
             Tone::Crit,
@@ -915,12 +919,6 @@ fn spend_priority_plan_follows_the_neon_decision_matrix() {
             vec![reset("weekly", at(14 * DAY), 1)],
             "Redeem when quota hits cap",
             Tone::Plain,
-        ),
-        (
-            None,
-            vec![reset("weekly", at(15 * DAY), 1)],
-            "Redeem when quota hits cap",
-            Tone::Dim,
         ),
     ];
     for (quota, notes, expected, tone) in cases {
@@ -952,15 +950,15 @@ fn assert_plan(quota: Option<(f64, i64)>, notes: Vec<Note>, plan: &str, tone: To
 fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     let accounts = [
         HOUR,
+        4 * HOUR,
+        7 * HOUR,
+        10 * HOUR,
+        13 * HOUR,
+        16 * HOUR,
+        19 * HOUR,
         2 * DAY,
-        4 * DAY,
         7 * DAY,
-        9 * DAY,
-        11 * DAY,
-        13 * DAY,
-        15 * DAY,
-        17 * DAY,
-        40 * DAY,
+        14 * DAY,
     ]
     .into_iter()
     .enumerate()
@@ -986,8 +984,8 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     assert_eq!(rows[10][1], " 10 ");
     assert_eq!(rows[0][5], "     In ");
     assert_eq!(rows[1][5], "  1h 0m ");
-    assert_eq!(rows[10][5], " 40d 0h ");
-    for date in ["Today 23:37", "Thu 22:37", "1 Dec", "3 Jan 2027"] {
+    assert_eq!(rows[10][5], " 14d 0h ");
+    for date in ["Today 23:37", "Thu 22:37", "1 Dec", "8 Dec"] {
         assert!(shown.contains(date), "{shown}");
     }
     let narrow = spend_priority_lines(&view, &Ctx::new(99));
@@ -1005,7 +1003,7 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
             .collect::<Vec<_>>(),
         [
             ("in 1h 0m", Tone::Crit),
-            ("(Today 23:37)", Tone::Dim),
+            ("(Today 23:37)", Tone::Crit),
             ("Use or lose; drain today", Tone::Crit)
         ],
     );
@@ -1041,7 +1039,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     let rows = spend_priority_rows(&view(vec![early_balance, sooner_scoped]));
     assert_eq!(rows[0].account, "early_bal");
     assert_eq!(rows[0].deadline_at, at(HOUR));
-    assert_eq!(rows[0].recommendation, "Use 200 USD first, weekly next");
+    assert_eq!(rows[0].recommendation, "1. Spend prepaid first");
     assert_eq!(rows[0].recommendation_tone, Tone::Crit);
     assert_eq!(rows[1].account, "sooner_scoped");
     assert_eq!(rows[1].deadline_at, at(2 * HOUR));
@@ -1065,7 +1063,10 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     let reset_rows = spend_priority_rows(&view(vec![sooner_reset_over_95]));
     assert_eq!(reset_rows.len(), 1);
     assert_eq!(reset_rows[0].deadline_at, at(HOUR));
-    assert_eq!(reset_rows[0].recommendation, "Claim reset today or lose it");
+    assert_eq!(
+        reset_rows[0].recommendation,
+        "1. Burn weekly before Today 23:37"
+    );
     assert_eq!(reset_rows[0].recommendation_tone, Tone::Crit);
 
     let unrelated_reset_before_collision = account(
@@ -1094,10 +1095,10 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     );
     let session_reset_rows = spend_priority_rows(&view(vec![unrelated_reset_before_collision]));
     assert_eq!(session_reset_rows.len(), 1);
-    assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
+    assert_eq!(session_reset_rows[0].deadline_at, at(2 * HOUR));
     assert_eq!(
         session_reset_rows[0].recommendation,
-        "Claim reset today or lose it"
+        "1. Spend prepaid first"
     );
 
     let narrow40 = render::plain(&spend_priority_lines(
@@ -1110,4 +1111,360 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         &Ctx::new(40),
     ));
     assert!(narrow40.contains("Use or lose; drain today"), "{narrow40}");
+}
+
+fn table_body(lines: &[Line]) -> Vec<Vec<String>> {
+    lines
+        .iter()
+        .skip(4)
+        .filter_map(|line| {
+            let row = line.text();
+            let interior = row.strip_prefix('│')?.strip_suffix('│')?;
+            Some(
+                interior
+                    .split('│')
+                    .map(|cell| cell.trim().to_owned())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
+    let budget = |label, expiry| balance(label, 25.0, USD, Some(at(expiry)));
+    let view = view(vec![
+        account(
+            1,
+            "first",
+            vec![budget("Soon", HOUR), budget("Later", DAY)],
+            vec![],
+        ),
+        account(2, "parallel", vec![budget("Parallel", 2 * HOUR)], vec![]),
+        account(3, "next stage", vec![budget("Next", 4 * HOUR)], vec![]),
+    ]);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let dividers: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.text().starts_with('├') && line.text().ends_with('┤'))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(dividers, [3, 7]);
+    let rows = table_body(&lines);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row[0].as_str(), row[1].as_str(), row[2].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("1", "Claude", "first"),
+            ("", "", ""),
+            ("1", "Claude", "parallel"),
+            ("2", "Claude", "next stage")
+        ]
+    );
+    for (index, rank, name) in [
+        (4, "1", "first"),
+        (6, "1", "parallel"),
+        (8, "2", "next stage"),
+    ] {
+        for (value, tone) in [
+            (rank, Tone::Strong),
+            ("Claude", Tone::Plain),
+            (name, Tone::Strong),
+        ] {
+            assert_span(&lines[index], value, tone);
+        }
+    }
+    assert!(lines[5].0.contains(&Span::dim("└─ ")));
+}
+
+#[test]
+fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
+    for (reset_at, quota_at, cutoff, quota_date, tone) in [
+        (
+            at(54 * HOUR + 23 * 60),
+            at(63 * HOUR + 23 * 60),
+            "Fri 05:00",
+            "Fri 14:00",
+            Tone::Warn,
+        ),
+        (
+            at(2 * HOUR),
+            at(14 * HOUR),
+            "Wed 00:37",
+            "Wed 12:37",
+            Tone::Crit,
+        ),
+    ] {
+        let mut view = view(vec![account(
+            1,
+            "Development account with a long name for weekly planning",
+            vec![reset("weekly", reset_at, 1)],
+            vec![meter("Weekly", Role::Overall, 0.59, Some(quota_at))],
+        )]);
+        view.groups[0].name = "Provider with a very long display name";
+        let rows = spend_priority_rows(&view);
+        let burn = format!("1. Burn weekly before {cutoff}");
+        assert_eq!(rows[0].deadline_at, reset_at);
+        assert!(rows[0].deadline.ends_with(cutoff), "{rows:?}");
+        assert_eq!(rows[0].spendable, "Weekly 59% used");
+        assert_eq!(rows[0].recommendation, burn);
+        assert_eq!(rows[0].recommendation_tone, tone);
+
+        let wide = spend_priority_lines(&view, &Ctx::new(180));
+        let cells = table_body(&wide);
+        assert_eq!(cells[0][5], quota_date);
+        assert_eq!(cells[0][6], burn);
+        assert_eq!(cells[1][3], "└─ 1 ready weekly reset");
+        assert_eq!(cells[1][5], cutoff);
+        assert_eq!(cells[1][6], "2. Claim & burn before expiry");
+        for value in [&cells[1][4], &cells[1][5], &cells[1][6]] {
+            assert_span(&wide[5], value, tone);
+        }
+        assert!(wide[4].0.contains(&Span::new("█████", Tone::Ok)));
+        assert!(wide[4].0.contains(&Span::dim("░░░")));
+
+        for columns in [100, 120] {
+            let lines = spend_priority_lines(&view, &Ctx::new(columns));
+            assert_width(&lines, columns);
+            let cells = table_body(&lines);
+            assert_eq!(cells[0][3], "Weekly  █████░░░  59% used");
+            assert_eq!(cells[0][5], quota_date);
+            assert_eq!(cells[1][5], cutoff);
+        }
+
+        let narrow = spend_priority_lines(&view, &Ctx::new(99));
+        assert!(narrow[1].text().ends_with("Weekly 59% used"));
+        assert!(narrow[2].text().contains(quota_date));
+        let subrow = narrow[3].text();
+        assert!(
+            subrow.starts_with("     └─ 1 ready weekly reset · in "),
+            "{subrow}"
+        );
+        assert!(
+            subrow.ends_with(&format!("({cutoff}) · 2. Claim & burn before expiry")),
+            "{subrow}"
+        );
+        for columns in [40, 60] {
+            let lines = spend_priority_lines(&view, &Ctx::new(columns));
+            assert_width(&lines, columns);
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.text().starts_with("     └─ "))
+                    .count(),
+                1
+            );
+        }
+
+        let proximity = if tone == Tone::Warn { DAY } else { 2 * HOUR };
+        view.groups[0].accounts.push(account(
+            2,
+            "due in the next stage",
+            vec![balance(
+                "Credit",
+                25.0,
+                USD,
+                Some(Timestamp(reset_at.0 + proximity + 1)),
+            )],
+            vec![],
+        ));
+        let rows = spend_priority_rows(&view);
+        assert_eq!((rows[0].rank, rows[0].deadline_at), (1, reset_at));
+        assert_eq!(
+            (rows[1].rank, rows[1].account.as_str()),
+            (2, "due in the next stage")
+        );
+    }
+}
+
+#[test]
+fn spend_priority_interleaves_later_collisions_with_balances() {
+    let view = view(vec![account(
+        1,
+        "weekly budget",
+        vec![
+            reset("weekly", at(DAY), 1),
+            reset("weekly", at(3 * DAY), 2),
+            balance("Prepaid", 25.0, USD, Some(at(2 * DAY))),
+        ],
+        vec![meter("Weekly", Role::Overall, 0.59, Some(at(3 * DAY)))],
+    )]);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let cells = table_body(&lines);
+    assert_eq!(
+        cells.iter().map(|row| row[3].as_str()).collect::<Vec<_>>(),
+        [
+            "Weekly  █████░░░  59% used",
+            "├─ 1 ready weekly reset",
+            "├─ 25 USD · Prepaid",
+            "└─ 2 ready weekly resets",
+        ]
+    );
+}
+
+#[test]
+fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
+    for (balance_at, quota_at, first, second, tone) in [
+        (
+            at(2 * DAY),
+            at(DAY),
+            "1. Burn weekly first",
+            "2. Spend 25 USD before Thu 22:37",
+            Tone::Warn,
+        ),
+        (
+            at(HOUR),
+            at(2 * DAY),
+            "1. Spend prepaid first",
+            "2. Burn weekly next",
+            Tone::Crit,
+        ),
+        (
+            at(2 * DAY),
+            at(2 * DAY),
+            "1. Burn weekly first",
+            "2. Spend 25 USD before Thu 22:37",
+            Tone::Warn,
+        ),
+    ] {
+        let view = view(vec![account(
+            1,
+            "weekly budget",
+            vec![balance("Prepaid balance", 25.0, USD, Some(balance_at))],
+            vec![meter("Weekly", Role::Overall, 0.59, Some(quota_at))],
+        )]);
+        let rows = spend_priority_rows(&view);
+        assert_eq!(rows[0].deadline_at, balance_at.min(quota_at));
+        let lines = spend_priority_lines(&view, &Ctx::new(160));
+        let cells = table_body(&lines);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0][6], first);
+        assert_eq!(cells[1][6], second);
+        let index = usize::from(quota_at <= balance_at);
+        assert!(cells[index][3].ends_with("25 USD · Prepaid"));
+        for value in [&cells[index][4], &cells[index][5], &cells[index][6]] {
+            assert_span(&lines[4 + index], value, tone);
+        }
+    }
+}
+
+#[test]
+fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
+    let mut view = view(vec![account(
+        1,
+        "weekly buffer",
+        vec![reset("reset", at(25 * DAY), 2)],
+        vec![meter("Weekly", Role::Overall, 0.59, Some(at(15 * DAY)))],
+    )]);
+    view.now = at(12 * DAY);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let cells = table_body(&lines);
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[0][6], "1. Burn weekly first");
+    assert_eq!(cells[1][3], "└─ 2 ready limit resets");
+    assert_eq!(cells[1][5], "19 Dec");
+    assert_eq!(cells[1][6], "2. Reset buffer; claim at cap");
+    for value in ["2 ready limit resets", "2. Reset buffer; claim at cap"] {
+        assert_span(&lines[5], value, Tone::Dim);
+    }
+}
+
+#[test]
+fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
+    let view = view(vec![account(
+        1,
+        "mixed",
+        vec![
+            reset("weekly", at(2 * DAY), 1),
+            reset("weekly", at(2 * DAY), 2),
+            reset("reset", at(HOUR), 1),
+            balance("Credit", 25.0, USD, Some(at(2 * DAY))),
+        ],
+        vec![],
+    )]);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let rows = table_body(&lines);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row[3].as_str(), row[6].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("1 ready limit reset", "1. Claim & burn before expiry"),
+            ("├─ 25 USD · Credit", "2. Spend 25 USD before Thu 22:37"),
+            ("└─ 3 ready weekly resets", "3. Redeem before expiry"),
+        ]
+    );
+}
+
+#[test]
+fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
+    let mut accounts = Vec::new();
+    for (index, (suffix, expiry)) in [
+        ("now", NOW),
+        ("inside", at(14 * DAY)),
+        ("outside", at(14 * DAY + 1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = (index as u128) * 3;
+        accounts.extend([
+            account(
+                id + 1,
+                &format!("balance {suffix}"),
+                vec![balance("Credit", 25.0, USD, Some(expiry))],
+                vec![],
+            ),
+            account(
+                id + 2,
+                &format!("reset {suffix}"),
+                vec![reset("weekly", expiry, 1)],
+                vec![],
+            ),
+            account(
+                id + 3,
+                &format!("quota {suffix}"),
+                vec![],
+                vec![meter("Weekly", Role::Overall, 0.59, Some(expiry))],
+            ),
+        ]);
+    }
+    accounts.push(account(
+        10,
+        "no matching reset in horizon",
+        vec![reset("weekly", at(14 * DAY + 1), 1)],
+        vec![meter("Weekly", Role::Overall, 0.92, Some(at(14 * DAY)))],
+    ));
+    let rows = spend_priority_rows(&view(accounts));
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.account.as_str())
+            .collect::<Vec<_>>(),
+        ["balance inside", "reset inside", "quota inside"]
+    );
+    assert!(
+        rows.iter().all(|row| {
+            row.deadline_at == at(14 * DAY) && !row.recommendation.starts_with("1. ")
+        })
+    );
+}
+
+fn assert_span(line: &Line, value: &str, tone: Tone) {
+    assert!(
+        line.0
+            .iter()
+            .any(|span| span.text.trim() == value && span.tone == tone),
+        "missing {value:?} with {tone:?} in {line:?}"
+    );
+}
+
+fn assert_width(lines: &[Line], columns: u16) {
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.width() <= usize::from(columns)),
+        "line exceeded {columns} columns in {lines:?}"
+    );
 }
