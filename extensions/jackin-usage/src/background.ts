@@ -819,7 +819,7 @@ function storedBearer(value: unknown): CachedBearer | null {
 }
 
 function notifyOpenAiBearerWaiters(bearer: string): void {
-  for (const waiter of [...openAiBearerWaiters]) {
+  for (const waiter of openAiBearerWaiters) {
     if (bearer !== waiter.failedBearer) {
       openAiBearerWaiters.delete(waiter);
       waiter.resolve(bearer);
@@ -997,11 +997,9 @@ async function performOpenAiReload(
     reloadThrew = true;
     reloadController.abort(error);
   };
-  try {
-    void Promise.resolve(reload(billingTab.id)).catch(abortOnReloadError);
-  } catch (error) {
-    abortOnReloadError(error);
-  }
+  void (async () => {
+    await reload(billingTab.id);
+  })().catch(abortOnReloadError);
   const waited = await waiterPromise.catch((error: unknown) => {
     signal.throwIfAborted();
     if (reloadThrew) return null;
@@ -1172,7 +1170,7 @@ async function sessionBearer(
     combined.throwIfAborted();
     if (renew) {
       const current = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
-      if (current && current.cookies === cookies && failedBearer !== undefined && current.value !== failedBearer && current.value !== value) {
+      if (current?.cookies === cookies && failedBearer !== undefined && current.value !== failedBearer && current.value !== value) {
         bearer.value = current.value;
         return;
       }
