@@ -90,8 +90,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 russh = { version = "0.65.1", default-features = false, features = ["aws-lc-rs", "flate2"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha1 = "0.11.0"
 sha2 = "0.11.1"
 static_assertions = "1.1.0"
@@ -104,7 +104,7 @@ toml = { version = "1.2.0", default-features = false, features = ["display", "pa
 tokio-stream = "0.1.19"
 tokio-util = "0.7.20"
 tui-test = { package = "tuiscotti-tui-test", version = "=0.2.1" }
-tuiscotti = { git = "https://github.com/tailrocks/tuiscotti", rev = "92ef2d9ee082b35f68e066c5129fedbf07675a80", version = "0.4.0" }
+tuiscotti = { git = "https://github.com/tailrocks/tuiscotti", rev = "a489aaf5752b041e3b5467bcf26ba3c3db1824c0", version = "0.4.0" }
 tonic = { version = "0.14.9", features = ["tls-aws-lc"] }
 tonic-types = "0.14.9"
 unicode-general-category = "1.1.0"
