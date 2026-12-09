@@ -689,12 +689,11 @@ test("Google out-of-order onCompleted does not resurrect cleared headers or reve
 
 test("Google captures subframe onCompleted requests, retains authUser after session clear, and maps missing API key 401/403", async () => {
   const requestBody = JSON.stringify({ name: `billingAccounts/${account}` });
-  const observedAuthUsers: Array<string | null> = [];
   let postStatus = 200;
   let currentTab: WorkerTab = { id: 42, url: googlePage, incognito: true };
   await withWorker("google-subframe", (_url, init) => {
     const headers = new Headers(init?.headers);
-    observedAuthUsers.push(headers.get("X-Goog-AuthUser"));
+    if (headers.get("X-Goog-AuthUser") !== "2") return Response.json({}, { status: 403 });
     if (postStatus !== 200) return Response.json({}, { status: postStatus });
     return Response.json({
       remainingAmount: { currencyCode: "USD", units: 20 },
@@ -731,7 +730,6 @@ test("Google captures subframe onCompleted requests, retains authUser after sess
 
     worker.session.data.clear();
     expect((await worker.refresh("after-restart-ok", [googleTarget])).results[0]?.status).toBe("captured");
-    expect(observedAuthUsers).toEqual(["2", "2"]);
 
     postStatus = 403;
     expect((await worker.refresh("missing-key-403", [googleTarget])).results[0]).toEqual({
