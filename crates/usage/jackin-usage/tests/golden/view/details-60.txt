@@ -7,14 +7,14 @@ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago
 Claude                                            2 accounts
   work@example.com                             stale 13h 57m
     Ultra
-    Weekly          █░░░░░░░   9% used  resets in 2d 15h
+    Weekly          █░░░░░░░   9% used  2d 15h
                      91% left
                      7d window from Fri 20 Nov 13:59
-    └─ Fable weekly ░░░░░░░░   0% used  resets in 2d 15h
+    ├─ Fable weekly ░░░░░░░░   0% used  2d 15h
                      100% left
                      7d window from Fri 20 Nov 14:00
-    ├─ Weekly reset 1 ready    16d 6h  11 Dec
-    └─ Fable reset  2 ready      104d  9 Mar 2027
+    ├─ Weekly reset 1 ready             16d 6h  11 Dec
+    └─ Fable reset  2 ready               104d  9 Mar 2027
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
        3  fable  ready       expires Tue 9 Mar 2027 14:59
@@ -25,17 +25,17 @@ Claude                                            2 accounts
 
   work2@example.com                            stale 13h 57m
     Ultra
-    Weekly          █░░░░░░░   2% used  resets in 5d 3h
+    Weekly          █░░░░░░░   2% used   5d 3h
                      98% left
                      7d window from Mon 23 Nov 02:00
-    ├─ Fable weekly █░░░░░░░   4% used  resets in 5d 3h
+    ├─ Fable weekly █░░░░░░░   4% used   5d 3h
                      96% left
                      7d window from Mon 23 Nov 02:00
-    └─ Extra usage  ░░░░░░░░   0% used  reset not reported
+    ├─ Extra usage  ░░░░░░░░   0% used       -
                      0 of 20 SGD used · 20 SGD left
                      100% left
-    ├─ Weekly reset 1 ready    16d 6h  11 Dec
-    └─ Fable reset  1 ready      104d  9 Mar 2027
+    ├─ Weekly reset 1 ready             16d 6h  11 Dec
+    └─ Fable reset  1 ready               104d  9 Mar 2027
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
     id a0000003-0000-4000-8000-000000000003
@@ -46,13 +46,13 @@ Claude                                            2 accounts
 OpenAI                                            2 accounts
   work@example.com                             stale 13h 57m
     Pro 200
-    Weekly       █░░░░░░░   1% used  resets in 4d 6h
+    Weekly       █░░░░░░░   1% used   4d 6h
                      99% left
                      7d window from Sun 22 Nov 05:12
+    └─ Full res… 1 ready             18d 6h  13 Dec
+       1  full   ready       expires Sun 13 Dec 2026 05:19
       Credits        19,290 credits · ≈ 771.60 USD
                      exact 19,290 credits · 771.60 USD
-    └─ Full res… 1 ready    18d 6h  13 Dec
-       1  full   ready       expires Sun 13 Dec 2026 05:19
       Tokens         today n/a · yesterday 420K
                      30 days 96.7B
                      yesterday: 420,307 tokens · 2 turns
@@ -73,15 +73,15 @@ OpenAI                                            2 accounts
 
   home@example.com                             stale 13h 57m
     Pro 200
-    Weekly       █░░░░░░░   2% used  resets in 4d 12h
+    Weekly       █░░░░░░░   2% used  4d 12h
                      98% left
                      7d window from Sun 22 Nov 11:35
-      Credits        44,515 credits · ≈ 1,780.60 USD
-                     exact 44,515 credits · 1,780.60 USD
-    ├─ Full res… 1 ready     7d 7h  2 Dec
-    └─ Full res… 1 ready    18d 7h  13 Dec
+    ├─ Full res… 1 ready              7d 7h  2 Dec
+    └─ Full res… 1 ready             18d 7h  13 Dec
        1  full   ready       expires Wed 2 Dec 2026 05:49
        2  full   ready       expires Sun 13 Dec 2026 05:43
+      Credits        44,515 credits · ≈ 1,780.60 USD
+                     exact 44,515 credits · 1,780.60 USD
       Tokens         today n/a · yesterday 4.17M
                      30 days 60.8B
                      yesterday: 4,169,838 tokens · 0 turns
@@ -102,7 +102,7 @@ OpenAI                                            2 accounts
 Muse                                               1 account
   work@example.com                             reset 13h 57m
     Muse Code Max
-    Weekly       ███████░  99% used  resets in 5d 8h
+    Weekly       ███████░  99% used   5d 8h
                      1% left
                      7d window from Mon 23 Nov 07:00
     └─ Session   ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago
@@ -124,7 +124,7 @@ Grok                                               1 account
 
 Kimi                                               1 account
   default                                      reset 13h 57m
-    Weekly       █░░░░░░░  <1% used  resets in 5d 22h
+    Weekly       █░░░░░░░  <1% used  5d 22h
                      >99% left
                      7d window from Mon 23 Nov 21:33
                      exact 0.04%
@@ -139,18 +139,18 @@ Kimi                                               1 account
 Z.AI                                               1 account
   default                                      stale 13h 57m
     GLM Coding Max
-    Weekly          ░░░░░░░░   0% used  resets in 5d 0h
+    Weekly          ░░░░░░░░   0% used   5d 0h
                      100% left
                      7d window from Sun 22 Nov 22:49
-    ├─ Session      ░░░░░░░░   0% used  reset not reported
+    ├─ Session      ░░░░░░░░   0% used       -
                      100% left · 5h window
-    └─ Web searches █░░░░░░░  <1% used  resets in 7d 1h
+    ├─ Web searches █░░░░░░░  <1% used   7d 1h
                      10 of 4,000 searches used · 3,990 left
                      >99% left
                      30d window from Mon 2 Nov 00:08
                      exact 0.25%
-    ├─ Weekly reset 1 ready    28d 0h  22 Dec
-    └─ Weekly reset 1 queued   28d 0h  22 Dec
+    ├─ Weekly reset 1 ready             28d 0h  22 Dec
+    └─ Weekly reset 1 queued            28d 0h  22 Dec
        1  weekly ready       expires Tue 22 Dec 2026 22:59
        2  weekly queued      expires Tue 22 Dec 2026 22:59
     id a0000009-0000-4000-8000-000000000009
@@ -160,7 +160,7 @@ Z.AI                                               1 account
 
 MiniMax                                            1 account
   default                                      reset 13h 57m
-    General weekly ███░░░░░  34% used  resets in 8h 27m
+    General weekly ███░░░░░  34% used  8h 27m
                      66% left
                      7d window from Wed 18 Nov 07:04
     └─ General 5h  ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago
@@ -174,7 +174,7 @@ MiniMax                                            1 account
 MiMo                                               1 account
   default                                      stale 13h 57m
     max
-    Token Plan   ███░░░░░  38% used  resets in 17d 8h
+    Token Plan   ███░░░░░  38% used  17d 8h
                      31.5B of 82B credits used · 50.5B left
                      62% left
                      exact 31,525,748,922
@@ -189,14 +189,14 @@ MiMo                                               1 account
 Google AI                                         2 accounts
   personal@example.com #a0000013                 reset 1d 7h
     Google AI Ultra
-    Weekly           █░░░░░░░  <1% used  resets in 3d 20h
+    Weekly           █░░░░░░░  <1% used  3d 20h
                      >99% left
                      7d window from Sat 21 Nov 19:05
                      exact 0.28%
     └─ Session       ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 12:15
-    Claude Weekly    ███████░ >99% used  resets in 1d 7h
+    Claude Weekly    ███████░ >99% used   1d 7h
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
@@ -210,14 +210,14 @@ Google AI                                         2 accounts
 
   personal@example.com #a0000014                failed 1d 5h
     Google AI Ultra
-    Weekly           █░░░░░░░  <1% used  resets in 3d 20h
+    Weekly           █░░░░░░░  <1% used  3d 20h
                      >99% left
                      7d window from Sat 21 Nov 19:05
                      exact 0.28%
     └─ Session       ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago
                      was 0% at fetch
                      5h window from Mon 23 Nov 17:06
-    Claude Weekly    ███████░ >99% used  resets in 1d 7h
+    Claude Weekly    ███████░ >99% used   1d 7h
                      <1% left
                      7d window from Thu 19 Nov 06:19
                      exact 99.72%
@@ -235,13 +235,13 @@ Google AI                                         2 accounts
 OpenCode                                           1 account
   work@example.com                             reset 13h 57m
     Go Plus
-    Monthly      █░░░░░░░  11% used  resets in 13d 15h
+    Monthly      █░░░░░░░  11% used  13d 15h
                      89% left
                      30d window from Sun 8 Nov 14:15
     ├─ Session   ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago
                      was 0% at fetch
                      5h window from Tue 24 Nov 08:28
-    └─ Weekly    █░░░░░░░   8% used  resets in 5d 8h
+    └─ Weekly    █░░░░░░░   8% used   5d 8h
                      92% left
                      7d window from Mon 23 Nov 07:00
     id a0000006-0000-4000-8000-000000000006
@@ -251,7 +251,7 @@ OpenCode                                           1 account
 OpenRouter                                         1 account
   default                                      stale 13h 57m
     Pay-as-you-go
-    Free requests ░░░░░░░░   0% used  resets in 8h 23m
+    Free requests ░░░░░░░░   0% used  8h 23m
                      0 of 1,000 requests used · 1,000 left
                      100% left
                      24h window from Tue 24 Nov 07:00

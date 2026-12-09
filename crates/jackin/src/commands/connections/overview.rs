@@ -450,12 +450,7 @@ pub(super) async fn scan_local_for_report(
 }
 
 pub(super) fn account_label(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
-    let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
-    if quota.is_duplicate() {
-        format!("{compact} #{}", quota.short())
-    } else {
-        compact
-    }
+    view::text::account_identity_text(group, quota)
 }
 
 pub(super) fn skip_reason_text(reason: SkipReason, now: Timestamp, utc_offset_secs: i32) -> String {

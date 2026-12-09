@@ -5,11 +5,11 @@ Stale  all 2 readings, fetched 1d 5h to 1d 7h ago · jackin usage refresh
 Google AI                                                             2 accounts
   personal@example.com #a0000013                       reset · fetched 1d 7h ago
     Google AI Ultra
-    Weekly            █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
                      >99% left · 7d window from Sat 21 Nov 19:05 · exact 0.28%
     └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 12:15
-    Claude Weekly     ███████░ >99% used  resets in 1d 7h · Thu 06:19
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
                      <1% left · 7d window from Thu 19 Nov 06:19 · exact 99.72%
     └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 12:15
@@ -20,11 +20,11 @@ Google AI                                                             2 accounts
 
   personal@example.com #a0000014                      failed · fetched 1d 5h ago
     Google AI Ultra
-    Weekly            █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
                      >99% left · 7d window from Sat 21 Nov 19:05 · exact 0.28%
     └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 17:06
-    Claude Weekly     ███████░ >99% used  resets in 1d 7h · Thu 06:19
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
                      <1% left · 7d window from Thu 19 Nov 06:19 · exact 99.72%
     └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
                      was 0% at fetch · 5h window from Mon 23 Nov 17:06

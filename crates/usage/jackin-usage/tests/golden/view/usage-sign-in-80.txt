@@ -5,8 +5,8 @@ FAILING     Google AI · personal@example.com #a0000014
             the credential is missing; sign in again · in 10m · Today 22:47
            ↳ jackin account usage reconnect a0000014-0000-4000-8000-000000000014
 
-DUPLICATE   Google AI · personal@example.com #a0000013
-            Duplicate connected account
+DUPLICATE   Google AI · personal@example.com #a0000014
+            Duplicate of #a0000013
             ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014
 Stale  all 13 readings, fetched 13h 57m to 1d 5h ago · jackin usage refresh
 Hook  the reading, updated 1d 7h ago
@@ -32,45 +32,45 @@ Spend first (9)
   4  Kimi · default · Weekly <1% used
      in 5d 22h · Mon 21:33 · On pace; keep steady
 
-Subscriptions (14)
+Subscriptions (13)
 
 Claude                                                                2 accounts
   work@example.com                                   stale · fetched 13h 57m ago
     Ultra
-    Weekly           █░░░░░░░   9% used  resets in 2d 15h · Fri 13:59
-    └─ Fable weekly  ░░░░░░░░   0% used  resets in 2d 15h · Fri 14:00
-    ├─ Weekly reset  1 ready    16d 6h  11 Dec
-    └─ Fable reset   2 ready      104d  9 Mar 2027
+    Weekly           █░░░░░░░   9% used  2d 15h  Fri 13:59
+    ├─ Fable weekly  ░░░░░░░░   0% used  2d 15h  Fri 14:00
+    ├─ Weekly reset  1 ready             16d 6h  11 Dec
+    └─ Fable reset   2 ready               104d  9 Mar 2027
 
   work2@example.com                                  stale · fetched 13h 57m ago
     Ultra
-    Weekly           █░░░░░░░   2% used  resets in 5d 3h · Mon 02:00
-    ├─ Fable weekly  █░░░░░░░   4% used  resets in 5d 3h · Mon 02:00
-    └─ Extra usage   ░░░░░░░░   0% used  reset not reported
+    Weekly           █░░░░░░░   2% used   5d 3h  Mon 02:00
+    ├─ Fable weekly  █░░░░░░░   4% used   5d 3h  Mon 02:00
+    ├─ Extra usage   ░░░░░░░░   0% used       -  not reported
                      0 of 20 SGD used · 20 SGD left
-    ├─ Weekly reset  1 ready    16d 6h  11 Dec
-    └─ Fable reset   1 ready      104d  9 Mar 2027
+    ├─ Weekly reset  1 ready             16d 6h  11 Dec
+    └─ Fable reset   1 ready               104d  9 Mar 2027
 
 OpenAI                                                                2 accounts
   work@example.com                                   stale · fetched 13h 57m ago
     Pro 200
-    Weekly           █░░░░░░░   1% used  resets in 4d 6h · Sun 05:12
+    Weekly           █░░░░░░░   1% used   4d 6h  Sun 05:12
+    └─ Full reset    1 ready             18d 6h  13 Dec
       Credits        19,290 credits · ≈ 771.60 USD
-    └─ Full reset    1 ready    18d 6h  13 Dec
       Tokens         today n/a · yesterday 420K · 30 days 96.7B
 
   home@example.com                                   stale · fetched 13h 57m ago
     Pro 200
-    Weekly           █░░░░░░░   2% used  resets in 4d 12h · Sun 11:35
+    Weekly           █░░░░░░░   2% used  4d 12h  Sun 11:35
+    ├─ Full reset    1 ready              7d 7h  2 Dec
+    └─ Full reset    1 ready             18d 7h  13 Dec
       Credits        44,515 credits · ≈ 1,780.60 USD
-    ├─ Full reset    1 ready     7d 7h  2 Dec
-    └─ Full reset    1 ready    18d 7h  13 Dec
       Tokens         today n/a · yesterday 4.17M · 30 days 60.8B
 
 Muse                                                                   1 account
   work@example.com                                   reset · fetched 13h 57m ago
     Muse Code Max
-    Weekly           ███████░  99% used  resets in 5d 8h · Mon 07:00
+    Weekly           ███████░  99% used   5d 8h  Mon 07:00
     └─ Session       ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago · 11:10 · was 9%
 
 Grok                                                                   1 account
@@ -80,44 +80,44 @@ Grok                                                                   1 account
 
 Kimi                                                                   1 account
   default                                            reset · fetched 13h 57m ago
-    Weekly           █░░░░░░░  <1% used  resets in 5d 22h · Mon 21:33
+    Weekly           █░░░░░░░  <1% used  5d 22h  Mon 21:33
     └─ Session       ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago · 12:33 · was 0%
 
 Z.AI                                                                   1 account
   default                                            stale · fetched 13h 57m ago
     GLM Coding Max
-    Weekly           ░░░░░░░░   0% used  resets in 5d 0h · Sun 22:49
-    ├─ Session       ░░░░░░░░   0% used  reset not reported
-    └─ Web searches  █░░░░░░░  <1% used  resets in 7d 1h · 2 Dec 00:08
+    Weekly           ░░░░░░░░   0% used   5d 0h  Sun 22:49
+    ├─ Session       ░░░░░░░░   0% used       -  not reported
+    ├─ Web searches  █░░░░░░░  <1% used   7d 1h  2 Dec
                      10 of 4,000 searches used · 3,990 left
-    ├─ Weekly reset  1 ready    28d 0h  22 Dec
-    └─ Weekly reset  1 queued   28d 0h  22 Dec
+    ├─ Weekly reset  1 ready             28d 0h  22 Dec
+    └─ Weekly reset  1 queued            28d 0h  22 Dec
 
 MiniMax                                                                1 account
   default                                            reset · fetched 13h 57m ago
-    General weekly   ███░░░░░  34% used  resets in 8h 27m · Wed 07:04
+    General weekly   ███░░░░░  34% used  8h 27m  Wed 07:04
     └─ General 5h    ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago · 13:39 · was 0%
 
 MiMo                                                                   1 account
   default                                            stale · fetched 13h 57m ago
     max
-    Token Plan       ███░░░░░  38% used  resets in 17d 8h · 12 Dec 06:59
+    Token Plan       ███░░░░░  38% used  17d 8h  12 Dec
                      31.5B of 82B credits used · 50.5B left
 
 Google AI                                                             2 accounts
   personal@example.com #a0000013                  hook reset · updated 1d 7h ago
     Google AI Ultra
-    Weekly            █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
     └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
-    Claude Weekly     ███████░ >99% used  resets in 1d 7h · Thu 06:19
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
     └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
     ! also connected as #a0000014 (same provider and label)
 
   personal@example.com #a0000014                      failed · fetched 1d 5h ago
     Google AI Ultra
-    Weekly            █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
     └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
-    Claude Weekly     ███████░ >99% used  resets in 1d 7h · Thu 06:19
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
     └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
     ! refresh failed: the credential is missing; sign in again
       run: jackin account usage reconnect a0000014-0000-4000-8000-000000000014
@@ -126,13 +126,12 @@ Google AI                                                             2 accounts
 OpenCode                                                               1 account
   work@example.com                                   reset · fetched 13h 57m ago
     Go Plus
-    Monthly          █░░░░░░░  11% used  resets in 13d 15h · 8 Dec 14:15
+    Monthly          █░░░░░░░  11% used  13d 15h  8 Dec
     ├─ Session       ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago · 13:28 · was 0%
-    └─ Weekly        █░░░░░░░   8% used  resets in 5d 8h · Mon 07:00
+    └─ Weekly        █░░░░░░░   8% used   5d 8h  Mon 07:00
+
+Balances (1)
 
 OpenRouter                                                             1 account
-  default                                            stale · fetched 13h 57m ago
-    Pay-as-you-go
-    Free requests    ░░░░░░░░   0% used  resets in 8h 23m · Wed 07:00
-                     0 of 1,000 requests used · 1,000 left
-      Spend          today 0 USD · week 0 USD · month 0 USD
+  default                                                          stale 13h 57m
+    no balance

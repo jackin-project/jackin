@@ -346,8 +346,10 @@ impl AccountQuota {
     }
 
     pub fn is_subscription_account(&self, provider: UsageProvider) -> bool {
-        !self.meter_trees.is_empty()
-            || (!provider.is_balance_only_provider() && !self.is_balance_only())
+        if provider.is_balance_only_provider() {
+            return false;
+        }
+        !self.meter_trees.is_empty() || !self.is_balance_only()
     }
 
     pub fn is_healthy_live(&self) -> bool {

@@ -5,12 +5,12 @@ Stale  the reading, fetched 13h 57m ago · jackin usage refresh
 OpenAI                                                                 1 account
   work@example.com                                   stale · fetched 13h 57m ago
     Pro 200
-    Weekly           █░░░░░░░   1% used  resets in 4d 6h · Sun 05:12
+    Weekly           █░░░░░░░   1% used   4d 6h  Sun 05:12
                      99% left · 7d window from Sun 22 Nov 05:12
+    └─ Full reset    1 ready             18d 6h  13 Dec
+       1  full   ready       expires Sun 13 Dec 2026 05:19
       Credits        19,290 credits · ≈ 771.60 USD
                      exact 19,290 credits · 771.60 USD
-    └─ Full reset    1 ready    18d 6h  13 Dec
-       1  full   ready       expires Sun 13 Dec 2026 05:19
       Tokens         today n/a · yesterday 420K · 30 days 96.7B
                      yesterday: 420,307 tokens · 2 turns
                        354K cached in · 59,352 in · 6,779 out

@@ -681,13 +681,13 @@ impl AccountRegistry {
         let Ok(provider) = provider_str.parse::<UsageProvider>() else {
             return Ok(());
         };
-        if is_generic_placeholder_label(provider, &current_label)
-            && !is_generic_placeholder_label(provider, trimmed)
+        if provider.is_generic_placeholder_label(&current_label)
+            && !provider.is_generic_placeholder_label(trimmed)
             && current_label != trimmed
         {
             self.db.execute(
-                "UPDATE accounts SET label=?1 WHERE id=?2",
-                params![trimmed, id.to_string()],
+                "UPDATE accounts SET label=?1 WHERE id=?2 AND label=?3",
+                params![trimmed, id.to_string(), current_label],
             )?;
         }
         Ok(())
@@ -1021,24 +1021,6 @@ fn reject_cross_kind(
         None => Ok(()),
         Some("statusline") => Err(ConnectionError::DuplicateStatusline),
         Some(_) => Err(ConnectionError::DuplicateDirect),
-    }
-}
-
-fn is_generic_placeholder_label(provider: UsageProvider, label: &str) -> bool {
-    let trimmed = label.trim();
-    match provider {
-        UsageProvider::Zai => matches!(trimmed, "Z.ai Account" | "Z.AI Account"),
-        UsageProvider::Mimo => matches!(trimmed, "MiMo Token Plan" | "MiMo Balance"),
-        UsageProvider::Kimi => trimmed == "Kimi Code",
-        UsageProvider::MiniMax => matches!(trimmed, "MiniMax Token Plan" | "MiniMax Balance"),
-        UsageProvider::Muse => trimmed == "Muse Code Account",
-        UsageProvider::Grok => trimmed == "Grok Account",
-        UsageProvider::OpenRouter => trimmed == "OpenRouter Account",
-        UsageProvider::ChatGpt => trimmed == "ChatGPT Account",
-        UsageProvider::Claude => trimmed == "Claude Account",
-        UsageProvider::Antigravity => trimmed == "Google Account",
-        UsageProvider::OpenCode => trimmed == "OpenCode Account",
-        UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling => false,
     }
 }
 

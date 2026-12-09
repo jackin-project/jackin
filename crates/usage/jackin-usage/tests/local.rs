@@ -731,3 +731,56 @@ async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_wi
     assert!(!json_str.contains("zai-wrong-key"));
     Ok(())
 }
+
+#[tokio::test]
+async fn linking_preserves_email_match_when_account_label_matches_own_email() -> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join(DATABASE_PATH);
+    let mut reg = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+    let write = CriticalWrite::begin();
+    let secret = SecretBytes::new(b"{}".to_vec());
+
+    let codex_id = reg.add(
+        &write,
+        UsageProvider::ChatGpt,
+        "dev@example.com",
+        &CandidateIdentity::OAuth(Some("chatgpt-acct-9/dev@example.com".to_owned())),
+        &secret,
+    )?;
+
+    let fs = MemFs::new();
+    let home = host("/Users/tester")?;
+    fs.create_dir_all(&home).await?;
+    let header = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"alg":"none"}"#,
+    );
+    let payload = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"email":"dev@example.com"}"#,
+    );
+    let auth_json =
+        format!(r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{header}.{payload}.sig"}}}}"#);
+    write_mem(&fs, "/Users/tester/.codex/auth.json", auth_json.as_bytes()).await?;
+
+    let inv = scan_local_profiles(
+        &fs,
+        &EnvSnapshot::default(),
+        &home,
+        NOW,
+        OFFSET,
+        Some(&reg),
+        false,
+    )
+    .await;
+    let codex = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.codex")
+        .ok_or("missing ~/.codex")?;
+    assert_eq!(
+        codex.linked.as_ref().map(|l| (l.account_id, l.match_kind)),
+        Some((codex_id, LinkMatchKind::Email))
+    );
+    Ok(())
+}

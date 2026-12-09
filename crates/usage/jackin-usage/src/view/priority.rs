@@ -12,8 +12,8 @@ use crate::state::LastOutcome;
 
 use super::balances::{expiry_text, short_amount};
 use super::model::{
-    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
-    UsedFraction,
+    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, SHORT_ID, Unit,
+    UsageView, UsedFraction,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
@@ -83,6 +83,7 @@ pub struct SpendPriorityRow {
 
 struct Candidate {
     row: SpendPriorityRow,
+    account_spans: Vec<Span>,
     remaining: Remaining,
     steps: Vec<Step>,
 }
@@ -241,6 +242,7 @@ fn account_candidate(
                 None,
             ));
         }
+        pool_steps.sort_by_key(|step| (step.deadline_at, step.kind));
         pool_steps
     } else {
         match quotas.first() {
@@ -296,6 +298,11 @@ fn account_candidate(
     };
     let at = earliest.deadline_at;
     let deadline = step_deadline(earliest);
+    let account_spans = text::account_identity_spans(group, account);
+    let account_text = account_spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect();
     Some(Candidate {
         row: SpendPriorityRow {
             rank: 0,
@@ -303,7 +310,7 @@ fn account_candidate(
             account_id: account.id,
             kind: earliest.kind,
             provider: group.name.to_owned(),
-            account: text::table_account_label(group, account),
+            account: account_text,
             spendable: first.plain_label.clone(),
             deadline,
             deadline_at: at,
@@ -312,6 +319,7 @@ fn account_candidate(
             recommendation_tone: first.plan_tone,
             steps: exported_steps,
         },
+        account_spans,
         remaining,
         steps,
     })
@@ -380,27 +388,6 @@ fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &Ac
             let eligible = !matches!(account.outcome, LastOutcome::Failed { .. })
                 || !expiring_balances(account, view.now).is_empty();
             (eligible
-                && canonical_duplicate(group, account, index) == Some(account.id)
-                && seen.insert((group.provider.as_str(), account.id)))
-            .then_some((group, account))
-        })
-}
-
-pub(super) fn canonical_accounts(
-    view: &UsageView,
-) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
-    let mut seen = HashSet::new();
-    view.groups
-        .iter()
-        .flat_map(|group| {
-            group
-                .accounts
-                .iter()
-                .enumerate()
-                .map(move |(index, account)| (group, index, account))
-        })
-        .filter_map(move |(group, index, account)| {
-            (!matches!(account.outcome, LastOutcome::Failed { .. })
                 && canonical_duplicate(group, account, index) == Some(account.id)
                 && seen.insert((group.provider.as_str(), account.id)))
             .then_some((group, account))
@@ -484,8 +471,15 @@ fn matching_resets<'a, 'b>(
 fn is_session_key(key: &str) -> bool {
     matches!(
         key,
-        "session" | "general/interval" | "3p-5h" | "gemini-5h" | "spark"
+        "session"
+            | "general/interval"
+            | "3p-5h"
+            | "gemini-5h"
+            | "claude-5h"
+            | "claude-session"
+            | "spark"
     ) || key.ends_with("/interval")
+        || key.ends_with("-session")
 }
 
 pub(super) fn is_long_window(meter: &Meter) -> bool {
@@ -1141,10 +1135,14 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
         previous_rank = Some(row.rank);
         for (index, step) in candidate.steps.iter().enumerate() {
             let identity = if index == 0 {
+                let mut account_cell = Cell::from_spans(candidate.account_spans.clone());
+                if candidate.account_spans.len() == 2 {
+                    account_cell = account_cell.shrink_at(0);
+                }
                 [
                     Cell::styled(row.rank.to_string(), Tone::Strong),
                     Cell::plain(&row.provider),
-                    Cell::styled(&row.account, Tone::Strong),
+                    account_cell,
                 ]
             } else {
                 [Cell::plain(""), Cell::plain(""), Cell::plain("")]
@@ -1184,12 +1182,37 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
             ));
         }
     }
+    let account_floor = if candidates
+        .iter()
+        .any(|candidate| candidate.account_spans.len() > 1)
+    {
+        SHORT_ID + 3
+    } else {
+        HEADERS.map(text::width)[2]
+    };
     render::table_rich(HEADERS, ALIGNMENTS, &rows, |widths| {
         let locked = usize::MAX;
         let headers = HEADERS.map(text::width);
+        let acct_min = headers[2].max(account_floor);
         for minimums in [
-            [locked, locked, 16, locked, locked, locked, locked],
-            [locked, 13, locked, locked, locked, locked, locked],
+            [
+                locked,
+                locked,
+                16.max(account_floor),
+                locked,
+                locked,
+                locked,
+                locked,
+            ],
+            [
+                locked,
+                13,
+                12.max(account_floor),
+                locked,
+                locked,
+                locked,
+                locked,
+            ],
             [locked, locked, locked, locked, locked, locked, 22],
             [
                 locked,
@@ -1203,10 +1226,19 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
             [
                 locked,
                 headers[1],
-                headers[2],
+                acct_min,
                 spendable_min,
                 locked,
                 locked,
+                headers[6],
+            ],
+            [
+                headers[0],
+                headers[1],
+                acct_min,
+                spendable_min,
+                headers[4],
+                headers[5],
                 headers[6],
             ],
             [

@@ -1513,6 +1513,50 @@ fn spend_priority_keeps_unmatched_ready_resets_when_balances_exist() {
     );
 }
 
+#[test]
+fn spend_priority_evaluates_antigravity_gemini_and_claude_pools_independently() {
+    let mut acct = account(1, "dual@example.com", vec![], vec![]);
+    let mut gemini_weekly = meter("Weekly", Role::Overall, 0.20, Some(at(3 * DAY)));
+    gemini_weekly.key = "weekly".to_owned();
+    let mut gemini_session = meter("Session", Role::Overall, 0.90, Some(at(HOUR)));
+    gemini_session.key = "session".to_owned();
+    let mut claude_weekly = meter("Claude Weekly", Role::Overall, 0.65, Some(at(2 * DAY)));
+    claude_weekly.key = "claude-weekly".to_owned();
+    let mut claude_session = meter("Claude Session", Role::Overall, 0.80, Some(at(2 * HOUR)));
+    claude_session.key = "claude-session".to_owned();
+    acct.meter_trees = vec![
+        jackin_usage::view::MeterTree {
+            root: gemini_weekly,
+            children: vec![gemini_session],
+        },
+        jackin_usage::view::MeterTree {
+            root: claude_weekly,
+            children: vec![claude_session],
+        },
+    ];
+    let mut v = view(vec![acct]);
+    v.groups[0].provider = UsageProvider::Antigravity;
+    v.groups[0].name = UsageProvider::Antigravity.display_name();
+
+    let rows = spend_priority_rows(&v);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].deadline_at, at(2 * DAY));
+    assert_eq!(rows[0].spendable, "Claude Weekly 65% used");
+    assert_eq!(
+        rows[0]
+            .steps
+            .iter()
+            .map(|step| step.spendable.as_str())
+            .collect::<Vec<_>>(),
+        ["Claude Weekly 65% used", "Weekly 20% used"]
+    );
+
+    let wide = render::plain(&report(&v, &Ctx::new(140), Report::Usage));
+    assert!(wide.contains("Claude Weekly"), "{wide}");
+    assert!(wide.contains("└─ Claude Session"), "{wide}");
+    assert!(wide.contains("└─ Session"), "{wide}");
+}
+
 fn assert_span(line: &Line, value: &str, tone: Tone) {
     assert!(
         line.0

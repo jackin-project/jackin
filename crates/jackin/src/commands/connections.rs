@@ -539,7 +539,7 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
         UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
     ) {
         return Err(CommandError::Argument(
-            "browser capture is only supported for OpenAI Platform, Google Cloud Billing, and Claude prepaid credits"
+            "browser capture is only supported for OpenAI API, Google Cloud, and Claude prepaid credits"
                 .into(),
         ));
     }
@@ -732,12 +732,6 @@ async fn refresh_selected(
         .partition(|account| account.acquisition == AcquisitionMode::BrowserCapture);
     run.poll_accounts(polled).await?;
     run.capture_accounts(&browser).await?;
-    let remaining: Vec<_> = run.metadata.keys().copied().collect();
-    for id in remaining {
-        if !run.outcome.recorded(id) {
-            run.record_account(id, Ok(Some(SkipReason::WithinPollCooldown)), Duration::ZERO)?;
-        }
-    }
     let streamed = if let Some(live) = run.output.live().filter(|_| total > 0) {
         live.settle()?;
         true

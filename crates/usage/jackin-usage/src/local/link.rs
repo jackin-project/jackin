@@ -224,6 +224,10 @@ fn index_provider_identity(
 
 fn insert_unique<K: Ord>(map: &mut BTreeMap<K, Option<usize>>, key: K, idx: usize) {
     map.entry(key)
-        .and_modify(|slot| *slot = None)
+        .and_modify(|slot| {
+            if *slot != Some(idx) {
+                *slot = None;
+            }
+        })
         .or_insert(Some(idx));
 }

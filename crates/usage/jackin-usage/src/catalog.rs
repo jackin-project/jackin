@@ -29,8 +29,34 @@ impl UsageProvider {
         }
     }
 
-    pub fn metric_group(self) -> &'static str {
-        self.display_name()
+    pub fn is_generic_placeholder_label(self, label: &str) -> bool {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let display_lower = self.display_name().to_ascii_lowercase();
+        if lower == "default"
+            || lower == display_lower
+            || lower == self.as_str().to_ascii_lowercase()
+            || lower == format!("{display_lower} account")
+        {
+            return true;
+        }
+        match self {
+            Self::Zai => matches!(lower.as_str(), "z.ai account"),
+            Self::Mimo => matches!(lower.as_str(), "mimo token plan" | "mimo balance"),
+            Self::Kimi => lower == "kimi code",
+            Self::MiniMax => matches!(lower.as_str(), "minimax token plan" | "minimax balance"),
+            Self::Muse => lower == "muse code account",
+            Self::Grok => lower == "grok account",
+            Self::OpenRouter => lower == "openrouter account",
+            Self::ChatGpt => lower == "chatgpt account",
+            Self::Claude => lower == "claude account",
+            Self::Antigravity => matches!(lower.as_str(), "google account" | "antigravity account"),
+            Self::OpenCode => lower == "opencode account",
+            Self::OpenAiPlatform | Self::GoogleCloudBilling => false,
+        }
     }
 }
 

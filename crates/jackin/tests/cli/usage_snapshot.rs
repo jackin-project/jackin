@@ -86,7 +86,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         assert!(
             overview
                 .stdout
-                .contains("Session          ░░░░░░░░   0% used  reset not reported")
+                .contains("Session          ░░░░░░░░   0% used       -  not reported")
         );
         assert!(overview.stdout.contains("Personal"));
         assert!(overview.stdout.contains("Hidden workspace"));

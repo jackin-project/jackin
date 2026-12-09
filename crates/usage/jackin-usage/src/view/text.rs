@@ -434,30 +434,6 @@ pub fn short_identity(identity: &str) -> String {
     }
 }
 
-fn is_generic_account_label(provider: UsageProvider, provider_name: &str, label: &str) -> bool {
-    let trimmed = label.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == provider_name.to_ascii_lowercase()
-        || lower == provider.as_str().to_ascii_lowercase()
-        || lower == format!("{} account", provider_name.to_ascii_lowercase())
-    {
-        return true;
-    }
-    matches!(
-        lower.as_str(),
-        "z.ai account"
-            | "mimo token plan"
-            | "kimi code"
-            | "minimax token plan"
-            | "muse code account"
-            | "grok account"
-            | "default"
-    )
-}
-
 fn region_display(region: &str) -> &str {
     match region.trim() {
         "cn" => "China",
@@ -477,7 +453,7 @@ fn account_region(account: &AccountQuota) -> Option<&str> {
 
 pub(super) fn account_identity_spans(group: &ProviderGroup, account: &AccountQuota) -> Vec<Span> {
     let compact = compact_account_label(group.provider, group.name, &account.label);
-    if is_generic_account_label(group.provider, group.name, &compact) {
+    if group.provider.is_generic_placeholder_label(&compact) {
         if group.accounts.len() > 1 {
             if let Some(region) = account_region(account) {
                 let unique_regions = group
@@ -500,7 +476,7 @@ pub(super) fn account_identity_spans(group: &ProviderGroup, account: &AccountQuo
     spans
 }
 
-pub(super) fn account_identity_text(group: &ProviderGroup, account: &AccountQuota) -> String {
+pub fn account_identity_text(group: &ProviderGroup, account: &AccountQuota) -> String {
     account_identity_spans(group, account)
         .into_iter()
         .map(|span| span.text)
@@ -536,10 +512,6 @@ pub(super) fn format_matched_profiles(
     } else {
         format!("↳ {} +{}", first.display_path, profiles.len() - 1)
     }
-}
-
-pub(super) fn table_account_label(group: &ProviderGroup, account: &AccountQuota) -> String {
-    account_identity_text(group, account)
 }
 
 pub fn compact_account_label(provider: UsageProvider, provider_name: &str, label: &str) -> String {

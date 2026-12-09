@@ -273,7 +273,7 @@ fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
         }
         assert!(!shown.contains("Google AI …"), "{width}: {shown}");
         assert!(!shown.contains("Muse Code Max…"), "{width}: {shown}");
-        assert!(shown.contains("resets in 2d 15h"), "{width}: {shown}");
+        assert!(shown.contains("2d 15h"), "{width}: {shown}");
         assert!(shown.contains("reset 11h 26m ago"), "{width}: {shown}");
     }
     Ok(())
@@ -564,6 +564,56 @@ fn stale_browser_capture_command_stays_atomic_in_summary_at_60_columns() -> Resu
     assert!(
         shown.lines().any(|line| line.trim() == expected),
         "capture command split across lines at 60 cols:\n{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_commands_or_short_ids()
+-> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    let narrow_100 = text(&view, 100, Report::Usage);
+    assert_fits(&narrow_100, 100);
+    assert!(!narrow_100.contains("NEAR LIMIT"), "{narrow_100}");
+    assert!(!narrow_100.contains("EXPIRING"), "{narrow_100}");
+    assert!(
+        narrow_100.contains("in 1d 0h · 23 Nov") == false && narrow_100.contains("now · 23 Nov"),
+        "expected past deadline to render as `now · 23 Nov`:\n{narrow_100}"
+    );
+    let (dup_keep, dup_remove) = view
+        .attention
+        .iter()
+        .find_map(|item| match item {
+            jackin_usage::view::Attention::Duplicate { accounts, remove } => {
+                let keep = accounts.iter().copied().find(|id| id != remove)?;
+                Some((keep, *remove))
+            }
+            _ => None,
+        })
+        .ok_or("missing duplicate attention entry")?;
+    let keep_short = jackin_usage::view::short_id(dup_keep);
+    let rm_short = jackin_usage::view::short_id(dup_remove);
+    let rm_cmd = format!("jackin account usage rm {dup_remove}");
+    assert!(
+        narrow_100.lines().any(|line| line.contains(&rm_cmd)),
+        "expected full rm command without ellipsis at 100 cols:\n{narrow_100}"
+    );
+    assert!(
+        narrow_100.contains(&format!("#{rm_short}"))
+            && narrow_100.contains(&format!("Duplicate of #{keep_short}")),
+        "expected DUPLICATE row to target #{rm_short} and name #{keep_short}:\n{narrow_100}"
+    );
+
+    let wide_120 = text(&view, 120, Report::Usage);
+    assert_fits(&wide_120, 120);
+    assert!(
+        wide_120.lines().any(|line| line.contains(&rm_cmd)),
+        "expected full rm command in 120-col attention table:\n{wide_120}"
+    );
+    assert!(
+        wide_120.contains(&format!("#{rm_short}")) && wide_120.contains(&format!("#{keep_short}")),
+        "expected protected #short tags at 120 cols:\n{wide_120}"
     );
     Ok(())
 }

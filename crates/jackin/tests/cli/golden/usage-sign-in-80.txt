@@ -8,8 +8,8 @@ FAILING     Claude · work@example.com
 FAILING     Google AI · personal@example.com #a0000003
             refresh timed out · in 4m · Today 22:41
 
-DUPLICATE   Google AI · personal@example.com #a0000002
-            Duplicate connected account
+DUPLICATE   Google AI · personal@example.com #a0000003
+            Duplicate of #a0000002
             ↳ jackin account usage rm a0000003-0000-4000-8000-000000000003
 
 Subscriptions (3)

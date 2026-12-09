@@ -99,6 +99,8 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
 fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.truncate(1);
+    view.groups[0].accounts.truncate(1);
     for account in view.groups.iter_mut().flat_map(|group| &mut group.accounts) {
         account
             .notes

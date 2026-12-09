@@ -124,7 +124,7 @@ fn build_balance_row(
         .map(|s| s.text.as_str())
         .collect::<String>();
     let updated_tone = updated_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
-    let (balance_tone, _) = balance_tones(*amount, *expires_at, view.now);
+    let balance_tone = balance_tone(*amount, *expires_at, view.now);
     let wallet = if group.provider == UsageProvider::OpenAiPlatform {
         org_id(account).map_or_else(|| label.clone(), |org| text::short_identity(&org))
     } else {
@@ -272,22 +272,15 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
     rows
 }
 
-fn balance_tones(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> (Tone, Tone) {
+fn balance_tone(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> Tone {
     let seconds = expires_at.map(|at| at.0.saturating_sub(now.0));
-    let balance = if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
+    if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
         Tone::Strong
     } else if amount == 0.0 {
         Tone::Dim
     } else {
         Tone::Plain
-    };
-    let expiry = match seconds {
-        Some(seconds) if seconds <= DAY => Tone::Crit,
-        Some(seconds) if seconds <= 14 * DAY => Tone::Warn,
-        Some(_) => Tone::Dim,
-        None => Tone::Dim,
-    };
-    (balance, expiry)
+    }
 }
 
 pub(super) fn short_amount(amount: f64, unit: Unit) -> String {
@@ -546,6 +539,11 @@ fn push_balance_card_header(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
 }
 
 fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: usize) {
+    if row.wallet == "-" && row.balance == "-" && row.in_text == "-" {
+        lines.push(Line::of(vec![Span::plain("    "), Span::dim("no balance")]));
+        return;
+    }
+    let has_expiry = row.in_text != "-" || !matches!(row.date_text.as_str(), "no expiry" | "-");
     let mut detail = vec![
         Span::plain("    "),
         Span::plain(&row.wallet),
@@ -556,7 +554,7 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
         detail.push(Span::plain(" "));
         detail.push(Span::new(&row.approx_usd, row.approx_tone));
     }
-    if row.in_text != "-" || row.date_text != "no expiry" {
+    if has_expiry {
         detail.push(Span::plain("  "));
         detail.push(Span::new(&row.in_text, row.in_tone));
         detail.push(Span::dim(" · "));
@@ -578,7 +576,7 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
         line1.push(Span::new(&row.approx_usd, row.approx_tone));
     }
     lines.push(Line::of(render::truncate_spans(line1, columns)));
-    if row.in_text != "-" || row.date_text != "no expiry" {
+    if has_expiry {
         lines.push(Line::of(vec![
             Span::plain("    "),
             Span::new(&row.in_text, row.in_tone),

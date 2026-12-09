@@ -29,7 +29,11 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
     let side_name = card_side_name_width(account, view, ctx);
     let tree_name_width = card_tree_name_width(account, ctx);
     let mut lines = header(account, view, ctx);
-    for tree in &account.meter_trees {
+    let buckets = resets::reset_buckets(account, view.now);
+    let tree_count = account.meter_trees.len();
+    let mut rendered_resets = false;
+    for (tree_idx, tree) in account.meter_trees.iter().enumerate() {
+        let is_last_tree = tree_idx + 1 == tree_count;
         lines.extend(meter_block(
             &tree.root,
             (MAIN_INDENT, tree_name_width),
@@ -40,8 +44,9 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
             depth,
         ));
         let child_count = tree.children.len();
+        let append_buckets = is_last_tree && !buckets.is_empty();
         for (index, child) in tree.children.iter().enumerate() {
-            let connector = if index + 1 == child_count {
+            let connector = if index + 1 == child_count && !append_buckets {
                 "└─ "
             } else {
                 "├─ "
@@ -56,12 +61,31 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
                 depth,
             ));
         }
+        if append_buckets {
+            lines.extend(reset_bucket_lines(&buckets, tree_name_width, view, ctx));
+            if depth == Depth::Full {
+                for note in &account.notes {
+                    if matches!(note, Note::Resets(_)) {
+                        lines.extend(detail::note_lines_at(
+                            account,
+                            note,
+                            view,
+                            MAIN_INDENT + 3,
+                            &ctx,
+                        ));
+                    }
+                }
+            }
+            rendered_resets = true;
+        }
     }
     for note in &account.notes {
         if let Note::Resets(_) = note {
-            let bucket_lines = reset_bucket_lines(account, tree_name_width, view, ctx);
-            if !bucket_lines.is_empty() {
-                lines.extend(bucket_lines);
+            if rendered_resets {
+                continue;
+            }
+            if !buckets.is_empty() {
+                lines.extend(reset_bucket_lines(&buckets, tree_name_width, view, ctx));
                 if depth == Depth::Full {
                     lines.extend(detail::note_lines_at(
                         account,
@@ -71,6 +95,7 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
                         &ctx,
                     ));
                 }
+                rendered_resets = true;
                 continue;
             }
         }
@@ -96,21 +121,20 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
 }
 
 fn reset_bucket_lines(
-    account: &AccountQuota,
+    buckets: &[((&str, bool, Timestamp), u128)],
     tree_name_width: usize,
     view: &UsageView,
     ctx: Ctx,
 ) -> Vec<Line> {
-    let buckets = resets::reset_buckets(account, view.now);
     if buckets.is_empty() {
         return Vec::new();
     }
     let count = buckets.len();
     let name_room = tree_name_width.saturating_sub(3);
     buckets
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(index, ((kind, queued, expires_at), remaining))| {
+        .map(|(index, &((kind, queued, expires_at), remaining))| {
             let connector = if index + 1 == count {
                 "└─ "
             } else {
@@ -145,8 +169,8 @@ fn reset_bucket_lines(
                     Span::dim(connector),
                     Span::plain(text::pad(&text::truncate(&label, name_room), name_room)),
                     Span::plain(" "),
-                    Span::new(text::pad(&status, 10), status_tone),
-                    Span::plain(" "),
+                    Span::new(text::pad(&status, 18), status_tone),
+                    Span::plain("  "),
                     Span::new(format!("{rel:>6}"), rel_tone),
                     Span::plain("  "),
                     Span::new(date, date_tone),
@@ -197,10 +221,6 @@ pub fn heading(name: &str, accounts: usize, ctx: &Ctx) -> Line {
         format!("{accounts} accounts")
     };
     heading_with_count(name, count, *ctx)
-}
-
-pub fn heading_partial(name: &str, visible: usize, total: usize, ctx: &Ctx) -> Line {
-    heading_with_count(name, format!("{visible} of {total} accounts"), *ctx)
 }
 
 fn heading_with_count(name: &str, count: String, ctx: Ctx) -> Line {
@@ -454,8 +474,8 @@ pub fn reset_phrase(resets_at: Option<Timestamp>, view: &UsageView, with_clock: 
 }
 
 fn reset_spans(meter: &Meter, view: &UsageView, with_clock: bool, with_was: bool) -> Vec<Span> {
-    let phrase = reset_phrase(meter.resets_at, view, with_clock);
     if meter.rolled_over {
+        let phrase = reset_phrase(meter.resets_at, view, with_clock);
         let mut spans = vec![Span::dim(phrase)];
         if with_was {
             spans.push(Span::plain(" "));
@@ -464,12 +484,39 @@ fn reset_spans(meter: &Meter, view: &UsageView, with_clock: bool, with_was: bool
                 text::percent(meter.fraction())
             )));
         }
-        spans
-    } else if meter.resets_at.is_none() {
-        vec![Span::dim(phrase)]
-    } else {
-        vec![Span::plain(phrase)]
+        return spans;
     }
+    let Some(at) = meter.resets_at else {
+        return if with_clock {
+            vec![Span::dim(format!("{:>6}  not reported", "-"))]
+        } else {
+            vec![Span::dim(format!("{:>6}", "-"))]
+        };
+    };
+    if at <= view.now {
+        return if with_clock {
+            vec![Span::dim(format!(
+                "{:>6}  {}",
+                "-",
+                text::deadline_date(at, view.now, view.utc_offset_secs)
+            ))]
+        } else {
+            vec![Span::dim(format!("{:>6}", "-"))]
+        };
+    }
+    let secs = at.0.saturating_sub(view.now.0);
+    let mut spans = vec![Span::new(
+        format!("{:>6}", text::rel(secs)),
+        text::deadline_tone(secs),
+    )];
+    if with_clock {
+        spans.push(Span::plain("  "));
+        spans.push(Span::new(
+            text::deadline_date(at, view.now, view.utc_offset_secs),
+            text::deadline_date_tone(secs),
+        ));
+    }
+    spans
 }
 
 fn note_block(note: &Note, view: &UsageView, side_name: usize, ctx: Ctx) -> (Vec<Line>, usize) {

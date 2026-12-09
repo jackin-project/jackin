@@ -29,4 +29,3 @@ pub use priority::{
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;
-pub use resets::{RESETS_MIN_WIDTH, resets_lines};

@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jackin_core::{Clock, Provider, Secret};
 use jackin_testkit::{FakeClock, Method, Route, UsageServer};
-use jackin_usage::accounts::{ConnectionError, UsageProvider};
+use jackin_usage::accounts::{CandidateIdentity, ConnectionError, UsageProvider};
 use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, UsageAuth};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -285,5 +285,132 @@ async fn minimax_device_checks_pkce_and_uses_grant_product_and_renewal() -> Resu
     ));
     assert_eq!(db.list()?.len(), 1);
     assert!(s.mismatches().is_empty(), "{:?}", s.mismatches());
+    Ok(())
+}
+
+fn jwt_with_claims(claims: &Value) -> Result<String> {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    Ok(format!("{header}.{payload}.sig"))
+}
+
+#[tokio::test]
+async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut reg = db(&path, &vault)?;
+    let write = jackin_core::CriticalWrite::begin();
+    let s = UsageServer::start().await?;
+    let login = OwnedLogin::new(
+        path.clone(),
+        s.endpoints(),
+        Arc::new(FakeClock::new()),
+        Arc::<Vault>::clone(&vault),
+    );
+
+    let muse_secret = jackin_core::SecretBytes::new(serde_json::to_vec(&(
+        "muse-access",
+        Some("muse-refresh"),
+        Some(9_999_999_999_i64),
+        Option::<&str>::None,
+    ))?);
+    let muse_id = reg.add(
+        &write,
+        UsageProvider::Muse,
+        "Muse Code Account",
+        &CandidateIdentity::OAuth(None),
+        &muse_secret,
+    )?;
+    s.serve(
+        Provider::Muse,
+        Method::Post,
+        "/muse-code/key",
+        Route::json(
+            200,
+            r#"{"is_subs_active":true,"user_email":"muse@example.com","subs_tier_name":"Muse Code Max Usage","subs_usage":{"window":{"used_percent":0},"weekly":{"used_percent":10}}}"#,
+        ),
+    );
+
+    let grok_jwt = jwt_with_claims(&json!({"sub":"grok-sub-1","email":"grok@example.com"}))?;
+    let grok_secret = jackin_core::SecretBytes::new(serde_json::to_vec(&(
+        grok_jwt,
+        Some("grok-refresh"),
+        Some(9_999_999_999_i64),
+        Option::<&str>::None,
+    ))?);
+    let grok_id = reg.add(
+        &write,
+        UsageProvider::Grok,
+        "Grok Account",
+        &CandidateIdentity::OAuth(None),
+        &grok_secret,
+    )?;
+    s.serve(
+        Provider::Grok,
+        Method::Get,
+        "/v1/billing?format=credits",
+        Route::json(200, r#"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"}}}"#),
+    );
+
+    let or_key = Secret::new("or-secret-123".to_owned());
+    let or_secret = jackin_core::SecretBytes::new(serde_json::to_vec(&(
+        Option::<&str>::None,
+        or_key.expose(),
+    ))?);
+    let or_id = reg.add(
+        &write,
+        UsageProvider::OpenRouter,
+        "OpenRouter Account",
+        &CandidateIdentity::api_key(&or_key),
+        &or_secret,
+    )?;
+    s.serve(
+        Provider::Openrouter,
+        Method::Get,
+        "/api/v1/key",
+        Route::json(
+            200,
+            r#"{"data":{"label":"OpenRouter Prod Key","is_management_key":false,"usage_daily":0,"usage_weekly":0,"usage_monthly":0,"byok_usage_daily":0}}"#,
+        ),
+    );
+
+    for row in reg.list()? {
+        login.refresh(&row, &CancellationToken::new()).await?;
+    }
+    let rows: HashMap<Uuid, _> = reg.list()?.into_iter().map(|r| (r.id, r)).collect();
+    assert_eq!(rows[&muse_id].label, "muse@example.com");
+    assert_eq!(rows[&grok_id].label, "grok@example.com");
+    assert_eq!(rows[&or_id].label, "OpenRouter Prod Key");
+
+    let conn = rusqlite::Connection::open(&path)?;
+    let stored_identity = |id: Uuid| -> Result<Option<String>> {
+        Ok(conn.query_row(
+            "SELECT identity FROM accounts WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(
+        stored_identity(muse_id)?.as_deref(),
+        Some("muse:muse@example.com")
+    );
+    assert_eq!(stored_identity(grok_id)?.as_deref(), Some("grok-sub-1"));
+
+    reg.rename(or_id, "Pinned Custom Key")?;
+    let updated_or = reg
+        .list()?
+        .into_iter()
+        .find(|r| r.id == or_id)
+        .ok_or("missing openrouter row")?;
+    login
+        .refresh(&updated_or, &CancellationToken::new())
+        .await?;
+    let reloaded_or = reg
+        .list()?
+        .into_iter()
+        .find(|r| r.id == or_id)
+        .ok_or("missing openrouter row after refresh")?;
+    assert_eq!(reloaded_or.label, "Pinned Custom Key");
     Ok(())
 }

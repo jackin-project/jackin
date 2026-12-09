@@ -4,7 +4,9 @@
 use jackin_core::Timestamp;
 
 use super::card::{self, reset_phrase};
-use super::model::{AccountQuota, Attention, Currency, Note, OfferState, UsageView, short_id};
+use super::model::{
+    AccountQuota, Attention, Currency, Note, OfferState, SHORT_ID, UsageView, short_id,
+};
 use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
 use super::{accounts, balances, priority};
@@ -411,18 +413,28 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                 });
             }
             Attention::Duplicate { accounts, remove } => {
-                let Some(first_id) = accounts.first() else {
+                let Some((group, remove_account)) = view
+                    .account(*remove)
+                    .or_else(|| accounts.first().and_then(|id| view.account(*id)))
+                else {
                     continue;
                 };
-                let Some((group, first)) = view.account(*first_id) else {
-                    continue;
+                let others: Vec<String> = accounts
+                    .iter()
+                    .filter(|id| **id != *remove)
+                    .map(|id| format!("#{}", short_id(*id)))
+                    .collect();
+                let detail = if others.is_empty() {
+                    "Duplicate connected account".to_owned()
+                } else {
+                    format!("Duplicate of {}", others.join(", "))
                 };
                 rows.push(CliAttentionRow {
                     tag: "DUPLICATE",
                     tone: Tone::Warn,
                     provider: group.name,
-                    account: text::account_identity_spans(group, first),
-                    detail: "Duplicate connected account".to_owned(),
+                    account: text::account_identity_spans(group, remove_account),
+                    detail,
                     command: Some(text::remove_command(*remove, text::IdForm::Hyphenated)),
                     deadline_at: None,
                 });
@@ -457,8 +469,10 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     let mut lines = vec![Line::of(vec![Span::strong(attention_heading(
         entries.len(),
     ))])];
-    if ctx.width >= ATTENTION_TABLE_MIN_WIDTH {
-        lines.extend(attention_table_lines(view, &entries, ctx.columns()));
+    if ctx.width >= ATTENTION_TABLE_MIN_WIDTH
+        && let Some(table) = attention_table_lines(view, &entries, ctx.columns())
+    {
+        lines.extend(table);
         return lines;
     }
     for (index, entry) in entries.iter().enumerate() {
@@ -472,12 +486,29 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             Span::plain(" · "),
         ];
         head.extend(entry.account.clone());
-        lines.push(Line::of(render::truncate_spans(head, ctx.columns())));
+        let line_spans = if entry.account.len() == 2 {
+            Cell::from_spans(head).shrink_at(4).truncate(ctx.columns())
+        } else {
+            render::truncate_spans(head, ctx.columns())
+        };
+        lines.push(Line::of(line_spans));
         let mut detail_parts = vec![Part::new(&entry.detail, Tone::Plain)];
         if let Some(at) = entry.deadline_at {
-            let rel = text::rel(at.0.saturating_sub(view.now.0));
-            let date = text::deadline_date(at, view.now, view.utc_offset_secs);
-            detail_parts.push(Part::new(format!("in {rel} · {date}"), Tone::Dim));
+            let (in_cell, date_cell) = text::deadline_cells(
+                Some(at),
+                view.now,
+                view.utc_offset_secs,
+                DeadlineKind::Attention,
+            );
+            let in_text: String = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
+            let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+            let date_text: String = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
+            let summary = if at > view.now {
+                format!("in {in_text} · {date_text}")
+            } else {
+                format!("{in_text} · {date_text}")
+            };
+            detail_parts.push(Part::new(summary, in_tone));
         }
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(DETAIL_INDENT))],
@@ -512,13 +543,17 @@ fn attention_table_lines(
     view: &UsageView,
     entries: &[CliAttentionRow],
     columns: usize,
-) -> Vec<Line> {
+) -> Option<Vec<Line>> {
     let has_deadlines = entries.iter().any(|entry| entry.deadline_at.is_some());
     let columns = columns.min(MAX_ATTENTION_WIDTH);
     let mut rows = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             rows.push(RowKind::Divider);
+        }
+        let mut account_cell = Cell::from_spans(entry.account.clone());
+        if entry.account.len() == 2 {
+            account_cell = account_cell.shrink_at(0);
         }
         let mut data = vec![
             Segment {
@@ -534,7 +569,7 @@ fn attention_table_lines(
             Segment {
                 span: 1,
                 align: Align::Left,
-                cell: Cell::from_spans(entry.account.clone()),
+                cell: account_cell,
             },
             Segment {
                 span: 1,
@@ -606,6 +641,11 @@ fn attention_table_lines(
         .max()
         .unwrap_or(0);
     let detail_floor = 24.max(max_cmd_width);
+    let account_floor = if entries.iter().any(|entry| entry.account.len() > 1) {
+        SHORT_ID + 3
+    } else {
+        text::width("Account")
+    };
     if has_deadlines {
         let headers = ["Status", "Provider", "Account", "Detail", "In", "Date"];
         let aligns = [
@@ -616,33 +656,57 @@ fn attention_table_lines(
             Align::Right,
             Align::Left,
         ];
-        render::table_rich(headers, aligns, &rows, |widths| {
-            let locked = usize::MAX;
-            let mins = headers.map(text::width);
-            for floors in [
-                [locked, locked, 16, detail_floor, locked, locked],
-                [locked, 10, 12, detail_floor, locked, locked],
-                [mins[0], mins[1], mins[2], detail_floor, mins[4], mins[5]],
-                mins,
-            ] {
-                render::shrink_columns(widths, columns, floors);
-            }
-        })
+        let mut widths = render::column_widths(headers, &rows);
+        let locked = usize::MAX;
+        let mins = headers.map(text::width);
+        let acct_min = mins[2].max(account_floor);
+        for floors in [
+            [
+                locked,
+                locked,
+                16.max(account_floor),
+                detail_floor,
+                locked,
+                locked,
+            ],
+            [
+                locked,
+                10,
+                12.max(account_floor),
+                detail_floor,
+                locked,
+                locked,
+            ],
+            [mins[0], mins[1], acct_min, detail_floor, mins[4], mins[5]],
+        ] {
+            render::shrink_columns(&mut widths, columns, floors);
+        }
+        if render::table_width(&widths) > columns || widths[3] < detail_floor {
+            return None;
+        }
+        Some(render::table_rich(headers, aligns, &rows, |target| {
+            *target = widths;
+        }))
     } else {
         let headers = ["Status", "Provider", "Account", "Detail"];
         let aligns = [Align::Left, Align::Left, Align::Left, Align::Left];
-        render::table_rich(headers, aligns, &rows, |widths| {
-            let locked = usize::MAX;
-            let mins = headers.map(text::width);
-            for floors in [
-                [locked, locked, 16, detail_floor],
-                [locked, 10, 12, detail_floor],
-                [mins[0], mins[1], mins[2], detail_floor],
-                mins,
-            ] {
-                render::shrink_columns(widths, columns, floors);
-            }
-        })
+        let mut widths = render::column_widths(headers, &rows);
+        let locked = usize::MAX;
+        let mins = headers.map(text::width);
+        let acct_min = mins[2].max(account_floor);
+        for floors in [
+            [locked, locked, 16.max(account_floor), detail_floor],
+            [locked, 10, 12.max(account_floor), detail_floor],
+            [mins[0], mins[1], acct_min, detail_floor],
+        ] {
+            render::shrink_columns(&mut widths, columns, floors);
+        }
+        if render::table_width(&widths) > columns || widths[3] < detail_floor {
+            return None;
+        }
+        Some(render::table_rich(headers, aligns, &rows, |target| {
+            *target = widths;
+        }))
     }
 }
 

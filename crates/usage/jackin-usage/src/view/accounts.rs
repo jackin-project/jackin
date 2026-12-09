@@ -192,7 +192,7 @@ fn shrink(
     full: usize,
     short: usize,
 ) {
-    widths[3] = USAGE_WIDTH;
+    widths[3] = widths[3].max(USAGE_WIDTH);
     let mut minimums = HEADERS.map(text::width);
     minimums[1] = account_floor;
     minimums[3] = USAGE_WIDTH;
@@ -215,6 +215,7 @@ fn shrink(
         [locked, locked, locked, locked, locked, locked, 8],
         [locked, locked, locked, locked, 7, locked, locked],
         [locked, locked, locked, locked, 6, locked, locked],
+        [locked, locked, locked, USAGE_WIDTH, locked, locked, locked],
         minimums,
     ] {
         let floors = std::array::from_fn(|column| floors[column].max(minimums[column]));

@@ -243,19 +243,6 @@ pub fn markup(lines: &[Line]) -> String {
     })
 }
 
-pub(super) fn table_aligned<const N: usize>(
-    headers: [&str; N],
-    aligns: [Align; N],
-    rows: &[[(&str, Tone); N]],
-    shrink: impl FnOnce(&mut [usize; N]),
-) -> Vec<Line> {
-    let rows: Vec<_> = rows
-        .iter()
-        .map(|row| RowKind::Data(single_columns(aligns, *row)))
-        .collect();
-    table_rich(headers, aligns, &rows, shrink)
-}
-
 fn single_columns<const N: usize>(aligns: [Align; N], cells: [(&str, Tone); N]) -> Vec<Segment> {
     aligns
         .into_iter()
