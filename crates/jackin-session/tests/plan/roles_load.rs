@@ -42,8 +42,7 @@ async fn allowing(
     }
     let anchor = fixtures
         .first()
-        .map(|role| role.root().as_path().display().to_string())
-        .unwrap_or_default();
+        .map_or_default(|role| role.root().as_path().display().to_string());
     text.push_str(&format!("[workspaces.w]\npath = \"{anchor}\"\n"));
     if let Some(default_role) = default_role {
         text.push_str(&format!("default_role = \"{default_role}\"\n"));

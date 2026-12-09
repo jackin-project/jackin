@@ -712,8 +712,7 @@ fn an_invalid_character_is_shown_as_plain_text_even_when_it_is_a_control_charact
     let shown = |text: &str| {
         ProviderName::parse(text)
             .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default()
+            .map_or_default(|error| error.to_string())
     };
     assert_eq!(
         shown("a$b"),

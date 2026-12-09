@@ -605,11 +605,7 @@ impl FileSystem for MemFs {
             .unwrap_or(usize::MAX)
             .min(file.bytes.len());
         let end = start.saturating_add(len).min(file.bytes.len());
-        Ok(file
-            .bytes
-            .get(start..end)
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default())
+        Ok(file.bytes.get(start..end).map_or_default(<[u8]>::to_vec))
     }
 
     async fn read_link(

@@ -96,8 +96,7 @@ fn missing_spec(stderr: &str) -> String {
     stderr
         .split_once(SPEC_OPEN)
         .and_then(|(_, rest)| rest.split_once('`'))
-        .map(|(spec, _)| spec.to_owned())
-        .unwrap_or_default()
+        .map_or_default(|(spec, _)| spec.to_owned())
 }
 
 fn measured_nothing(command: &str, spec: &str) -> Violation {

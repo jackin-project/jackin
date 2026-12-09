@@ -405,11 +405,7 @@ async fn a_locked_op_fails_the_check_with_the_locked_fault_and_no_text() -> Test
         );
         let shown = format!(
             "{result:?}{}",
-            result
-                .as_ref()
-                .err()
-                .map(ToString::to_string)
-                .unwrap_or_default()
+            result.as_ref().err().map_or_default(ToString::to_string)
         );
         assert!(!shown.contains(CANARY), "{shown}");
         Ok(())

@@ -78,9 +78,9 @@ The published `russh-util 0.52.0` adds another edge for WebAssembly. The SSH lib
 Inspect the remaining parents after upgrading any of these dependencies:
 
 ```sh
-mise exec -- mbx +1.99.1 tree --locked --all-features --target aarch64-apple-darwin -i chrono --depth 2
-mise exec -- mbx +1.99.1 tree --locked --all-features --target x86_64-unknown-linux-gnu -i chrono --depth 2
-mise exec -- mbx +1.99.1 tree --locked --all-features --target all -i chrono --depth 2
+mise exec -- mbx +1.100.1 tree --locked --all-features --target aarch64-apple-darwin -i chrono --depth 2
+mise exec -- mbx +1.100.1 tree --locked --all-features --target x86_64-unknown-linux-gnu -i chrono --depth 2
+mise exec -- mbx +1.100.1 tree --locked --all-features --target all -i chrono --depth 2
 ```
 
 The cargo-deny exception names only `RUSTSEC-2026-0543`. Remove it when the all-target tree no longer resolves chrono. Other advisories, including future security advisories against chrono itself, retain the repository's normal policy.

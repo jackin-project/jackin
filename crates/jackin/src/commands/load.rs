@@ -39,8 +39,7 @@ async fn answer(app: &mut App, question: &EnvQuestion) -> Result<PlainEnvValue, 
     let shown = question
         .default
         .as_ref()
-        .map(|default| format!(" [{}]", printable(default.as_str()).as_str()))
-        .unwrap_or_default();
+        .map_or_default(|default| format!(" [{}]", printable(default.as_str()).as_str()));
     loop {
         app.io.ask(&format!("{}{shown}: ", label.as_str()));
         let terminal = app.terminal.as_mut().ok_or(CommandError::NoTerminal)?;

@@ -1265,14 +1265,13 @@ mod tests {
             .get("filesystem_policy")
             .and_then(|filesystem| filesystem.get("read_only"))
             .and_then(noyalib::Value::as_sequence)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(noyalib::Value::as_str)
                     .map(str::to_owned)
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn account() -> AccountName {

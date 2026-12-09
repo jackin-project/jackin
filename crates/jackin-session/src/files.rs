@@ -204,8 +204,7 @@ pub fn omp_models_file(
         .path
         .as_str()
         .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or_default();
+        .map_or_default(|(dir, _)| dir);
     let path = SandboxPath::parse(&format!("{root}/agent/models.yml"))
         .map_err(crate::plan::PlanError::Project)?;
     Ok(crate::plan::PlannedFile {
@@ -263,8 +262,7 @@ pub fn render_kimi_config(region: KimiRegion) -> crate::plan::PlannedFile {
     let slot = region.credential_slot();
     let oauth_host = region
         .oauth_host()
-        .map(|host| format!("oauth_host = \"{host}\"\n"))
-        .unwrap_or_default();
+        .map_or_default(|host| format!("oauth_host = \"{host}\"\n"));
     crate::plan::PlannedFile {
         path: spec.user_config.path.clone(),
         mode: spec.user_config.mode,
@@ -320,8 +318,7 @@ pub fn render_muse_trust(workdir: &SandboxPath) -> crate::plan::PlannedFile {
     let parent = config
         .as_str()
         .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or_default();
+        .map_or_default(|(dir, _)| dir);
     let path = SandboxPath::parse(parent)
         .and_then(|dir| dir.join("trust.json"))
         .unwrap_or_else(|_| config.clone());

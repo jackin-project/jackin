@@ -48,8 +48,7 @@ async fn the_git_check_agrees_with_the_launch_check_for_the_same_version_output(
                 .checks
                 .iter()
                 .find(|check| check.id == CheckId::GitBinary)
-                .map(|check| check.detail.clone())
-                .unwrap_or_default();
+                .map_or_default(|check| check.detail.clone());
             if output == b"git version 2.44.9\n" {
                 assert!(detail.contains("2.45.4"), "{detail}");
             }

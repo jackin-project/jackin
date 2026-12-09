@@ -294,8 +294,7 @@ fn organizations(body: &Value) -> Vec<(uuid::Uuid, String)> {
         ["organizations", "data", "items"]
             .iter()
             .find_map(|key| body[*key].as_array())
-            .map(|rows| rows.iter().collect())
-            .unwrap_or_default()
+            .map_or_default(|rows| rows.iter().collect())
     };
     let mut out: Vec<(uuid::Uuid, String)> = Vec::new();
     for row in rows {
@@ -357,8 +356,7 @@ fn prepaid(body: &Value, label: &str) -> Option<Value> {
     let entries: Vec<&Value> = ["credits", "grants", "items", "balances"]
         .iter()
         .find_map(|key| container[*key].as_array())
-        .map(|rows| rows.iter().collect())
-        .unwrap_or_default();
+        .map_or_default(|rows| rows.iter().collect());
     let amount_of = |value: &Value| {
         let inner = if value["amount"].is_object() {
             &value["amount"]

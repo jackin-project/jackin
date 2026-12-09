@@ -70,19 +70,19 @@ Do not run the full verification suite before every commit by default. Run it wh
 Use the aggregate local CI gate. It runs every step, including the docs build:
 
 ```sh
-mise exec -- mbx +1.99.1 xtask ci
+mise exec -- mbx +1.100.1 xtask ci
 ```
 
 The `docs` step runs `bun install --frozen-lockfile` and `bun run build` in `docs/`. To skip it, run `--fast` or `--no-docs` (both skip only that step):
 
 ```sh
-mise exec -- mbx +1.99.1 xtask ci --fast
+mise exec -- mbx +1.100.1 xtask ci --fast
 ```
 
 To run named steps only, once each in plan order, use `--only` with a comma-delimited list from `fmt clippy nextest deny shear comments layers pins containers errors baseline screen demo-gate reuse docs`. `--only` cannot combine with `--fast` or `--no-docs`. A usage error exits with status 2, and a failed step exits with status 1:
 
 ```sh
-mise exec -- mbx +1.99.1 xtask ci --only comments,layers,pins,containers
+mise exec -- mbx +1.100.1 xtask ci --only comments,layers,pins,containers
 ```
 
 `xtask e2e` runs the live journey against a gateway. It is not part of `xtask ci`.
@@ -91,4 +91,4 @@ mise exec -- mbx +1.99.1 xtask ci --only comments,layers,pins,containers
 
 `xtask product-check` runs `cargo build --release -p jackin`, then fails if the feature graph, the `jackin-console` rlib symbols or the release binary hold the demo (the canaries of `demo-gate`). A release build takes several minutes, so it is not part of `xtask ci`. Run it at P9.3 J6, P9.4 and P13.1.
 
-If formatting fails, run `mise exec -- mbx +1.99.1 fmt`, then re-run `mise exec -- mbx +1.99.1 fmt --check`.
+If formatting fails, run `mise exec -- mbx +1.100.1 fmt`, then re-run `mise exec -- mbx +1.100.1 fmt --check`.

@@ -159,7 +159,7 @@ fn op_reference(
         [] => (None, String::new()),
     };
     OpReference {
-        account: account.map(ToString::to_string).unwrap_or_default(),
+        account: account.map_or_default(ToString::to_string),
         vault_id: vault.clone(),
         vault_name: vault,
         item_id: item.clone(),
@@ -337,8 +337,7 @@ fn namespace(source: &CoreRoleSource) -> String {
         CoreRoleSource::Path(path) => path
             .as_path()
             .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
+            .map_or_default(|p| p.display().to_string()),
         CoreRoleSource::Git { url, .. } => url.to_string(),
     };
     let mut segments = text.rsplit(['/', ':']).filter(|s| !s.is_empty());
@@ -408,8 +407,7 @@ fn codex_mode(config: &Config) -> BTreeMap<Agent, AuthMode> {
             jackin_core::CodexAuthMode::ChatgptLogin => AuthMode::Sync,
             jackin_core::CodexAuthMode::ApiKey => AuthMode::ApiKey,
         })
-        .map(|mode| BTreeMap::from([(Agent::Codex, mode)]))
-        .unwrap_or_default()
+        .map_or_default(|mode| BTreeMap::from([(Agent::Codex, mode)]))
 }
 
 fn global(config: &Config) -> GlobalConfig {
@@ -518,8 +516,7 @@ fn github_repos(origins: &Origins) -> Vec<GithubRepo> {
             let default_branch = origin
                 .default_branch
                 .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default();
+                .map_or_default(ToString::to_string);
             seen.insert(repo.full_name.clone()).then(|| GithubRepo {
                 full_name: repo.full_name,
                 branches: origin
@@ -585,8 +582,7 @@ pub(crate) fn instance(
         pr: None,
         default_branch: origin
             .and_then(|o| o.default_branch.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default(),
+            .map_or_default(ToString::to_string),
         github: origin.map(repo_ref),
         uncommitted,
         unpushed,
@@ -750,7 +746,7 @@ fn docker_setting(
 ) -> DockerSetting {
     let entry = gateway.and_then(|name| config.gateway(name));
     DockerSetting {
-        gateway: gateway.map(ToString::to_string).unwrap_or_default(),
+        gateway: gateway.map_or_default(ToString::to_string),
         engine: match entry.and_then(|g| g.docker_engine.as_ref()) {
             Some(engine) => EngineState::Configured {
                 endpoint: EngineEndpoint::TlsPort(engine.port),

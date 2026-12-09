@@ -242,8 +242,7 @@ async fn an_authentication_read_from_the_registry_is_shown_without_control_chara
             resolve_gateway(&runner, fs, home, &name(GATEWAY), cancel)
                 .await
                 .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
+                .map_or_default(|error| error.to_string())
         }
     };
     assert_eq!(

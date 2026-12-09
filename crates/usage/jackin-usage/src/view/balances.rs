@@ -77,21 +77,17 @@ fn platform_codex_links(view: &UsageView) -> HashMap<(Uuid, String), String> {
                 continue;
             }
             let token = label.split_whitespace().last().map(str::to_lowercase);
-            let candidates: Vec<usize> = token
-                .as_ref()
-                .map(|token| {
-                    codex
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, codex_label)| {
-                            !used[*index]
-                                && email_part(codex_label, pass == 0)
-                                    .is_some_and(|part| part == *token)
-                        })
-                        .map(|(index, _)| index)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let candidates: Vec<usize> = token.as_ref().map_or_default(|token| {
+                codex
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, codex_label)| {
+                        !used[*index]
+                            && email_part(codex_label, pass == 0).is_some_and(|part| part == *token)
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            });
             wanted.push((candidates.len() == 1).then(|| candidates[0]));
         }
         let mut claims: Vec<usize> = vec![0; codex.len()];

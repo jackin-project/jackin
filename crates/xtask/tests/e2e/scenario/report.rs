@@ -177,8 +177,7 @@ fn facts(
                 .state()
                 .workspaces
                 .get(&model.workspace)
-                .map(|(path, _)| path.clone())
-                .unwrap_or_default();
+                .map_or_default(|(path, _)| path.clone());
             let mut files = project_files(&path);
             let fault = gateway.shared.knobs().j05_fault;
             let zero = "0".repeat(64);
@@ -260,8 +259,7 @@ fn facts(
                 .state()
                 .workspaces
                 .get(&model.workspace)
-                .map(|(path, _)| path.clone())
-                .unwrap_or_default();
+                .map_or_default(|(path, _)| path.clone());
             let head = head_of(&path);
             json!({
                 "project": "/sandbox/project", "work_tree": true, "branch": "main", "head": head,

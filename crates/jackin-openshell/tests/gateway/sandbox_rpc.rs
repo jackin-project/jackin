@@ -52,8 +52,7 @@ fn advance(state: &mut State, key: &Key) {
         .spec
         .as_ref()
         .and_then(|spec| spec.template.as_ref())
-        .map(|template| template.image.clone())
-        .unwrap_or_default();
+        .map_or_default(|template| template.image.clone());
     let phase = phase_of(sandbox);
     let exit = sandbox
         .spec
@@ -267,7 +266,7 @@ impl Fake {
             }));
         }
         let sandbox = selected(&state, &(workspace.clone(), request.sandbox))?;
-        let names = sandbox.spec.map(|spec| spec.providers).unwrap_or_default();
+        let names = sandbox.spec.map_or_default(|spec| spec.providers);
         let providers: Vec<_> = names
             .iter()
             .filter_map(|name| state.providers.get(&(workspace.clone(), name.clone())))

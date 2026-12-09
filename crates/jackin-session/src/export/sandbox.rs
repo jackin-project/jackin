@@ -205,8 +205,7 @@ impl Remote<'_> {
             None => timeout,
         };
         let env = EnvName::parse("LC_ALL")
-            .map(|name| BTreeMap::from([(name, "C".to_owned())]))
-            .unwrap_or_default();
+            .map_or_default(|name| BTreeMap::from([(name, "C".to_owned())]));
         self.gateway
             .run_program(
                 &ProgramRun {

@@ -343,11 +343,11 @@ impl Ran {
     }
 
     pub(crate) fn status_of(&self, id: &str) -> String {
-        self.line(id).map(|(status, _)| status).unwrap_or_default()
+        self.line(id).map_or_default(|(status, _)| status)
     }
 
     pub(crate) fn reason_of(&self, id: &str) -> String {
-        self.line(id).map(|(_, reason)| reason).unwrap_or_default()
+        self.line(id).map_or_default(|(_, reason)| reason)
     }
 
     pub(crate) fn statuses(&self) -> BTreeMap<String, String> {

@@ -166,17 +166,15 @@ fn quota(
 ) -> AccountQuota {
     let body = source.payload.as_ref();
     let hidden = &source.account.preferences.hidden;
-    let (mut meters, hidden_meters) = body
-        .map(|body| {
-            split_meters(
-                body,
-                source.account.provider,
-                source.fetched_at,
-                now,
-                hidden,
-            )
-        })
-        .unwrap_or_default();
+    let (mut meters, hidden_meters) = body.map_or_default(|body| {
+        split_meters(
+            body,
+            source.account.provider,
+            source.fetched_at,
+            now,
+            hidden,
+        )
+    });
     meters.sort_by(|left, right| {
         (left.role, left.window_secs.unwrap_or(u32::MAX), &left.name).cmp(&(
             right.role,
@@ -235,18 +233,16 @@ fn quota(
         main,
         secondary: meters,
         hidden_meters,
-        notes: body
-            .map(|body| {
-                notes(
-                    body,
-                    source.account.provider,
-                    source.fetched_at,
-                    now,
-                    hidden,
-                )
-            })
-            .unwrap_or_default(),
-        facts: body.map(facts).unwrap_or_default(),
+        notes: body.map_or_default(|body| {
+            notes(
+                body,
+                source.account.provider,
+                source.fetched_at,
+                now,
+                hidden,
+            )
+        }),
+        facts: body.map_or_default(facts),
     }
 }
 

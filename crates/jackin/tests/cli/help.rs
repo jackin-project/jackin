@@ -80,7 +80,7 @@ fn walk(command: &clap::Command, path: &str, seen: &mut Vec<String>) -> Result<(
         if matches!(name, "help" | "version") {
             continue;
         }
-        let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+        let help = arg.get_help().map_or_default(ToString::to_string);
         if help.trim().is_empty() {
             return Err(format!("argument {name} of {path:?} has no help").into());
         }
@@ -94,7 +94,7 @@ fn walk(command: &clap::Command, path: &str, seen: &mut Vec<String>) -> Result<(
         } else {
             format!("{path} {}", sub.get_name())
         };
-        let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+        let about = sub.get_about().map_or_default(ToString::to_string);
         if about.trim().is_empty() {
             return Err(format!("command {full:?} has no about").into());
         }
@@ -108,10 +108,7 @@ fn walk(command: &clap::Command, path: &str, seen: &mut Vec<String>) -> Result<(
 fn every_command_and_argument_has_attribute_help_and_the_command_set_is_the_documented_one()
 -> Result<(), Failure> {
     let command = Cli::command();
-    let about = command
-        .get_about()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    let about = command.get_about().map_or_default(ToString::to_string);
     assert!(!about.trim().is_empty());
     let mut seen = Vec::new();
     walk(&command, "", &mut seen)?;

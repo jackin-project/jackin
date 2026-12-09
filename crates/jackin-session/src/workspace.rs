@@ -72,8 +72,7 @@ pub fn adhoc_workspace_name(config: &Config, path: &HostPath) -> Result<Workspac
     let base = path
         .as_path()
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let name = WorkspaceName::parse(&base).or_else(|_| WorkspaceName::sanitized(&base))?;
     if config.workspace(&name).is_none() {
         return Ok(name);

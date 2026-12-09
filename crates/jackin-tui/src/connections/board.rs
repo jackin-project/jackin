@@ -399,8 +399,7 @@ fn account_rows(
         let order = registry
             .iter()
             .find(|connected| connected.id == account.id)
-            .map(|connected| connected.preferences.metric_order.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|connected| connected.preferences.metric_order.as_slice());
         if !order.is_empty() {
             own.sort_by_key(|row| {
                 order
@@ -649,8 +648,7 @@ pub(super) fn load(
                 let label = accounts
                     .iter()
                     .find(|entry| entry.id == a.id.to_string())
-                    .map(|entry| entry.label.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|entry| entry.label.clone());
                 a.preferences
                     .hidden
                     .into_iter()

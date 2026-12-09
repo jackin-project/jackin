@@ -746,7 +746,7 @@ impl ScenarioHost {
     }
 
     fn fresh_reply(&self, command: &HostCommand) -> Result<HostOutput, HostError> {
-        let prompt = command.args.last().map(String::as_str).unwrap_or_default();
+        let prompt = command.args.last().map_or_default(String::as_str);
         let expected = prompt
             .strip_prefix("Reply with exactly ")
             .and_then(|text| text.strip_suffix(" and no other text"))

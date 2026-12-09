@@ -140,8 +140,7 @@ impl PolicyDocument {
             .proto
             .filesystem
             .as_ref()
-            .map(|filesystem| filesystem.read_write.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|filesystem| filesystem.read_write.as_slice());
         let mut paths = BTreeSet::new();
         for path in listed {
             let collapsed = if path.starts_with('/') {
@@ -162,8 +161,7 @@ impl PolicyDocument {
             .proto
             .filesystem
             .as_ref()
-            .map(|filesystem| filesystem.read_only.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|filesystem| filesystem.read_only.as_slice());
         paths.extend(
             PROXY_BASELINE_READ_WRITE
                 .into_iter()

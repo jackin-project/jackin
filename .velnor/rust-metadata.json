@@ -284,6 +284,11 @@
               ]
             },
             {
+              "name": "unicode-general-category",
+              "kind": "normal",
+              "manifest": null
+            },
+            {
               "name": "x509-parser",
               "kind": "normal",
               "manifest": null
@@ -1420,6 +1425,9 @@
               "source": "crates/jackin-openshell/tests/union_policy.rs",
               "requires_features": false
             }
+          ],
+          "features": [
+            "contract"
           ]
         },
         {
@@ -3252,8 +3260,8 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "e919e556f4885a460841e3f2ebabb102d3a4a139810758c337cc0737e05fddbf",
-    "crates/jackin-core/Cargo.toml": "04c029db8cc2ff115fa862c51d6362514737c8fb906dd6554d19e1b1ffc09fb3",
+    "Cargo.toml": "b9c46321af3ab3446941c58c8499b1089deb622b2531aee9067277c11e15f998",
+    "crates/jackin-core/Cargo.toml": "516b78e3ed7a0e89eb54df331cba98080adf41d49ba9e7d1c7237193e40a3da4",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
     "crates/jackin-session/Cargo.toml": "2783ffb32252ef139168a7e7809ba27e6513215af117001804295545663130cc",

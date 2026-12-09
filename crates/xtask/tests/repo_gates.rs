@@ -204,8 +204,7 @@ fn summary(violations: &[Violation]) -> Vec<Found> {
                     .path
                     .as_deref()
                     .map(Path::to_string_lossy)
-                    .map(String::from)
-                    .unwrap_or_default(),
+                    .map_or_default(String::from),
                 violation.line,
             )
         })

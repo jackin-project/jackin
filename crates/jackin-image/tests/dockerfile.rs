@@ -970,8 +970,7 @@ fn dockerfile_errors_quote_what_they_found_as_plain_text() {
     let shown = |text: &str| {
         validate_dockerfile(text)
             .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default()
+            .map_or_default(|error| error.to_string())
     };
     assert_eq!(
         shown("FROM ubuntu\n"),
