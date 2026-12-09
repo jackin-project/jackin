@@ -226,9 +226,9 @@ fn card_tree_name_width(account: &AccountQuota, now: Timestamp, ctx: Ctx) -> usi
         .unwrap_or(0);
     let max_needed = meter_max.max(reset_max).max(MAIN_NAME);
     if ctx.narrow() {
-        max_needed.clamp(12, 16)
+        max_needed.min(16)
     } else {
-        max_needed.clamp(16, 20)
+        max_needed.min(20)
     }
 }
 

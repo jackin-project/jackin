@@ -44,7 +44,6 @@ impl UsageProvider {
             return true;
         }
         match self {
-            Self::Zai => lower == "z.ai account",
             Self::Mimo => matches!(lower.as_str(), "mimo token plan" | "mimo balance"),
             Self::Kimi => lower == "kimi code",
             Self::MiniMax => matches!(lower.as_str(), "minimax token plan" | "minimax balance"),
@@ -55,6 +54,7 @@ impl UsageProvider {
             | Self::GoogleCloudBilling
             | Self::Claude
             | Self::Grok
+            | Self::Zai
             | Self::OpenCode
             | Self::OpenRouter => false,
         }

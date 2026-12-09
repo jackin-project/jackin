@@ -3,7 +3,7 @@ Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
 Needs attention (2)
 FAILING     Google AI · personal@example.com #a0000014
             the credential is missing; sign in again · in 10m · Today 22:47
-            jackin account usage reconnect a0000014-0000-4000-8000-000000000014
+           ↳ jackin account usage reconnect a0000014-0000-4000-8000-000000000014
 
 DUPLICATE   Google AI · personal@example.com #a0000014
             Duplicate of #a0000013

@@ -517,26 +517,24 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             ctx.columns(),
         ));
         if let Some(cmd) = &entry.command {
-            if DETAIL_INDENT + 2 + text::width(cmd) <= ctx.columns() {
+            let cmd_w = text::width(cmd);
+            if 2 + cmd_w <= ctx.columns() {
+                let indent = ctx.columns().saturating_sub(2 + cmd_w).min(DETAIL_INDENT);
+                let lead = if indent > 0 {
+                    vec![Span::plain(" ".repeat(indent)), Span::dim("↳ ")]
+                } else {
+                    vec![Span::dim("↳ ")]
+                };
                 lines.extend(text::wrap(
-                    vec![Span::plain(" ".repeat(DETAIL_INDENT)), Span::dim("↳ ")],
-                    DETAIL_INDENT + 2,
+                    lead,
+                    indent + 2,
                     &[Part::new(cmd, Tone::Plain).atom(cmd)],
                     ctx.columns(),
                 ));
             } else {
-                let indent = ctx
-                    .columns()
-                    .saturating_sub(text::width(cmd))
-                    .min(DETAIL_INDENT);
-                let lead = if indent > 0 {
-                    vec![Span::plain(" ".repeat(indent))]
-                } else {
-                    Vec::new()
-                };
                 lines.extend(text::wrap(
-                    lead,
-                    indent,
+                    Vec::new(),
+                    0,
                     &[Part::new(cmd, Tone::Plain).atom(cmd)],
                     ctx.columns(),
                 ));
@@ -685,14 +683,7 @@ fn attention_table_lines(
                 locked,
                 locked,
             ],
-            [
-                locked,
-                mins[1].max(10),
-                acct_min,
-                detail_floor,
-                locked,
-                locked,
-            ],
+            [locked, locked, acct_min, detail_floor, locked, locked],
         ] {
             render::shrink_columns(&mut widths, columns, floors);
         }
@@ -711,7 +702,7 @@ fn attention_table_lines(
         let acct_min = mins[2].max(account_floor);
         for floors in [
             [locked, locked, 16.max(account_floor), detail_floor],
-            [locked, mins[1].max(10), acct_min, detail_floor],
+            [locked, locked, acct_min, detail_floor],
         ] {
             render::shrink_columns(&mut widths, columns, floors);
         }

@@ -13,7 +13,7 @@ use crate::state::LastOutcome;
 use super::accounts;
 use super::card::{self, card as render_account_card};
 use super::model::{
-    AccountQuota, Currency, MatchedLocalProfile, Note, ProviderGroup, Unit, UsageView,
+    AccountQuota, Currency, MatchedLocalProfile, Meter, Note, ProviderGroup, Unit, UsageView, Used,
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, RowKind, Segment, Span, Tone};
 use super::text::{self, DAY, DeadlineKind};
@@ -174,6 +174,55 @@ fn build_balance_row(
     ))
 }
 
+fn meter_balance_fields(meter: &Meter, view: &UsageView) -> (String, Vec<Span>, Tone, Cell, Cell) {
+    let fraction = meter.fraction();
+    let pct = format!("{} used", text::percent(fraction));
+    let raw_tone = text::tone_for(fraction, view.warn_at, view.critical_at);
+    let tone = if raw_tone == Tone::Ok {
+        Tone::Plain
+    } else {
+        raw_tone
+    };
+    let (in_cell, date_cell) = text::deadline_cells(
+        meter.resets_at,
+        view.now,
+        view.utc_offset_secs,
+        DeadlineKind::Meter,
+    );
+    (
+        pct.clone(),
+        vec![Span::new(pct, tone)],
+        tone,
+        in_cell,
+        date_cell,
+    )
+}
+
+fn spend_summary_text(notes: &[Note]) -> Option<String> {
+    notes.iter().find_map(|note| match note {
+        Note::Spend {
+            today,
+            week,
+            month,
+            currency,
+            ..
+        } => {
+            let mut parts = Vec::new();
+            if let Some(v) = today {
+                parts.push(format!("today {}", text::money(*v, *currency)));
+            }
+            if let Some(v) = week {
+                parts.push(format!("week {}", text::money(*v, *currency)));
+            }
+            if let Some(v) = month {
+                parts.push(format!("month {}", text::money(*v, *currency)));
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+        _ => None,
+    })
+}
+
 fn build_empty_balance_row(
     view: &UsageView,
     group: &ProviderGroup,
@@ -194,39 +243,9 @@ fn build_empty_balance_row(
     let (wallet, balance, balance_spans, balance_tone, in_cell, date_cell) =
         if let Some(tree) = account.meter_trees.first() {
             let meter = &tree.root;
-            let pct = format!("{} used", text::percent(meter.fraction()));
-            let (in_cell, date_cell) = text::deadline_cells(
-                meter.resets_at,
-                view.now,
-                view.utc_offset_secs,
-                DeadlineKind::Meter,
-            );
-            (
-                meter.name.clone(),
-                pct.clone(),
-                vec![Span::plain(pct)],
-                Tone::Plain,
-                in_cell,
-                date_cell,
-            )
-        } else if let Some(summary) = account.notes.iter().find_map(|note| match note {
-            Note::Spend {
-                today,
-                week,
-                month,
-                currency,
-                ..
-            } => {
-                if let Some(v) = today {
-                    Some(format!("today {}", text::money(*v, *currency)))
-                } else if let Some(v) = week {
-                    Some(format!("week {}", text::money(*v, *currency)))
-                } else {
-                    month.map(|v| format!("month {}", text::money(v, *currency)))
-                }
-            }
-            _ => None,
-        }) {
+            let (pct, spans, tone, in_cell, date_cell) = meter_balance_fields(meter, view);
+            (meter.name.clone(), pct, spans, tone, in_cell, date_cell)
+        } else if let Some(summary) = spend_summary_text(&account.notes) {
             (
                 "Spend".to_owned(),
                 summary.clone(),
@@ -375,14 +394,20 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         rows.len()
     ))])];
     let mut table_rows = Vec::new();
-    let mut seen_profiles = std::collections::HashSet::new();
+    let mut seen_accounts = std::collections::HashSet::new();
     for row in &rows {
         table_rows.push(balance_table_row(row, show_approx));
-        if !row.matched_profiles.is_empty()
-            && seen_profiles.insert(row.account_id)
-            && let Some(sub) = balance_profile_subrow(row, show_approx)
-        {
-            table_rows.push(sub);
+        if seen_accounts.insert(row.account_id) {
+            if let Some((_, account)) = view.account(row.account_id)
+                && is_metered_balance_card(account)
+            {
+                table_rows.extend(balance_detail_subrows(account, show_approx));
+            }
+            if !row.matched_profiles.is_empty()
+                && let Some(sub) = balance_profile_subrow(row, show_approx)
+            {
+                table_rows.push(sub);
+            }
         }
     }
     lines.extend(render_balances_table(show_approx, columns, &table_rows));
@@ -437,6 +462,75 @@ fn balance_table_row(row: &BalanceRow, show_approx: bool) -> RowKind {
         },
     ]);
     RowKind::Data(data)
+}
+
+fn balance_detail_subrows(account: &AccountQuota, show_approx: bool) -> Vec<RowKind> {
+    let mut details = Vec::new();
+    for meter in account.meters() {
+        if let Used::Amount { used, limit, unit } = meter.used {
+            details.push(text::quantity(used, limit.get(), unit));
+        }
+    }
+    if let Some(spend) = spend_summary_text(&account.notes) {
+        details.push(format!("Spend · {spend}"));
+    }
+    let plan = account
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let detail_span = if show_approx { 6 } else { 5 };
+    if details.is_empty() {
+        return plan.map_or_default(|p| {
+            vec![RowKind::Data(vec![
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::plain(""),
+                },
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::styled(p, Tone::Dim),
+                },
+                Segment {
+                    span: detail_span,
+                    align: Align::Left,
+                    cell: Cell::plain(""),
+                },
+            ])]
+        });
+    }
+    let total = details.len();
+    details
+        .into_iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let connector = if idx + 1 == total {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            let account_text = if idx == 0 { plan.unwrap_or("") } else { "" };
+            RowKind::Data(vec![
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::plain(""),
+                },
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::styled(account_text, Tone::Dim),
+                },
+                Segment {
+                    span: detail_span,
+                    align: Align::Left,
+                    cell: Cell::from_spans(vec![Span::dim(connector), Span::dim(line)]),
+                },
+            ])
+        })
+        .collect()
 }
 
 fn balance_profile_subrow(row: &BalanceRow, show_approx: bool) -> Option<RowKind> {

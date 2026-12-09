@@ -604,8 +604,10 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
             );
         }
         assert!(
-            !attention.contains("in 1d 0h · 23 Nov") && attention.contains("now"),
-            "expected past deadline to render as `now` at {width} cols:\n{attention}"
+            !attention.contains("in 1d 0h")
+                && attention.contains("now")
+                && attention.contains("23 Nov"),
+            "expected past deadline to render as `now` / `23 Nov` at {width} cols:\n{attention}"
         );
         assert!(
             attention.lines().any(|line| line.contains(&rm_cmd)),
