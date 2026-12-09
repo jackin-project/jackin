@@ -562,7 +562,7 @@ impl Invocation<'_> {
         let exit = jackin::run(env, deps).await;
         Ok(Ran {
             exit,
-            stdout: captured.map(|out| out.text()).unwrap_or_default(),
+            stdout: captured.map_or_default(|out| out.text()),
             stderr: stderr.text(),
         })
     }
