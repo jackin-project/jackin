@@ -85,13 +85,16 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     }
     let raw = body["plan_type"].as_str().unwrap_or_default().trim();
     if !raw.is_empty() {
-        out["plan"] = json!(match raw.to_ascii_lowercase().as_str() {
+        let normalized = match raw.to_ascii_lowercase().as_str() {
             "prolite" => "Pro 100".into(),
             "pro" => "Pro 200".into(),
             "promax" => "Pro 500".into(),
             "self_serve_business_prolite" => "Business Premium".into(),
             _ => title(raw, '_'),
-        });
+        };
+        if let Some(plan) = super::normalize_plan_name(&normalized) {
+            out["plan"] = json!(plan);
+        }
     }
     ctx.restore(&mut out, &["resetDetail", "resetsReadAt"]);
     if ctx.due("resetsReadAt", 3600, 0) {

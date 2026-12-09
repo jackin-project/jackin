@@ -16,6 +16,7 @@ pub mod zsh;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::stream::{self, StreamExt};
 use jackin_core::{
     EnvSnapshot, FileSystem, HostPath, RepoPath, STORE_LENGTH_LIMIT, STORE_PRAGMAS,
@@ -23,6 +24,7 @@ use jackin_core::{
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
@@ -187,7 +189,7 @@ pub enum LinkMatchKind {
     AccountId,
     Email,
     OrgId,
-    UniqueProvider,
+    ApiKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -224,6 +226,7 @@ pub(super) struct LinkHints {
     pub account_id: Option<String>,
     pub org_id: Option<String>,
     pub email: Option<String>,
+    pub key_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -572,4 +575,17 @@ pub(super) fn normalize_epoch(raw: i64) -> Timestamp {
     } else {
         Timestamp(raw)
     }
+}
+
+pub(super) fn fingerprint_secret(secret: &str) -> Option<String> {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(URL_SAFE_NO_PAD.encode(Sha256::digest(trimmed.as_bytes())))
+}
+
+pub(super) fn jwt_email(token: &str) -> Option<String> {
+    let claims = crate::grants::claims(token.trim())?;
+    crate::grants::field(&claims, "/email")
 }

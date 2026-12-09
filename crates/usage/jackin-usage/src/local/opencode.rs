@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use jackin_core::{CaptureLimits, FileSystem, HostPath, Timestamp, capture};
 
 use super::{
-    ExtractedProfile, LocalAuthKind, LocalTokenBreakdown, day_windows, is_plain_table,
-    normalize_epoch, query_image, top_models_from_map,
+    ExtractedProfile, LinkHints, LocalAuthKind, LocalTokenBreakdown, day_windows,
+    fingerprint_secret, is_plain_table, normalize_epoch, query_image, top_models_from_map,
 };
 use crate::accounts::UsageProvider;
 
@@ -30,6 +30,7 @@ struct OpenCodeDbStats {
     models: BTreeMap<String, u64>,
     last_active: Option<i64>,
     has_auth: bool,
+    hints: LinkHints,
 }
 
 pub(super) async fn extract(
@@ -66,6 +67,7 @@ pub(super) async fn extract(
         if res.has_auth {
             out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
         }
+        out.hints = res.hints;
     }
 
     out
@@ -89,6 +91,7 @@ fn query_opencode_db(
         models: BTreeMap::new(),
         last_active: None,
         has_auth: false,
+        hints: LinkHints::default(),
     };
 
     if is_plain_table(conn, "session_v2") {
@@ -185,6 +188,33 @@ fn query_opencode_db(
         && conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get::<_, i64>(0))
             .is_ok_and(|c| c > 0);
+    if stats.has_auth
+        && let Ok(mut stmt) = conn.prepare("SELECT provider, data FROM auth")
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(row)) = rows.next() {
+            let provider: String = row.get(0).unwrap_or_default();
+            let data: String = row.get(1).unwrap_or_default();
+            if provider == "opencode"
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&data)
+            {
+                if stats.hints.org_id.is_none() {
+                    stats.hints.org_id = val
+                        .pointer("/metadata/orgID")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                if stats.hints.key_fingerprint.is_none() {
+                    stats.hints.key_fingerprint = val
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .and_then(fingerprint_secret);
+                }
+            }
+        }
+    }
 
     Ok(stats)
 }
