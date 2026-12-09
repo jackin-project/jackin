@@ -86,6 +86,7 @@ declare namespace chrome {
 
     function get(tabId: number): Promise<Tab>;
     function query(queryInfo: QueryInfo): Promise<Tab[]>;
+    function reload(tabId: number): Promise<void>;
     function sendMessage(tabId: number, message: unknown, options?: SendMessageOptions): Promise<unknown>;
   }
 

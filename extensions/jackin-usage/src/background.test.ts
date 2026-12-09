@@ -67,6 +67,8 @@ interface WorkerTab {
   active?: boolean;
   token?: string | null;
   sendMessageFails?: boolean;
+  hangSendMessage?: boolean;
+  hangExecuteScript?: boolean;
   executeToken?: string | null;
 }
 
@@ -74,6 +76,7 @@ interface WorkerOptions {
   openAiCookie?: () => string | null;
   openAiCookies?: () => chrome.cookies.Cookie[];
   tabs?: () => WorkerTab[];
+  reloadTab?: (tabId: number) => void | Promise<void>;
   initialLocal?: Record<string, unknown>;
 }
 
@@ -146,17 +149,26 @@ async function startWorker(name: string, options?: WorkerOptions) {
       sendMessage: async (tabId: number, message: unknown) => {
         const found = currentTabs().find((tab) => tab.id === tabId);
         if (!found || found.sendMessageFails) throw new Error("Could not establish connection. Receiving end does not exist.");
+        if (found.hangSendMessage) return await new Promise(() => {});
         const record = asRecord(message);
         if (record?.source === OPENAI_SESSION_QUERY_SOURCE) {
           return { source: OPENAI_SESSION_SOURCE, accessToken: found.token ?? null };
         }
         return undefined;
       },
+      ...(options?.reloadTab
+        ? {
+            reload: async (tabId: number) => {
+              await options.reloadTab?.(tabId);
+            },
+          }
+        : {}),
     },
     scripting: {
       executeScript: async <Args extends unknown[], Result>(injection: chrome.scripting.ScriptInjection<Args, Result>) => {
         const found = currentTabs().find((tab) => tab.id === injection.target.tabId);
         if (!found) throw new Error("No tab");
+        if (found.hangExecuteScript) return await new Promise<Array<chrome.scripting.InjectionResult<Result>>>(() => {});
         const token = found.executeToken !== undefined ? found.executeToken : found.token ?? null;
         const raw = token === null ? null : JSON.stringify({ accessToken: token, refreshToken: "refresh-fixture", tokenType: "Bearer" });
         const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -270,6 +282,86 @@ function gate() {
   let resolve = () => {};
   const promise = new Promise<void>((release) => { resolve = release; });
   return { promise, resolve };
+}
+
+async function withVirtualClock(
+  run: (clock: {
+    now: () => number;
+    delay: (ms: number) => Promise<void>;
+    advance: (ms: number) => Promise<void>;
+  }) => Promise<void>,
+): Promise<void> {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const originalPerfNow = performance.now.bind(performance);
+  const originalAbortTimeout = AbortSignal.timeout;
+
+  let currentNow = 1000;
+  let nextTimerId = 1;
+  const timers = new Map<number, { dueAt: number; callback: () => void }>();
+
+  const scheduleTimer = (callback: (...args: unknown[]) => void, delay = 0, ...args: unknown[]): number => {
+    const id = nextTimerId++;
+    const normalized = Number.isFinite(delay) ? Math.max(0, delay) : 0;
+    timers.set(id, { dueAt: currentNow + normalized, callback: () => callback(...args) });
+    return id;
+  };
+  const cancelTimer = (id: unknown): void => {
+    if (typeof id === "number") timers.delete(id);
+  };
+
+  Reflect.set(globalThis, "setTimeout", scheduleTimer);
+  Reflect.set(globalThis, "clearTimeout", cancelTimer);
+  Reflect.set(performance, "now", () => currentNow);
+  Reflect.set(AbortSignal, "timeout", (ms: number) => {
+    const controller = new AbortController();
+    scheduleTimer(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
+    return controller.signal;
+  });
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 4; i++) {
+      await new Promise<void>((resolve) => originalSetTimeout(resolve, 0));
+    }
+  }
+
+  async function advance(ms: number): Promise<void> {
+    const targetNow = currentNow + Math.max(0, ms);
+    await flush();
+    for (;;) {
+      let nextId: number | undefined;
+      let nextTimer: { dueAt: number; callback: () => void } | undefined;
+      for (const [id, entry] of timers) {
+        if (entry.dueAt <= targetNow && (!nextTimer || entry.dueAt < nextTimer.dueAt)) {
+          nextId = id;
+          nextTimer = entry;
+        }
+      }
+      if (nextId === undefined || !nextTimer) break;
+      timers.delete(nextId);
+      currentNow = nextTimer.dueAt;
+      nextTimer.callback();
+      await flush();
+    }
+    currentNow = targetNow;
+    await flush();
+  }
+
+  function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      scheduleTimer(() => resolve(), ms);
+    });
+  }
+
+  try {
+    await run({ now: () => currentNow, delay, advance });
+  } finally {
+    timers.clear();
+    Reflect.set(globalThis, "setTimeout", originalSetTimeout);
+    Reflect.set(globalThis, "clearTimeout", originalClearTimeout);
+    Reflect.set(performance, "now", originalPerfNow);
+    Reflect.set(AbortSignal, "timeout", originalAbortTimeout);
+  }
 }
 
 test("OpenAI acquires bearer from oai-auth:onboard tabs, scripting fallback, and webRequest, and handles not_signed_in", async () => {
@@ -1091,5 +1183,441 @@ test("manual targets take the next available slot and canceled work cannot publi
   }, {
     openAiCookie: () => "queue-cookie",
     tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: "test-fixture" }],
+  });
+});
+
+test("OpenAI recovers from 401 by reloading an open billing tab and coalesces concurrent targets", async () => {
+  let token = "expired-token";
+  let reloadCount = 0;
+  let reloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+  const targets = [
+    { account_id: "openai-1", provider: "openai-platform", identity: "org-One" },
+    { account_id: "openai-2", provider: "openai-platform", identity: "org-Two" },
+    { account_id: "openai-3", provider: "openai-platform", identity: "org-Three" },
+  ];
+
+  await withWorker("openai-reload-coalesce", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    const org = new Headers(init?.headers).get("OpenAI-Organization");
+    if (authorization === "Bearer fresh-token" || authorization === "Bearer webrequest-fresh") {
+      return Response.json({ total_available: org === "org-One" ? 10 : org === "org-Two" ? 20 : 30 });
+    }
+    return Response.json({}, { status: 401 });
+  }, async (worker) => {
+    const firstReloadStarted = gate();
+    const releaseFirstReload = gate();
+    reloadHandler = async (tabId) => {
+      reloadCount++;
+      expect(tabId).toBe(7);
+      if (reloadCount > 1) throw new Error("unexpected duplicate reload");
+      firstReloadStarted.resolve();
+      worker.emitOpenAiSession("expired-token", { id: 7, url: openAiPage, incognito: false });
+      await releaseFirstReload.promise;
+      token = "fresh-token";
+      worker.emitOpenAiSession("fresh-token", { id: 7, url: openAiPage, incognito: false });
+    };
+
+    const batch = worker.refresh("coalesced-reload", targets);
+    await firstReloadStarted.promise;
+    releaseFirstReload.resolve();
+    const done = await batch;
+    expect(done.results).toEqual([
+      { account_id: "openai-1", status: "captured" },
+      { account_id: "openai-2", status: "captured" },
+      { account_id: "openai-3", status: "captured" },
+    ]);
+    expect(reloadCount).toBe(1);
+    expect(JSON.stringify([...worker.session.data.values()])).toContain("Bearer fresh-token");
+  }, {
+    openAiCookie: () => "reload-cookie",
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token }],
+    reloadTab: (tabId) => reloadHandler?.(tabId),
+  });
+
+  let webToken = "expired-web";
+  let webReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+  await withWorker("openai-reload-webrequest-and-cancel", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    return authorization === "Bearer webrequest-fresh"
+      ? Response.json({ total_available: 42 })
+      : Response.json({}, { status: 401 });
+  }, async (worker) => {
+    const reloadStarted = gate();
+    const releaseReload = gate();
+    webReloadHandler = async (tabId) => {
+      reloadStarted.resolve();
+      await releaseReload.promise;
+      webToken = "webrequest-fresh";
+      worker.observeOpenAiApi(openAiUsage, [{ name: "Authorization", value: "Bearer webrequest-fresh" }], tabId);
+    };
+
+    worker.native.emit({ type: "refresh", request_id: "cancel-me", targets: [targets[0]] });
+    const keepBatch = worker.refresh("keep-me", [targets[1]]);
+    await reloadStarted.promise;
+    worker.native.emit({ type: "cancel", request_id: "cancel-me" });
+    releaseReload.resolve();
+    expect((await keepBatch).results[0]).toEqual({ account_id: "openai-2", status: "captured" });
+    expect(worker.messages.filter((message) => message.type === "refresh_done" && message.request_id === "cancel-me")).toHaveLength(0);
+  }, {
+    openAiCookie: () => "reload-web-cookie",
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: webToken }],
+    reloadTab: (tabId) => webReloadHandler?.(tabId),
+  });
+});
+
+test("OpenAI does not reload non-billing or incognito tabs on 401", async () => {
+  let token = "expired-token";
+  let reloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+
+  await withWorker("openai-no-nonbilling-reload", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    return authorization === "Bearer fresh-token"
+      ? Response.json({ total_available: 15 })
+      : Response.json({}, { status: 401 });
+  }, async (worker) => {
+    reloadHandler = (tabId) => {
+      token = "fresh-token";
+      worker.emitOpenAiSession("fresh-token", { id: tabId, url: openAiPage, incognito: false });
+    };
+    const done = await worker.refresh("non-billing-tabs", [openAiTarget]);
+    expect(done.results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
+  }, {
+    openAiCookie: () => "nonbilling-cookie",
+    tabs: () => [
+      { id: 10, url: `${OPENAI_PAGE}/playground`, incognito: false, token },
+      { id: 11, url: `${OPENAI_PAGE}/docs/overview`, incognito: false, token },
+      { id: 12, url: `${OPENAI_PAGE}/api-keys`, incognito: false, token },
+      { id: 13, url: `${OPENAI_PAGE}/`, incognito: false, token },
+      { id: 14, url: openAiPage, incognito: true, token },
+    ],
+    reloadTab: (tabId) => reloadHandler?.(tabId),
+  });
+});
+
+test("OpenAI enforces reload cooldown when billing tab reload yields no fresh bearer", async () => {
+  await withVirtualClock(async (clock) => {
+    let token = "expired-1";
+    let reloadPhase: "noop" | "would-succeed" = "noop";
+    let reloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+
+    await withWorker("openai-reload-cooldown-timeout", (url, init) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      const authorization = new Headers(init?.headers).get("Authorization");
+      if (authorization === "Bearer fresh-from-reload" || authorization === "Bearer fresh-external") {
+        return Response.json({ total_available: 33 });
+      }
+      return Response.json({}, { status: 401 });
+    }, async (worker) => {
+      reloadHandler = (tabId) => {
+        if (reloadPhase === "would-succeed") {
+          token = "fresh-from-reload";
+          worker.emitOpenAiSession("fresh-from-reload", { id: tabId, url: openAiPage, incognito: false });
+        }
+      };
+
+      const firstPending = worker.refresh("cooldown-first", [openAiTarget]);
+      await clock.advance(3500);
+      expect((await firstPending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
+
+      token = "expired-2";
+      reloadPhase = "would-succeed";
+      const suppressed = await worker.refresh("cooldown-suppressed", [openAiTarget]);
+      expect(suppressed.results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
+
+      token = "fresh-external";
+      worker.emitOpenAiSession("fresh-external");
+      const external = await worker.refresh("external-session", [openAiTarget]);
+      expect(external.results[0]).toEqual({ account_id: "openai", status: "captured" });
+
+      token = "expired-3";
+      await clock.advance(60_000);
+      const afterCooldown = await worker.refresh("cooldown-expired", [openAiTarget]);
+      expect(afterCooldown.results[0]).toEqual({ account_id: "openai", status: "captured" });
+    }, {
+      openAiCookie: () => "cooldown-cookie",
+      tabs: () => [{ id: 7, url: openAiPage, incognito: false, token }],
+      reloadTab: (tabId) => reloadHandler?.(tabId),
+    });
+
+    let execToken = "expired-exec";
+    let execReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+    await withWorker("openai-reload-execute-fallback", (url, init) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      const authorization = new Headers(init?.headers).get("Authorization");
+      return authorization === "Bearer fresh-exec"
+        ? Response.json({ total_available: 21 })
+        : Response.json({}, { status: 401 });
+    }, async (worker) => {
+      execReloadHandler = () => {
+        execToken = "fresh-exec";
+      };
+      const recoveredPending = worker.refresh("exec-fallback", [openAiTarget]);
+      await clock.advance(3500);
+      expect((await recoveredPending).results[0]).toEqual({ account_id: "openai", status: "captured" });
+    }, {
+      openAiCookie: () => "exec-fallback-cookie",
+      tabs: () => [{ id: 7, url: openAiPage, incognito: false, sendMessageFails: true, executeToken: execToken }],
+      reloadTab: (tabId) => execReloadHandler?.(tabId),
+    });
+  });
+
+  let throwToken = "expired-throw-1";
+  let throwAttempt = 0;
+  let throwReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+  await withWorker("openai-reload-cooldown-throw", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    return authorization === "Bearer fresh-after-throw"
+      ? Response.json({ total_available: 17 })
+      : Response.json({}, { status: 401 });
+  }, async (worker) => {
+    throwReloadHandler = (tabId) => {
+      throwAttempt++;
+      if (throwAttempt === 1) throw new Error("tab crashed");
+      throwToken = "fresh-after-throw";
+      worker.emitOpenAiSession("fresh-after-throw", { id: tabId, url: openAiPage, incognito: false });
+    };
+
+    expect((await worker.refresh("throw-first", [openAiTarget])).results[0]).toEqual({
+      account_id: "openai", status: "not_signed_in",
+    });
+    throwToken = "expired-throw-2";
+    expect((await worker.refresh("throw-suppressed", [openAiTarget])).results[0]).toEqual({
+      account_id: "openai", status: "not_signed_in",
+    });
+  }, {
+    openAiCookie: () => "cooldown-throw-cookie",
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: throwToken }],
+    reloadTab: (tabId) => throwReloadHandler?.(tabId),
+  });
+});
+
+test("OpenAI recovers fast and slow concurrent targets when document_start re-emits expired token", async () => {
+  let token = "expired-token";
+  let reloadCount = 0;
+  let reloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+  const slowUnauthorizedGate = gate();
+  const fastTarget = { account_id: "fast", provider: "openai-platform", identity: "org-Fast" };
+  const slowTarget = { account_id: "slow", provider: "openai-platform", identity: "org-Slow" };
+
+  await withWorker("openai-fast-slow-concurrent", async (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    const org = new Headers(init?.headers).get("OpenAI-Organization");
+    if (authorization === "Bearer fresh-token") {
+      return Response.json({ total_available: org === "org-Fast" ? 12 : 24 });
+    }
+    if (org === "org-Slow") await slowUnauthorizedGate.promise;
+    return Response.json({}, { status: 401 });
+  }, async (worker) => {
+    reloadHandler = (tabId) => {
+      reloadCount++;
+      worker.emitOpenAiSession("expired-token", { id: tabId, url: openAiPage, incognito: false });
+      token = "fresh-token";
+      worker.emitOpenAiSession("fresh-token", { id: tabId, url: openAiPage, incognito: false });
+      slowUnauthorizedGate.resolve();
+    };
+
+    const batch = await worker.refresh("fast-slow", [fastTarget, slowTarget]);
+    expect(batch.results).toEqual([
+      { account_id: "fast", status: "captured" },
+      { account_id: "slow", status: "captured" },
+    ]);
+    expect(reloadCount).toBe(1);
+  }, {
+    openAiCookie: () => "fast-slow-cookie",
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token }],
+    reloadTab: (tabId) => reloadHandler?.(tabId),
+  });
+});
+
+test("OpenAI resets reload cooldown after cookie invalidation and mid-reload full cancellation", async () => {
+  let cookies: chrome.cookies.Cookie[] = [{ name: "oai-did", value: "v1" }];
+  let cookieToken = "expired-cookie";
+  let cookieReloadCount = 0;
+  let cookieReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+
+  await withWorker("openai-reload-cookie-reset", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    return authorization === "Bearer fresh-after-cookie"
+      ? Response.json({ total_available: 29 })
+      : Response.json({}, { status: 401 });
+  }, async (worker) => {
+    const reloadStarted = gate();
+    const releaseReload = gate();
+    cookieReloadHandler = async (tabId) => {
+      cookieReloadCount++;
+      if (cookieReloadCount === 1) {
+        reloadStarted.resolve();
+        await releaseReload.promise;
+        return;
+      }
+      cookieToken = "fresh-after-cookie";
+      worker.emitOpenAiSession("fresh-after-cookie", { id: tabId, url: openAiPage, incognito: false });
+    };
+
+    const pending = worker.refresh("cookie-abort", [openAiTarget]);
+    await reloadStarted.promise;
+    cookies = [{ name: "oai-did", value: "v2" }];
+    cookieToken = "expired-after-cookie";
+    worker.onCookieChanged.emit({ cookie: { name: "oai-did", value: "v2", domain: "platform.openai.com", path: "/" } });
+    expect((await pending).results[0]).toEqual({ account_id: "openai", status: "error", code: "capture_unavailable" });
+    releaseReload.resolve();
+
+    const recovered = await worker.refresh("after-cookie-reload", [openAiTarget]);
+    expect(recovered.results[0]).toEqual({ account_id: "openai", status: "captured" });
+    expect(cookieReloadCount).toBe(2);
+  }, {
+    openAiCookies: () => cookies,
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: cookieToken }],
+    reloadTab: (tabId) => cookieReloadHandler?.(tabId),
+  });
+
+  let cancelToken = "expired-cancel";
+  let cancelReloadCount = 0;
+  let cancelReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+  await withWorker("openai-reload-full-cancel-reset", (url, init) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    const authorization = new Headers(init?.headers).get("Authorization");
+    return authorization === "Bearer fresh-after-cancel"
+      ? Response.json({ total_available: 31 })
+      : Response.json({}, { status: 401 });
+  }, async (worker) => {
+    const firstStarted = gate();
+    const releaseFirst = gate();
+    cancelReloadHandler = async (tabId) => {
+      cancelReloadCount++;
+      if (cancelReloadCount === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return;
+      }
+      cancelToken = "fresh-after-cancel";
+      worker.emitOpenAiSession("fresh-after-cancel", { id: tabId, url: openAiPage, incognito: false });
+    };
+
+    worker.native.emit({ type: "refresh", request_id: "abort-all", targets: [openAiTarget] });
+    await firstStarted.promise;
+    worker.native.emit({ type: "cancel", request_id: "abort-all" });
+    releaseFirst.resolve();
+
+    const retry = await worker.refresh("immediate-after-cancel", [openAiTarget]);
+    expect(retry.results[0]).toEqual({ account_id: "openai", status: "captured" });
+    expect(cancelReloadCount).toBe(2);
+  }, {
+    openAiCookie: () => "cancel-reset-cookie",
+    tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: cancelToken }],
+    reloadTab: (tabId) => cancelReloadHandler?.(tabId),
+  });
+});
+
+test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", async () => {
+  await withVirtualClock(async (clock) => {
+    let delayedToken = "expired-delayed";
+    let delayedReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+    await withWorker("openai-reload-budget-delayed-fetch", async (url, init) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      const authorization = new Headers(init?.headers).get("Authorization");
+      if (authorization === "Bearer fresh-delayed") {
+        await clock.delay(1500);
+        expect(init?.signal?.aborted).toBe(false);
+        return Response.json({ total_available: 44 });
+      }
+      await clock.delay(2000);
+      expect(init?.signal?.aborted).toBe(false);
+      return Response.json({}, { status: 401 });
+    }, async (worker) => {
+      delayedReloadHandler = async (tabId) => {
+        await clock.delay(2500);
+        delayedToken = "fresh-delayed";
+        worker.emitOpenAiSession("fresh-delayed", { id: tabId, url: openAiPage, incognito: false });
+      };
+
+      const start = clock.now();
+      const pending = worker.refresh("delayed-success", [openAiTarget]);
+      await clock.advance(6000);
+      expect((await pending).results[0]).toEqual({ account_id: "openai", status: "captured" });
+      expect(clock.now() - start).toBe(6000);
+    }, {
+      openAiCookie: () => "delayed-cookie",
+      tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: delayedToken }],
+      reloadTab: (tabId) => delayedReloadHandler?.(tabId),
+    });
+
+    let tightReloadCalled = false;
+    let tightReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+    await withWorker("openai-reload-budget-exhausted", async (url) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      await clock.delay(3200);
+      return Response.json({}, { status: 401 });
+    }, async (worker) => {
+      tightReloadHandler = (tabId) => {
+        tightReloadCalled = true;
+        worker.emitOpenAiSession("never-used", { id: tabId, url: openAiPage, incognito: false });
+      };
+      worker.emitOpenAiSession("expired-tight");
+      await clock.advance(0);
+      const start = clock.now();
+      const pending = worker.refresh("budget-exhausted", [openAiTarget]);
+      await clock.advance(6500);
+      expect((await pending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
+      expect(tightReloadCalled).toBe(false);
+      expect(clock.now() - start).toBe(6500);
+    }, {
+      openAiCookie: () => "budget-exhausted-cookie",
+      tabs: () => [
+        { id: 5, url: `${OPENAI_PAGE}/playground`, incognito: false, active: true, hangSendMessage: true, hangExecuteScript: true },
+        { id: 6, url: `${OPENAI_PAGE}/docs`, incognito: false, sendMessageFails: true, hangExecuteScript: true },
+        { id: 7, url: openAiPage, incognito: false, token: "expired-tight" },
+      ],
+      reloadTab: (tabId) => tightReloadHandler?.(tabId),
+    });
+
+    let partialReloadCount = 0;
+    let partialReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+    await withWorker("openai-reload-partial-budget", async (url) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      await clock.delay(3000);
+      return Response.json({}, { status: 401 });
+    }, async (worker) => {
+      partialReloadHandler = () => {
+        partialReloadCount++;
+      };
+      worker.emitOpenAiSession("expired-partial");
+      await clock.advance(0);
+      const pending = worker.refresh("partial-budget", [openAiTarget]);
+      await clock.advance(6500);
+      expect((await pending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
+      expect(partialReloadCount).toBe(1);
+    }, {
+      openAiCookie: () => "partial-budget-cookie",
+      tabs: () => [
+        { id: 6, url: `${OPENAI_PAGE}/playground`, incognito: false, active: true, hangSendMessage: true, hangExecuteScript: true },
+        { id: 7, url: openAiPage, incognito: false, token: "expired-partial" },
+      ],
+      reloadTab: (tabId) => partialReloadHandler?.(tabId),
+    });
+
+    await withWorker("openai-hung-tab-query-timeout", (url, init) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      const authorization = new Headers(init?.headers).get("Authorization");
+      return authorization === "Bearer fallback-tab-token"
+        ? Response.json({ total_available: 55 })
+        : Response.json({}, { status: 401 });
+    }, async (worker) => {
+      const pending = worker.refresh("hung-tab-recovery", [openAiTarget]);
+      await clock.advance(2000);
+      expect((await pending).results[0]).toEqual({ account_id: "openai", status: "captured" });
+    }, {
+      openAiCookie: () => "hung-tab-cookie",
+      tabs: () => [
+        { id: 7, url: openAiPage, incognito: false, active: true, hangSendMessage: true, hangExecuteScript: true },
+        { id: 8, url: openAiPage, incognito: false, token: "fallback-tab-token" },
+      ],
+    });
   });
 });
