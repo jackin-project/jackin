@@ -111,6 +111,7 @@ type ObservedGoogleRequest =
       headers: GoogleHeaders;
       generation: number;
       time: number;
+      startAccount: Promise<string | null>;
     };
 
 interface OpenAiRequest {
@@ -394,6 +395,13 @@ function discardGoogleHeaders(): void {
   storageQueue = reset.then(() => { discardingGoogleHeaders = false; }, () => {});
 }
 
+async function googleTabAccount(tabId: number): Promise<string | null> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const pageUrl = billingPageUrl(tab?.url);
+  if (!tab || tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "google-cloud-billing") return null;
+  return pageIdentity(pageUrl);
+}
+
 function observeGoogleRequest(details: chrome.webRequest.RequestDetails): void {
   const headers = {
     xGoogApiKey: googleApiKey(header(details, "x-goog-api-key")) ?? urlApiKey(details.url),
@@ -425,6 +433,7 @@ function observeGoogleRequest(details: chrome.webRequest.RequestDetails): void {
       headers,
       generation,
       time: performance.now(),
+      startAccount: googleTabAccount(details.tabId),
     });
     return;
   }
@@ -509,6 +518,8 @@ async function completeGoogleRequest(details: chrome.webRequest.CompletedDetails
     return;
   }
   if (!pageAccount) return;
+  const startAccount = await observed.startAccount;
+  if (startAccount !== pageAccount) return;
   const recipe = sanitizeRecipe({
     provider: "google-cloud-billing",
     identityHint: pageAccount,
@@ -559,9 +570,9 @@ async function googleReplayState(): Promise<GoogleReplayState> {
   return { recipes, headers: asRecord(session[GOOGLE_HEADERS_KEY]) ?? {} };
 }
 
-function matchingPendingGoogleObservation(
+async function matchingPendingGoogleObservation(
   recipe: RequestRecipe, tab: number, document: string, identity: string, pageAccount: string | null,
-): SeenGoogleRequest | null {
+): Promise<SeenGoogleRequest | null> {
   if (pageAccount === null || identity !== pageAccount) return null;
   const targetKey = googleRequestKey(recipe);
   const now = performance.now();
@@ -579,6 +590,7 @@ function matchingPendingGoogleObservation(
       authUser: observed.headers.xGoogAuthUser,
     });
     if (!sanitized || googleRequestKey(sanitized) !== targetKey) continue;
+    if ((await observed.startAccount) !== identity) continue;
     if (observed.generation > maxPendingGeneration) maxPendingGeneration = observed.generation;
     if (observed.documentId === document && (!best || observed.generation > best.entry.generation)) {
       best = { entry: observed, requestId };
@@ -595,9 +607,9 @@ function matchingPendingGoogleObservation(
   };
 }
 
-function matchingGoogleObservation(
+async function matchingGoogleObservation(
   recipe: RequestRecipe, tab: number, document: string, verifiedTabAccount: string | null,
-): GoogleHeaders | null {
+): Promise<GoogleHeaders | null> {
   const identity = recipe.identityHint;
   if (!identity) return null;
   const saved = googleRecipe(recipe);
@@ -605,7 +617,7 @@ function matchingGoogleObservation(
   const recorded = googleRequests.get(googleObservationKey(tab, document, identity, saved));
   const observed = recorded
     ? (recorded.generation === latest && performance.now() - recorded.time <= OBSERVATION_MAX_AGE_MS ? recorded : null)
-    : matchingPendingGoogleObservation(recipe, tab, document, identity, verifiedTabAccount);
+    : await matchingPendingGoogleObservation(recipe, tab, document, identity, verifiedTabAccount);
   if (!observed) return null;
   const allowedAuthUser = observed.headers.xGoogAuthUser ?? new URL(recipe.url).searchParams.get("authuser");
   if (recipe.authUser && recipe.authUser !== allowedAuthUser) return null;
@@ -676,7 +688,7 @@ async function saveGoogleRecipes(
     if (!account || pageAccount && pageAccount !== account) continue;
     if (isGoogleFreeTrialGraphqlEndpoint(recipe.url, recipe.method) &&
         (trustedTabAccount === null || account !== trustedTabAccount)) continue;
-    const observed = matchingGoogleObservation(recipe, tab, document, trustedTabAccount);
+    const observed = await matchingGoogleObservation(recipe, tab, document, trustedTabAccount);
     if (!observed) continue;
     const updates = accounts.get(account) ?? new Map<string, [GoogleRecipe, GoogleHeaders]>();
     const saved = { ...googleRecipe(recipe), authUser: recipe.authUser ?? observed.xGoogAuthUser };

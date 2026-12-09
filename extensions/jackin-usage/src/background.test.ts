@@ -1012,6 +1012,37 @@ test("Google Free Trial batchGraphql rejects hints without verified tab account 
     expect(JSON.stringify(worker.local.data.get("usage-v2:google-recipes"))).toContain('"authUser":"1"');
     expect(JSON.stringify(worker.session.data.get("usage-v2:google-headers"))).toContain(apiKey);
     expect(JSON.stringify(worker.session.data.get("usage-v2:google-headers"))).toContain('"xGoogAuthUser":"1"');
+
+    const otherAccount = "999999-BBBBBB-111111";
+    const switchedReq = worker.observeGoogle(
+      `${googleFreeTrialUrl}?key=${apiKey}`,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "2" }, { name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-switch",
+      0,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    currentTab = { id: 42, url: `${GOOGLE_PAGE}/billing/${otherAccount}?authuser=2`, incognito: false };
+    worker.onCompleted.emit({ ...switchedReq, statusCode: 200 });
+    worker.hint(
+      `${GOOGLE_PAGE}/billing/${otherAccount}`,
+      [{
+        provider: "google-cloud-billing",
+        identityHint: otherAccount,
+        url: `${googleFreeTrialUrl}?key=${apiKey}`,
+        method: "POST",
+        contentType: "application/json",
+        requestBody: body,
+        authUser: "2",
+      }],
+      "doc-switch",
+      0,
+      `${GOOGLE_PAGE}/billing/${otherAccount}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((worker.local.data.get("usage-v2:google-recipes") as Record<string, unknown> | undefined)?.[otherAccount]).toBe(undefined);
+    expect((worker.session.data.get("usage-v2:google-headers") as Record<string, unknown> | undefined)?.[otherAccount]).toBe(undefined);
   }, { tabs: () => [currentTab] });
 });
 
