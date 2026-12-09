@@ -89,6 +89,43 @@ async fn a_cancelled_console_stops_the_terminal_loop() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_cancelled_console_returns_promptly_when_the_terminal_ignores_stop() -> TestResult {
+    guard(async {
+        let rig = Rig::new().await?;
+        let token = CancellationToken::new();
+        let deps = ConsoleRig::builder(&rig.world)
+            .cancel(token.clone())
+            .deps()
+            .await?;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let canceller = tokio::spawn(async move {
+            let _started = started_rx.await.is_ok();
+            token.cancel();
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_console_with(deps, move |_app| {
+                let _sent = started_tx.send(());
+                let _released = release_rx.recv().is_err();
+                Ok(())
+            }),
+        )
+        .await;
+        drop(release_tx);
+        canceller.await?;
+        let stopped =
+            outcome.map_err(|_| "the console hung when the terminal ignored stop".to_owned())?;
+        match stopped {
+            Err(ConsoleError::Cancelled) => {}
+            other => return Err(format!("expected a cancelled console, got {other:?}").into()),
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_console_cancelled_while_building_never_starts_the_terminal() -> TestResult {
     guard(async {
         let rig = Rig::new().await?;

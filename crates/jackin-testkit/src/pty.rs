@@ -26,6 +26,7 @@ pub struct PtyCommand {
     env: Vec<(String, String)>,
     cwd: Option<PathBuf>,
     size: (u16, u16),
+    controlling_tty: bool,
 }
 
 impl PtyCommand {
@@ -36,6 +37,7 @@ impl PtyCommand {
             env: Vec::new(),
             cwd: None,
             size: (100, 30),
+            controlling_tty: true,
         }
     }
 
@@ -57,6 +59,12 @@ impl PtyCommand {
         self
     }
 
+    #[must_use]
+    pub fn controlling_tty(mut self, controlling_tty: bool) -> PtyCommand {
+        self.controlling_tty = controlling_tty;
+        self
+    }
+
     pub fn spawn(self) -> Result<PtyRun, FixtureError> {
         let pair = native_pty_system().openpty(PtySize {
             rows: self.size.1,
@@ -73,6 +81,7 @@ impl PtyCommand {
         if let Some(cwd) = &self.cwd {
             command.cwd(cwd);
         }
+        command.set_controlling_tty(self.controlling_tty);
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
@@ -125,6 +134,10 @@ impl fmt::Debug for PtyRun {
 }
 
 impl PtyRun {
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn output(&self) -> String {
         String::from_utf8_lossy(&locked(&self.output)).into_owned()
     }

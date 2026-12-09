@@ -38,6 +38,9 @@ pub trait Terminal: Send + Debug {
     fn live_progress(&self) -> bool {
         false
     }
+    fn hangup_probe(&self) -> Option<fn() -> bool> {
+        None
+    }
     fn enter_raw(&mut self) -> io::Result<RawMode>;
     async fn read_line(&mut self) -> io::Result<Option<String>>;
     async fn next_input(&mut self) -> TerminalInput;
