@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use jackin_core::Agent;
+use jackin_testkit::{run_env_output, wait_for_process_exit};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
@@ -64,7 +65,10 @@ impl<'a> Setup<'a> {
 
 impl Supervisor {
     fn prepare(setup: &Setup<'_>) -> Result<(TempDir, PathBuf), Box<dyn Error>> {
-        let dir = TempDir::new()?;
+        Supervisor::prepare_in(TempDir::new()?, setup)
+    }
+
+    fn prepare_in(dir: TempDir, setup: &Setup<'_>) -> Result<(TempDir, PathBuf), Box<dyn Error>> {
         let root = dir.path().canonicalize()?;
         for sub in [
             "sandbox/.jackin/run",
@@ -109,7 +113,14 @@ impl Supervisor {
                 "JACKIN_ENVFILE=/sandbox/.jackin/env-$",
                 format!("JACKIN_ENVFILE={r}/sandbox/.jackin/env-$"),
             ),
-            ("sleep 0.5", format!("sleep {}", POLL.as_secs_f64())),
+            (
+                "sleep 0.5",
+                format!(
+                    "kill -0 {} 2>/dev/null || exit 0; sleep {}",
+                    std::process::id(),
+                    POLL.as_secs_f64()
+                ),
+            ),
         ];
         if setup.slow_record {
             install(
@@ -902,4 +913,80 @@ async fn a_role_variable_name_cannot_change_what_the_supervisor_does() -> TestRe
     }
     assert_eq!(problems, Vec::<String>::new());
     Ok(())
+}
+
+struct OrphanGuard(Option<rustix::process::Pid>);
+
+impl Drop for OrphanGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let _unused = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+#[tokio::test]
+async fn jackin_start_test_wrapper_exits_when_spawner_dies() -> TestResult {
+    if let Some(parent_dir) = std::env::var_os("JACKIN_START_ORPHAN_PARENT_DIR") {
+        let setup = Setup::new();
+        let (dir, root) = Supervisor::prepare_in(TempDir::new_in(parent_dir)?, &setup)?;
+        let supervisor = Supervisor::spawn(setup, dir, root)?;
+        supervisor.wait_state("waiting").await?;
+        let pid = supervisor
+            .child
+            .as_ref()
+            .ok_or("missing supervisor child")?
+            .id();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut out = std::io::stdout().lock();
+            std::io::Write::write_all(&mut out, format!("CHILD:{pid}\n").as_bytes())?;
+            std::io::Write::flush(&mut out)
+        })
+        .await??;
+        #[expect(
+            clippy::exit,
+            reason = "simulate SIGKILL of test runner before Supervisor::drop runs"
+        )]
+        std::process::exit(0);
+    }
+
+    let parent_dir = TempDir::new()?;
+    let exe = std::env::current_exe()?;
+    let spawner = run_env_output(
+        &exe,
+        &[
+            "--exact",
+            "jackin_start_test_wrapper_exits_when_spawner_dies",
+            "--nocapture",
+        ],
+        &[(
+            "JACKIN_START_ORPHAN_PARENT_DIR",
+            parent_dir.path().as_os_str(),
+        )],
+    )
+    .await?;
+    assert!(
+        spawner.status.success(),
+        "spawner failed: {} ({})",
+        spawner.status,
+        String::from_utf8_lossy(&spawner.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&spawner.stdout);
+    let raw_pid: u32 = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("CHILD:"))
+        .ok_or_else(|| format!("missing CHILD:<pid> in {stdout:?}"))?
+        .trim()
+        .parse()?;
+    let pid = i32::try_from(raw_pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or("invalid child pid")?;
+    let mut guard = OrphanGuard(Some(pid));
+
+    if wait_for_process_exit(raw_pid, Duration::from_secs(2)).await? {
+        guard.0 = None;
+        return Ok(());
+    }
+    Err(format!("jackin-start test wrapper (pid {raw_pid}) leaked after spawner exited").into())
 }

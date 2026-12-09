@@ -36,6 +36,7 @@ use crate::sessions::{SessionConnector, SessionSet};
 
 const NO_MOTION: &str = "JACKIN_NO_MOTION";
 const CLOSE_DEADLINE: Duration = Duration::from_secs(3);
+const CONSOLE_STOP_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug)]
 pub struct ConsoleLimits {
@@ -137,7 +138,7 @@ where
             stop.stop();
         }
     });
-    let (panes, cancel, outcome) = tokio::task::spawn_blocking(move || {
+    let mut task = tokio::task::spawn_blocking(move || {
         let Console {
             mut app,
             panes,
@@ -150,20 +151,30 @@ where
                 built = build_console(deps) => built,
             }
         })?;
+        if building.is_cancelled() {
+            return Err(ConsoleError::Cancelled);
+        }
         let _sent = sender.send(app.shell.stop_handle());
         let outcome = terminal(&mut app);
         drop(app);
         Ok::<_, ConsoleError>((panes, cancel, outcome))
-    })
-    .await
-    .map_err(|_| ConsoleError::Panicked)??;
+    });
+    let completed = tokio::select! {
+        biased;
+        joined = &mut task => Some(joined),
+        () = cancelled.cancelled() => tokio::time::timeout(CONSOLE_STOP_GRACE, &mut task).await.ok(),
+    };
     watcher.abort();
+    let Some(joined) = completed else {
+        return Err(ConsoleError::Cancelled);
+    };
+    let (panes, cancel, outcome) = joined.map_err(|_| ConsoleError::Panicked)??;
     panes.finished(CLOSE_DEADLINE).await;
     drop(cancel);
-    outcome.map_err(ConsoleError::Terminal)?;
     if cancelled.is_cancelled() {
         return Err(ConsoleError::Cancelled);
     }
+    outcome.map_err(ConsoleError::Terminal)?;
     Ok(ConsoleExit::Quit)
 }
 
