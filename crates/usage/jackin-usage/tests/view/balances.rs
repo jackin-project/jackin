@@ -478,3 +478,105 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
+
+#[test]
+fn openrouter_multi_meter_and_spend_only_accounts_render_completely_under_balances() -> Result<()> {
+    use jackin_usage::view::{Meter, MeterTree, PositiveAmount, Role, Used, UsedFraction};
+
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let or_group = view
+        .groups
+        .iter_mut()
+        .find(|group| group.provider == UsageProvider::OpenRouter)
+        .ok_or("missing OpenRouter group")?;
+    let mut multi = or_group.accounts[0].clone();
+    multi.id = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0201);
+    multi.label = "multi-key".to_owned();
+    multi.plan = Some("Pay-as-you-go".to_owned());
+    multi.meter_trees = vec![
+        MeterTree {
+            root: Meter {
+                key: "keyLimit".to_owned(),
+                name: "Key limit".to_owned(),
+                role: Role::Overall,
+                window_secs: None,
+                resets_at: None,
+                used: Used::Amount {
+                    used: 9.5,
+                    limit: PositiveAmount::new(10.0).ok_or("positive limit")?,
+                    unit: Unit::Money(Currency::USD),
+                },
+                rolled_over: false,
+            },
+            children: Vec::new(),
+        },
+        MeterTree {
+            root: Meter {
+                key: "freeRequests".to_owned(),
+                name: "Free requests".to_owned(),
+                role: Role::Addon,
+                window_secs: Some(86_400),
+                resets_at: Some(Timestamp(NOW.0 + 36_000)),
+                used: Used::Fraction(UsedFraction::new(0.25)),
+                rolled_over: false,
+            },
+            children: Vec::new(),
+        },
+    ];
+    multi.notes = vec![Note::Spend {
+        today: Some(12.34),
+        week: Some(123.45),
+        month: Some(1_234.56),
+        byok: None,
+        currency: Currency::USD,
+    }];
+
+    let mut spend_only = multi.clone();
+    spend_only.id = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0202);
+    spend_only.label = "spend-only".to_owned();
+    spend_only.meter_trees.clear();
+
+    or_group.accounts = vec![multi, spend_only];
+    let wide = text(&view, 120);
+    let balances_section = wide
+        .split("Balances (")
+        .nth(1)
+        .ok_or("missing Balances section")?;
+    assert!(balances_section.contains("Key limit"), "{balances_section}");
+    assert!(balances_section.contains("95% used"), "{balances_section}");
+    assert!(
+        balances_section.contains("9.5 of 10 USD used · 0.50 USD left"),
+        "{balances_section}"
+    );
+    assert!(
+        balances_section.contains("Free requests"),
+        "{balances_section}"
+    );
+    assert!(balances_section.contains("25% used"), "{balances_section}");
+    assert!(
+        balances_section.contains("today 12.34 USD")
+            && balances_section.contains("week 123.45 USD")
+            && balances_section.contains("month 1,234.56 USD"),
+        "{balances_section}"
+    );
+    assert_eq!(
+        balances_section.matches("today 12.34 USD").count(),
+        2,
+        "expected one Spend line per account without duplication:\n{balances_section}"
+    );
+
+    let wide_lines = render::ansi(&report(&view, &Ctx::new(120), Report::Usage));
+    assert!(
+        wide_lines.lines().any(|line| line.contains("Key limit")
+            && line.contains("\u{1b}[31m")
+            && line.contains("95% used\u{1b}[0m")),
+        "expected critical tone on 95% Key limit:\n{wide_lines}"
+    );
+
+    let narrow = text(&view, 80);
+    assert!(narrow.contains("Key limit"), "{narrow}");
+    assert!(narrow.contains("Free requests"), "{narrow}");
+    assert!(narrow.contains("month 1,234.56 USD"), "{narrow}");
+    Ok(())
+}

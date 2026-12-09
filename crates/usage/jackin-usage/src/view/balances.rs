@@ -198,29 +198,32 @@ fn meter_balance_fields(meter: &Meter, view: &UsageView) -> (String, Vec<Span>, 
     )
 }
 
-fn spend_summary_text(notes: &[Note]) -> Option<String> {
-    notes.iter().find_map(|note| match note {
-        Note::Spend {
-            today,
-            week,
-            month,
-            currency,
-            ..
-        } => {
-            let mut parts = Vec::new();
-            if let Some(v) = today {
-                parts.push(format!("today {}", text::money(*v, *currency)));
+fn spend_summary_periods(notes: &[Note]) -> Vec<String> {
+    notes
+        .iter()
+        .find_map(|note| match note {
+            Note::Spend {
+                today,
+                week,
+                month,
+                currency,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(v) = today {
+                    parts.push(format!("today {}", text::money(*v, *currency)));
+                }
+                if let Some(v) = week {
+                    parts.push(format!("week {}", text::money(*v, *currency)));
+                }
+                if let Some(v) = month {
+                    parts.push(format!("month {}", text::money(*v, *currency)));
+                }
+                (!parts.is_empty()).then_some(parts)
             }
-            if let Some(v) = week {
-                parts.push(format!("week {}", text::money(*v, *currency)));
-            }
-            if let Some(v) = month {
-                parts.push(format!("month {}", text::money(*v, *currency)));
-            }
-            (!parts.is_empty()).then(|| parts.join(" · "))
-        }
-        _ => None,
-    })
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn build_empty_balance_row(
@@ -240,30 +243,31 @@ fn build_empty_balance_row(
     } else {
         "-".to_owned()
     };
-    let (wallet, balance, balance_spans, balance_tone, in_cell, date_cell) =
-        if let Some(tree) = account.meter_trees.first() {
-            let meter = &tree.root;
-            let (pct, spans, tone, in_cell, date_cell) = meter_balance_fields(meter, view);
-            (meter.name.clone(), pct, spans, tone, in_cell, date_cell)
-        } else if let Some(summary) = spend_summary_text(&account.notes) {
-            (
-                "Spend".to_owned(),
-                summary.clone(),
-                vec![Span::plain(summary)],
-                Tone::Plain,
-                Cell::styled("-", Tone::Dim),
-                Cell::styled("-", Tone::Dim),
-            )
-        } else {
-            (
-                default_wallet,
-                "-".to_owned(),
-                vec![Span::dim("-")],
-                Tone::Dim,
-                Cell::styled("-", Tone::Dim),
-                Cell::styled("-", Tone::Dim),
-            )
-        };
+    let (wallet, balance, balance_spans, balance_tone, in_cell, date_cell) = if let Some(tree) =
+        account.meter_trees.first()
+    {
+        let meter = &tree.root;
+        let (pct, spans, tone, in_cell, date_cell) = meter_balance_fields(meter, view);
+        (meter.name.clone(), pct, spans, tone, in_cell, date_cell)
+    } else if let Some(first_period) = spend_summary_periods(&account.notes).into_iter().next() {
+        (
+            "Spend".to_owned(),
+            first_period.clone(),
+            vec![Span::plain(first_period)],
+            Tone::Plain,
+            Cell::styled("-", Tone::Dim),
+            Cell::styled("-", Tone::Dim),
+        )
+    } else {
+        (
+            default_wallet,
+            "-".to_owned(),
+            vec![Span::dim("-")],
+            Tone::Dim,
+            Cell::styled("-", Tone::Dim),
+            Cell::styled("-", Tone::Dim),
+        )
+    };
     let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
@@ -401,7 +405,7 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             if let Some((_, account)) = view.account(row.account_id)
                 && is_metered_balance_card(account)
             {
-                table_rows.extend(balance_detail_subrows(account, show_approx));
+                table_rows.extend(balance_detail_subrows(view, account, show_approx));
             }
             if !row.matched_profiles.is_empty()
                 && let Some(sub) = balance_profile_subrow(row, show_approx)
@@ -464,25 +468,142 @@ fn balance_table_row(row: &BalanceRow, show_approx: bool) -> RowKind {
     RowKind::Data(data)
 }
 
-fn balance_detail_subrows(account: &AccountQuota, show_approx: bool) -> Vec<RowKind> {
-    let mut details = Vec::new();
-    for meter in account.meters() {
-        if let Used::Amount { used, limit, unit } = meter.used {
-            details.push(text::quantity(used, limit.get(), unit));
-        }
+fn spend_detail_lines(notes: &[Note], skip_first: bool) -> Vec<String> {
+    let mut periods = spend_summary_periods(notes);
+    if periods.is_empty() {
+        return Vec::new();
     }
-    if let Some(spend) = spend_summary_text(&account.notes) {
-        details.push(format!("Spend · {spend}"));
+    if skip_first {
+        periods.remove(0);
+        return periods;
     }
+    let single = format!("Spend · {}", periods.join(" · "));
+    if text::width(&single) <= 50 {
+        return vec![single];
+    }
+    periods
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            if index == 0 {
+                format!("Spend · {part}")
+            } else {
+                format!("        {part}")
+            }
+        })
+        .collect()
+}
+
+fn push_detail_row(
+    rows: &mut Vec<RowKind>,
+    account_text: &str,
+    connector: &str,
+    line: String,
+    detail_span: usize,
+) {
+    rows.push(RowKind::Data(vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(account_text, Tone::Dim),
+        },
+        Segment {
+            span: detail_span,
+            align: Align::Left,
+            cell: Cell::from_spans(vec![Span::dim(connector), Span::dim(line)]),
+        },
+    ]));
+}
+
+fn meter_table_row(
+    account_text: &str,
+    meter: &Meter,
+    view: &UsageView,
+    show_approx: bool,
+) -> RowKind {
+    let (_pct, spans, _tone, in_cell, date_cell) = meter_balance_fields(meter, view);
+    let mut data = vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(account_text, Tone::Dim),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(&meter.name),
+        },
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::from_spans(spans),
+        },
+    ];
+    if show_approx {
+        data.push(Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::plain(""),
+        });
+    }
+    data.extend([
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: in_cell,
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: date_cell,
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+    ]);
+    RowKind::Data(data)
+}
+
+fn balance_detail_subrows(
+    view: &UsageView,
+    account: &AccountQuota,
+    show_approx: bool,
+) -> Vec<RowKind> {
     let plan = account
         .plan
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let detail_span = if show_approx { 6 } else { 5 };
-    if details.is_empty() {
-        return plan.map_or_default(|p| {
-            vec![RowKind::Data(vec![
+    let meters: Vec<&Meter> = account.meters().collect();
+    if meters.is_empty() {
+        let mut rows = Vec::new();
+        let spend_lines = spend_detail_lines(&account.notes, true);
+        let mut plan_pending = plan;
+        let spend_count = spend_lines.len();
+        for (idx, line) in spend_lines.into_iter().enumerate() {
+            let connector = if idx + 1 == spend_count {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            let account_col = plan_pending.take().unwrap_or("");
+            push_detail_row(&mut rows, account_col, connector, line, detail_span);
+        }
+        if let Some(p) = plan_pending {
+            rows.push(RowKind::Data(vec![
                 Segment {
                     span: 1,
                     align: Align::Left,
@@ -498,39 +619,65 @@ fn balance_detail_subrows(account: &AccountQuota, show_approx: bool) -> Vec<RowK
                     align: Align::Left,
                     cell: Cell::plain(""),
                 },
-            ])]
-        });
+            ]));
+        }
+        return rows;
     }
-    let total = details.len();
-    details
-        .into_iter()
-        .enumerate()
-        .map(|(idx, line)| {
-            let connector = if idx + 1 == total {
-                "└─ "
-            } else {
+    let spend_lines = spend_detail_lines(&account.notes, false);
+    let mut rows = Vec::new();
+    let mut plan_pending = plan;
+    for (index, meter) in meters.iter().enumerate() {
+        let has_more_meters = index + 1 < meters.len();
+        if index > 0 {
+            let account_col = plan_pending.take().unwrap_or("");
+            rows.push(meter_table_row(account_col, meter, view, show_approx));
+        }
+        if let Used::Amount { used, limit, unit } = meter.used {
+            let connector = if !has_more_meters && !spend_lines.is_empty() {
                 "├─ "
+            } else {
+                "└─ "
             };
-            let account_text = if idx == 0 { plan.unwrap_or("") } else { "" };
-            RowKind::Data(vec![
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::plain(""),
-                },
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::styled(account_text, Tone::Dim),
-                },
-                Segment {
-                    span: detail_span,
-                    align: Align::Left,
-                    cell: Cell::from_spans(vec![Span::dim(connector), Span::dim(line)]),
-                },
-            ])
-        })
-        .collect()
+            let account_col = plan_pending.take().unwrap_or("");
+            push_detail_row(
+                &mut rows,
+                account_col,
+                connector,
+                text::quantity(used, limit.get(), unit),
+                detail_span,
+            );
+        }
+    }
+    let spend_count = spend_lines.len();
+    for (idx, line) in spend_lines.into_iter().enumerate() {
+        let connector = if idx + 1 == spend_count {
+            "└─ "
+        } else {
+            "├─ "
+        };
+        let account_col = plan_pending.take().unwrap_or("");
+        push_detail_row(&mut rows, account_col, connector, line, detail_span);
+    }
+    if let Some(p) = plan_pending {
+        rows.push(RowKind::Data(vec![
+            Segment {
+                span: 1,
+                align: Align::Left,
+                cell: Cell::plain(""),
+            },
+            Segment {
+                span: 1,
+                align: Align::Left,
+                cell: Cell::styled(p, Tone::Dim),
+            },
+            Segment {
+                span: detail_span,
+                align: Align::Left,
+                cell: Cell::plain(""),
+            },
+        ]));
+    }
+    rows
 }
 
 fn balance_profile_subrow(row: &BalanceRow, show_approx: bool) -> Option<RowKind> {
