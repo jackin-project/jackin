@@ -6,6 +6,7 @@ import {
   byteLength,
   googleAccountFields,
   isGoogleCreditEndpoint,
+  isGoogleFreeTrialGraphqlEndpoint,
   isOpenAiCreditGrantsUrl,
   isOpenAiDataSharingUrl,
   MAX_BODY_BYTES,
@@ -211,24 +212,121 @@ function googleCredits(value: Record<string, unknown>, identity: string): object
   return { billingAccountIds: [...identities], ...available, ...metadata, credits: credits ?? undefined };
 }
 
+function collectTrialIdentities(
+  value: unknown, expected: string, state: { hasId: boolean; mismatch: boolean }, depth = 0,
+): void {
+  if (state.mismatch || depth > MAX_RESPONSE_DEPTH) {
+    if (depth > MAX_RESPONSE_DEPTH) state.mismatch = true;
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTrialIdentities(item, expected, state, depth + 1);
+    return;
+  }
+  const record = asRecord(value);
+  if (!record) return;
+  for (const [key, item] of Object.entries(record)) {
+    if (item == null) continue;
+    const identity = googleIdentityEntry(key, item);
+    if (identity !== undefined) {
+      state.hasId = true;
+      if (identity !== expected) {
+        state.mismatch = true;
+        return;
+      }
+    }
+    collectTrialIdentities(item, expected, state, depth + 1);
+  }
+}
+
+function parseMicros(value: unknown): number | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function googleFreeTrialCredits(value: unknown, identity: string): object | null {
+  const batch = asRecord(Array.isArray(value) ? (value.length === 1 ? value[0] : null) : value);
+  if (!batch || !Array.isArray(batch.results) || !batch.results.length || batch.results.length > MAX_CREDITS) return null;
+  let freeTrialStatus: Record<string, unknown> | null = null;
+  for (const item of batch.results) {
+    const result = asRecord(item);
+    if (!result || Array.isArray(result.errors) && result.errors.length) return null;
+    const data = asRecord(result.data);
+    const status = data ? asRecord(data.getUserFreeTrialStatus) : null;
+    if (status) {
+      if (freeTrialStatus) return null;
+      freeTrialStatus = status;
+    }
+  }
+  if (!freeTrialStatus) return null;
+  const outerState = { hasId: false, mismatch: false };
+  collectTrialIdentities({ ...freeTrialStatus, billingAccountFreeTrials: undefined }, identity, outerState);
+  if (outerState.mismatch) return null;
+  const rawTrials = freeTrialStatus.billingAccountFreeTrials;
+  if (!Array.isArray(rawTrials) || !rawTrials.length || rawTrials.length > MAX_CREDITS) return null;
+  const analyzed: Array<{ trial: Record<string, unknown>; hasId: boolean; matches: boolean }> = [];
+  for (const item of rawTrials) {
+    const trial = asRecord(item);
+    if (!trial) return null;
+    const accountState = { hasId: false, mismatch: false };
+    collectTrialIdentities(trial, identity, accountState);
+    analyzed.push({ trial, hasId: accountState.hasId, matches: accountState.hasId && !accountState.mismatch });
+  }
+  const hasExplicitAccountIds = analyzed.some((item) => item.hasId);
+  const candidates = hasExplicitAccountIds
+    ? analyzed.filter((item) => item.matches).map((item) => item.trial)
+    : analyzed.map((item) => item.trial);
+  if (!candidates.length) return null;
+  const active = candidates.filter((entry) => entry.state === "ACTIVE");
+  const selected = active.length === 1 ? active[0] : active.length === 0 && candidates.length === 1 ? candidates[0] : undefined;
+  if (!selected) return null;
+  const micros = parseMicros(selected.creditRemainingMicros);
+  const currencyCode = currency(selected.creditRemainingCurrencyCode);
+  if (micros === null || !currencyCode) return null;
+  const units = Math.trunc(micros / 1_000_000);
+  const nanos = (micros % 1_000_000) * 1_000;
+  const expires_at = expiry(selected) ??
+    (selected.expirationTime == null && selected.expiration_time == null ? timestamp(selected.endTime) : undefined);
+  const trial_active = typeof selected.state === "string" ? selected.state === "ACTIVE" : undefined;
+  const label = trial_active ? "Welcome credit" : undefined;
+  return {
+    billingAccountIds: hasExplicitAccountIds ? [identity] : [],
+    remainingAmount: { currencyCode, units, nanos },
+    expires_at,
+    trial_active,
+    label,
+  };
+}
+
 function projectedBody(
-  provider: Provider, url: string, method: string, identity: string, value: Record<string, unknown>,
+  provider: Provider, url: string, method: string, identity: string, value: unknown,
 ): object | null {
   if (provider === "google-cloud-billing") {
-    return isGoogleCreditEndpoint(url, method, identity) ? googleCredits(value, identity) : null;
+    if (isGoogleFreeTrialGraphqlEndpoint(url, method)) return googleFreeTrialCredits(value, identity);
+    const record = asRecord(value);
+    return record && isGoogleCreditEndpoint(url, method, identity) ? googleCredits(record, identity) : null;
   }
-  if (method !== "GET") return null;
-  if (isOpenAiCreditGrantsUrl(url)) return openAiGrants(value, identity);
-  return isOpenAiDataSharingUrl(url) ? openAiOffer(value, identity) : null;
+  const record = asRecord(value);
+  if (!record || method !== "GET") return null;
+  if (isOpenAiCreditGrantsUrl(url)) return openAiGrants(record, identity);
+  return isOpenAiDataSharingUrl(url) ? openAiOffer(record, identity) : null;
+}
+
+export function readJsonValue(body: string): unknown {
+  if (body.length > MAX_BODY_BYTES || byteLength(body) > MAX_BODY_BYTES) return undefined;
+  try {
+    return JSON.parse(body.trimStart().replace(/^\)\]\}'(?:\r?\n)?/, ""));
+  } catch {
+    return undefined;
+  }
 }
 
 export function readJsonObject(body: string): Record<string, unknown> | null {
-  if (body.length > MAX_BODY_BYTES || byteLength(body) > MAX_BODY_BYTES) return null;
-  try {
-    return asRecord(JSON.parse(body.trimStart().replace(/^\)\]\}'(?:\r?\n)?/, "")));
-  } catch {
-    return null;
-  }
+  return asRecord(readJsonValue(body));
 }
 
 export function projectResponse(input: {
@@ -241,8 +339,8 @@ export function projectResponse(input: {
 }): ObservedResponse | null {
   const { url, status, provider, method, identity, body } = input;
   if (!Number.isInteger(status) || status < 200 || status >= 300 || normalizeIdentity(provider, identity) !== identity) return null;
-  const value = readJsonObject(body);
-  const projection = value && projectedBody(provider, url, method, identity, value);
+  const value = readJsonValue(body);
+  const projection = value !== undefined ? projectedBody(provider, url, method, identity, value) : null;
   if (!projection) return null;
   const parsedUrl = new URL(url);
   return {

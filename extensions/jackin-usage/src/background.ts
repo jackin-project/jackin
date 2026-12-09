@@ -5,6 +5,7 @@ import {
   BRIDGE_SOURCE,
   EXTENSION_VERSION,
   GOOGLE_API,
+  GOOGLE_CONSOLE_API,
   GOOGLE_PAGE as GOOGLE_ORIGIN,
   NATIVE_HOST,
   OPENAI_API,
@@ -17,6 +18,8 @@ import {
   billingPageUrl,
   classifyApiUrl,
   classifyPageUrl,
+  googleApiKey,
+  isGoogleFreeTrialGraphqlEndpoint,
   isOpenAiCreditGrantsUrl,
   makeCapture,
   normalizeIdentity,
@@ -84,16 +87,32 @@ interface SeenGoogleRequest {
   generation: number;
 }
 
-interface ObservedGoogleRequest {
-  url: string;
-  tabId: number;
-  frameId: number;
-  documentId: string | undefined;
-  account: string;
-  recipe: GoogleRecipe;
-  headers: GoogleHeaders;
-  generation: number;
-}
+type ObservedGoogleRequest =
+  | {
+      kind: "resolved";
+      url: string;
+      tabId: number;
+      frameId: number;
+      documentId: string | undefined;
+      account: string;
+      recipe: GoogleRecipe;
+      headers: GoogleHeaders;
+      generation: number;
+    }
+  | {
+      kind: "pending-account";
+      url: string;
+      tabId: number;
+      frameId: number;
+      documentId: string | undefined;
+      method: string;
+      contentType: string | undefined;
+      requestBody: string | undefined;
+      headers: GoogleHeaders;
+      generation: number;
+      time: number;
+      startAccount: Promise<string | null>;
+    };
 
 interface OpenAiRequest {
   url: string;
@@ -284,8 +303,13 @@ function googleAuthUser(value: unknown): string | null {
   return typeof value === "string" && /^\d{1,3}$/.test(value) ? value : null;
 }
 
-function googleApiKey(value: unknown): string | null {
-  return typeof value === "string" && /^AIza[\w-]{35}$/.test(value) ? value : null;
+function urlApiKey(value: string): string | null {
+  try {
+    const keys = new URL(value).searchParams.getAll("key");
+    return keys.length === 1 ? googleApiKey(keys[0]) : null;
+  } catch {
+    return null;
+  }
 }
 
 function updateStorage(operation: () => Promise<void>): Promise<void> {
@@ -371,21 +395,48 @@ function discardGoogleHeaders(): void {
   storageQueue = reset.then(() => { discardingGoogleHeaders = false; }, () => {});
 }
 
+async function googleTabAccount(tabId: number): Promise<string | null> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const pageUrl = billingPageUrl(tab?.url);
+  if (!tab || tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "google-cloud-billing") return null;
+  return pageIdentity(pageUrl);
+}
+
 function observeGoogleRequest(details: chrome.webRequest.RequestDetails): void {
   const headers = {
-    xGoogApiKey: googleApiKey(header(details, "x-goog-api-key")),
+    xGoogApiKey: googleApiKey(header(details, "x-goog-api-key")) ?? urlApiKey(details.url),
     xGoogAuthUser: googleAuthUser(header(details, "x-goog-authuser")),
   };
+  const contentType = header(details, "content-type");
+  const requestBody = googleRequestBodies.get(details.requestId);
+  googleRequestBodies.delete(details.requestId);
   const recipe = sanitizeRecipe({
     provider: "google-cloud-billing",
     method: details.method,
     url: details.url,
-    contentType: header(details, "content-type"),
-    requestBody: googleRequestBodies.get(details.requestId),
+    contentType,
+    requestBody,
     authUser: headers.xGoogAuthUser,
   });
-  googleRequestBodies.delete(details.requestId);
-  if (!recipe?.identityHint) return;
+  if (!recipe?.identityHint) {
+    if (!isGoogleFreeTrialGraphqlEndpoint(details.url, details.method)) return;
+    const generation = ++googleHeaderGeneration;
+    remember(observedGoogleRequests, details.requestId, {
+      kind: "pending-account",
+      url: details.url,
+      tabId: details.tabId,
+      frameId: details.frameId,
+      documentId: details.documentId,
+      method: details.method,
+      contentType,
+      requestBody,
+      headers,
+      generation,
+      time: performance.now(),
+      startAccount: googleTabAccount(details.tabId),
+    });
+    return;
+  }
   const account = recipe.identityHint;
   const saved = googleRecipe(recipe);
   const generation = ++googleHeaderGeneration;
@@ -395,6 +446,7 @@ function observeGoogleRequest(details: chrome.webRequest.RequestDetails): void {
   }
   remember(latestGoogleRequests, `${account}:${googleRequestKey(saved)}`, generation);
   remember(observedGoogleRequests, details.requestId, {
+    kind: "resolved",
     url: details.url,
     tabId: details.tabId,
     frameId: details.frameId,
@@ -443,6 +495,13 @@ async function completeOpenAiRequest(details: chrome.webRequest.CompletedDetails
   startPassive("openai-platform", request.identity ?? pageOrg);
 }
 
+function recordLatestGoogleGeneration(account: string, saved: GoogleRecipe, generation: number): void {
+  const latestKey = `${account}:${googleRequestKey(saved)}`;
+  if (generation > (latestGoogleRequests.get(latestKey) ?? 0)) {
+    remember(latestGoogleRequests, latestKey, generation);
+  }
+}
+
 async function completeGoogleRequest(details: chrome.webRequest.CompletedDetails): Promise<void> {
   const observed = observedGoogleRequests.get(details.requestId);
   observedGoogleRequests.delete(details.requestId);
@@ -453,8 +512,39 @@ async function completeGoogleRequest(details: chrome.webRequest.CompletedDetails
   const pageUrl = billingPageUrl(tab?.url);
   if (!tab || tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "google-cloud-billing") return;
   const pageAccount = pageIdentity(pageUrl);
-  if (pageAccount && pageAccount !== observed.account) return;
-  await updateStorage(() => persistGoogleObservation(observed.account, observed.recipe, observed.headers, observed.generation));
+  if (observed.kind === "resolved") {
+    if (pageAccount && pageAccount !== observed.account) return;
+    await updateStorage(() => persistGoogleObservation(observed.account, observed.recipe, observed.headers, observed.generation));
+    return;
+  }
+  if (!pageAccount) return;
+  const startAccount = await observed.startAccount;
+  if (startAccount !== pageAccount) return;
+  const recipe = sanitizeRecipe({
+    provider: "google-cloud-billing",
+    identityHint: pageAccount,
+    url: observed.url,
+    method: observed.method,
+    contentType: observed.contentType,
+    requestBody: observed.requestBody,
+    authUser: observed.headers.xGoogAuthUser,
+  });
+  if (!recipe?.identityHint) return;
+  const saved = googleRecipe(recipe);
+  recordLatestGoogleGeneration(pageAccount, saved, observed.generation);
+  if (observed.documentId) {
+    const obsKey = googleObservationKey(observed.tabId, observed.documentId, pageAccount, saved);
+    const current = googleRequests.get(obsKey);
+    if (!current || observed.generation > current.generation) {
+      remember(googleRequests, obsKey, {
+        time: observed.time,
+        headers: observed.headers,
+        requestId: details.requestId,
+        generation: observed.generation,
+      });
+    }
+  }
+  await updateStorage(() => persistGoogleObservation(pageAccount, saved, observed.headers, observed.generation));
 }
 
 function forgetRequest({ requestId }: chrome.webRequest.RequestDetails): void {
@@ -480,14 +570,59 @@ async function googleReplayState(): Promise<GoogleReplayState> {
   return { recipes, headers: asRecord(session[GOOGLE_HEADERS_KEY]) ?? {} };
 }
 
-function matchingGoogleObservation(recipe: RequestRecipe, tab: number, document: string): GoogleHeaders | null {
+async function matchingPendingGoogleObservation(
+  recipe: RequestRecipe, tab: number, document: string, identity: string, pageAccount: string | null,
+): Promise<SeenGoogleRequest | null> {
+  if (pageAccount === null || identity !== pageAccount) return null;
+  const targetKey = googleRequestKey(recipe);
+  const now = performance.now();
+  let best: { entry: Extract<ObservedGoogleRequest, { kind: "pending-account" }>; requestId: string } | null = null;
+  let maxPendingGeneration = 0;
+  for (const [requestId, observed] of observedGoogleRequests) {
+    if (observed.kind !== "pending-account" || observed.tabId !== tab || now - observed.time > OBSERVATION_MAX_AGE_MS) continue;
+    const sanitized = sanitizeRecipe({
+      provider: "google-cloud-billing",
+      identityHint: identity,
+      url: observed.url,
+      method: observed.method,
+      contentType: observed.contentType,
+      requestBody: observed.requestBody,
+      authUser: observed.headers.xGoogAuthUser,
+    });
+    if (!sanitized || googleRequestKey(sanitized) !== targetKey) continue;
+    if ((await observed.startAccount) !== identity) continue;
+    if (observed.generation > maxPendingGeneration) maxPendingGeneration = observed.generation;
+    if (observed.documentId === document && (!best || observed.generation > best.entry.generation)) {
+      best = { entry: observed, requestId };
+    }
+  }
+  if (!best) return null;
+  const latest = latestGoogleRequests.get(`${identity}:${targetKey}`) ?? 0;
+  if (best.entry.generation < latest || best.entry.generation < maxPendingGeneration) return null;
+  return {
+    time: best.entry.time,
+    headers: best.entry.headers,
+    requestId: best.requestId,
+    generation: best.entry.generation,
+  };
+}
+
+async function matchingGoogleObservation(
+  recipe: RequestRecipe, tab: number, document: string, verifiedTabAccount: string | null,
+): Promise<GoogleHeaders | null> {
   const identity = recipe.identityHint;
   if (!identity) return null;
-  const observed = googleRequests.get(googleObservationKey(tab, document, identity, recipe));
-  const latest = latestGoogleRequests.get(`${identity}:${googleRequestKey(recipe)}`);
-  if (!observed || observed.generation !== latest || performance.now() - observed.time > OBSERVATION_MAX_AGE_MS) return null;
+  const saved = googleRecipe(recipe);
+  const latest = latestGoogleRequests.get(`${identity}:${googleRequestKey(saved)}`);
+  const recorded = googleRequests.get(googleObservationKey(tab, document, identity, saved));
+  const observed = recorded
+    ? (recorded.generation === latest && performance.now() - recorded.time <= OBSERVATION_MAX_AGE_MS ? recorded : null)
+    : await matchingPendingGoogleObservation(recipe, tab, document, identity, verifiedTabAccount);
+  if (!observed) return null;
   const allowedAuthUser = observed.headers.xGoogAuthUser ?? new URL(recipe.url).searchParams.get("authuser");
-  return recipe.authUser && recipe.authUser !== allowedAuthUser ? null : observed.headers;
+  if (recipe.authUser && recipe.authUser !== allowedAuthUser) return null;
+  if (!recorded) recordLatestGoogleGeneration(identity, saved, observed.generation);
+  return observed.headers;
 }
 
 function mergeGoogleRecipes(state: GoogleReplayState, identity: string, updates: Map<string, [GoogleRecipe, GoogleHeaders]>): void {
@@ -537,12 +672,23 @@ async function persistGoogleObservation(
   await commitGoogleUpdates(accounts, state);
 }
 
-async function saveGoogleRecipes(recipes: RequestRecipe[], pageAccount: string | null, tab: number, document: string): Promise<void> {
+async function saveGoogleRecipes(
+  recipes: RequestRecipe[], pageAccount: string | null, verifiedTabAccount: string | null, tab: number, document: string,
+): Promise<void> {
+  const liveTab = await chrome.tabs.get(tab).catch(() => null);
+  const livePage = billingPageUrl(liveTab?.url);
+  if (!liveTab || liveTab.incognito || !livePage || classifyPageUrl(livePage) !== "google-cloud-billing") return;
+  const liveTabAccount = pageIdentity(livePage);
+  if (verifiedTabAccount && liveTabAccount && verifiedTabAccount !== liveTabAccount) return;
+  const trustedTabAccount = verifiedTabAccount !== null && liveTabAccount === verifiedTabAccount ? verifiedTabAccount : null;
+
   const accounts = new Map<string, Map<string, [GoogleRecipe, GoogleHeaders]>>();
   for (const recipe of recipes) {
     const account = recipe.identityHint;
     if (!account || pageAccount && pageAccount !== account) continue;
-    const observed = matchingGoogleObservation(recipe, tab, document);
+    if (isGoogleFreeTrialGraphqlEndpoint(recipe.url, recipe.method) &&
+        (trustedTabAccount === null || account !== trustedTabAccount)) continue;
+    const observed = await matchingGoogleObservation(recipe, tab, document, trustedTabAccount);
     if (!observed) continue;
     const updates = accounts.get(account) ?? new Map<string, [GoogleRecipe, GoogleHeaders]>();
     const saved = { ...googleRecipe(recipe), authUser: recipe.authUser ?? observed.xGoogAuthUser };
@@ -571,21 +717,20 @@ function handlePassive(message: Record<string, unknown>, sender: chrome.runtime.
   const provider = classifyPageUrl(pageUrl);
   if (!provider) return;
   if (provider === "openai-platform" && sender.frameId !== 0) return;
-  const tabPage = sender.frameId === 0 ? pageUrl : billingPageUrl(sender.tab?.url);
-  if (provider === "google-cloud-billing" && sender.frameId !== 0) {
-    if (!tabPage || classifyPageUrl(tabPage) !== "google-cloud-billing") return;
-    const tabAccount = pageIdentity(tabPage);
-    const frameAccount = pageIdentity(pageUrl);
-    if (tabAccount && frameAccount && tabAccount !== frameAccount) return;
-  }
+  const verifiedTabPage = sender.tab?.url !== undefined ? billingPageUrl(sender.tab.url) : (sender.frameId === 0 ? pageUrl : null);
+  if (provider === "google-cloud-billing" && (!verifiedTabPage || classifyPageUrl(verifiedTabPage) !== "google-cloud-billing")) return;
+  const verifiedTabAccount = verifiedTabPage ? pageIdentity(verifiedTabPage) : null;
+  const frameAccount = pageIdentity(pageUrl);
+  if (provider === "google-cloud-billing" && sender.frameId !== 0 &&
+      verifiedTabAccount && frameAccount && verifiedTabAccount !== frameAccount) return;
   const recipes = message.recipes.slice(-32).flatMap((entry: unknown) => {
     const recipe = sanitizeRecipe(entry);
     return recipe?.provider === provider ? [recipe] : [];
   });
-  const account = pageIdentity(pageUrl) ?? (tabPage ? pageIdentity(tabPage) : null);
+  const account = frameAccount ?? verifiedTabAccount;
   updateStorage(() => provider === "openai-platform"
     ? handleOpenAiHint(recipes, account, tab, document)
-    : saveGoogleRecipes(recipes, account, tab, document)).catch(() => {});
+    : saveGoogleRecipes(recipes, account, verifiedTabAccount, tab, document)).catch(() => {});
 }
 
 function handleOpenAiSession(message: Record<string, unknown>, sender: chrome.runtime.MessageSender): void {
@@ -804,7 +949,7 @@ let billingRules: Promise<void> | undefined;
 function ensureBillingRules(): Promise<void> {
   if (!billingRules) {
     const rules = [
-      originRule(1, GOOGLE_ORIGIN, String.raw`^https://(console\.cloud\.google\.com/m/billing/|cloudbilling\.clients6\.google\.com/)`),
+      originRule(1, GOOGLE_ORIGIN, String.raw`^https://(console\.cloud\.google\.com/m/billing/|cloudbilling\.clients6\.google\.com/|cloudconsole-pa\.clients6\.google\.com/)`),
       originRule(2, OPENAI_PAGE_ORIGIN, String.raw`^https://api\.openai\.com/`),
     ];
     billingRules = chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 2], addRules: rules }).catch((error: unknown) => {
@@ -1087,8 +1232,15 @@ async function replayGoogleRecipe(
   if (recipe.contentType) headers.set("Content-Type", recipe.contentType);
   if (apiKey) headers.set("X-Goog-Api-Key", apiKey);
   if (authUser) headers.set("X-Goog-AuthUser", authUser);
-  const replay = await fetchBilling(recipe.url, { method: recipe.method, headers, body: recipe.requestBody }, "google-cloud-billing", identity, signal);
-  if (!apiKey && safeOrigin(recipe.url) === GOOGLE_API &&
+  let requestUrl = recipe.url;
+  const origin = safeOrigin(recipe.url);
+  if (apiKey && origin === GOOGLE_CONSOLE_API) {
+    const replayUrl = new URL(recipe.url);
+    replayUrl.searchParams.set("key", apiKey);
+    requestUrl = replayUrl.href;
+  }
+  const replay = await fetchBilling(requestUrl, { method: recipe.method, headers, body: recipe.requestBody }, "google-cloud-billing", identity, signal);
+  if (!apiKey && (origin === GOOGLE_API || origin === GOOGLE_CONSOLE_API) &&
       (replay.status === "unauthorized" || (replay.status === "error" && replay.httpStatus === 403))) {
     return { status: "error", code: "capture_unavailable" };
   }
@@ -1239,9 +1391,9 @@ async function refresh(current: Connection, requestId: string, targets: Target[]
 }
 
 const requestFilter = {
-  urls: [`${OPENAI_API}/*`, `${GOOGLE_ORIGIN}/m/billing/*`, `${GOOGLE_API}/*`],
+  urls: [`${OPENAI_API}/*`, `${GOOGLE_ORIGIN}/m/billing/*`, `${GOOGLE_API}/*`, `${GOOGLE_CONSOLE_API}/*`],
 };
-const googleRequestFilter = { urls: [`${GOOGLE_ORIGIN}/m/billing/*`, `${GOOGLE_API}/*`] };
+const googleRequestFilter = { urls: [`${GOOGLE_ORIGIN}/m/billing/*`, `${GOOGLE_API}/*`, `${GOOGLE_CONSOLE_API}/*`] };
 chrome.webRequest.onBeforeRequest.addListener(observeRequestBody, googleRequestFilter, ["requestBody"]);
 chrome.webRequest.onBeforeSendHeaders.addListener(observeRequest, requestFilter, ["requestHeaders", "extraHeaders"]);
 chrome.webRequest.onCompleted.addListener((details) => {

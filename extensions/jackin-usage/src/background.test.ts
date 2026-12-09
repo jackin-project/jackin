@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import {
   BRIDGE_SOURCE,
   GOOGLE_API,
+  GOOGLE_CONSOLE_API,
   GOOGLE_PAGE,
   OPENAI_API,
   OPENAI_AUTH_STORAGE_KEY,
@@ -21,6 +22,7 @@ const account = "012345-ABCDEF-678901";
 const googlePage = `${GOOGLE_PAGE}/billing/${account}`;
 const googleGet = `${GOOGLE_PAGE}/m/billing/${account}/credits`;
 const googlePost = `${GOOGLE_API}/v1/CloudBilling/GetCredits`;
+const googleFreeTrialUrl = `${GOOGLE_CONSOLE_API}/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql`;
 const openAiPage = `${OPENAI_PAGE}/settings/organization/billing/credit-grants`;
 const openAiGrants = `${OPENAI_API}/dashboard/billing/credit_grants`;
 const openAiMe = `${OPENAI_API}/v1/me`;
@@ -101,6 +103,7 @@ async function startWorker(name: string, options?: WorkerOptions) {
   const onCookieChanged = event<[{ cookie: chrome.cookies.Cookie }]>();
   const onBeforeSendHeaders = event<[chrome.webRequest.RequestDetails]>();
   const onCompleted = event<[chrome.webRequest.CompletedDetails]>();
+  const onErrorOccurred = event<[chrome.webRequest.RequestDetails]>();
   const messages: ExtensionMessage[] = [];
   const subscribers = new Set<(message: ExtensionMessage) => void>();
   const currentTabs = () => options?.tabs?.() ?? [{ id: 42, url: googlePage, incognito: false }];
@@ -178,7 +181,7 @@ async function startWorker(name: string, options?: WorkerOptions) {
       onBeforeSendHeaders,
       onCompleted,
       onBeforeRedirect: event<[]>(),
-      onErrorOccurred: event<[]>(),
+      onErrorOccurred,
     },
     declarativeNetRequest: { updateSessionRules: async () => {} },
   };
@@ -259,6 +262,7 @@ async function startWorker(name: string, options?: WorkerOptions) {
     observeGoogle,
     onCookieChanged,
     onCompleted,
+    onErrorOccurred,
   };
 }
 
@@ -740,6 +744,305 @@ test("Google captures subframe onCompleted requests, retains authUser after sess
     expect((await worker.refresh("missing-key-401", [googleTarget])).results[0]).toEqual({
       account_id: "google", status: "error", code: "capture_unavailable",
     });
+  }, { tabs: () => [currentTab] });
+});
+
+test("Google Free Trial batchGraphql resolves account from onCompleted, replays with query key, and handles missing key 401/403", async () => {
+  const observedUrl = `${googleFreeTrialUrl}?key=${apiKey}&prettyPrint=false`;
+  const expectedReplayUrl = `${googleFreeTrialUrl}?prettyPrint=false&key=${apiKey}`;
+  const rawBody = JSON.stringify({
+    querySignature: "sig-trial-1",
+    operationName: "GetUserFreeTrialStatus",
+    requestContext: { locale: "en" },
+  });
+  const graphqlResponse = [{
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [{
+            creditRemainingMicros: "384830000",
+            creditRemainingCurrencyCode: "SGD",
+            expirationTime: "2027-02-06T16:08:42.701427Z",
+            endTime: null,
+            state: "ACTIVE",
+            trialType: "NINETY_DAY_WITH_NO_BUSINESS_EMAIL",
+          }],
+        },
+      },
+      path: [],
+    }],
+  }];
+  let currentTab: WorkerTab = { id: 42, url: `${GOOGLE_PAGE}/billing`, incognito: false };
+  let replayStatus = 200;
+
+  await withWorker("google-freetrial-graphql", (url, init) => {
+    const headers = new Headers(init?.headers);
+    expect(headers.get("Authorization")?.startsWith("SAPISIDHASH ")).toBe(true);
+    if (replayStatus !== 200) {
+      expect(url).toBe(`${googleFreeTrialUrl}?prettyPrint=false`);
+      expect(headers.get("X-Goog-Api-Key")).toBeNull();
+      return Response.json({}, { status: replayStatus });
+    }
+    expect(url).toBe(expectedReplayUrl);
+    expect(headers.get("X-Goog-Api-Key")).toBe(apiKey);
+    expect(headers.get("X-Goog-AuthUser")).toBe("2");
+    expect(headers.get("Content-Type")).toBe("text/plain");
+    return Response.json(graphqlResponse);
+  }, async (worker) => {
+    worker.observeGoogle(
+      observedUrl,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "2" }, { name: "Content-Type", value: "text/plain;charset=utf-8" }],
+      rawBody,
+      "doc-no-account",
+      0,
+      200,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(worker.local.data.get("usage-v2:google-recipes")).toBe(undefined);
+
+    currentTab = { id: 42, url: `${googlePage}/credits?authuser=2`, incognito: false };
+    const passive = worker.waitFor("capture");
+    worker.observeGoogle(
+      observedUrl,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "2" }, { name: "Content-Type", value: "text/plain;charset=utf-8" }],
+      rawBody,
+      "doc-trial",
+      0,
+      200,
+    );
+    const capture = await passive;
+    expect(capture.identity).toBe(account);
+    expect(capture.responses).toHaveLength(1);
+    const projectedBody = capture.responses[0]?.body;
+    expect(projectedBody ? JSON.parse(projectedBody) : null).toEqual({
+      billingAccountIds: [],
+      remainingAmount: { currencyCode: "SGD", units: 384, nanos: 830_000_000 },
+      expires_at: 1801930122,
+      trial_active: true,
+      label: "Welcome credit",
+    });
+
+    const localRecipes = worker.local.data.get("usage-v2:google-recipes");
+    expect(JSON.stringify(localRecipes)).not.toContain(apiKey);
+    expect(JSON.stringify(localRecipes)).toContain(`${googleFreeTrialUrl}?prettyPrint=false`);
+    expect(JSON.stringify(worker.session.data.get("usage-v2:google-headers"))).toContain(apiKey);
+
+    worker.hint(`${googlePage}/credits`, [{
+      provider: "google-cloud-billing",
+      identityHint: account,
+      url: observedUrl,
+      method: "POST",
+      contentType: "text/plain;charset=utf-8",
+      requestBody: rawBody,
+      authUser: "2",
+    }], "doc-trial");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const storedRecipes = asRecord(worker.local.data.get("usage-v2:google-recipes"));
+    expect(Array.isArray(storedRecipes?.[account]) ? storedRecipes[account] : []).toHaveLength(1);
+
+    expect((await worker.refresh("trial-refresh-ok", [googleTarget])).results[0]?.status).toBe("captured");
+
+    worker.session.data.clear();
+    replayStatus = 403;
+    expect((await worker.refresh("trial-missing-key-403", [googleTarget])).results[0]).toEqual({
+      account_id: "google", status: "error", code: "capture_unavailable",
+    });
+
+    replayStatus = 401;
+    expect((await worker.refresh("trial-missing-key-401", [googleTarget])).results[0]).toEqual({
+      account_id: "google", status: "error", code: "capture_unavailable",
+    });
+  }, { tabs: () => [currentTab] });
+});
+
+test("Google Free Trial batchGraphql out-of-order onCompleted does not resurrect cleared apiKey or authUser", async () => {
+  const body = JSON.stringify({
+    operationName: "GetUserFreeTrialStatus",
+    querySignature: "sig-ooo",
+    requestContext: {},
+  });
+  await withWorker("google-freetrial-ooo", () => Response.json([{
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [{
+            creditRemainingMicros: "1000000",
+            creditRemainingCurrencyCode: "USD",
+            state: "ACTIVE",
+          }],
+        },
+      },
+    }],
+  }]), async (worker) => {
+    const stale = worker.observeGoogle(
+      `${googleFreeTrialUrl}?key=${apiKey}`,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "1" }, { name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-ooo-1",
+      0,
+    );
+    const newer = worker.observeGoogle(
+      googleFreeTrialUrl,
+      "POST",
+      [{ name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-ooo-2",
+      0,
+    );
+    const first = worker.waitFor("capture");
+    worker.onCompleted.emit({ ...newer, statusCode: 200 });
+    await first;
+    worker.onCompleted.emit({ ...stale, statusCode: 200 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(JSON.stringify(worker.local.data.get("usage-v2:google-recipes"))).toContain('"authUser":null');
+    expect(JSON.stringify(worker.local.data.get("usage-v2:google-recipes"))).not.toContain('"authUser":"1"');
+    expect(JSON.stringify([...worker.session.data.values()])).not.toContain(apiKey);
+    expect(JSON.stringify([...worker.session.data.values()])).not.toContain("xGoogAuthUser");
+  });
+});
+
+test("Google Free Trial batchGraphql rejects hints without verified tab account and ignores mismatched authUser hints", async () => {
+  const body = JSON.stringify({
+    operationName: "GetUserFreeTrialStatus",
+    querySignature: "sig-reg",
+    requestContext: {},
+  });
+  const trialResponse = [{
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [{
+            creditRemainingMicros: "150000000",
+            creditRemainingCurrencyCode: "USD",
+            state: "ACTIVE",
+          }],
+        },
+      },
+    }],
+  }];
+  let currentTab: WorkerTab = { id: 42, url: `${GOOGLE_PAGE}/billing`, incognito: false };
+
+  await withWorker("google-freetrial-security-regressions", () => Response.json(trialResponse), async (worker) => {
+    worker.observeGoogle(
+      `${googleFreeTrialUrl}?key=${apiKey}`,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "2" }, { name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-subframe",
+      5,
+    );
+    worker.hint(
+      `${googlePage}/credits`,
+      [{
+        provider: "google-cloud-billing",
+        identityHint: account,
+        url: `${googleFreeTrialUrl}?key=${apiKey}`,
+        method: "POST",
+        contentType: "application/json",
+        requestBody: body,
+        authUser: "2",
+      }],
+      "doc-subframe",
+      5,
+      `${GOOGLE_PAGE}/billing`,
+    );
+    worker.hint(
+      `${googlePage}/credits`,
+      [{
+        provider: "google-cloud-billing",
+        identityHint: account,
+        url: `${googleFreeTrialUrl}?key=${apiKey}`,
+        method: "POST",
+        contentType: "application/json",
+        requestBody: body,
+        authUser: "2",
+      }],
+      "doc-subframe",
+      0,
+      `${GOOGLE_PAGE}/billing`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(worker.local.data.get("usage-v2:google-recipes")).toBe(undefined);
+    expect(worker.session.data.get("usage-v2:google-headers")).toBe(undefined);
+
+    currentTab = { id: 42, url: `${googlePage}/credits?authuser=1`, incognito: false };
+    const req1 = worker.observeGoogle(
+      `${googleFreeTrialUrl}?key=${apiKey}`,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "1" }, { name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-first",
+      0,
+    );
+    const req2 = worker.observeGoogle(
+      googleFreeTrialUrl,
+      "POST",
+      [{ name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-second",
+      0,
+    );
+    worker.hint(
+      `${googlePage}/credits`,
+      [{
+        provider: "google-cloud-billing",
+        identityHint: account,
+        url: googleFreeTrialUrl,
+        method: "POST",
+        contentType: "application/json",
+        requestBody: body,
+        authUser: "9",
+      }],
+      "doc-second",
+      0,
+      `${googlePage}/credits`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(worker.local.data.get("usage-v2:google-recipes")).toBe(undefined);
+
+    worker.onErrorOccurred.emit(req2);
+    const passive = worker.waitFor("capture");
+    worker.onCompleted.emit({ ...req1, statusCode: 200 });
+    const capture = await passive;
+    expect(capture.identity).toBe(account);
+    expect(JSON.stringify(worker.local.data.get("usage-v2:google-recipes"))).toContain('"authUser":"1"');
+    expect(JSON.stringify(worker.session.data.get("usage-v2:google-headers"))).toContain(apiKey);
+    expect(JSON.stringify(worker.session.data.get("usage-v2:google-headers"))).toContain('"xGoogAuthUser":"1"');
+
+    const otherAccount = "999999-BBBBBB-111111";
+    const switchedReq = worker.observeGoogle(
+      `${googleFreeTrialUrl}?key=${apiKey}`,
+      "POST",
+      [{ name: "X-Goog-AuthUser", value: "2" }, { name: "Content-Type", value: "application/json" }],
+      body,
+      "doc-switch",
+      0,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    currentTab = { id: 42, url: `${GOOGLE_PAGE}/billing/${otherAccount}?authuser=2`, incognito: false };
+    worker.onCompleted.emit({ ...switchedReq, statusCode: 200 });
+    worker.hint(
+      `${GOOGLE_PAGE}/billing/${otherAccount}`,
+      [{
+        provider: "google-cloud-billing",
+        identityHint: otherAccount,
+        url: `${googleFreeTrialUrl}?key=${apiKey}`,
+        method: "POST",
+        contentType: "application/json",
+        requestBody: body,
+        authUser: "2",
+      }],
+      "doc-switch",
+      0,
+      `${GOOGLE_PAGE}/billing/${otherAccount}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((worker.local.data.get("usage-v2:google-recipes") as Record<string, unknown> | undefined)?.[otherAccount]).toBe(undefined);
+    expect((worker.session.data.get("usage-v2:google-headers") as Record<string, unknown> | undefined)?.[otherAccount]).toBe(undefined);
   }, { tabs: () => [currentTab] });
 });
 

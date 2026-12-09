@@ -30,6 +30,7 @@ test("allowlists provider billing and authentication endpoints", () => {
   }
   expect(classifyApiUrl("https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits")).toBe("google-cloud-billing");
   expect(classifyApiUrl("https://cloudbilling.clients6.google.com/v1/billingAccounts/012345-ABCDEF-678901/credits")).toBe("google-cloud-billing");
+  expect(classifyApiUrl("https://cloudconsole-pa.clients6.google.com/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql")).toBe("google-cloud-billing");
 
   for (const url of [
     "http://api.openai.com/v1/me",
@@ -42,6 +43,7 @@ test("allowlists provider billing and authentication endpoints", () => {
     "https://api.openai.com/v1/measurement",
     "https://api.openai.com/dashboard/billing-history",
     "https://console.cloud.google.com/compute/instances",
+    "https://cloudconsole-pa.clients6.google.com/v3/entityServices/OtherService/schemas/FREETRIAL_GRAPHQL:batchGraphql",
   ]) {
     expect(classifyApiUrl(url)).toBeNull();
   }
@@ -111,6 +113,73 @@ test("permits only read RPCs with a validated billing request body", () => {
   expect(sanitizeRecipe({ ...recipe, url: recipe.url.replace("GetCredits", "UpdateCredits") })).toBeNull();
   expect(sanitizeRecipe({ ...recipe, requestBody: '{"name":"billingAccounts/999999-OTHER1-000000"}' })).toBeNull();
   expect(sanitizeRecipe({ ...recipe, requestBody: '{"name":"billingAccounts/012345-ABCDEF-678901","cookie":"fixture-cookie"}' })).toBeNull();
+});
+
+test("sanitizes Google Free Trial batchGraphql recipes with hint, query validation, and key stripping", () => {
+  const apiKey = "AIza" + "B".repeat(35);
+  const baseUrl = "https://cloudconsole-pa.clients6.google.com/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql";
+  const body = {
+    querySignature: "sig_abc-123",
+    operationName: "GetUserFreeTrialStatus",
+    requestContext: { zeta: 1, alpha: { nestedFlag: true } },
+  };
+  const base = {
+    provider: "google-cloud-billing" as const,
+    identityHint: "billingAccounts/012345-abcdef-678901",
+    url: `${baseUrl}?key=${apiKey}&prettyPrint=false`,
+    method: "POST",
+    contentType: "text/plain;charset=utf-8",
+    requestBody: JSON.stringify(body),
+    authUser: "2",
+  };
+  const sanitized = sanitizeRecipe(base);
+  expect(sanitized).toEqual({
+    provider: "google-cloud-billing",
+    identityHint: "012345-ABCDEF-678901",
+    url: `${baseUrl}?prettyPrint=false`,
+    method: "POST",
+    contentType: "text/plain",
+    requestBody: '{"operationName":"GetUserFreeTrialStatus","querySignature":"sig_abc-123","requestContext":{"alpha":{"nestedFlag":true},"zeta":1}}',
+    authUser: "2",
+  });
+  expect(JSON.stringify(sanitized)).not.toContain(apiKey);
+
+  const batchSanitized = sanitizeRecipe({
+    ...base,
+    url: baseUrl,
+    contentType: "application/json",
+    requestBody: JSON.stringify([{ variables: {}, querySignature: "sig1", operationName: "GetUserFreeTrialStatus" }]),
+  });
+  expect(batchSanitized?.requestBody).toBe('[{"operationName":"GetUserFreeTrialStatus","querySignature":"sig1","variables":{}}]');
+  expect(sanitizeRecipe({
+    ...base,
+    url: baseUrl,
+    contentType: "application/json+protobuf",
+    requestBody: JSON.stringify({ querySignature: "sig1", operationName: "GetUserFreeTrialStatus", variables: null }),
+  })?.contentType).toBe("application/json+protobuf");
+
+  for (const rejected of [
+    { ...base, identityHint: null },
+    { ...base, method: "GET" },
+    { ...base, contentType: "application/x-www-form-urlencoded" },
+    { ...base, url: `${baseUrl}?key=not-a-valid-key` },
+    { ...base, url: `${baseUrl}?key=${apiKey}&key=${apiKey}` },
+    { ...base, requestBody: JSON.stringify({ ...body, operationName: "MutateFreeTrialStatus" }) },
+    { ...base, requestBody: JSON.stringify({ ...body, querySignature: "" }) },
+    { ...base, requestBody: JSON.stringify({ ...body, querySignature: "sig with space" }) },
+    { ...base, requestBody: JSON.stringify({ ...body, querySignature: "sig\nctrl" }) },
+    { ...base, requestBody: JSON.stringify({ ...body, querySignature: "a".repeat(257) }) },
+    { ...base, requestBody: JSON.stringify({ ...body, extra: 1 }) },
+    { ...base, requestBody: JSON.stringify({ ...body, variables: { billingAccountId: "012345-ABCDEF-678901" } }) },
+    { ...base, requestBody: JSON.stringify({ ...body, requestContext: { nested: { accessToken: "secret" } } }) },
+    { ...base, requestBody: JSON.stringify({ ...body, requestContext: [{ Cookie: "sid" }] }) },
+    { ...base, requestBody: JSON.stringify({ ...body, requestContext: { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } } }) },
+    { ...base, requestBody: JSON.stringify({ ...body, requestContext: null }) },
+    { ...base, requestBody: "[]" },
+    { ...base, requestBody: JSON.stringify([body, body]) },
+  ]) {
+    expect(sanitizeRecipe(rejected)).toBeNull();
+  }
 });
 
 test("projects only typed OpenAI grant and offer fields into the URL-only millisecond capture", () => {
@@ -204,6 +273,135 @@ test("projects Google credits only from account-bound reads with explicit availa
   expect(project({ remainingAmount, credits: [{ billingAccountId: other }] })).toBeNull();
   expect(project({ remainingAmount, billingAccount: { id: other } })).toBeNull();
   expect(project({ credits: [{ remainingAmount }], nextPageToken: "next" })).toBeNull();
+});
+
+test("projects Google Free Trial batchGraphql array and object responses safely", () => {
+  const identity = "012345-ABCDEF-678901";
+  const other = "999999-OTHER1-000000";
+  const url = "https://cloudconsole-pa.clients6.google.com/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql?key=AIza" + "C".repeat(35);
+  const project = (raw: string | unknown) => projectResponse({
+    provider: "google-cloud-billing",
+    identity,
+    method: "POST",
+    status: 200,
+    url,
+    body: typeof raw === "string" ? raw : JSON.stringify(raw),
+  });
+  const activeTrial = {
+    creditRemainingMicros: "384830000",
+    creditRemainingCurrencyCode: "SGD",
+    expirationTime: "2027-02-06T16:08:42.701427Z",
+    endTime: null,
+    state: "ACTIVE",
+    trialType: "NINETY_DAY_WITH_NO_BUSINESS_EMAIL",
+  };
+  const liveProjected = project(")]}'\n" + JSON.stringify([{
+    results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [activeTrial] } }, path: [] }],
+  }]));
+  expect(liveProjected?.url).toBe("https://cloudconsole-pa.clients6.google.com/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql");
+  expect(liveProjected?.request_billing_account_id).toBe(identity);
+  expect(liveProjected?.request_method).toBe("POST");
+  expect(liveProjected && JSON.parse(liveProjected.body)).toEqual({
+    billingAccountIds: [],
+    remainingAmount: { currencyCode: "SGD", units: 384, nanos: 830_000_000 },
+    expires_at: 1801930122,
+    trial_active: true,
+    label: "Welcome credit",
+  });
+
+  const endedProjected = project({
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [
+            {
+              creditRemainingMicros: 0,
+              creditRemainingCurrencyCode: "usd",
+              expirationTime: null,
+              endTime: "2027-02-06T16:08:42.701427Z",
+              state: "EXPIRED",
+            },
+          ],
+        },
+      },
+    }],
+  });
+  expect(endedProjected && JSON.parse(endedProjected.body)).toEqual({
+    billingAccountIds: [],
+    remainingAmount: { currencyCode: "USD", units: 0, nanos: 0 },
+    expires_at: 1801930122,
+    trial_active: false,
+  });
+
+  const missingStateProjected = project({
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [
+            {
+              creditRemainingMicros: "250000000",
+              creditRemainingCurrencyCode: "USD",
+              expirationTime: "2027-02-06T16:08:42.701427Z",
+            },
+          ],
+        },
+      },
+    }],
+  });
+  expect(missingStateProjected && JSON.parse(missingStateProjected.body)).toEqual({
+    billingAccountIds: [],
+    remainingAmount: { currencyCode: "USD", units: 250, nanos: 0 },
+    expires_at: 1801930122,
+  });
+
+  const scopedProjected = project([{
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [
+            { ...activeTrial, billingAccountId: other, creditRemainingMicros: "999000000" },
+            { ...activeTrial, billingAccountName: "billingAccounts/" + identity },
+          ],
+        },
+      },
+    }],
+  }]);
+  expect(scopedProjected && JSON.parse(scopedProjected.body)).toEqual({
+    billingAccountIds: [identity],
+    remainingAmount: { currencyCode: "SGD", units: 384, nanos: 830_000_000 },
+    expires_at: 1801930122,
+    trial_active: true,
+    label: "Welcome credit",
+  });
+
+  const singleActiveProjected = project([{
+    results: [{
+      data: {
+        getUserFreeTrialStatus: {
+          billingAccountFreeTrials: [
+            { ...activeTrial, state: "EXPIRED", creditRemainingMicros: "0" },
+            activeTrial,
+          ],
+        },
+      },
+    }],
+  }]);
+  expect(singleActiveProjected && JSON.parse(singleActiveProjected.body).remainingAmount).toEqual({
+    currencyCode: "SGD", units: 384, nanos: 830_000_000,
+  });
+
+  for (const invalid of [
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [{ ...activeTrial, billingAccountId: other }] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [{ ...activeTrial, billingAccountId: other }, activeTrial] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [activeTrial, activeTrial] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [{ ...activeTrial, creditRemainingMicros: "-1" }] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [{ ...activeTrial, creditRemainingMicros: "99999999999999999999" }] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [{ ...activeTrial, creditRemainingCurrencyCode: "US" }] } } }] }],
+    [{ results: [{ data: { getUserFreeTrialStatus: { billingAccountFreeTrials: [activeTrial] } }, errors: [{ message: "denied" }] }] }],
+  ]) {
+    expect(project(invalid)).toBeNull();
+  }
 });
 
 test("acknowledges a version-only handshake and bounds refresh targets", () => {
