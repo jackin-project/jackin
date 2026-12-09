@@ -73,9 +73,43 @@ declare namespace chrome {
       id?: number;
       url?: string;
       incognito?: boolean;
+      active?: boolean;
+    }
+
+    interface QueryInfo {
+      url?: string | string[];
+    }
+
+    interface SendMessageOptions {
+      frameId?: number;
     }
 
     function get(tabId: number): Promise<Tab>;
+    function query(queryInfo: QueryInfo): Promise<Tab[]>;
+    function sendMessage(tabId: number, message: unknown, options?: SendMessageOptions): Promise<unknown>;
+  }
+
+  namespace scripting {
+    interface InjectionTarget {
+      tabId: number;
+      frameIds?: number[];
+      allFrames?: boolean;
+    }
+
+    interface InjectionResult<Result = unknown> {
+      frameId?: number;
+      result?: Result;
+    }
+
+    interface ScriptInjection<Args extends unknown[], Result> {
+      target: InjectionTarget;
+      func: (...args: Args) => Result;
+      args?: Args;
+    }
+
+    function executeScript<Args extends unknown[], Result>(
+      injection: ScriptInjection<Args, Result>,
+    ): Promise<Array<InjectionResult<Result>>>;
   }
 
   namespace webRequest {

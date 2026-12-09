@@ -37,6 +37,9 @@ function requestUrl(value: string | URL): string {
 }
 
 function observePage(provider: Provider): Pick<ObservedRequest, "pageUrl" | "identityHint"> {
+  if (provider === "openai-platform" && window !== window.top) {
+    return { pageUrl: null, identityHint: null };
+  }
   const current = billingPageUrl(window.location.href);
   const pageUrl = current && classifyPageUrl(current) === provider ? current : null;
   const identityHint = pageUrl ? pageIdentity(pageUrl) : null;

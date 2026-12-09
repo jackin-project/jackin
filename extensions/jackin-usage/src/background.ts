@@ -9,8 +9,11 @@ import {
   NATIVE_HOST,
   OPENAI_API,
   OPENAI_PAGE as OPENAI_PAGE_ORIGIN,
+  OPENAI_SESSION_QUERY_SOURCE,
+  OPENAI_SESSION_SOURCE,
   PROTOCOL_VERSION,
   asRecord,
+  bearerHeader,
   billingPageUrl,
   classifyApiUrl,
   classifyPageUrl,
@@ -20,6 +23,7 @@ import {
   pageIdentity,
   parseHostMessage,
   readResponseText,
+  safeOrigin,
   sanitizeRecipe,
   type CaptureMessage,
   type ExtensionMessage,
@@ -33,11 +37,11 @@ import {
 import { generateSapisidHash } from "./sapisidhash";
 import { projectResponse, readJsonObject } from "./snapshots";
 
-const OPENAI_SESSION = `${OPENAI_PAGE_ORIGIN}/api/auth/session`;
 const OPENAI_ME = `${OPENAI_API}/v1/me`;
 const OPENAI_GRANTS = `${OPENAI_API}/dashboard/billing/credit_grants`;
 const OPENAI_SHARING = `${OPENAI_API}/dashboard/organization/data_sharing`;
 const OPENAI_BILLING = `${OPENAI_PAGE_ORIGIN}/settings/organization/billing/credit-grants`;
+const OPEN_AI_IGNORED_COOKIES = new Set(["__cf_bm", "_cfuvid", "__stripe_mid", "__stripe_sid"]);
 const KEEPALIVE_ALARM = "jackin-usage-keepalive";
 const RECONNECT_DELAYS = [1000, 2000, 5000, 15000, 30000] as const;
 const HANDSHAKE_TIMEOUT_MS = 15000;
@@ -71,12 +75,23 @@ interface GoogleHeaders {
   xGoogAuthUser: string | null;
 }
 
-type GoogleRecipe = Pick<RequestRecipe, "url" | "method" | "contentType" | "requestBody">;
+type GoogleRecipe = Pick<RequestRecipe, "url" | "method" | "contentType" | "requestBody" | "authUser">;
 
 interface SeenGoogleRequest {
   time: number;
   headers: GoogleHeaders;
   requestId: string;
+  generation: number;
+}
+
+interface ObservedGoogleRequest {
+  url: string;
+  tabId: number;
+  frameId: number;
+  documentId: string | undefined;
+  account: string;
+  recipe: GoogleRecipe;
+  headers: GoogleHeaders;
   generation: number;
 }
 
@@ -93,7 +108,7 @@ interface CachedBearer {
 }
 
 interface SessionBearer extends CachedBearer {
-  cookieSignal: AbortSignal;
+  sessionSignal: AbortSignal;
 }
 
 class BillingFailure extends Error {
@@ -109,9 +124,25 @@ type BillingResult =
 
 type ReplayFailure =
   | { status: "unauthorized" | "redirected" }
-  | { status: "error"; code: RefreshFailure };
+  | { status: "error"; code: RefreshFailure; httpStatus?: number };
 
 type ReplayResult = { status: "observed"; response: ObservedResponse } | ReplayFailure;
+
+interface OpenAiMeResult {
+  defaultOrg: string | null;
+  memberOrgs: Set<string>;
+}
+
+type OpenAiMeOutcome =
+  | ({ status: "me" } & OpenAiMeResult)
+  | ReplayFailure;
+
+interface OpenAiMeInFlight {
+  promise: Promise<OpenAiMeOutcome>;
+  callers: Set<AbortController>;
+  controller: AbortController;
+  sessionSignal: AbortSignal;
+}
 
 let connection: Connection | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,17 +151,20 @@ let storageQueue = Promise.resolve();
 let pendingStorageWork = 0;
 let googleHeaderGeneration = 0;
 let discardingGoogleHeaders = false;
-let openAiCookieChanges = new AbortController();
+let openAiSessionChanges = new AbortController();
+let openAiMeCache: { bearer: string; value: OpenAiMeResult } | undefined;
 let refreshing = 0;
 const waitingManual = new Set<() => void>();
 const waitingPassive = new Set<() => void>();
 const pendingCaptures = new Map<string, CaptureMessage>();
 const passiveRefreshes = new Map<string, boolean>();
 const googleRequests = new Map<string, SeenGoogleRequest>();
+const observedGoogleRequests = new Map<string, ObservedGoogleRequest>();
 const latestGoogleRequests = new Map<string, number>();
 const googleRequestBodies = new Map<string, string>();
 const openAiRequests = new Map<string, OpenAiRequest>();
 const openAiOrganizations = new Map<string, string>();
+const openAiMeInFlight = new Map<string, OpenAiMeInFlight>();
 
 function browserName(): string {
   return navigator.userAgent.includes("Edg/") ? "edge" : "chrome";
@@ -238,12 +272,6 @@ function header(details: chrome.webRequest.RequestDetails, name: string): string
   return values?.length === 1 ? values[0]?.value : undefined;
 }
 
-function bearerHeader(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 8192) return null;
-  const match = /^Bearer +([\w.~+/-]+=*)$/i.exec(value);
-  return match ? `Bearer ${match[1]}` : null;
-}
-
 function sharingKey(identity: string | null): string {
   return `usage-v2:openai-sharing:${identity ?? "default"}`;
 }
@@ -286,7 +314,7 @@ function googleObservationKey(tab: number, document: string, account: string, re
 }
 
 function observeRequestBody(details: chrome.webRequest.RequestBodyDetails): void {
-  if (details.method !== "POST" || details.tabId < 0 || details.frameId !== 0 || !details.documentId ||
+  if (details.method !== "POST" || details.tabId < 0 || details.frameId < 0 ||
       details.initiator !== GOOGLE_ORIGIN || classifyApiUrl(details.url) !== "google-cloud-billing") return;
   const chunks = details.requestBody?.raw;
   if (!chunks?.length || chunks.some((chunk) => !chunk.bytes || chunk.file)) return;
@@ -301,7 +329,13 @@ function observeRequestBody(details: chrome.webRequest.RequestBodyDetails): void
 }
 
 function googleRecipe(recipe: RequestRecipe): GoogleRecipe {
-  return { url: recipe.url, method: recipe.method, contentType: recipe.contentType, requestBody: recipe.requestBody };
+  return {
+    url: recipe.url,
+    method: recipe.method,
+    contentType: recipe.contentType,
+    requestBody: recipe.requestBody,
+    authUser: recipe.authUser,
+  };
 }
 
 function googleRecipes(value: unknown, identity: string): GoogleRecipe[] {
@@ -337,7 +371,7 @@ function discardGoogleHeaders(): void {
   storageQueue = reset.then(() => { discardingGoogleHeaders = false; }, () => {});
 }
 
-function observeGoogleRequest(details: chrome.webRequest.RequestDetails, document: string): void {
+function observeGoogleRequest(details: chrome.webRequest.RequestDetails): void {
   const headers = {
     xGoogApiKey: googleApiKey(header(details, "x-goog-api-key")),
     xGoogAuthUser: googleAuthUser(header(details, "x-goog-authuser")),
@@ -353,20 +387,38 @@ function observeGoogleRequest(details: chrome.webRequest.RequestDetails, documen
   googleRequestBodies.delete(details.requestId);
   if (!recipe?.identityHint) return;
   const account = recipe.identityHint;
-  const key = googleObservationKey(details.tabId, document, account, recipe);
+  const saved = googleRecipe(recipe);
   const generation = ++googleHeaderGeneration;
-  remember(googleRequests, key, { time: performance.now(), headers, requestId: details.requestId, generation });
-  remember(latestGoogleRequests, `${account}:${googleRequestKey(recipe)}`, generation);
-  updateStorage(() => replaceGoogleHeaders(details.tabId, account, recipe, headers)).catch(discardGoogleHeaders);
+  if (details.documentId) {
+    const key = googleObservationKey(details.tabId, details.documentId, account, saved);
+    remember(googleRequests, key, { time: performance.now(), headers, requestId: details.requestId, generation });
+  }
+  remember(latestGoogleRequests, `${account}:${googleRequestKey(saved)}`, generation);
+  remember(observedGoogleRequests, details.requestId, {
+    url: details.url,
+    tabId: details.tabId,
+    frameId: details.frameId,
+    documentId: details.documentId,
+    account,
+    recipe: saved,
+    headers,
+    generation,
+  });
+  updateStorage(() => replaceGoogleHeaders(details.tabId, account, saved, headers)).catch(discardGoogleHeaders);
 }
 
 function observeRequest(details: chrome.webRequest.RequestDetails): void {
-  if (details.tabId < 0 || details.frameId !== 0 || !details.documentId) return;
+  if (details.tabId < 0 || details.frameId < 0) return;
   if (details.initiator === GOOGLE_ORIGIN) {
-    observeGoogleRequest(details, details.documentId);
+    observeGoogleRequest(details);
     return;
   }
-  if (details.initiator !== OPENAI_PAGE_ORIGIN || details.method !== "GET" || !isOpenAiCreditGrantsUrl(details.url)) return;
+  if (details.frameId !== 0 || details.initiator !== OPENAI_PAGE_ORIGIN) return;
+  if (safeOrigin(details.url) === OPENAI_API) {
+    const bearer = bearerHeader(header(details, "authorization"));
+    if (bearer) updateStorage(() => recordObservedOpenAiBearer(details.tabId, bearer)).catch(() => {});
+  }
+  if (!details.documentId || details.method !== "GET" || !isOpenAiCreditGrantsUrl(details.url)) return;
   const organization = details.requestHeaders?.filter(({ name }) => name.toLowerCase() === "openai-organization");
   const identity = normalizeIdentity("openai-platform", organization?.[0]?.value);
   if (organization?.length && (organization.length !== 1 || !identity)) return;
@@ -380,9 +432,9 @@ async function completeOpenAiRequest(details: chrome.webRequest.CompletedDetails
   openAiRequests.delete(details.requestId);
   if (request?.url !== details.url || request.tabId !== details.tabId ||
       request.documentId !== details.documentId || details.statusCode < 200 || details.statusCode >= 300) return;
-  const tab = await chrome.tabs.get(details.tabId);
-  const pageUrl = billingPageUrl(tab.url);
-  if (tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "openai-platform") return;
+  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+  const pageUrl = billingPageUrl(tab?.url);
+  if (!tab || tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "openai-platform") return;
   const pageOrg = pageIdentity(pageUrl);
   if (pageOrg && request.identity && pageOrg !== request.identity) return;
   if (request.identity && details.documentId) {
@@ -391,9 +443,24 @@ async function completeOpenAiRequest(details: chrome.webRequest.CompletedDetails
   startPassive("openai-platform", request.identity ?? pageOrg);
 }
 
+async function completeGoogleRequest(details: chrome.webRequest.CompletedDetails): Promise<void> {
+  const observed = observedGoogleRequests.get(details.requestId);
+  observedGoogleRequests.delete(details.requestId);
+  if (!observed || observed.url !== details.url || observed.tabId !== details.tabId ||
+      observed.frameId !== details.frameId || observed.documentId !== details.documentId ||
+      details.statusCode < 200 || details.statusCode >= 300) return;
+  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+  const pageUrl = billingPageUrl(tab?.url);
+  if (!tab || tab.incognito || !pageUrl || classifyPageUrl(pageUrl) !== "google-cloud-billing") return;
+  const pageAccount = pageIdentity(pageUrl);
+  if (pageAccount && pageAccount !== observed.account) return;
+  await updateStorage(() => persistGoogleObservation(observed.account, observed.recipe, observed.headers, observed.generation));
+}
+
 function forgetRequest({ requestId }: chrome.webRequest.RequestDetails): void {
   openAiRequests.delete(requestId);
   googleRequestBodies.delete(requestId);
+  observedGoogleRequests.delete(requestId);
   for (const [key, observed] of googleRequests) {
     if (observed.requestId === requestId) googleRequests.delete(key);
   }
@@ -438,6 +505,38 @@ function mergeGoogleRecipes(state: GoogleReplayState, identity: string, updates:
   state.headers[identity] = Object.fromEntries(retained.flatMap(([key]) => headers.has(key) ? [[key, headers.get(key)]] : []));
 }
 
+async function commitGoogleUpdates(
+  accounts: Map<string, Map<string, [GoogleRecipe, GoogleHeaders]>>,
+  existingState?: GoogleReplayState,
+): Promise<void> {
+  const state = existingState ?? await googleReplayState();
+  for (const [identity, updates] of accounts) mergeGoogleRecipes(state, identity, updates);
+  const retained = [...state.recipes.entries()].slice(-GOOGLE_ACCOUNT_LIMIT);
+  await chrome.storage.session.set({ [GOOGLE_HEADERS_KEY]: Object.fromEntries(retained.map(([identity]) => [identity, state.headers[identity]])) });
+  await chrome.storage.local.set({ [GOOGLE_RECIPES_KEY]: Object.fromEntries(retained) });
+  for (const identity of accounts.keys()) startPassive("google-cloud-billing", identity, true);
+}
+
+async function persistGoogleObservation(
+  account: string, recipe: GoogleRecipe, headers: GoogleHeaders, generation: number,
+): Promise<void> {
+  const state = await googleReplayState();
+  const key = googleRequestKey(recipe);
+  const latest = latestGoogleRequests.get(`${account}:${key}`);
+  const existingRecipe = state.recipes.get(account)?.find((retained) => googleRequestKey(retained) === key);
+  if (latest !== undefined && latest !== generation && existingRecipe) return;
+  const existing = asRecord(asRecord(state.headers[account])?.[key]);
+  const effectiveHeaders: GoogleHeaders = latest === undefined || latest === generation
+    ? headers
+    : existing
+      ? { xGoogApiKey: googleApiKey(existing.xGoogApiKey), xGoogAuthUser: googleAuthUser(existing.xGoogAuthUser) }
+      : { xGoogApiKey: null, xGoogAuthUser: null };
+  const accounts = new Map<string, Map<string, [GoogleRecipe, GoogleHeaders]>>([
+    [account, new Map<string, [GoogleRecipe, GoogleHeaders]>([[key, [recipe, effectiveHeaders]]])],
+  ]);
+  await commitGoogleUpdates(accounts, state);
+}
+
 async function saveGoogleRecipes(recipes: RequestRecipe[], pageAccount: string | null, tab: number, document: string): Promise<void> {
   const accounts = new Map<string, Map<string, [GoogleRecipe, GoogleHeaders]>>();
   for (const recipe of recipes) {
@@ -446,16 +545,12 @@ async function saveGoogleRecipes(recipes: RequestRecipe[], pageAccount: string |
     const observed = matchingGoogleObservation(recipe, tab, document);
     if (!observed) continue;
     const updates = accounts.get(account) ?? new Map<string, [GoogleRecipe, GoogleHeaders]>();
-    updates.set(googleRequestKey(recipe), [googleRecipe(recipe), observed]);
+    const saved = { ...googleRecipe(recipe), authUser: recipe.authUser ?? observed.xGoogAuthUser };
+    updates.set(googleRequestKey(saved), [saved, observed]);
     accounts.set(account, updates);
   }
   if (!accounts.size) return;
-  const state = await googleReplayState();
-  for (const [identity, updates] of accounts) mergeGoogleRecipes(state, identity, updates);
-  const retained = [...state.recipes.entries()].slice(-GOOGLE_ACCOUNT_LIMIT);
-  await chrome.storage.session.set({ [GOOGLE_HEADERS_KEY]: Object.fromEntries(retained.map(([identity]) => [identity, state.headers[identity]])) });
-  await chrome.storage.local.set({ [GOOGLE_RECIPES_KEY]: Object.fromEntries(retained) });
-  for (const identity of accounts.keys()) startPassive("google-cloud-billing", identity, true);
+  await commitGoogleUpdates(accounts);
 }
 
 async function handleOpenAiHint(recipes: RequestRecipe[], pageAccount: string | null, tab: number, document: string): Promise<void> {
@@ -466,40 +561,83 @@ async function handleOpenAiHint(recipes: RequestRecipe[], pageAccount: string | 
   startPassive("openai-platform", identity, Boolean(sharing));
 }
 
-function handlePassive(value: unknown, sender: chrome.runtime.MessageSender): void {
-  const message = asRecord(value);
+function handlePassive(message: Record<string, unknown>, sender: chrome.runtime.MessageSender): void {
   const tab = sender.tab?.id;
   const document = sender.documentId;
-  if (message?.source !== BRIDGE_SOURCE || sender.id !== chrome.runtime.id ||
-      sender.frameId !== 0 || tab === undefined || tab < 0 || sender.tab?.incognito || !document) return;
+  if (sender.id !== chrome.runtime.id || sender.frameId === undefined || sender.frameId < 0 ||
+      tab === undefined || tab < 0 || sender.tab?.incognito || !document) return;
   const pageUrl = billingPageUrl(message.pageUrl);
   if (!pageUrl || billingPageUrl(sender.url) !== pageUrl || !Array.isArray(message.recipes)) return;
   const provider = classifyPageUrl(pageUrl);
   if (!provider) return;
+  if (provider === "openai-platform" && sender.frameId !== 0) return;
+  const tabPage = sender.frameId === 0 ? pageUrl : billingPageUrl(sender.tab?.url);
+  if (provider === "google-cloud-billing" && sender.frameId !== 0) {
+    if (!tabPage || classifyPageUrl(tabPage) !== "google-cloud-billing") return;
+    const tabAccount = pageIdentity(tabPage);
+    const frameAccount = pageIdentity(pageUrl);
+    if (tabAccount && frameAccount && tabAccount !== frameAccount) return;
+  }
   const recipes = message.recipes.slice(-32).flatMap((entry: unknown) => {
     const recipe = sanitizeRecipe(entry);
     return recipe?.provider === provider ? [recipe] : [];
   });
-  const account = pageIdentity(pageUrl);
+  const account = pageIdentity(pageUrl) ?? (tabPage ? pageIdentity(tabPage) : null);
   updateStorage(() => provider === "openai-platform"
     ? handleOpenAiHint(recipes, account, tab, document)
     : saveGoogleRecipes(recipes, account, tab, document)).catch(() => {});
 }
 
-function observeCookieChange({ cookie }: { cookie: chrome.cookies.Cookie }): void {
-  const domain = cookie.domain?.replace(/^\./, "");
-  const session = new URL(OPENAI_SESSION);
-  if (!domain || session.hostname !== domain && !session.hostname.endsWith("." + domain)) return;
-  const path = cookie.path ?? "/";
-  if (session.pathname !== path && !session.pathname.startsWith(path.endsWith("/") ? path : path + "/")) return;
-  const previous = openAiCookieChanges;
-  openAiCookieChanges = new AbortController();
+function handleOpenAiSession(message: Record<string, unknown>, sender: chrome.runtime.MessageSender): void {
+  const tab = sender.tab?.id;
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || tab === undefined || tab < 0 ||
+      sender.tab?.incognito || safeOrigin(sender.url) !== OPENAI_PAGE_ORIGIN) return;
+  if (message.accessToken === null) {
+    updateStorage(() => clearOpenAiBearer()).catch(() => {});
+    return;
+  }
+  if (typeof message.accessToken !== "string") return;
+  const bearer = bearerHeader(`Bearer ${message.accessToken}`);
+  if (!bearer) return;
+  updateStorage(() => storeOpenAiBearerWithCookies(bearer)).catch(() => {});
+}
+
+function handleRuntimeMessage(value: unknown, sender: chrome.runtime.MessageSender): void {
+  const message = asRecord(value);
+  if (!message) return;
+  if (message.source === OPENAI_SESSION_SOURCE) {
+    handleOpenAiSession(message, sender);
+    return;
+  }
+  if (message.source === BRIDGE_SOURCE) handlePassive(message, sender);
+}
+
+function isIgnoredOpenAiCookie(name: string): boolean {
+  return OPEN_AI_IGNORED_COOKIES.has(name);
+}
+
+function invalidateOpenAiSession(): void {
+  openAiMeCache = undefined;
+  openAiMeInFlight.clear();
+  const previous = openAiSessionChanges;
+  openAiSessionChanges = new AbortController();
   previous.abort(new BillingFailure("capture_unavailable"));
 }
 
-async function openAiCookieFingerprint(): Promise<string | null> {
-  const cookies = await chrome.cookies.getAll({ url: OPENAI_SESSION });
-  if (!cookies.length) return null;
+function observeCookieChange({ cookie }: { cookie: chrome.cookies.Cookie }): void {
+  if (isIgnoredOpenAiCookie(cookie.name)) return;
+  const domain = cookie.domain?.replace(/^\./, "");
+  const page = new URL(OPENAI_PAGE_ORIGIN);
+  if (!domain || page.hostname !== domain && !page.hostname.endsWith("." + domain)) return;
+  const path = cookie.path ?? "/";
+  if (page.pathname !== path && !page.pathname.startsWith(path.endsWith("/") ? path : path + "/")) return;
+  invalidateOpenAiSession();
+}
+
+async function openAiCookieFingerprint(): Promise<string> {
+  const cookies = (await chrome.cookies.getAll({ url: OPENAI_PAGE_ORIGIN }))
+    .filter((cookie) => !isIgnoredOpenAiCookie(cookie.name));
+  if (!cookies.length) return "";
   const entries = cookies.map(({ name, value, domain, path, storeId, partitionKey }) =>
     JSON.stringify([name, value, domain, path, storeId, partitionKey])).sort((a, b) => a.localeCompare(b));
   const bytes = new TextEncoder().encode(JSON.stringify(entries));
@@ -513,7 +651,32 @@ function storedBearer(value: unknown): CachedBearer | null {
   return bearer && typeof record?.cookies === "string" ? { value: bearer, cookies: record.cookies } : null;
 }
 
+async function storeOpenAiBearer(value: string, cookies: string, invalidateOnChange: boolean): Promise<void> {
+  const stored = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
+  if (stored?.value === value && stored.cookies === cookies) return;
+  if (invalidateOnChange && stored && stored.value !== value) invalidateOpenAiSession();
+  else if (openAiMeCache && openAiMeCache.bearer !== value) openAiMeCache = undefined;
+  await chrome.storage.session.set({ [OPENAI_BEARER_KEY]: { value, cookies } });
+}
+
+async function storeOpenAiBearerWithCookies(value: string): Promise<void> {
+  const cookies = await openAiCookieFingerprint();
+  await storeOpenAiBearer(value, cookies, true);
+}
+
+async function recordObservedOpenAiBearer(tabId: number, bearer: string): Promise<void> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.incognito || safeOrigin(tab.url) !== OPENAI_PAGE_ORIGIN) return;
+  await storeOpenAiBearerWithCookies(bearer);
+}
+
+async function clearOpenAiBearer(): Promise<void> {
+  invalidateOpenAiSession();
+  await chrome.storage.session.remove(OPENAI_BEARER_KEY);
+}
+
 async function forgetBearer(bearer: CachedBearer): Promise<void> {
+  if (openAiMeCache?.bearer === bearer.value) openAiMeCache = undefined;
   await updateStorage(async () => {
     const stored = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
     if (stored?.value === bearer.value && stored.cookies === bearer.cookies) {
@@ -522,33 +685,108 @@ async function forgetBearer(bearer: CachedBearer): Promise<void> {
   });
 }
 
-async function sessionBearer(signal: AbortSignal, renew = false): Promise<SessionBearer | null> {
-  const cached = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
-  const cookieSignal = openAiCookieChanges.signal;
-  const cookies = await openAiCookieFingerprint();
-  cookieSignal.throwIfAborted();
-  if (cached?.cookies === cookies && !renew) return { ...cached, cookieSignal };
-  if (cached && cached.cookies !== cookies) await forgetBearer(cached);
-  if (!cookies) return null;
-  const value = await fetchWithTimeout(OPENAI_SESSION, {}, signal, readOpenAiSession);
-  if (!value) return null;
-  const after = await openAiCookieFingerprint();
-  signal.throwIfAborted();
-  cookieSignal.throwIfAborted();
-  if (after !== cookies) throw new BillingFailure("capture_unavailable");
-  const bearer = { value, cookies };
-  await updateStorage(() => chrome.storage.session.set({ [OPENAI_BEARER_KEY]: bearer }));
-  cookieSignal.throwIfAborted();
-  return { ...bearer, cookieSignal };
+function readOpenAiOnboardTokenFromPage(): string | null {
+  try {
+    if (window !== window.top || window.location.origin !== "https://platform.openai.com") return null;
+    const raw = window.localStorage.getItem("oai-auth:onboard");
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    if ("tokenType" in parsed && parsed.tokenType !== undefined &&
+        (typeof parsed.tokenType !== "string" || parsed.tokenType.toLowerCase() !== "bearer")) {
+      return null;
+    }
+    return "accessToken" in parsed && typeof parsed.accessToken === "string" ? parsed.accessToken : null;
+  } catch {
+    return null;
+  }
 }
 
-async function readOpenAiSession(response: Response): Promise<string | null> {
-  if (response.status === 401 || redirected(response)) return null;
-  if (!response.ok) throw new BillingFailure(httpErrorCode(response.status));
-  const text = await readResponseText(response);
-  const value = text && readJsonObject(text);
-  if (!value) throw new BillingFailure("parse");
-  return typeof value.accessToken === "string" ? bearerHeader(`Bearer ${value.accessToken}`) : null;
+async function sendOpenAiQuery(tabId: number, signal: AbortSignal): Promise<{ replied: boolean; bearer: string | null }> {
+  const send = chrome.tabs?.sendMessage;
+  if (!send) return { replied: false, bearer: null };
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  try {
+    const reply = await untilAbort(
+      send(tabId, { source: OPENAI_SESSION_QUERY_SOURCE }, { frameId: 0 }),
+      AbortSignal.any([signal, timeout]),
+    );
+    const record = asRecord(reply);
+    if (record?.source !== OPENAI_SESSION_SOURCE) return { replied: false, bearer: null };
+    if (typeof record.accessToken !== "string") return { replied: true, bearer: null };
+    return { replied: true, bearer: bearerHeader(`Bearer ${record.accessToken}`) };
+  } catch {
+    signal.throwIfAborted();
+    return { replied: false, bearer: null };
+  }
+}
+
+async function executeOpenAiRead(tabId: number, signal: AbortSignal): Promise<string | null> {
+  const execute = chrome.scripting?.executeScript;
+  if (!execute) return null;
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  try {
+    const results = await untilAbort(
+      execute({ target: { tabId, frameIds: [0] }, func: readOpenAiOnboardTokenFromPage }),
+      AbortSignal.any([signal, timeout]),
+    );
+    const token = results?.[0]?.result;
+    return typeof token === "string" ? bearerHeader(`Bearer ${token}`) : null;
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
+}
+
+async function discoverOpenAiTabBearer(signal: AbortSignal): Promise<string | null> {
+  const query = chrome.tabs?.query;
+  if (!query) return null;
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let tabs: chrome.tabs.Tab[];
+  try {
+    tabs = await untilAbort(query({ url: `${OPENAI_PAGE_ORIGIN}/*` }), AbortSignal.any([signal, timeout]));
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
+  const candidates = tabs
+    .filter((tab): tab is chrome.tabs.Tab & { id: number } =>
+      typeof tab.id === "number" && tab.id >= 0 && !tab.incognito && safeOrigin(tab.url) === OPENAI_PAGE_ORIGIN)
+    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+  for (const tab of candidates) {
+    signal.throwIfAborted();
+    const sent = await sendOpenAiQuery(tab.id, signal);
+    if (sent.bearer) return sent.bearer;
+    if (!sent.replied) {
+      const executed = await executeOpenAiRead(tab.id, signal);
+      if (executed) return executed;
+    }
+  }
+  return null;
+}
+
+async function sessionBearer(signal: AbortSignal, renew = false, failedBearer?: string): Promise<SessionBearer | null> {
+  const sessionSignal = openAiSessionChanges.signal;
+  const combined = AbortSignal.any([signal, sessionSignal]);
+  const cached = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
+  const cookies = await openAiCookieFingerprint();
+  combined.throwIfAborted();
+  if (cached && cached.cookies === cookies && (!renew || (failedBearer !== undefined && cached.value !== failedBearer))) {
+    return { ...cached, sessionSignal };
+  }
+  if (cached && cached.cookies !== cookies) await forgetBearer(cached);
+  const value = await discoverOpenAiTabBearer(combined);
+  if (!value) return null;
+  const after = await openAiCookieFingerprint();
+  combined.throwIfAborted();
+  if (after !== cookies) throw new BillingFailure("capture_unavailable");
+  const bearer = { value, cookies };
+  await updateStorage(async () => {
+    combined.throwIfAborted();
+    await storeOpenAiBearer(value, cookies, false);
+  });
+  combined.throwIfAborted();
+  return { ...bearer, sessionSignal };
 }
 
 async function sharingUrl(identity: string): Promise<string> {
@@ -632,7 +870,7 @@ function httpErrorCode(status: number): RefreshFailure {
 function httpFailure(response: Response): ReplayFailure | null {
   if (redirected(response)) return { status: "redirected" };
   if (response.status === 401) return { status: "unauthorized" };
-  return response.ok ? null : { status: "error", code: httpErrorCode(response.status) };
+  return response.ok ? null : { status: "error", code: httpErrorCode(response.status), httpStatus: response.status };
 }
 
 function fetchBilling(
@@ -657,12 +895,13 @@ function openAiOrganizationEntries(data: Record<string, unknown>): unknown[] {
   });
 }
 
-function openAiDefaultOrganization(data: Record<string, unknown>): string | null {
-  const direct = normalizeIdentity("openai-platform", data.active_org_id) ??
-    normalizeIdentity("openai-platform", data.default_org);
-  if (direct) return direct;
+function parseOpenAiMeOrganizations(data: Record<string, unknown>): OpenAiMeResult {
   const members = new Set<string>();
   const defaults = new Set<string>();
+  const activeOrg = normalizeIdentity("openai-platform", data.active_org_id);
+  const defaultOrgField = normalizeIdentity("openai-platform", data.default_org);
+  if (activeOrg) members.add(activeOrg);
+  if (defaultOrgField) members.add(defaultOrgField);
   for (const entry of openAiOrganizationEntries(data)) {
     const organization = asRecord(entry);
     const identity = normalizeIdentity("openai-platform", organization?.id ?? organization?.organization_id);
@@ -670,22 +909,78 @@ function openAiDefaultOrganization(data: Record<string, unknown>): string | null
     members.add(identity);
     if (organization?.is_default === true) defaults.add(identity);
   }
+  const direct = activeOrg ?? defaultOrgField;
   const candidates = defaults.size ? defaults : members;
-  return candidates.size === 1 ? candidates.values().next().value ?? null : null;
+  const defaultOrg = direct ?? (candidates.size === 1 ? candidates.values().next().value ?? null : null);
+  return { defaultOrg, memberOrgs: members };
+}
+
+async function fetchOpenAiMe(bearer: SessionBearer, signal: AbortSignal): Promise<OpenAiMeOutcome> {
+  signal.throwIfAborted();
+  if (openAiMeCache?.bearer === bearer.value) {
+    return { status: "me", ...openAiMeCache.value };
+  }
+  let entry = openAiMeInFlight.get(bearer.value);
+  if (entry && (entry.controller.signal.aborted || entry.sessionSignal.aborted || entry.sessionSignal !== bearer.sessionSignal)) {
+    openAiMeInFlight.delete(bearer.value);
+    entry = undefined;
+  }
+  if (!entry) {
+    const controller = new AbortController();
+    const callers = new Set<AbortController>();
+    const sessionSignal = bearer.sessionSignal;
+    let createdEntry: OpenAiMeInFlight | undefined;
+    const promise = fetchWithTimeout(
+      OPENAI_ME,
+      { headers: { Authorization: bearer.value } },
+      AbortSignal.any([sessionSignal, controller.signal]),
+      async (response): Promise<OpenAiMeOutcome> => {
+        const failure = httpFailure(response);
+        if (failure) {
+          response.body?.cancel().catch(() => {});
+          return failure;
+        }
+        const text = await readResponseText(response);
+        const data = text && readJsonObject(text);
+        const parsed = data ? parseOpenAiMeOrganizations(data) : null;
+        if (!parsed || !parsed.memberOrgs.size) return { status: "error", code: "parse" };
+        if (!sessionSignal.aborted) openAiMeCache = { bearer: bearer.value, value: parsed };
+        return { status: "me", ...parsed };
+      },
+    ).finally(() => {
+      if (createdEntry && openAiMeInFlight.get(bearer.value) === createdEntry) {
+        openAiMeInFlight.delete(bearer.value);
+      }
+    });
+    createdEntry = { promise, callers, controller, sessionSignal };
+    entry = createdEntry;
+    openAiMeInFlight.set(bearer.value, entry);
+  }
+  const caller = new AbortController();
+  entry.callers.add(caller);
+  const currentEntry = entry;
+  const onCallerAbort = () => {
+    caller.abort(signal.reason);
+    currentEntry.callers.delete(caller);
+    if (!currentEntry.callers.size) {
+      if (openAiMeInFlight.get(bearer.value) === currentEntry) openAiMeInFlight.delete(bearer.value);
+      currentEntry.controller.abort(signal.reason);
+    }
+  };
+  if (signal.aborted) onCallerAbort();
+  else signal.addEventListener("abort", onCallerAbort, { once: true });
+  try {
+    return await untilAbort(currentEntry.promise, caller.signal);
+  } finally {
+    signal.removeEventListener("abort", onCallerAbort);
+    currentEntry.callers.delete(caller);
+  }
 }
 
 async function resolveOpenAiOrganization(bearer: SessionBearer, signal: AbortSignal) {
-  return fetchWithTimeout(OPENAI_ME, { headers: { Authorization: bearer.value } }, signal, async (response) => {
-    const failure = httpFailure(response);
-    if (failure) {
-      response.body?.cancel().catch(() => {});
-      return failure;
-    }
-    const text = await readResponseText(response);
-    const data = text && readJsonObject(text);
-    const identity = data ? openAiDefaultOrganization(data) : null;
-    return identity ? { status: "identity" as const, identity } : { status: "error" as const, code: "parse" as const };
-  });
+  const me = await fetchOpenAiMe(bearer, signal);
+  if (me.status !== "me") return me;
+  return me.defaultOrg ? { status: "identity" as const, identity: me.defaultOrg } : { status: "error" as const, code: "parse" as const };
 }
 
 interface BillingCapture {
@@ -695,12 +990,15 @@ interface BillingCapture {
   responses: ObservedResponse[];
 }
 
-type OpenAiAttempt = BillingCapture | ReplayFailure;
+type OpenAiAttempt = BillingCapture | ReplayFailure | { status: "identity_mismatch" };
 
 async function openAiAttempt(input: string | null, bearer: SessionBearer, signal: AbortSignal): Promise<OpenAiAttempt> {
-  const organization = input ? { status: "identity" as const, identity: input } : await resolveOpenAiOrganization(bearer, signal);
-  if (organization.status !== "identity") return organization;
-  const identity = organization.identity;
+  let identity = input;
+  if (!identity) {
+    const organization = await resolveOpenAiOrganization(bearer, signal);
+    if (organization.status !== "identity") return organization;
+    identity = organization.identity;
+  }
   const headers = { Authorization: bearer.value, "OpenAI-Organization": identity };
   const optional = new AbortController();
   const sharingSignal = AbortSignal.any([signal, optional.signal]);
@@ -709,7 +1007,24 @@ async function openAiAttempt(input: string | null, bearer: SessionBearer, signal
     .catch(() => null);
   try {
     const grants = await fetchBilling(OPENAI_GRANTS, { headers }, "openai-platform", identity, signal);
-    if (grants.status !== "observed") return grants;
+    if (grants.status !== "observed") {
+      if (input && grants.status === "error" && (grants.httpStatus === 403 || grants.httpStatus === 404)) {
+        let me: OpenAiMeOutcome;
+        try {
+          me = await fetchOpenAiMe(bearer, signal);
+        } catch {
+          signal.throwIfAborted();
+          return { status: "error", code: grants.code };
+        }
+        if (me.status === "me") {
+          return me.memberOrgs.size > 0 && !me.memberOrgs.has(identity)
+            ? { status: "identity_mismatch" }
+            : { status: "error", code: grants.code };
+        }
+        if (me.status === "unauthorized" || me.status === "redirected") return me;
+      }
+      return grants;
+    }
     const offer = await sharing;
     const responses = offer?.status === "observed" ? [offer.response, grants.response] : [grants.response];
     return { status: "captured", identity, pageUrl: OPENAI_BILLING, responses };
@@ -722,18 +1037,23 @@ async function refreshOpenAi(identity: string | null, observedAtMs: number, sign
   await ensureBillingRules();
   let bearer = await sessionBearer(signal);
   if (!bearer) return { status: "not_signed_in" };
-  let replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.cookieSignal]));
+  let replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.sessionSignal]));
   if (replay.status === "unauthorized") {
+    const failedValue = bearer.value;
     await forgetBearer(bearer);
-    bearer = await sessionBearer(signal, true);
+    bearer = await sessionBearer(signal, true, failedValue);
     if (!bearer) return { status: "not_signed_in" };
-    replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.cookieSignal]));
+    replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.sessionSignal]));
     if (replay.status === "unauthorized") await forgetBearer(bearer);
   }
-  if (replay.status !== "captured") return replay.status === "error" ? replay : { status: "not_signed_in" };
+  if (replay.status !== "captured") {
+    if (replay.status === "error") return { status: "error", code: replay.code };
+    if (replay.status === "identity_mismatch") return { status: "identity_mismatch" };
+    return { status: "not_signed_in" };
+  }
   const cookies = await openAiCookieFingerprint();
   signal.throwIfAborted();
-  bearer.cookieSignal.throwIfAborted();
+  bearer.sessionSignal.throwIfAborted();
   if (bearer.cookies !== cookies) {
     await forgetBearer(bearer);
     return cookies ? { status: "error", code: "capture_unavailable" } : { status: "not_signed_in" };
@@ -757,17 +1077,22 @@ async function googleAuthorization(): Promise<string | null> {
   });
 }
 
-function replayGoogleRecipe(
+async function replayGoogleRecipe(
   recipe: GoogleRecipe, identity: string, authorization: string, storedHeaders: Record<string, unknown> | null, signal: AbortSignal,
 ): Promise<ReplayResult> {
   const stored = asRecord(storedHeaders?.[googleRequestKey(recipe)]);
   const apiKey = googleApiKey(stored?.xGoogApiKey);
-  const authUser = googleAuthUser(stored?.xGoogAuthUser);
+  const authUser = googleAuthUser(stored?.xGoogAuthUser) ?? googleAuthUser(recipe.authUser);
   const headers = new Headers({ Authorization: authorization });
   if (recipe.contentType) headers.set("Content-Type", recipe.contentType);
   if (apiKey) headers.set("X-Goog-Api-Key", apiKey);
   if (authUser) headers.set("X-Goog-AuthUser", authUser);
-  return fetchBilling(recipe.url, { method: recipe.method, headers, body: recipe.requestBody }, "google-cloud-billing", identity, signal);
+  const replay = await fetchBilling(recipe.url, { method: recipe.method, headers, body: recipe.requestBody }, "google-cloud-billing", identity, signal);
+  if (!apiKey && safeOrigin(recipe.url) === GOOGLE_API &&
+      (replay.status === "unauthorized" || (replay.status === "error" && replay.httpStatus === 403))) {
+    return { status: "error", code: "capture_unavailable" };
+  }
+  return replay;
 }
 
 function failureCode(error: unknown): RefreshFailure {
@@ -920,11 +1245,12 @@ const googleRequestFilter = { urls: [`${GOOGLE_ORIGIN}/m/billing/*`, `${GOOGLE_A
 chrome.webRequest.onBeforeRequest.addListener(observeRequestBody, googleRequestFilter, ["requestBody"]);
 chrome.webRequest.onBeforeSendHeaders.addListener(observeRequest, requestFilter, ["requestHeaders", "extraHeaders"]);
 chrome.webRequest.onCompleted.addListener((details) => {
-  completeOpenAiRequest(details).catch(() => {});
+  if (openAiRequests.has(details.requestId)) completeOpenAiRequest(details).catch(() => {});
+  if (observedGoogleRequests.has(details.requestId)) completeGoogleRequest(details).catch(() => {});
 }, requestFilter);
 chrome.webRequest.onBeforeRedirect.addListener(forgetRequest, requestFilter);
 chrome.webRequest.onErrorOccurred.addListener(forgetRequest, requestFilter);
-chrome.runtime.onMessage.addListener(handlePassive);
+chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 chrome.cookies.onChanged.addListener(observeCookieChange);
 chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name === KEEPALIVE_ALARM) connect();

@@ -7,17 +7,20 @@ import { EXTENSION_VERSION, GOOGLE_API, GOOGLE_PAGE, OPENAI_API, OPENAI_PAGE } f
 
 const root = new URL(".", import.meta.url);
 const dist = new URL("dist/", root);
-const matches = [OPENAI_PAGE, GOOGLE_PAGE].map((origin) => `${origin}/*`);
+const openAiMatches = [`${OPENAI_PAGE}/*`];
+const googleMatches = [`${GOOGLE_PAGE}/*`];
 const manifest = {
   manifest_version: 3,
   name: "jackin Usage Bridge",
   version: EXTENSION_VERSION,
-  permissions: ["alarms", "cookies", "declarativeNetRequest", "nativeMessaging", "storage", "webRequest"],
+  permissions: ["alarms", "cookies", "declarativeNetRequest", "nativeMessaging", "scripting", "storage", "webRequest"],
   host_permissions: [OPENAI_PAGE, OPENAI_API, GOOGLE_PAGE, GOOGLE_API].map((origin) => `${origin}/*`),
   background: { service_worker: "background.js", type: "module" },
   content_scripts: [
-    { matches, js: ["content-main.js"], run_at: "document_start", world: "MAIN" },
-    { matches, js: ["content-bridge.js"], run_at: "document_start", world: "ISOLATED" },
+    { matches: openAiMatches, js: ["content-main.js"], run_at: "document_start", world: "MAIN" },
+    { matches: openAiMatches, js: ["content-bridge.js"], run_at: "document_start", world: "ISOLATED" },
+    { matches: googleMatches, all_frames: true, js: ["content-main.js"], run_at: "document_start", world: "MAIN" },
+    { matches: googleMatches, all_frames: true, js: ["content-bridge.js"], run_at: "document_start", world: "ISOLATED" },
   ],
 };
 
