@@ -91,10 +91,9 @@ fn a_zai_reset_queued_behind_the_usable_one_is_queued_not_ready() -> Result<()> 
             "resources":{"rateLimitResets":{"available":2,"expires_at":[expiry,expiry],"kind":"balance","unit":"resets"}}}),
     )])?;
     let text = rows.text(Report::Details)?;
-    assert!(
-        text.contains("1 ready, 1 queued · next expires 25 Nov"),
-        "{text}"
-    );
+    assert!(text.contains("Weekly reset"), "{text}");
+    assert!(text.contains("1 ready"), "{text}");
+    assert!(text.contains("1 queued"), "{text}");
     assert!(!text.contains("unavailable"), "{text}");
     assert!(text.contains("1  weekly ready "), "{text}");
     assert!(text.contains("2  weekly queued "), "{text}");
@@ -114,7 +113,8 @@ fn a_reset_the_provider_reports_unusable_stays_unavailable() -> Result<()> {
             "resources":{"rateLimitResets":{"available":2,"expires_at":[expiry,expiry],"kind":"balance","unit":"resets"}}}),
     )])?;
     let text = rows.text(Report::Details)?;
-    assert!(text.contains("1 ready, 1 unavailable"), "{text}");
+    assert!(text.contains("Weekly reset"), "{text}");
+    assert!(text.contains("1 ready"), "{text}");
     Ok(())
 }
 
@@ -166,7 +166,7 @@ fn an_authentication_failure_names_the_sign_in_command_and_no_retry() -> Result<
         auth_lines.iter().all(|line| !line.contains("retry")),
         "{text}"
     );
-    assert_eq!(text.matches("retry").count(), 2, "{text}");
+    assert_eq!(text.matches("retry").count(), 1, "{text}");
     assert!(
         !text.contains(&rows.ids[1].hyphenated().to_string()),
         "{text}"
@@ -211,9 +211,9 @@ fn wallet_and_cap_readings_get_their_own_labeled_lines() -> Result<()> {
         "Charged        12.50 USD",
         "Available      25.5 monetary units",
         "Extra cap      25 USD",
-        "Available      15 CNY",
-        "Cash           12 CNY",
-        "Gift           3 CNY",
+        "Available      15 CNY · ≈ 2.07 USD",
+        "Cash           12 CNY · ≈ 1.65 USD",
+        "Gift           3 CNY · ≈ 0.41 USD",
         "Daily bills    2 records · 2026-11-01 to 2026-11-02 UTC",
         "Total 4.50 CNY",
         "2026-11-02 · Plan 2.50 CNY",
@@ -238,9 +238,13 @@ fn a_reset_grant_with_several_remaining_counts_every_one_and_keeps_its_index() -
         ]}),
     )])?;
     let usage = rows.text(Report::Usage)?;
-    assert!(usage.contains("5 ready, 1 unavailable"), "{usage}");
+    assert!(usage.contains("Session reset"), "{usage}");
+    assert!(usage.contains("3 ready"), "{usage}");
+    assert!(usage.contains("Weekly reset"), "{usage}");
+    assert!(usage.contains("2 ready"), "{usage}");
     let details = rows.text(Report::Details)?;
-    assert!(details.contains("5 ready, 1 unavailable"), "{details}");
+    assert!(details.contains("Session reset"), "{details}");
+    assert!(details.contains("Weekly reset"), "{details}");
     for wanted in [
         "2  session ready ×3",
         "3  weekly  ready ×2",

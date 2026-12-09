@@ -266,7 +266,7 @@ async fn a_direct_row_without_a_credential_becomes_the_status_line_row() -> Test
         let rows = listed
             .stdout
             .lines()
-            .filter(|line| line.starts_with("Antigravity"))
+            .filter(|line| line.starts_with("Google AI"))
             .count();
         assert_eq!(rows, 1, "{}", listed.stdout);
         Ok(())

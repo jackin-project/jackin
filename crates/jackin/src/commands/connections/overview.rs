@@ -143,7 +143,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
             introduce(app)
         };
     };
-    let view = view::build(
+    let mut view = view::build(
         &db,
         &ViewFilter {
             provider,
@@ -160,11 +160,16 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
             introduce(app)
         };
     }
+    let inventory = if kind == Report::Usage {
+        let scanned = scan_local_for_report(app, &db).await;
+        view.attach_local_profiles(&scanned.profiles);
+        Some(scanned)
+    } else {
+        None
+    };
     print(app, &view, kind)?;
-    if kind == Report::Usage {
-        let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
-        let inventory = local::scan(app, Some(&db), conceal_names).await;
-        let rollup = view::local::overview_rollup_lines(&inventory, &context(app));
+    if let Some(inventory) = inventory.as_ref() {
+        let rollup = view::local::overview_rollup_lines(inventory, &context(app));
         if !rollup.is_empty() {
             app.io.lines(&[vec![Line::blank()], rollup].concat())?;
         }
@@ -362,14 +367,33 @@ pub(super) fn refreshed(
         &view::text::split_parts(&headline, Tone::Strong),
         columns,
     );
-    for (group, quota) in view.accounts() {
-        let name = account_name(group, quota);
+    let rows: Vec<_> = view.accounts().collect();
+    let provider_width = rows
+        .iter()
+        .map(|(group, _)| view::text::width(group.name))
+        .max()
+        .unwrap_or(0)
+        .max(12);
+    let account_width = rows
+        .iter()
+        .map(|(group, quota)| view::text::width(&account_label(group, quota)))
+        .max()
+        .unwrap_or(0)
+        .min(28);
+    for (group, quota) in rows {
+        let label = account_label(group, quota);
         if let Some(reason) = outcome.skipped_reason(quota.id) {
             let text = skip_reason_text(reason, view.now, view.utc_offset_secs);
-            lines.extend(entry(
+            lines.extend(refresh_entry(
                 "  skipped ",
                 Tone::Warn,
-                &format!("{name}: {text}"),
+                group.name,
+                &label,
+                RefreshColumns {
+                    provider_width,
+                    account_width,
+                },
+                Some(&text),
                 columns,
             ));
             if reason == SkipReason::BrowserSignInRequired {
@@ -379,12 +403,29 @@ pub(super) fn refreshed(
             continue;
         }
         match outcome.message(quota.id) {
-            None => lines.extend(entry("  ok      ", Tone::Ok, &name, columns)),
+            None => lines.extend(refresh_entry(
+                "  ok      ",
+                Tone::Ok,
+                group.name,
+                &label,
+                RefreshColumns {
+                    provider_width,
+                    account_width,
+                },
+                None,
+                columns,
+            )),
             Some(message) => {
-                lines.extend(entry(
+                lines.extend(refresh_entry(
                     "  failed  ",
                     Tone::Crit,
-                    &format!("{name}: {message}"),
+                    group.name,
+                    &label,
+                    RefreshColumns {
+                        provider_width,
+                        account_width,
+                    },
+                    Some(message),
                     columns,
                 ));
                 if let Some(command) =
@@ -400,13 +441,16 @@ pub(super) fn refreshed(
     app.io.lines(&lines)
 }
 
-pub(super) fn account_name(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
-    let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
-    if quota.is_duplicate() {
-        format!("{} · {compact} #{}", group.name, quota.short())
-    } else {
-        format!("{} · {compact}", group.name)
-    }
+pub(super) async fn scan_local_for_report(
+    app: &App,
+    db: &AccountRegistry,
+) -> jackin_usage::local::LocalInventory {
+    let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
+    local::scan(app, Some(db), conceal_names).await
+}
+
+pub(super) fn account_label(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
+    view::text::account_identity_text(group, quota)
 }
 
 pub(super) fn skip_reason_text(reason: SkipReason, now: Timestamp, utc_offset_secs: i32) -> String {
@@ -427,10 +471,9 @@ pub(super) fn skip_reason_text(reason: SkipReason, now: Timestamp, utc_offset_se
 
 pub(super) fn recovery_row(id: uuid::Uuid, command: &str, columns: usize) -> Vec<Line> {
     view::text::wrap(
-        vec![Span::plain(" ".repeat(ENTRY_INDENT))],
-        ENTRY_INDENT,
-        &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
-            .atom(id.hyphenated().to_string())],
+        vec![Span::plain(" ".repeat(ENTRY_INDENT)), Span::dim("↳ ")],
+        ENTRY_INDENT + 2,
+        &[view::text::Part::new(command, Tone::Plain).atom(id.hyphenated().to_string())],
         columns,
     )
 }
@@ -455,11 +498,75 @@ const VIEW_COMMANDS: [&str; 3] = [
     "jackin usage refresh --json",
 ];
 
-pub(super) fn entry(tag: &str, tone: Tone, text: &str, columns: usize) -> Vec<Line> {
+#[derive(Clone, Copy)]
+pub(super) struct RefreshColumns {
+    pub(super) provider_width: usize,
+    pub(super) account_width: usize,
+}
+
+pub(super) fn refresh_entry(
+    tag: &str,
+    tone: Tone,
+    provider: &str,
+    account: &str,
+    widths: RefreshColumns,
+    detail: Option<&str>,
+    columns: usize,
+) -> Vec<Line> {
+    let provider_w = view::text::width(provider);
+    let account_w = view::text::width(account);
+    let provider_pad = widths.provider_width.saturating_sub(provider_w) + 2;
+    let aligned_account_end = ENTRY_INDENT + widths.provider_width.max(provider_w) + 2 + account_w;
+    let aligned_indent = ENTRY_INDENT
+        + widths.provider_width.max(provider_w)
+        + 2
+        + widths.account_width.max(account_w)
+        + 2;
+    let detail = detail.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(detail) = detail {
+        if aligned_account_end + 2 <= columns && aligned_indent + 12 <= columns {
+            let account_pad = widths.account_width.saturating_sub(account_w) + 2;
+            let prefix = vec![
+                Span::new(tag, tone),
+                Span::plain(provider),
+                Span::plain(" ".repeat(provider_pad)),
+                Span::strong(account),
+                Span::plain(" ".repeat(account_pad)),
+            ];
+            return view::text::wrap(
+                prefix,
+                aligned_indent,
+                &[view::text::Part::new(detail, Tone::Plain)],
+                columns,
+            );
+        }
+        return view::text::wrap(
+            vec![Span::new(tag, tone)],
+            ENTRY_INDENT,
+            &[
+                view::text::Part::new(format!("{provider} · {account}"), Tone::Plain),
+                view::text::Part::new(detail, Tone::Plain),
+            ],
+            columns,
+        );
+    }
+
+    if aligned_account_end <= columns {
+        return vec![Line::of(vec![
+            Span::new(tag, tone),
+            Span::plain(provider),
+            Span::plain(" ".repeat(provider_pad)),
+            Span::strong(account),
+        ])];
+    }
     view::text::wrap(
         vec![Span::new(tag, tone)],
         ENTRY_INDENT,
-        &[view::text::Part::new(text, Tone::Plain)],
+        &[view::text::Part::new(
+            format!("{provider} · {account}"),
+            Tone::Plain,
+        )],
         columns,
     )
 }

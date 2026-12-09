@@ -662,6 +662,72 @@ impl AccountRegistry {
         )?)
     }
 
+    pub fn update_stale_label(&self, id: Uuid, discovered: &str) -> Result<(), ConnectionError> {
+        let trimmed = discovered.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let current: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT provider, label FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((provider_str, current_label)) = current else {
+            return Ok(());
+        };
+        let Ok(provider) = provider_str.parse::<UsageProvider>() else {
+            return Ok(());
+        };
+        if provider.is_generic_placeholder_label(&current_label)
+            && !provider.is_generic_placeholder_label(trimmed)
+            && current_label != trimmed
+        {
+            self.db.execute(
+                "UPDATE accounts SET label=?1 WHERE id=?2 AND label=?3",
+                params![trimmed, id.to_string(), current_label],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn update_missing_oauth_identity(
+        &self,
+        id: Uuid,
+        identity: &str,
+    ) -> Result<(), ConnectionError> {
+        let trimmed = identity.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let current: Option<(String, String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT provider, kind, identity FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((provider_str, kind, None)) = current else {
+            return Ok(());
+        };
+        if kind != "oauth" {
+            return Ok(());
+        }
+        let Ok(provider) = provider_str.parse::<UsageProvider>() else {
+            return Ok(());
+        };
+        if reject_duplicate(&self.db, provider, &kind, Some(trimmed), id).is_ok() {
+            self.db.execute(
+                "UPDATE accounts SET identity=?1 WHERE id=?2 AND identity IS NULL",
+                params![trimmed, id.to_string()],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn set_preferences(
         &self,
         id: Uuid,

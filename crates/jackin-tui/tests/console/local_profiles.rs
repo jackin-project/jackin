@@ -161,12 +161,12 @@ async fn unified_screen_hides_sentinel_and_renders_clean_provider_labels_and_loc
         );
         assert!(
             priority_screen.contains("EXPIRING")
-                && priority_screen.contains("OpenAI Platform")
+                && priority_screen.contains("OpenAI API")
                 && priority_screen.contains("acct-a"),
             "{priority_screen}"
         );
         assert!(
-            !priority_screen.contains("OpenAI Platform · OpenAI"),
+            !priority_screen.contains("OpenAI API · OpenAI"),
             "{priority_screen}"
         );
         assert!(

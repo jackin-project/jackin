@@ -57,7 +57,7 @@ impl KeyConnection {
 
     pub const fn default_label(self) -> &'static str {
         match self {
-            Self::Zai => "Z.ai Account",
+            Self::Zai => "Z.AI Account",
             Self::OpenRouter => "OpenRouter Account",
             Self::Mimo(_) => "MiMo Token Plan",
             Self::MimoBalance => "MiMo Balance",

@@ -12,8 +12,8 @@ use crate::state::LastOutcome;
 
 use super::balances::{expiry_text, short_amount};
 use super::model::{
-    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
-    UsedFraction,
+    AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, SHORT_ID, Unit,
+    UsageView, UsedFraction,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
@@ -23,6 +23,7 @@ pub const SPEND_PRIORITY_MIN_WIDTH: u16 = 100;
 
 const DAY: i64 = 86_400;
 const SPEND_HORIZON: i64 = 14 * DAY;
+const BALANCE_HORIZON: i64 = 30 * DAY;
 const HOUR: i64 = 3_600;
 const TWO_HOURS: i64 = 7_200;
 const MAX_USED: f64 = 0.90;
@@ -82,6 +83,7 @@ pub struct SpendPriorityRow {
 
 struct Candidate {
     row: SpendPriorityRow,
+    account_spans: Vec<Span>,
     remaining: Remaining,
     steps: Vec<Step>,
 }
@@ -101,6 +103,9 @@ struct Step {
 struct Balance<'a> {
     label: &'a str,
     amount: String,
+    unit: Unit,
+    raw_amount: f64,
+    approx: Option<(f64, Currency)>,
     expires_at: Timestamp,
     remaining: Remaining,
 }
@@ -180,7 +185,7 @@ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
 }
 
 fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
-    let mut candidates: Vec<_> = canonical_accounts(view)
+    let mut candidates: Vec<_> = spend_accounts(view)
         .filter_map(|(group, account)| account_candidate(view, group, account))
         .collect();
     candidates.sort_by(|left, right| {
@@ -203,14 +208,55 @@ fn account_candidate(
     group: &ProviderGroup,
     account: &AccountQuota,
 ) -> Option<Candidate> {
-    let resets = ready_resets(account, view.now);
-    let quota = quota_window(account, view.now, &resets);
+    let failed = matches!(account.outcome, LastOutcome::Failed { .. });
     let balances = expiring_balances(account, view.now);
-    let mut steps = match quota {
-        Some(quota) => quota_steps(view, account, &quota, &balances, &resets),
-        None => standalone_steps(view, &balances, &resets),
+    let (resets, quotas) = if failed {
+        (Vec::new(), Vec::new())
+    } else {
+        let resets = ready_resets(account, view.now);
+        let quotas = quota_windows(account, view.now, &resets);
+        (resets, quotas)
     };
-    if steps.len() > 1 {
+    let mut steps = if quotas.len() > 1 {
+        let mut pool_steps: Vec<Step> = quotas
+            .iter()
+            .map(|quota| {
+                let name = quota_name(account, quota.meter);
+                let remaining = seconds_left(view, quota.resets_at);
+                let rec = quota_recommendation(quota, remaining);
+                quota_step(view, quota, name, rec)
+            })
+            .collect();
+        for balance in &balances {
+            pool_steps.push(balance_step(
+                view,
+                balance,
+                dated_balance_plan(view, balance),
+            ));
+        }
+        for reset in &resets {
+            pool_steps.push(reset_step(
+                reset,
+                staged_reset_plan(view, reset),
+                Tone::Plain,
+                None,
+            ));
+        }
+        pool_steps.sort_by_key(|step| (step.deadline_at, step.kind));
+        pool_steps
+    } else {
+        match quotas.first() {
+            Some(quota) => quota_steps(view, account, quota, &balances, &resets),
+            None => standalone_steps(view, &balances, &resets),
+        }
+    };
+    if failed {
+        for step in &mut steps {
+            step.plan = format!("{} (stale)", step.plan);
+        }
+    }
+    let only_quota_pools = quotas.len() > 1 && balances.is_empty() && resets.is_empty();
+    if steps.len() > 1 && !only_quota_pools {
         for (index, step) in steps.iter_mut().enumerate() {
             step.plan = format!("{}. {}", index + 1, step.plan);
         }
@@ -252,6 +298,11 @@ fn account_candidate(
     };
     let at = earliest.deadline_at;
     let deadline = step_deadline(earliest);
+    let account_spans = text::account_identity_spans(group, account);
+    let account_text = account_spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect();
     Some(Candidate {
         row: SpendPriorityRow {
             rank: 0,
@@ -259,7 +310,7 @@ fn account_candidate(
             account_id: account.id,
             kind: earliest.kind,
             provider: group.name.to_owned(),
-            account: text::table_account_label(group, account),
+            account: account_text,
             spendable: first.plain_label.clone(),
             deadline,
             deadline_at: at,
@@ -268,6 +319,7 @@ fn account_candidate(
             recommendation_tone: first.plan_tone,
             steps: exported_steps,
         },
+        account_spans,
         remaining,
         steps,
     })
@@ -275,6 +327,10 @@ fn account_candidate(
 
 fn in_spend_horizon(at: Timestamp, now: Timestamp) -> bool {
     at > now && at.0.saturating_sub(now.0) <= SPEND_HORIZON
+}
+
+fn in_balance_horizon(at: Timestamp, now: Timestamp) -> bool {
+    at > now && at.0.saturating_sub(now.0) <= BALANCE_HORIZON
 }
 
 fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>> {
@@ -292,11 +348,14 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
             } if key != "payAsYouGo"
                 && amount.is_finite()
                 && *amount > 0.0
-                && in_spend_horizon(*at, now) =>
+                && in_balance_horizon(*at, now) =>
             {
                 Some(Balance {
                     label: label.strip_suffix(" balance").unwrap_or(label),
                     amount: short_amount(*amount, *unit),
+                    unit: *unit,
+                    raw_amount: *amount,
+                    approx: *approx,
                     expires_at: *at,
                     remaining: balance_remaining(*amount, *unit, *approx),
                 })
@@ -314,9 +373,7 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
     balances
 }
 
-pub(super) fn canonical_accounts(
-    view: &UsageView,
-) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
+fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
     let mut seen = HashSet::new();
     view.groups
         .iter()
@@ -328,7 +385,9 @@ pub(super) fn canonical_accounts(
                 .map(move |(index, account)| (group, index, account))
         })
         .filter_map(move |(group, index, account)| {
-            (!matches!(account.outcome, LastOutcome::Failed { .. })
+            let eligible = !matches!(account.outcome, LastOutcome::Failed { .. })
+                || !expiring_balances(account, view.now).is_empty();
+            (eligible
                 && canonical_duplicate(group, account, index) == Some(account.id)
                 && seen.insert((group.provider.as_str(), account.id)))
             .then_some((group, account))
@@ -412,8 +471,15 @@ fn matching_resets<'a, 'b>(
 fn is_session_key(key: &str) -> bool {
     matches!(
         key,
-        "session" | "general/interval" | "3p-5h" | "gemini-5h" | "spark"
+        "session"
+            | "general/interval"
+            | "3p-5h"
+            | "gemini-5h"
+            | "claude-5h"
+            | "claude-session"
+            | "spark"
     ) || key.ends_with("/interval")
+        || key.ends_with("-session")
 }
 
 pub(super) fn is_long_window(meter: &Meter) -> bool {
@@ -468,34 +534,40 @@ fn blocked_by_limit(
     })
 }
 
-fn quota_window<'a>(
+fn quota_windows<'a>(
     account: &'a AccountQuota,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
-) -> Option<Quota<'a>> {
+) -> Vec<Quota<'a>> {
     account
-        .meters()
-        .filter_map(|meter| {
-            let resets_at = meter.resets_at?;
-            let used = meter.fraction().get();
-            (is_long_window(meter)
-                && !meter.rolled_over
-                && in_spend_horizon(resets_at, now)
-                && used < 1.0 - EPSILON
-                && (used <= MAX_USED + EPSILON || matching_resets(resets, meter).next().is_some())
-                && !blocked_by_limit(account, meter, resets_at, now))
-            .then_some(Quota {
-                meter,
-                resets_at,
-                used,
-            })
+        .meter_trees
+        .iter()
+        .filter_map(|tree| {
+            tree.meters()
+                .filter_map(|meter| {
+                    let resets_at = meter.resets_at?;
+                    let used = meter.fraction().get();
+                    (is_long_window(meter)
+                        && !meter.rolled_over
+                        && in_spend_horizon(resets_at, now)
+                        && used < 1.0 - EPSILON
+                        && (used <= MAX_USED + EPSILON
+                            || matching_resets(resets, meter).next().is_some())
+                        && !blocked_by_limit(account, meter, resets_at, now))
+                    .then_some(Quota {
+                        meter,
+                        resets_at,
+                        used,
+                    })
+                })
+                .min_by(|left, right| {
+                    (left.resets_at, left.meter.role)
+                        .cmp(&(right.resets_at, right.meter.role))
+                        .then_with(|| right.left().total_cmp(&left.left()))
+                        .then_with(|| left.meter.name.cmp(&right.meter.name))
+                })
         })
-        .min_by(|left, right| {
-            (left.resets_at, left.meter.role)
-                .cmp(&(right.resets_at, right.meter.role))
-                .then_with(|| right.left().total_cmp(&left.left()))
-                .then_with(|| left.meter.name.cmp(&right.meter.name))
-        })
+        .collect()
 }
 
 fn standalone_steps(
@@ -682,17 +754,30 @@ fn quota_step(
 }
 
 fn balance_step(view: &UsageView, balance: &Balance<'_>, plan: String) -> Step {
-    let suffix = if balance.label.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", balance.label)
-    };
     let tone = urgent(seconds_left(view, balance.expires_at));
+    let mut spendable_spans = match balance.unit {
+        Unit::Credits => vec![
+            Span::new(text::number(balance.raw_amount), Tone::Strong),
+            Span::dim(" credits"),
+        ],
+        _ => vec![Span::strong(&balance.amount)],
+    };
+    let mut plain_label = balance.amount.clone();
+    if let Some((usd, Currency::USD)) = balance.approx {
+        let approx_str = format!(" ≈ {}", text::money(usd, Currency::USD));
+        spendable_spans.push(Span::dim(&approx_str));
+        plain_label.push_str(&approx_str);
+    }
+    if !(balance.label.is_empty() || balance.unit == Unit::Credits && balance.label == "Credits") {
+        let suffix = format!(" · {}", balance.label);
+        spendable_spans.push(Span::dim(&suffix));
+        plain_label.push_str(&suffix);
+    }
     Step {
         kind: SpendKind::ExpiringBalance,
         remaining: balance.remaining,
-        spendable_spans: vec![Span::strong(&balance.amount), Span::dim(&suffix)],
-        plain_label: format!("{}{suffix}", balance.amount),
+        spendable_spans,
+        plain_label,
         deadline_at: balance.expires_at,
         deadline_is_clock: false,
         deadline_tone_override: Some(tone),
@@ -943,8 +1028,22 @@ fn narrow_lines(
     }
     let identity = cells
         .into_iter()
+        .enumerate()
         .zip(widths)
-        .map(|(cell, width)| text::truncate(cell, width))
+        .map(|((index, cell), width)| {
+            if index == 1
+                && let Some((base, suffix)) = cell.rsplit_once(" #")
+                && suffix.len() == 8
+                && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                let tag = format!(" #{suffix}");
+                let tag_w = text::width(&tag);
+                if width > tag_w {
+                    return format!("{}{tag}", text::truncate(base, width - tag_w));
+                }
+            }
+            text::truncate(cell, width)
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     let deadline = Deadline::new(view, first);
@@ -952,8 +1051,9 @@ fn narrow_lines(
     let mut timing = vec![
         Span::plain(indent.clone()),
         Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
+        Span::dim(" · "),
         Span::new(
-            format!(" ({})", deadline.date),
+            deadline.date.clone(),
             first.deadline_tone_override.unwrap_or(Tone::Dim),
         ),
     ];
@@ -990,8 +1090,9 @@ fn narrow_lines(
                     Span::plain(&step.plain_label),
                     Span::plain(" · "),
                     Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
+                    Span::dim(" · "),
                     Span::new(
-                        format!(" ({})", deadline.date),
+                        deadline.date.clone(),
                         step.deadline_tone_override.unwrap_or(Tone::Dim),
                     ),
                     Span::plain(" · "),
@@ -1009,7 +1110,7 @@ fn narrow_lines(
                         &[
                             text::Part::new(&step.plain_label, Tone::Plain),
                             text::Part::new(
-                                format!("in {} ({})", deadline.relative, deadline.date),
+                                format!("in {} · {}", deadline.relative, deadline.date),
                                 deadline.relative_tone,
                             ),
                             text::Part::new(&step.plan, step.plan_tone),
@@ -1034,10 +1135,14 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
         previous_rank = Some(row.rank);
         for (index, step) in candidate.steps.iter().enumerate() {
             let identity = if index == 0 {
+                let mut account_cell = Cell::from_spans(candidate.account_spans.clone());
+                if candidate.account_spans.len() == 2 {
+                    account_cell = account_cell.shrink_at(0);
+                }
                 [
                     Cell::styled(row.rank.to_string(), Tone::Strong),
                     Cell::plain(&row.provider),
-                    Cell::styled(&row.account, Tone::Strong),
+                    account_cell,
                 ]
             } else {
                 [Cell::plain(""), Cell::plain(""), Cell::plain("")]
@@ -1077,12 +1182,37 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
             ));
         }
     }
+    let account_floor = if candidates
+        .iter()
+        .any(|candidate| candidate.account_spans.len() > 1)
+    {
+        SHORT_ID + 3
+    } else {
+        HEADERS.map(text::width)[2]
+    };
     render::table_rich(HEADERS, ALIGNMENTS, &rows, |widths| {
         let locked = usize::MAX;
         let headers = HEADERS.map(text::width);
+        let acct_min = headers[2].max(account_floor);
         for minimums in [
-            [locked, locked, 16, locked, locked, locked, locked],
-            [locked, 13, locked, locked, locked, locked, locked],
+            [
+                locked,
+                locked,
+                16.max(account_floor),
+                locked,
+                locked,
+                locked,
+                locked,
+            ],
+            [
+                locked,
+                13,
+                12.max(account_floor),
+                locked,
+                locked,
+                locked,
+                locked,
+            ],
             [locked, locked, locked, locked, locked, locked, 22],
             [
                 locked,
@@ -1096,10 +1226,19 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
             [
                 locked,
                 headers[1],
-                headers[2],
+                acct_min,
                 spendable_min,
                 locked,
                 locked,
+                headers[6],
+            ],
+            [
+                headers[0],
+                headers[1],
+                acct_min,
+                spendable_min,
+                headers[4],
+                headers[5],
                 headers[6],
             ],
             [

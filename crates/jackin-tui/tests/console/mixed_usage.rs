@@ -164,7 +164,7 @@ async fn unified_member_details_keep_each_identity_and_reverting_restores_all_tw
     let (mut lab, profile) = profile(true).await?;
     assert_eq!(profile.len(), 12);
     let separate = rows(&mut lab).await?;
-    position(&separate, "OpenRouter Standard", "")?;
+    position(&separate, "OpenRouter", "Standard")?;
     toggle_unification(&mut lab).await?;
     let combined = rows(&mut lab).await?;
     let spend = position(&combined, "2 accounts · Spend", "152.34 eur")?;

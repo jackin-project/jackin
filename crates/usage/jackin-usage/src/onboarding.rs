@@ -766,7 +766,7 @@ impl OwnedLogin {
         } else {
             http
         };
-        let snapshot = crate::quota::read(
+        let mut snapshot = crate::quota::read(
             provider,
             &http,
             &tokens.access,
@@ -775,6 +775,9 @@ impl OwnedLogin {
             None,
         )
         .await;
+        if let Ok(Some(obj)) = snapshot.as_mut().map(Value::as_object_mut) {
+            obj.remove("accountEmail");
+        }
         let snapshot = snapshot.map_err(LoginError::from);
         Ok(Candidate {
             label,
@@ -1138,7 +1141,9 @@ impl OwnedLogin {
             return Err(ConnectionError::Changed.into());
         }
         use UsageProvider as U;
-        let payload = if account.provider == U::Antigravity {
+        let mut discovered_label: Option<String> = None;
+        let mut discovered_identity: Option<String> = None;
+        let mut payload = if account.provider == U::Antigravity {
             let http = self.http(account.provider).await?;
             let mut credential = antigravity_direct::Credential::decode(&bytes)?;
             let previous = trigger.previous(db, id)?;
@@ -1176,7 +1181,9 @@ impl OwnedLogin {
             if let Some(rotated) = credential.renew(&http, self.clock.now()).await? {
                 *version = self.rotate(id, *version, rotated, lease).await?;
             }
-            credential.snapshot(&http).await?
+            let (snap, nickname) = credential.snapshot_with_nickname(&http).await?;
+            discovered_label = nickname;
+            snap
         } else if matches!(
             account.provider,
             U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi
@@ -1228,6 +1235,9 @@ impl OwnedLogin {
                 manual,
             )
             .await;
+            if account.provider == U::Grok {
+                (discovered_label, discovered_identity) = grok_claims_identity(&tokens.access);
+            }
             if matches!(result, Err(ProviderError::Unauthorized))
                 && !renewed
                 && tokens.refresh.is_some()
@@ -1240,6 +1250,9 @@ impl OwnedLogin {
                 *version = self
                     .rotate(id, *version, pack(&fresh, org.as_deref())?, lease)
                     .await?;
+                if account.provider == U::Grok {
+                    (discovered_label, discovered_identity) = grok_claims_identity(&fresh.access);
+                }
                 crate::quota::read_with_policy(
                     account.provider,
                     &http,
@@ -1254,9 +1267,65 @@ impl OwnedLogin {
                 result?
             }
         };
+        persist_discovered_identity(
+            db,
+            id,
+            account.provider,
+            &mut payload,
+            discovered_label,
+            discovered_identity,
+        )?;
         db.put_snapshot(id, *version, self.clock.now().0, &payload)?;
         Ok(())
     }
+}
+
+fn grok_claims_identity(access: &Secret) -> (Option<String>, Option<String>) {
+    let Some(claims) = grants::claims(access.expose()) else {
+        return (None, None);
+    };
+    let email = grants::field(&claims, "/email");
+    let sub = grants::field(&claims, "/sub");
+    (email.clone(), sub.or(email))
+}
+
+fn persist_discovered_identity(
+    db: &AccountRegistry,
+    id: Uuid,
+    provider: UsageProvider,
+    payload: &mut Value,
+    mut discovered_label: Option<String>,
+    mut discovered_identity: Option<String>,
+) -> Result<(), ConnectionError> {
+    if let Some(obj) = payload.as_object_mut()
+        && let Some(email) = obj
+            .remove("accountEmail")
+            .and_then(|v| v.as_str().map(str::to_owned))
+    {
+        let trimmed = email.trim().to_owned();
+        if !trimmed.is_empty() {
+            if provider == UsageProvider::Muse {
+                discovered_identity = Some(format!("muse:{trimmed}"));
+            }
+            discovered_label = Some(trimmed);
+        }
+    }
+    if discovered_label.is_none()
+        && let Some(label) = payload
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        discovered_label = Some(label.to_owned());
+    }
+    if let Some(label) = discovered_label.as_deref() {
+        db.update_stale_label(id, label)?;
+    }
+    if let Some(identity) = discovered_identity.as_deref() {
+        db.update_missing_oauth_identity(id, identity)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

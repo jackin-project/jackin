@@ -1071,3 +1071,59 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     assert_eq!(mode_after.to_ascii_lowercase(), "delete");
     Ok(())
 }
+
+#[test]
+fn update_stale_label_preserves_custom_labels_and_rejects_generic_replacements() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut reg = db(&path, &vault)?;
+    let w = jackin_core::CriticalWrite::begin();
+    let kimi_id = reg.add(
+        &w,
+        UsageProvider::Kimi,
+        "Kimi Code",
+        &CandidateIdentity::OAuth(Some("kimi-user-1".to_owned())),
+        &bytes("{}"),
+    )?;
+    reg.update_stale_label(kimi_id, "Kimi Code")?;
+    assert_eq!(reg.list()?[0].label, "Kimi Code");
+
+    reg.update_stale_label(kimi_id, "work@example.com")?;
+    assert_eq!(reg.list()?[0].label, "work@example.com");
+
+    reg.update_stale_label(kimi_id, "should-not-overwrite@example.com")?;
+    assert_eq!(reg.list()?[0].label, "work@example.com");
+
+    let muse_id = reg.add(
+        &w,
+        UsageProvider::Muse,
+        "Muse Code Account",
+        &CandidateIdentity::OAuth(None),
+        &bytes("{}"),
+    )?;
+    reg.rename(muse_id, "My Custom Muse")?;
+    reg.update_stale_label(muse_id, "muse@example.com")?;
+    let muse_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == muse_id)
+        .ok_or("missing muse row")?;
+    assert_eq!(muse_row.label, "My Custom Muse");
+
+    let zai_id = reg.add(
+        &w,
+        UsageProvider::Zai,
+        "Z.AI Account",
+        &CandidateIdentity::api_key(&Secret::new("zai-secret-key".into())),
+        &bytes("{}"),
+    )?;
+    reg.update_stale_label(zai_id, "default")?;
+    let zai_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == zai_id)
+        .ok_or("missing zai row")?;
+    assert_eq!(zai_row.label, "Z.AI Account");
+    Ok(())
+}

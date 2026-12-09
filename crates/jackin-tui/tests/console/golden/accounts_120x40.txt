@@ -9,10 +9,10 @@
  │     work@example.com                                              Fable weekly     0% used · 2d 15h                │ 
  │     Claude ·             Weekly    2% used · 5d 3h                Limit resets     3 ready · next expires 11 Dec   │ 
  │     work2@example.com                                                                                              │ 
- │     ChatGPT / Codex                                                                                                │ 
- │     ChatGPT / Codex ·    Weekly    1% used · 4d 6h                                                                 │ 
+ │     OpenAI                                                                                                         │ 
+ │     OpenAI ·             Weekly    1% used · 4d 6h                                                                 │ 
  │     work@example.com                                                                                               │ 
- │     ChatGPT / Codex ·    Weekly    2% used · 4d 12h                                                                │ 
+ │     OpenAI ·             Weekly    2% used · 4d 12h                                                                │ 
  │     home@example.com                                                                                               │ 
  │     Muse                                                                                                           │ 
  │     Muse ·               Weekly    99% used · 5d 8h                                                                │ 

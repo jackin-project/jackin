@@ -990,3 +990,45 @@ async fn host_rejects_unsafe_directories_and_incompatible_protocol() -> TestResu
     assert!(!database.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn active_refresh_reports_every_selected_account_when_bridge_omits_targets() -> TestResult {
+    let fixture = BridgeFixture::new()?;
+    let database = fixture.database();
+    let ids = add_accounts(
+        &database,
+        &[
+            (UsageProvider::OpenAiPlatform, "org-alpha"),
+            (UsageProvider::OpenAiPlatform, "org-beta"),
+        ],
+    )?;
+    let mut chrome = fixture.connect(&database).await?;
+    let extension = async {
+        let (request_id, targets) = refresh_request(&mut chrome).await?;
+        assert_eq!(targets.len(), 2);
+        chrome
+            .send(&openai_capture(
+                Some(&request_id),
+                Some("org-alpha"),
+                "org-alpha",
+                OBSERVED_SECOND * 1000,
+                30,
+            ))
+            .await?;
+        refresh_done(
+            &mut chrome,
+            &request_id,
+            &[target_result(ids[0], BridgeTargetStatus::Captured)],
+        )
+        .await
+    };
+    let ((output, report), ()) = tokio::try_join!(fixture.refresh(&fixture.config), extension)?;
+    assert!(!output.status.success());
+    let reported = report["accounts"]
+        .as_array()
+        .ok_or("missing refresh accounts")?;
+    assert_eq!(reported.len(), 2);
+    assert_eq!(outcome(&report, ids[0])?, &json!({"state": "ok"}));
+    assert_eq!(outcome(&report, ids[1])?["state"], "failed");
+    chrome.finish().await
+}

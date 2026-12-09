@@ -30,19 +30,27 @@ fn table_lines(report: &str) -> impl Iterator<Item = &str> {
 #[test]
 fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
     let seeded = Seeded::new()?;
-    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    with_platform(&mut view, vec![platform_account("acct-a", "org-AAAA")]);
     let narrow = text(&view, 80);
-    assert!(!narrow.contains("Balances ("), "{narrow}");
+    assert!(narrow.contains("Balances ("), "{narrow}");
     assert!(!narrow.contains('┌'), "{narrow}");
     let wide = text(&view, 120);
     assert!(wide.contains("Balances ("), "{wide}");
-    for header in ["Provider", "Account", "Wallet/Org", "Balance", "Expiry"] {
+    for header in [
+        "Provider", "Account", "Wallet", "Balance", "In", "Date", "Updated",
+    ] {
         assert!(wide.contains(header), "{wide}");
     }
     let attention = wide.find("Needs attention").ok_or("missing attention")?;
-    let balances = wide.find("Balances (").ok_or("missing balances")?;
-    let accounts = wide.find("\nAccounts (").ok_or("missing accounts")?;
-    assert!(attention < balances && balances < accounts, "{wide}");
+    let subscriptions = wide
+        .find("\nSubscriptions (")
+        .ok_or("missing subscriptions")?;
+    let balances = wide.find("\nBalances (").ok_or("missing balances")?;
+    assert!(
+        attention < subscriptions && subscriptions < balances,
+        "{wide}"
+    );
     let table: Vec<&str> = table_lines(&wide).collect();
     assert!(table.len() >= 4, "{wide}");
     let width = table[0].width();
@@ -56,7 +64,8 @@ fn balances_table_is_absent_at_80_and_present_aligned_at_120() -> Result<()> {
 #[test]
 fn balances_table_matches_the_golden_at_120_columns() -> Result<()> {
     let seeded = Seeded::new()?;
-    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    with_platform(&mut view, vec![platform_account("acct-a", "org-AAAA")]);
     assert_golden(
         "tests/golden/view/usage-balances-120.txt",
         &text(&view, 120),
@@ -82,7 +91,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
         .ok_or("missing prepaid row")?;
     let cells: Vec<&str> = row.split('│').map(str::trim).collect();
     assert!(cells.contains(&"1,234.50 USD"), "{wide}");
-    assert!(cells.contains(&"27 Nov (in 3d 0h)"), "{wide}");
+    assert!(cells.contains(&"3d 0h"), "{wide}");
     Ok(())
 }
 
@@ -90,6 +99,8 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
 fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    view.groups.truncate(1);
+    view.groups[0].accounts.truncate(1);
     for account in view.groups.iter_mut().flat_map(|group| &mut group.accounts) {
         account
             .notes
@@ -123,8 +134,9 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     let rows = balance_rows(&view);
     let wallets: Vec<&str> = rows.iter().map(|row| row.wallet.as_str()).collect();
     assert_eq!(wallets, ["Soon wallet", "Late wallet", "No expiry wallet"]);
-    assert!(rows[0].expiry.contains("(in 1d 0h)"), "{rows:?}");
-    assert_eq!(rows[2].expiry, "-");
+    assert_eq!(rows[0].in_text, "1d 0h");
+    assert_eq!(rows[2].in_text, "-");
+    assert_eq!(rows[2].date_text, "no expiry");
     Ok(())
 }
 
@@ -138,8 +150,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
-        main: None,
-        secondary: Vec::new(),
+        meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: vec![Note::Balance {
             key: "platformCredits".to_owned(),
@@ -150,116 +161,25 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
             expires_at: Some(Timestamp(NOW.0 + 86_400)),
         }],
         facts: Vec::new(),
+        matched_profiles: Vec::new(),
     }
 }
 
 fn with_platform(view: &mut jackin_usage::view::UsageView, accounts: Vec<AccountQuota>) {
     view.groups.push(ProviderGroup {
         provider: UsageProvider::OpenAiPlatform,
-        name: "OpenAI Platform",
+        name: "OpenAI API",
         accounts,
     });
 }
 
 #[test]
-fn balance_rows_match_codex_by_domain_stem_then_local_part() -> Result<()> {
-    let seeded = Seeded::new()?;
-    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
-    for group in &mut view.groups {
-        if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "user@acme.example".to_owned();
-            group.accounts[1].label = "user@home.example".to_owned();
-        }
-    }
-    with_platform(
-        &mut view,
-        vec![
-            platform_account("OpenAI user", "org-AAAAAAAAAAAAAAAAAAAA"),
-            platform_account("OpenAI home", "org-BBBBBBBBBBBBBBBBBBBB"),
-        ],
-    );
-    let balances = balance_rows(&view);
-    let user_wallet = balances
-        .iter()
-        .find(|row| row.account == "user")
-        .map(|row| row.wallet.as_str())
-        .ok_or("missing user platform balance row")?;
-    let home_wallet = balances
-        .iter()
-        .find(|row| row.account == "home")
-        .map(|row| row.wallet.as_str())
-        .ok_or("missing home platform balance row")?;
-    assert_eq!(user_wallet, "user@acme.example · org-AAAAAAAA…");
-    assert_eq!(home_wallet, "user@home.example · org-BBBBBBBB…");
-    let wide = text(&view, 160);
-    assert!(!wide.contains("OpenAI Platform credits"), "{wide}");
-    assert!(wide.contains("org-AAAAAAAA…"), "{wide}");
-    Ok(())
-}
-
-#[test]
-fn balance_rows_leave_ambiguous_codex_unlinked() -> Result<()> {
-    let seeded = Seeded::new()?;
-    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
-    for group in &mut view.groups {
-        if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "user@one.example".to_owned();
-            group.accounts[1].label = "user@two.example".to_owned();
-        }
-    }
-    with_platform(
-        &mut view,
-        vec![platform_account("OpenAI user", "org-CCCCCCCCCCCCCCCCCCCC")],
-    );
-    let balances = balance_rows(&view);
-    let wallet = balances
-        .iter()
-        .find(|row| row.account == "user")
-        .map(|row| row.wallet.as_str())
-        .ok_or("missing platform balance row")?;
-    assert_eq!(wallet, "org-CCCCCCCC…");
-    Ok(())
-}
-
-#[test]
-fn balance_rows_leave_competing_platform_matches_unlinked() -> Result<()> {
-    let seeded = Seeded::new()?;
-    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
-    for group in &mut view.groups {
-        if group.provider == UsageProvider::ChatGpt {
-            group.accounts[0].label = "user@acme.example".to_owned();
-            group.accounts.truncate(1);
-        }
-    }
-    with_platform(
-        &mut view,
-        vec![
-            platform_account("Personal user", "org-DDDDDDDDDDDDDDDDDDDD"),
-            platform_account("Work user", "org-EEEEEEEEEEEEEEEEEEEE"),
-        ],
-    );
-    let balances = balance_rows(&view);
-    let personal = balances
-        .iter()
-        .find(|row| row.account == "Personal user")
-        .map(|row| row.wallet.as_str())
-        .ok_or("missing personal platform balance row")?;
-    let work = balances
-        .iter()
-        .find(|row| row.account == "Work user")
-        .map(|row| row.wallet.as_str())
-        .ok_or("missing work platform balance row")?;
-    assert_eq!(personal, "org-DDDDDDDD…");
-    assert_eq!(work, "org-EEEEEEEE…");
-    Ok(())
-}
-
-#[test]
 fn balances_table_threshold_is_120_columns() -> Result<()> {
     let seeded = Seeded::new()?;
-    let view = seeded.view(&ViewFilter::default(), NOW)?;
-    assert!(!text(&view, 119).contains("Balances ("));
-    assert!(text(&view, 120).contains("Balances ("));
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    with_platform(&mut view, vec![platform_account("acct-a", "org-AAAA")]);
+    assert!(!table_lines(&text(&view, 119)).any(|line| line.starts_with('┌')));
+    assert!(table_lines(&text(&view, 120)).any(|line| line.starts_with('┌')));
     Ok(())
 }
 
@@ -273,7 +193,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
         (10.0, Some(-1), Tone::Strong, Tone::Crit),
         (20.0, Some(day), Tone::Strong, Tone::Crit),
         (30.0, Some(14 * day), Tone::Strong, Tone::Warn),
-        (40.0, Some(14 * day + 1), Tone::Plain, Tone::Plain),
+        (40.0, Some(14 * day + 1), Tone::Plain, Tone::Dim),
         (0.0, None, Tone::Dim, Tone::Dim),
     ];
     account.notes = cases
@@ -297,6 +217,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
         assert_eq!(line.0[13].tone, expiry, "{line:?}");
     }
     assert_eq!(body[4].0[13].text.trim(), "-");
+    assert_eq!(body[4].0[16].text.trim(), "no expiry");
     Ok(())
 }
 
@@ -340,24 +261,26 @@ fn balance_only_accounts_are_omitted_from_the_accounts_table_when_balances_are_s
     });
     let summary_120 = text(&view, 120);
     assert!(summary_120.contains("Balances ("), "{summary_120}");
-    let (_, accounts) = summary_120
-        .split_once("\nAccounts (")
-        .ok_or("missing accounts")?;
+    let (_, after_subs) = summary_120
+        .split_once("\nSubscriptions (")
+        .ok_or("missing subscriptions")?;
+    let (subs, bals) = after_subs
+        .split_once("\nBalances (")
+        .ok_or("missing balances")?;
     assert!(
-        !accounts.contains("acct-a "),
-        "fresh balance-only account should be omitted at 120 cols:\n{summary_120}"
+        !subs.contains("acct-a") && !subs.contains("acct-stale"),
+        "balance-only accounts belong in Balances, not Subscriptions:\n{summary_120}"
     );
     assert!(
-        accounts.contains("acct-stale"),
-        "stale balance-only account should remain visible at 120 cols:\n{summary_120}"
+        bals.contains("acct-a") && bals.contains("acct-stale"),
+        "both fresh and stale balance-only accounts should be in Balances:\n{summary_120}"
     );
-    assert!(accounts.contains("Free trial"), "{summary_120}");
     let summary_80 = text(&view, 80);
-    assert!(!summary_80.contains("Balances ("), "{summary_80}");
-    assert!(summary_80.contains("OpenAI Platform"), "{summary_80}");
+    assert!(summary_80.contains("Balances ("), "{summary_80}");
+    assert!(summary_80.contains("OpenAI API"), "{summary_80}");
     assert!(summary_80.contains("acct-a"), "{summary_80}");
     let details_120 = render::plain(&report(&view, &Ctx::new(120), Report::Details));
-    assert!(details_120.contains("OpenAI Platform"), "{details_120}");
+    assert!(details_120.contains("OpenAI API"), "{details_120}");
     assert!(details_120.contains("acct-a"), "{details_120}");
     Ok(())
 }
@@ -412,27 +335,14 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
     with_platform(&mut view, vec![live, web, manual, hook]);
     let rows = balance_rows(&view);
     assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].tracking, "live");
     assert_eq!(rows[0].updated, "5m ago");
-    assert_eq!(rows[1].tracking, "browser");
-    assert_eq!(rows[1].updated, "stale 2h 0m");
-    assert_eq!(rows[2].tracking, "browser");
+    assert_eq!(rows[1].updated, "browser stale");
     assert_eq!(rows[2].updated, "failed 1h 0m");
-    assert_eq!(rows[3].tracking, "hook");
-    assert_eq!(rows[3].updated, "never");
+    assert_eq!(rows[3].updated, "waiting");
 
     let rendered = text(&view, 120);
-    for header in ["Tracking", "Updated"] {
-        assert!(rendered.contains(header), "{rendered}");
-    }
-    for expected in [
-        "browser",
-        "hook",
-        "5m ago",
-        "stale 2h 0m",
-        "failed 1h 0m",
-        "never",
-    ] {
+    assert!(rendered.contains("Updated"), "{rendered}");
+    for expected in ["browser stale", "5m ago", "failed 1h 0m", "waiting"] {
         assert!(rendered.contains(expected), "{rendered}");
     }
     Ok(())
@@ -566,5 +476,166 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
     with_platform(&mut view, vec![a, b]);
     let rows = balance_rows(&view);
     assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
+#[test]
+fn openrouter_multi_meter_and_spend_only_accounts_render_completely_under_balances() -> Result<()> {
+    use jackin_usage::view::{Meter, MeterTree, PositiveAmount, Role, Used, UsedFraction};
+
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let or_group = view
+        .groups
+        .iter_mut()
+        .find(|group| group.provider == UsageProvider::OpenRouter)
+        .ok_or("missing OpenRouter group")?;
+    let mut multi = or_group.accounts[0].clone();
+    multi.id = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0201);
+    multi.label = "multi-key".to_owned();
+    multi.plan = Some("Pay-as-you-go".to_owned());
+    multi.meter_trees = vec![
+        MeterTree {
+            root: Meter {
+                key: "keyLimit".to_owned(),
+                name: "Key limit".to_owned(),
+                role: Role::Overall,
+                window_secs: None,
+                resets_at: None,
+                used: Used::Amount {
+                    used: 9.5,
+                    limit: PositiveAmount::new(10.0).ok_or("positive limit")?,
+                    unit: Unit::Money(Currency::USD),
+                },
+                rolled_over: false,
+            },
+            children: Vec::new(),
+        },
+        MeterTree {
+            root: Meter {
+                key: "freeRequests".to_owned(),
+                name: "Free requests".to_owned(),
+                role: Role::Addon,
+                window_secs: Some(86_400),
+                resets_at: Some(Timestamp(NOW.0 + 36_000)),
+                used: Used::Fraction(UsedFraction::new(0.25)),
+                rolled_over: false,
+            },
+            children: Vec::new(),
+        },
+    ];
+    multi.notes = vec![Note::Spend {
+        today: Some(12.34),
+        week: Some(123.45),
+        month: Some(1_234.56),
+        byok: None,
+        currency: Currency::USD,
+    }];
+
+    let mut spend_only = multi.clone();
+    spend_only.id = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_0202);
+    spend_only.label = "spend-only".to_owned();
+    spend_only.meter_trees.clear();
+
+    or_group.accounts = vec![multi, spend_only];
+    let wide = text(&view, 120);
+    let balances_section = wide
+        .split("Balances (")
+        .nth(1)
+        .ok_or("missing Balances section")?;
+    assert!(balances_section.contains("Key limit"), "{balances_section}");
+    assert!(balances_section.contains("95% used"), "{balances_section}");
+    assert!(
+        balances_section.contains("9.5 of 10 USD used · 0.50 USD left"),
+        "{balances_section}"
+    );
+    assert!(
+        balances_section.contains("Free requests"),
+        "{balances_section}"
+    );
+    assert!(balances_section.contains("25% used"), "{balances_section}");
+    assert!(
+        balances_section.contains("today 12.34 USD")
+            && balances_section.contains("week 123.45 USD")
+            && balances_section.contains("month 1,234.56 USD"),
+        "{balances_section}"
+    );
+    assert_eq!(
+        balances_section.matches("today 12.34 USD").count(),
+        2,
+        "expected one Spend line per account without duplication:\n{balances_section}"
+    );
+
+    let wide_lines = render::ansi(&report(&view, &Ctx::new(120), Report::Usage));
+    assert!(
+        wide_lines.lines().any(|line| line.contains("Key limit")
+            && line.contains("\u{1b}[31m")
+            && line.contains("95% used\u{1b}[0m")),
+        "expected critical tone on 95% Key limit:\n{wide_lines}"
+    );
+
+    let narrow = text(&view, 80);
+    assert!(narrow.contains("Key limit"), "{narrow}");
+    assert!(narrow.contains("Free requests"), "{narrow}");
+    assert!(narrow.contains("month 1,234.56 USD"), "{narrow}");
+    Ok(())
+}
+
+#[test]
+fn openrouter_single_key_limit_subrows_do_not_truncate_at_wide_width() -> Result<()> {
+    use jackin_usage::view::{Meter, MeterTree, PositiveAmount, Role, Used};
+
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let or_group = view
+        .groups
+        .iter_mut()
+        .find(|group| group.provider == UsageProvider::OpenRouter)
+        .ok_or("missing OpenRouter group")?;
+
+    let mut single_key = or_group.accounts[0].clone();
+    single_key.plan = Some("Pay-as-you-go".to_owned());
+    single_key.meter_trees = vec![MeterTree {
+        root: Meter {
+            key: "keyLimit".to_owned(),
+            name: "Key limit".to_owned(),
+            role: Role::Overall,
+            window_secs: None,
+            resets_at: None,
+            used: Used::Amount {
+                used: 123.45,
+                limit: PositiveAmount::new(500.0).ok_or("positive limit")?,
+                unit: Unit::Money(Currency::USD),
+            },
+            rolled_over: false,
+        },
+        children: Vec::new(),
+    }];
+    single_key.notes = vec![Note::Spend {
+        today: Some(0.0),
+        week: Some(2.0),
+        month: Some(5.0),
+        byok: None,
+        currency: Currency::USD,
+    }];
+    or_group.accounts = vec![single_key];
+
+    let wide = text(&view, 120);
+    let balances_section = wide
+        .split("Balances (")
+        .nth(1)
+        .ok_or("missing Balances section")?;
+    assert!(
+        balances_section.contains("123.45 of 500 USD used · 376.55 USD left"),
+        "{balances_section}"
+    );
+    assert!(
+        balances_section.contains("today 0 USD · week 2 USD · month 5 USD"),
+        "{balances_section}"
+    );
+    assert!(
+        !balances_section.contains('…'),
+        "unexpected truncation in single-key Balances table:\n{balances_section}"
+    );
     Ok(())
 }

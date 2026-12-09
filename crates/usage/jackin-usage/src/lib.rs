@@ -16,6 +16,7 @@ mod deps;
 pub mod device_login;
 mod dispatch;
 pub mod export;
+pub mod fx;
 pub mod grants;
 mod host;
 pub mod local;

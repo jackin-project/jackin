@@ -163,7 +163,7 @@ pub enum UsageCommand {
     },
     #[command(
         about = "Capture or import a browser snapshot for a usage account",
-        long_about = "Capture OpenAI Platform or Google Cloud Billing usage through the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
+        long_about = "Capture OpenAI API or Google Cloud usage through the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
     )]
     Capture {
         #[arg(help = "Stable usage account ID")]

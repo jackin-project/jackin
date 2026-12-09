@@ -337,7 +337,7 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                     "label": "Late credit",
                     "unit": "USD",
                     "available": 500.0,
-                    "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+                    "expiresAt": USAGE_VIEW_NOW + 31 * 24 * HOUR
                 }
             },
             "resets": [{
@@ -349,7 +349,7 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                 "kind": "full",
                 "usable": true,
                 "remaining": 3,
-                "expiresAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+                "expiresAt": USAGE_VIEW_NOW + 31 * 24 * HOUR
             }]
         }),
     )?;
@@ -371,7 +371,7 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
                     "unit": "percent",
                     "used": 50.0,
                     "limit": 100.0,
-                    "resetsAt": USAGE_VIEW_NOW + 30 * 24 * HOUR
+                    "resetsAt": USAGE_VIEW_NOW + 31 * 24 * HOUR
                 }
             }
         }),
@@ -393,7 +393,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let expected = json!([
             {
                 "rank": 1, "parallel_count": 2, "account_id": budget,
-                "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
+                "kind": "expiring_balance", "provider": "OpenAI API", "account": "budget",
                 "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
                 "recommendation": "1. Spend 200 USD before Today 23:37",
@@ -416,7 +416,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             },
             {
                 "rank": 1, "parallel_count": 2, "account_id": usage,
-                "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
+                "kind": "quota_window", "provider": "OpenAI API", "account": "work",
                 "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
                 "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
                 "recommendation": "Low slack; save for bursts"

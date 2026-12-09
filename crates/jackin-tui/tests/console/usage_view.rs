@@ -335,7 +335,7 @@ async fn renaming_a_flagged_duplicate_keeps_the_stored_label_and_accepts_a_new_o
     let (_, label, _) = rename_and_read(DUPLICATE_ROW, None, DUPLICATE).await?;
     assert_eq!(label, "personal@example.com");
     let (_, label, _) =
-        rename_and_read(DUPLICATE_ROW, Some("Antigravity #{short} · x"), DUPLICATE).await?;
+        rename_and_read(DUPLICATE_ROW, Some("Google AI #{short} · x"), DUPLICATE).await?;
     assert_eq!(label, "x");
     Ok(())
 }
@@ -405,7 +405,7 @@ async fn accounts_list_names_the_provider_of_every_row_at_120x40() -> TestResult
         "Claude",
         "work@example.com",
         "work2@example.com",
-        "ChatGPT / Codex",
+        "OpenAI",
         "work@",
         "home@",
         "Muse",

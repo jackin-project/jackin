@@ -254,6 +254,10 @@ async fn details_lists_every_antigravity_window() -> TestResult {
             .stdout
             .lines()
             .filter_map(|line| {
+                let stripped = line
+                    .trim_start()
+                    .trim_start_matches("├─ ")
+                    .trim_start_matches("└─ ");
                 [
                     "Claude Weekly",
                     "Argon Weekly",
@@ -262,17 +266,17 @@ async fn details_lists_every_antigravity_window() -> TestResult {
                     "Claude Session",
                 ]
                 .into_iter()
-                .find(|label| line.trim_start().starts_with(&format!("{label} ")))
+                .find(|label| stripped.starts_with(&format!("{label} ")))
             })
             .collect();
         assert_eq!(
             labels,
             [
-                "Claude Weekly",
-                "Claude Session",
+                "Weekly",
                 "Session",
                 "Argon Weekly",
-                "Weekly"
+                "Claude Weekly",
+                "Claude Session",
             ],
             "{}",
             details.stdout
@@ -551,10 +555,15 @@ async fn refresh_prints_a_summary_by_default_and_json_only_with_the_flag() -> Te
             human.stdout
         );
         assert!(!human.stdout.contains("failed"), "{}", human.stdout);
+        let normalized = human
+            .stdout
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            human.stdout.contains(
-                "  skipped Antigravity (Google AI) · cached@example.com:\n          updated by the Antigravity status-line hook\n"
-            ),
+            human.stdout.contains("  skipped Google AI")
+                && human.stdout.contains("cached@example.com")
+                && normalized.contains("updated by the Antigravity status-line hook"),
             "{}",
             human.stdout
         );
@@ -1118,7 +1127,7 @@ async fn live_refresh_streams_account_results_before_the_summary() -> TestResult
             "{rows:?}"
         );
         assert!(
-            rows.contains(&format!("run: jackin account usage reconnect {missing}")),
+            rows.contains(&format!("↳ jackin account usage reconnect {missing}")),
             "{rows:?}"
         );
         assert!(
@@ -1788,7 +1797,7 @@ async fn a_real_failure_beside_a_skipped_status_line_account_still_fails_the_ref
             human.stdout
         );
         assert!(
-            human.stdout.contains("failed  Antigravity"),
+            human.stdout.contains("failed  Google AI"),
             "{}",
             human.stdout
         );
@@ -1953,9 +1962,10 @@ fn assert_summary_fits(stdout: &str, width: usize, id: Uuid) {
             .count();
         assert!(held > 0, "{tag:?} has no hanging continuation:\n{stdout}");
     }
+    let normalized = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(stdout.contains(&id.to_string()), "{stdout}");
-    assert!(stdout.contains("sign in again"), "{stdout}");
-    assert!(stdout.contains("status-line hook"), "{stdout}");
+    assert!(normalized.contains("sign in again"), "{stdout}");
+    assert!(normalized.contains("status-line hook"), "{stdout}");
 }
 
 #[tokio::test]
@@ -1968,7 +1978,10 @@ async fn the_refresh_summary_wraps_to_80_columns_on_a_pipe() -> TestResult {
         assert_summary_fits(&human.stdout, 80, id);
         let command = format!("jackin account usage reconnect {id}");
         assert!(
-            human.stdout.lines().any(|line| line.trim() == command),
+            human
+                .stdout
+                .lines()
+                .any(|line| line.trim().trim_start_matches("↳ ") == command),
             "{}",
             human.stdout
         );
@@ -2254,8 +2267,9 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
                 .run()
                 .await?;
             assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+            let normalized = tty.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
-                tty.stdout.contains("browser extension is not connected"),
+                normalized.contains("browser extension is not connected"),
                 "{}",
                 tty.stdout
             );
@@ -2353,25 +2367,24 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
             .run()
             .await?;
         assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+        let normalized = tty.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            tty.stdout
-                .contains("OpenAI Platform · acct-a: browser extension is not connected"),
+            tty.stdout.contains("OpenAI API")
+                && tty.stdout.contains("acct-a")
+                && normalized.contains("browser extension is not connected"),
             "{}",
             tty.stdout
         );
         assert!(
-            tty.stdout
-                .contains("Google Cloud · acct-b: browser extension is not connected"),
+            tty.stdout.contains("Google Cloud")
+                && tty.stdout.contains("acct-b")
+                && normalized.contains("browser extension is not connected"),
             "{}",
             tty.stdout
         );
+        assert!(!tty.stdout.contains("OpenAI acct-a"), "{}", tty.stdout);
         assert!(
-            !tty.stdout.contains("OpenAI Platform · OpenAI acct-a"),
-            "{}",
-            tty.stdout
-        );
-        assert!(
-            !tty.stdout.contains("Google Cloud · Google Cloud acct-b"),
+            !tty.stdout.contains("Google Cloud acct-b"),
             "{}",
             tty.stdout
         );

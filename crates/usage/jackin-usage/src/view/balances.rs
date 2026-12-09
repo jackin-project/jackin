@@ -2,46 +2,46 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
+use crate::state::LastOutcome;
 
-use super::model::{AccountQuota, Note, ProviderGroup, Unit, UsageView};
-use super::render::{self, Ctx, Line, Span, Tone};
-use super::text::{self, DAY};
+use super::accounts;
+use super::card::{self, card as render_account_card};
+use super::model::{
+    AccountQuota, Currency, MatchedLocalProfile, Meter, Note, ProviderGroup, Unit, UsageView, Used,
+};
+use super::render::{self, Align, Cell, Ctx, Depth, Line, RowKind, Segment, Span, Tone};
+use super::text::{self, DAY, DeadlineKind};
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
-
-const HEADERS: [&str; 7] = [
-    "Provider",
-    "Account",
-    "Wallet/Org",
-    "Balance",
-    "Expiry",
-    "Tracking",
-    "Updated",
-];
-const FLEXIBLE: [bool; 7] = [true, true, true, false, false, false, false];
-const MIN_FLEXIBLE: usize = 8;
+const MAX_BALANCES_WIDTH: usize = 140;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BalanceRow {
     pub provider: String,
+    pub account_id: Uuid,
     pub account: String,
+    pub account_spans: Vec<Span>,
     pub wallet: String,
     pub balance: String,
+    pub balance_spans: Vec<Span>,
     pub balance_tone: Tone,
-    pub expiry: String,
-    pub expiry_tone: Tone,
-    pub tracking: String,
-    pub tracking_tone: Tone,
+    pub approx_usd: String,
+    pub approx_tone: Tone,
+    pub has_approx: bool,
+    pub in_text: String,
+    pub in_tone: Tone,
+    pub date_text: String,
+    pub date_tone: Tone,
     pub updated: String,
     pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
+    pub matched_profiles: Vec<MatchedLocalProfile>,
 }
 
 fn org_id(account: &AccountQuota) -> Option<String> {
@@ -51,64 +51,6 @@ fn org_id(account: &AccountQuota) -> Option<String> {
         .map(str::trim)
         .filter(|id| id.starts_with("org-") && id.len() > 4)
         .map(str::to_owned)
-}
-
-fn platform_codex_links(view: &UsageView) -> HashMap<(Uuid, String), String> {
-    let codex: Vec<&str> = view
-        .groups
-        .iter()
-        .filter(|group| group.provider == UsageProvider::ChatGpt)
-        .flat_map(|group| group.accounts.iter().map(|account| account.label.as_str()))
-        .collect();
-    let platforms: Vec<(Uuid, String)> = view
-        .accounts()
-        .filter(|(group, account)| {
-            group.provider == UsageProvider::OpenAiPlatform && org_id(account).is_some()
-        })
-        .map(|(_, account)| (account.id, account.label.clone()))
-        .collect();
-    let mut matched: Vec<Option<String>> = vec![None; platforms.len()];
-    let mut used: Vec<bool> = vec![false; codex.len()];
-    for pass in 0..2 {
-        let mut wanted: Vec<Option<usize>> = Vec::with_capacity(platforms.len());
-        for (idx, (_, label)) in platforms.iter().enumerate() {
-            if matched[idx].is_some() {
-                wanted.push(None);
-                continue;
-            }
-            let token = label.split_whitespace().last().map(str::to_lowercase);
-            let candidates: Vec<usize> = token.as_ref().map_or_default(|token| {
-                codex
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, codex_label)| {
-                        !used[*index]
-                            && email_part(codex_label, pass == 0).is_some_and(|part| part == *token)
-                    })
-                    .map(|(index, _)| index)
-                    .collect()
-            });
-            wanted.push((candidates.len() == 1).then(|| candidates[0]));
-        }
-        let mut claims: Vec<usize> = vec![0; codex.len()];
-        for candidate in wanted.iter().flatten() {
-            claims[*candidate] += 1;
-        }
-        for (slot, candidate) in matched.iter_mut().zip(&wanted) {
-            if let Some(candidate) = candidate
-                && claims[*candidate] == 1
-                && !used[*candidate]
-            {
-                used[*candidate] = true;
-                *slot = Some(codex[*candidate].to_owned());
-            }
-        }
-    }
-    platforms
-        .into_iter()
-        .zip(matched)
-        .filter_map(|(key, codex_label)| codex_label.map(|label| (key, label)))
-        .collect()
 }
 
 type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
@@ -138,12 +80,31 @@ fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
         .flatten()
 }
 
+fn balance_amount_spans(amount: f64, unit: Unit, tone: Tone) -> Vec<Span> {
+    match unit {
+        Unit::Credits => vec![Span::new(text::number(amount), tone), Span::dim(" credits")],
+        _ => vec![Span::new(text::amount(amount, unit), tone)],
+    }
+}
+
+fn approx_cell(unit: Unit, approx: Option<(f64, Currency)>) -> (String, Tone, bool) {
+    match (unit, approx) {
+        (_, Some((usd, Currency::USD))) => (
+            format!("≈ {}", text::money(usd, Currency::USD)),
+            Tone::Dim,
+            true,
+        ),
+        (Unit::Money(c), None) if c == Currency::USD => ("-".to_owned(), Tone::Dim, false),
+        (Unit::Money(_), None) => ("?".to_owned(), Tone::Dim, true),
+        (_, _) => ("-".to_owned(), Tone::Dim, false),
+    }
+}
+
 fn build_balance_row(
     view: &UsageView,
     group: &ProviderGroup,
     account: &AccountQuota,
     note: &Note,
-    links: &HashMap<(Uuid, String), String>,
 ) -> Option<(String, BalanceRow)> {
     let Note::Balance {
         key,
@@ -156,49 +117,213 @@ fn build_balance_row(
     else {
         return None;
     };
-    let (updated, updated_tone) = balance_updated(account, view);
-    let (balance_tone, expiry_tone) = balance_tones(*amount, *expires_at, view.now);
+    let updated_cell = accounts::updated(account, view.now);
+    let updated = updated_cell
+        .spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<String>();
+    let updated_tone = updated_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let balance_tone = balance_tone(*amount, *expires_at, view.now);
     let wallet = if group.provider == UsageProvider::OpenAiPlatform {
-        let base = org_id(account).map_or_else(|| label.clone(), |org| text::short_identity(&org));
-        match links.get(&(account.id, account.label.clone())) {
-            Some(codex) => format!("{codex} · {base}"),
-            None => base,
-        }
+        org_id(account).map_or_else(|| label.clone(), |org| text::short_identity(&org))
     } else {
         label.clone()
     };
+    let balance_spans = balance_amount_spans(*amount, *unit, balance_tone);
+    let balance = balance_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<String>();
+    let (approx_usd, approx_tone, has_approx) = approx_cell(*unit, *approx);
+    let (in_cell, date_cell) = text::deadline_cells(
+        *expires_at,
+        view.now,
+        view.utc_offset_secs,
+        DeadlineKind::Balance,
+    );
+    let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let account_spans = text::account_identity_spans(group, account);
+    let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
     Some((
         key.clone(),
         BalanceRow {
             provider: group.name.to_owned(),
-            account: text::table_account_label(group, account),
+            account_id: account.id,
+            account: account_text,
+            account_spans,
             wallet,
-            balance: balance_text(*amount, *unit, *approx),
+            balance,
+            balance_spans,
             balance_tone,
-            expiry: expiry_text(*expires_at, view),
-            expiry_tone,
-            tracking: account.acquisition.tracking_label().to_owned(),
-            tracking_tone: Tone::Dim,
+            approx_usd,
+            approx_tone,
+            has_approx,
+            in_text,
+            in_tone,
+            date_text,
+            date_tone,
             updated,
             updated_tone,
             expires_at: *expires_at,
+            matched_profiles: account.matched_profiles.clone(),
         },
     ))
 }
 
+fn meter_balance_fields(meter: &Meter, view: &UsageView) -> (String, Vec<Span>, Tone, Cell, Cell) {
+    let fraction = meter.fraction();
+    let pct = format!("{} used", text::percent(fraction));
+    let raw_tone = text::tone_for(fraction, view.warn_at, view.critical_at);
+    let tone = if raw_tone == Tone::Ok {
+        Tone::Plain
+    } else {
+        raw_tone
+    };
+    let (in_cell, date_cell) = text::deadline_cells(
+        meter.resets_at,
+        view.now,
+        view.utc_offset_secs,
+        DeadlineKind::Meter,
+    );
+    (
+        pct.clone(),
+        vec![Span::new(pct, tone)],
+        tone,
+        in_cell,
+        date_cell,
+    )
+}
+
+fn spend_summary_periods(notes: &[Note]) -> Vec<String> {
+    notes
+        .iter()
+        .find_map(|note| match note {
+            Note::Spend {
+                today,
+                week,
+                month,
+                currency,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(v) = today {
+                    parts.push(format!("today {}", text::money(*v, *currency)));
+                }
+                if let Some(v) = week {
+                    parts.push(format!("week {}", text::money(*v, *currency)));
+                }
+                if let Some(v) = month {
+                    parts.push(format!("month {}", text::money(*v, *currency)));
+                }
+                (!parts.is_empty()).then_some(parts)
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn build_empty_balance_row(
+    view: &UsageView,
+    group: &ProviderGroup,
+    account: &AccountQuota,
+) -> BalanceRow {
+    let updated_cell = accounts::updated(account, view.now);
+    let updated = updated_cell
+        .spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<String>();
+    let updated_tone = updated_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let default_wallet = if group.provider == UsageProvider::OpenAiPlatform {
+        org_id(account).map_or_else(|| "-".to_owned(), |org| text::short_identity(&org))
+    } else {
+        "-".to_owned()
+    };
+    let (wallet, balance, balance_spans, balance_tone, in_cell, date_cell) = if let Some(tree) =
+        account.meter_trees.first()
+    {
+        let meter = &tree.root;
+        let (pct, spans, tone, in_cell, date_cell) = meter_balance_fields(meter, view);
+        (meter.name.clone(), pct, spans, tone, in_cell, date_cell)
+    } else if let Some(first_period) = spend_summary_periods(&account.notes).into_iter().next() {
+        (
+            "Spend".to_owned(),
+            first_period.clone(),
+            vec![Span::plain(first_period)],
+            Tone::Plain,
+            Cell::styled("-", Tone::Dim),
+            Cell::styled("-", Tone::Dim),
+        )
+    } else {
+        (
+            default_wallet,
+            "-".to_owned(),
+            vec![Span::dim("-")],
+            Tone::Dim,
+            Cell::styled("-", Tone::Dim),
+            Cell::styled("-", Tone::Dim),
+        )
+    };
+    let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let account_spans = text::account_identity_spans(group, account);
+    let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
+    BalanceRow {
+        provider: group.name.to_owned(),
+        account_id: account.id,
+        account: account_text,
+        account_spans,
+        wallet,
+        balance,
+        balance_spans,
+        balance_tone,
+        approx_usd: "-".to_owned(),
+        approx_tone: Tone::Dim,
+        has_approx: false,
+        in_text,
+        in_tone,
+        date_text,
+        date_tone,
+        updated,
+        updated_tone,
+        expires_at: None,
+        matched_profiles: account.matched_profiles.clone(),
+    }
+}
+
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
-    let links = platform_codex_links(view);
     let mut rows = Vec::new();
     let mut deduplicated: BTreeMap<(&'static str, Uuid, String), RankedBalance> = BTreeMap::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
+            let is_sub = account.is_subscription_account(group.provider);
             let cluster = duplicate_cluster(account);
             let rank = account_rank(account, index);
-            for (key, row) in account
-                .notes
-                .iter()
-                .filter_map(|note| build_balance_row(view, group, account, note, &links))
-            {
+            let mut account_rows = Vec::new();
+            for note in &account.notes {
+                if is_sub
+                    && let Note::Balance { key, .. } = note
+                    && accounts::is_subscription_extra_balance(key)
+                {
+                    continue;
+                }
+                if let Some((key, row)) = build_balance_row(view, group, account, note) {
+                    account_rows.push((key, row));
+                }
+            }
+            if account_rows.is_empty() && !is_sub {
+                account_rows.push((
+                    "empty".to_owned(),
+                    build_empty_balance_row(view, group, account),
+                ));
+            }
+            for (key, row) in account_rows {
                 let Some(cluster_id) = cluster else {
                     rows.push(row);
                     continue;
@@ -228,68 +353,19 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
     rows
 }
 
-fn balance_tones(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> (Tone, Tone) {
+fn balance_tone(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> Tone {
     let seconds = expires_at.map(|at| at.0.saturating_sub(now.0));
-    let balance = if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
+    if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
         Tone::Strong
     } else if amount == 0.0 {
         Tone::Dim
     } else {
         Tone::Plain
-    };
-    let expiry = match seconds {
-        Some(seconds) if seconds <= DAY => Tone::Crit,
-        Some(seconds) if seconds <= 14 * DAY => Tone::Warn,
-        Some(_) => Tone::Plain,
-        None => Tone::Dim,
-    };
-    (balance, expiry)
+    }
 }
 
 pub(super) fn short_amount(amount: f64, unit: Unit) -> String {
     text::amount(amount, unit)
-}
-
-fn balance_updated(account: &AccountQuota, view: &UsageView) -> (String, Tone) {
-    if matches!(account.outcome, LastOutcome::Failed { .. }) {
-        let text = match account.age(view.now) {
-            Some(age) => format!("failed {}", text::rel(age)),
-            None => "failed".to_owned(),
-        };
-        return (text, Tone::Crit);
-    }
-    match account.freshness {
-        FreshnessState::NeverRead => ("never".to_owned(), Tone::Dim),
-        FreshnessState::Fresh { fetched_at } => (
-            format!("{} ago", text::rel(view.now.0.saturating_sub(fetched_at))),
-            Tone::Dim,
-        ),
-        FreshnessState::Stale { fetched_at } => (
-            format!("stale {}", text::rel(view.now.0.saturating_sub(fetched_at))),
-            Tone::Warn,
-        ),
-        FreshnessState::PastReset { fetched_at, .. } => {
-            let secs = view.now.0.saturating_sub(fetched_at);
-            let tone = if account.acquisition == AcquisitionMode::BrowserCapture || secs > 3600 {
-                Tone::Warn
-            } else {
-                Tone::Dim
-            };
-            (format!("reset {}", text::rel(secs)), tone)
-        }
-    }
-}
-
-pub(super) fn balance_text(
-    amount: f64,
-    unit: Unit,
-    approx: Option<(f64, super::model::Currency)>,
-) -> String {
-    let base = short_amount(amount, unit);
-    match approx {
-        Some((value, currency)) => format!("{base} ≈ {}", text::money(value, currency)),
-        None => base,
-    }
 }
 
 pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> String {
@@ -315,73 +391,550 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     if rows.is_empty() {
         return Vec::new();
     }
-    let cells: Vec<_> = rows.iter().map(row_cells).collect();
+    let show_approx = rows.iter().any(|row| row.has_approx);
+    let columns = ctx.columns().min(MAX_BALANCES_WIDTH);
     let mut lines = vec![Line::of(vec![Span::strong(format!(
         "Balances ({})",
         rows.len()
     ))])];
-    lines.extend(render::table(HEADERS, &cells, |widths| {
-        shrink(widths, ctx.columns());
-    }));
+    let mut table_rows = Vec::new();
+    let mut seen_accounts = std::collections::HashSet::new();
+    for row in &rows {
+        table_rows.push(balance_table_row(row, show_approx));
+        if seen_accounts.insert(row.account_id) {
+            if let Some((_, account)) = view.account(row.account_id)
+                && is_metered_balance_card(account)
+            {
+                table_rows.extend(balance_detail_subrows(view, account, show_approx));
+            }
+            if !row.matched_profiles.is_empty()
+                && let Some(sub) = balance_profile_subrow(row, show_approx)
+            {
+                table_rows.push(sub);
+            }
+        }
+    }
+    lines.extend(render_balances_table(show_approx, columns, &table_rows));
     lines
 }
 
-fn email_part(label: &str, domain: bool) -> Option<String> {
-    let (local, host) = label.rsplit_once('@')?;
-    if domain {
-        host.split('.').next().map(str::to_lowercase)
-    } else {
-        Some(local.to_lowercase())
+fn balance_table_row(row: &BalanceRow, show_approx: bool) -> RowKind {
+    let mut data = vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(&row.provider),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::from_spans(row.account_spans.clone()),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(&row.wallet),
+        },
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::from_spans(row.balance_spans.clone()),
+        },
+    ];
+    if show_approx {
+        data.push(Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::styled(&row.approx_usd, row.approx_tone),
+        });
+    }
+    data.extend([
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::styled(&row.in_text, row.in_tone),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(&row.date_text, row.date_tone),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(&row.updated, row.updated_tone),
+        },
+    ]);
+    RowKind::Data(data)
+}
+
+fn spend_detail_lines(notes: &[Note], skip_first: bool) -> Vec<String> {
+    let mut periods = spend_summary_periods(notes);
+    if periods.is_empty() {
+        return Vec::new();
+    }
+    if skip_first {
+        periods.remove(0);
+        return periods;
+    }
+    let single = format!("Spend · {}", periods.join(" · "));
+    if text::width(&single) <= 50 {
+        return vec![single];
+    }
+    periods
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            if index == 0 {
+                format!("Spend · {part}")
+            } else {
+                format!("        {part}")
+            }
+        })
+        .collect()
+}
+
+fn push_detail_row(
+    rows: &mut Vec<RowKind>,
+    account_text: &str,
+    connector: &str,
+    line: String,
+    detail_span: usize,
+) {
+    rows.push(RowKind::Data(vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(account_text, Tone::Dim),
+        },
+        Segment {
+            span: detail_span,
+            align: Align::Left,
+            cell: Cell::from_spans(vec![Span::dim(connector), Span::dim(line)]),
+        },
+    ]));
+}
+
+fn meter_table_row(
+    account_text: &str,
+    meter: &Meter,
+    view: &UsageView,
+    show_approx: bool,
+) -> RowKind {
+    let (_pct, spans, _tone, in_cell, date_cell) = meter_balance_fields(meter, view);
+    let mut data = vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(account_text, Tone::Dim),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(&meter.name),
+        },
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::from_spans(spans),
+        },
+    ];
+    if show_approx {
+        data.push(Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::plain(""),
+        });
+    }
+    data.extend([
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: in_cell,
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: date_cell,
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+    ]);
+    RowKind::Data(data)
+}
+
+fn balance_detail_subrows(
+    view: &UsageView,
+    account: &AccountQuota,
+    show_approx: bool,
+) -> Vec<RowKind> {
+    let plan = account
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let detail_span = if show_approx { 6 } else { 5 };
+    let meters: Vec<&Meter> = account.meters().collect();
+    if meters.is_empty() {
+        let mut rows = Vec::new();
+        let spend_lines = spend_detail_lines(&account.notes, true);
+        let mut plan_pending = plan;
+        let spend_count = spend_lines.len();
+        for (idx, line) in spend_lines.into_iter().enumerate() {
+            let connector = if idx + 1 == spend_count {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            let account_col = plan_pending.take().unwrap_or("");
+            push_detail_row(&mut rows, account_col, connector, line, detail_span);
+        }
+        if let Some(p) = plan_pending {
+            rows.push(RowKind::Data(vec![
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::plain(""),
+                },
+                Segment {
+                    span: 1,
+                    align: Align::Left,
+                    cell: Cell::styled(p, Tone::Dim),
+                },
+                Segment {
+                    span: detail_span,
+                    align: Align::Left,
+                    cell: Cell::plain(""),
+                },
+            ]));
+        }
+        return rows;
+    }
+    let spend_lines = spend_detail_lines(&account.notes, false);
+    let mut rows = Vec::new();
+    let mut plan_pending = plan;
+    for (index, meter) in meters.iter().enumerate() {
+        let has_more_meters = index + 1 < meters.len();
+        if index > 0 {
+            let account_col = plan_pending.take().unwrap_or("");
+            rows.push(meter_table_row(account_col, meter, view, show_approx));
+        }
+        if let Used::Amount { used, limit, unit } = meter.used {
+            let connector = if !has_more_meters && !spend_lines.is_empty() {
+                "├─ "
+            } else {
+                "└─ "
+            };
+            let account_col = plan_pending.take().unwrap_or("");
+            push_detail_row(
+                &mut rows,
+                account_col,
+                connector,
+                text::quantity(used, limit.get(), unit),
+                detail_span,
+            );
+        }
+    }
+    let spend_count = spend_lines.len();
+    for (idx, line) in spend_lines.into_iter().enumerate() {
+        let connector = if idx + 1 == spend_count {
+            "└─ "
+        } else {
+            "├─ "
+        };
+        let account_col = plan_pending.take().unwrap_or("");
+        push_detail_row(&mut rows, account_col, connector, line, detail_span);
+    }
+    if let Some(p) = plan_pending {
+        rows.push(RowKind::Data(vec![
+            Segment {
+                span: 1,
+                align: Align::Left,
+                cell: Cell::plain(""),
+            },
+            Segment {
+                span: 1,
+                align: Align::Left,
+                cell: Cell::styled(p, Tone::Dim),
+            },
+            Segment {
+                span: detail_span,
+                align: Align::Left,
+                cell: Cell::plain(""),
+            },
+        ]));
+    }
+    rows
+}
+
+fn balance_profile_subrow(row: &BalanceRow, show_approx: bool) -> Option<RowKind> {
+    let profile_text = text::format_matched_profiles(&row.matched_profiles, 28);
+    if profile_text.is_empty() {
+        return None;
+    }
+    let mut sub = vec![
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::styled(profile_text, Tone::Dim),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::plain(""),
+        },
+    ];
+    if show_approx {
+        sub.push(Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::plain(""),
+        });
+    }
+    sub.extend([
+        Segment {
+            span: 1,
+            align: Align::Right,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+        Segment {
+            span: 1,
+            align: Align::Left,
+            cell: Cell::plain(""),
+        },
+    ]);
+    Some(RowKind::Data(sub))
+}
+
+fn expand_spanned_widths(widths: &mut [usize], table_rows: &[RowKind]) {
+    for row in table_rows {
+        let RowKind::Data(segments) = row else {
+            continue;
+        };
+        let mut column = 0;
+        for segment in segments {
+            let start = column;
+            column += segment.span;
+            if segment.span <= 1 {
+                continue;
+            }
+            let Some(slice) = widths.get_mut(start..column) else {
+                continue;
+            };
+            let deficit = segment
+                .cell
+                .width()
+                .saturating_sub(render::segment_width(slice));
+            if deficit == 0 {
+                continue;
+            }
+            let per = deficit / segment.span;
+            let rem = deficit % segment.span;
+            for (offset, width) in slice.iter_mut().enumerate() {
+                *width += per + usize::from(offset < rem);
+            }
+        }
     }
 }
 
-fn row_cells(row: &BalanceRow) -> [(&str, Tone); 7] {
-    [
-        (&row.provider, Tone::Plain),
-        (&row.account, Tone::Plain),
-        (&row.wallet, Tone::Plain),
-        (&row.balance, row.balance_tone),
-        (&row.expiry, row.expiry_tone),
-        (&row.tracking, row.tracking_tone),
-        (&row.updated, row.updated_tone),
-    ]
+fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKind]) -> Vec<Line> {
+    if show_approx {
+        let headers = [
+            "Provider", "Account", "Wallet", "Balance", "≈ USD", "In", "Date", "Updated",
+        ];
+        let aligns = [
+            Align::Left,
+            Align::Left,
+            Align::Left,
+            Align::Right,
+            Align::Right,
+            Align::Right,
+            Align::Left,
+            Align::Left,
+        ];
+        render::table_rich(headers, aligns, table_rows, |widths| {
+            expand_spanned_widths(widths, table_rows);
+            let locked = usize::MAX;
+            let mins = headers.map(text::width);
+            for floors in [
+                [locked, locked, 10, locked, locked, 6, 10, locked],
+                [locked, 12, 8, locked, locked, 6, 10, locked],
+                [8, 10, 8, locked, locked, 6, 10, 8],
+                mins,
+            ] {
+                render::shrink_columns(widths, columns, floors);
+            }
+        })
+    } else {
+        let headers = [
+            "Provider", "Account", "Wallet", "Balance", "In", "Date", "Updated",
+        ];
+        let aligns = [
+            Align::Left,
+            Align::Left,
+            Align::Left,
+            Align::Right,
+            Align::Right,
+            Align::Left,
+            Align::Left,
+        ];
+        render::table_rich(headers, aligns, table_rows, |widths| {
+            expand_spanned_widths(widths, table_rows);
+            let locked = usize::MAX;
+            let mins = headers.map(text::width);
+            for floors in [
+                [locked, locked, 10, locked, 6, 10, locked],
+                [locked, 12, 8, locked, 6, 10, locked],
+                [8, 10, 8, locked, 6, 10, 8],
+                mins,
+            ] {
+                render::shrink_columns(widths, columns, floors);
+            }
+        })
+    }
 }
 
-fn shrink(widths: &mut [usize], columns: usize) {
-    while render::table_width(widths) > columns {
-        if widths.get(2).copied().unwrap_or(0) > MIN_FLEXIBLE {
-            widths[2] -= 1;
-            continue;
+fn is_metered_balance_card(account: &AccountQuota) -> bool {
+    !account
+        .notes
+        .iter()
+        .any(|note| matches!(note, Note::Balance { .. }))
+        && (!account.meter_trees.is_empty()
+            || account
+                .notes
+                .iter()
+                .any(|note| matches!(note, Note::Spend { .. })))
+}
+
+pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let rows = balance_rows(view);
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut by_provider: BTreeMap<&str, Vec<&BalanceRow>> = BTreeMap::new();
+    for row in &rows {
+        by_provider.entry(&row.provider).or_default().push(row);
+    }
+    let mut lines = vec![Line::of(vec![Span::strong(format!(
+        "Balances ({})",
+        rows.len()
+    ))])];
+    let columns = ctx.columns().min(MAX_BALANCES_WIDTH);
+    for (provider, group_rows) in by_provider {
+        lines.push(Line::blank());
+        lines.push(card::heading(provider, group_rows.len(), &ctx));
+        let mut last_account: Option<Uuid> = None;
+        for row in group_rows {
+            if let Some((_, account)) = view.account(row.account_id)
+                && is_metered_balance_card(account)
+            {
+                if last_account != Some(row.account_id) {
+                    last_account = Some(row.account_id);
+                    lines.extend(render_account_card(account, view, &ctx, Depth::Summary));
+                }
+                continue;
+            }
+            if last_account != Some(row.account_id) {
+                last_account = Some(row.account_id);
+                push_balance_card_header(&mut lines, row, columns);
+            }
+            push_balance_card_detail(&mut lines, row, columns);
         }
-        if let Some(index) = widths
-            .iter()
-            .enumerate()
-            .filter(|(index, width)| FLEXIBLE[*index] && **width > MIN_FLEXIBLE)
-            .max_by_key(|(_, width)| **width)
-            .map(|(index, _)| index)
-        {
-            widths[index] -= 1;
-            continue;
+    }
+    lines
+}
+
+fn push_balance_card_header(lines: &mut Vec<Line>, row: &BalanceRow, columns: usize) {
+    let mut header = vec![Span::plain("  ")];
+    header.extend(row.account_spans.clone());
+    let right = Span::new(&row.updated, row.updated_tone);
+    let left_w: usize = header.iter().map(Span::width).sum();
+    let right_w = right.width();
+    let gap = columns.saturating_sub(left_w + right_w).max(2);
+    header.push(Span::plain(" ".repeat(gap)));
+    header.push(right);
+    lines.push(Line::of(render::truncate_spans(header, columns)));
+    if !row.matched_profiles.is_empty() {
+        let profile =
+            text::format_matched_profiles(&row.matched_profiles, columns.saturating_sub(4));
+        if !profile.is_empty() {
+            lines.push(Line::of(vec![Span::plain("    "), Span::dim(profile)]));
         }
-        if let Some(index) = widths
-            .iter()
-            .enumerate()
-            .filter(|(index, width)| FLEXIBLE[*index] && **width > 1)
-            .max_by_key(|(_, width)| **width)
-            .map(|(index, _)| index)
-        {
-            widths[index] -= 1;
-            continue;
-        }
-        let Some(index) = widths
-            .iter()
-            .enumerate()
-            .filter(|(_, width)| **width > 1)
-            .max_by_key(|(_, width)| **width)
-            .map(|(index, _)| index)
-        else {
-            break;
-        };
-        widths[index] -= 1;
+    }
+}
+
+fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: usize) {
+    if row.wallet == "-" && row.balance == "-" && row.in_text == "-" {
+        lines.push(Line::of(vec![Span::plain("    "), Span::dim("no balance")]));
+        return;
+    }
+    let has_expiry = row.in_text != "-" || !matches!(row.date_text.as_str(), "no expiry" | "-");
+    let mut detail = vec![
+        Span::plain("    "),
+        Span::plain(&row.wallet),
+        Span::plain("  "),
+    ];
+    detail.extend(row.balance_spans.clone());
+    if row.has_approx {
+        detail.push(Span::plain(" "));
+        detail.push(Span::new(&row.approx_usd, row.approx_tone));
+    }
+    if has_expiry {
+        detail.push(Span::plain("  "));
+        detail.push(Span::new(&row.in_text, row.in_tone));
+        detail.push(Span::dim(" · "));
+        detail.push(Span::new(&row.date_text, row.date_tone));
+    }
+    let line = Line::of(detail);
+    if line.width() <= columns {
+        lines.push(line);
+        return;
+    }
+    let mut line1 = vec![
+        Span::plain("    "),
+        Span::plain(&row.wallet),
+        Span::plain("  "),
+    ];
+    line1.extend(row.balance_spans.clone());
+    if row.has_approx {
+        line1.push(Span::plain(" "));
+        line1.push(Span::new(&row.approx_usd, row.approx_tone));
+    }
+    lines.push(Line::of(render::truncate_spans(line1, columns)));
+    if has_expiry {
+        lines.push(Line::of(vec![
+            Span::plain("    "),
+            Span::new(&row.in_text, row.in_tone),
+            Span::dim(" · "),
+            Span::new(&row.date_text, row.date_tone),
+        ]));
     }
 }

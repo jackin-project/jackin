@@ -1,119 +1,137 @@
 Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
 
-Needs attention (4)
-  FAILING     Antigravity (Google AI) · personal@example.com #a0000014
-              HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28
-  NEAR LIMIT  Muse · work@example.com
-              Weekly 99% used · resets in 5d 8h · Mon 07:00
-  NEAR LIMIT  Antigravity (Google AI) · personal@example.com #a0000013 #a0000014
-              Claude Weekly >99% used · resets in 1d 7h · Thu 06:19
-  DUPLICATE   Antigravity (Google AI) · personal@example.com #a0000013 #a0000014
-              jackin account usage rm a0000014-0000-4000-8000-000000000014
+Needs attention (2)
+FAILING     Google AI · personal@example.com #a0000014
+            HTTP 403 SERVICE_DISABLED · now · 23 Nov
+
+DUPLICATE   Google AI · personal@example.com #a0000014
+            Duplicate of #a0000013
+            ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 
 Spend first (9)
-  1  MiniMax · MiniMax Token Plan · Weekly 34% used
-     in 8h 27m (Wed 07:04) · Use or lose; prioritize now
+  1  MiniMax · default · Weekly 34% used
+     in 8h 27m · Wed 07:04 · Use or lose; prioritize now
   2  Claude · work@example.com · Weekly 9% used
-     in 2d 15h (Fri 13:59) · Behind pace; shift work here
-  3  Antigravity (Google AI) · personal@example.com #a0000013 · Weekly <1% used
-     in 3d 20h (Sat 19:05) · Untouched; route work here
-  3  ChatGPT / Codex · work@example.com · Weekly 1% used
-     in 4d 6h (Sun 05:12) · Untouched; route work here
-  3  ChatGPT / Codex · home@example.com · Weekly 2% used
-     in 4d 12h (Sun 11:35) · 1. Burn weekly first
-     └─ 1 ready full reset · in 7d 7h (2 Dec) · 2. Reset buffer; claim at cap
-  4  Z.AI · Z.ai Account · Weekly 0% used
-     in 5d 0h (Sun 22:49) · Untouched; route work here
+     in 2d 15h · Fri 13:59 · Behind pace; shift work here
+  3  Google AI · personal@example.com #a0000013 · Weekly <1% used
+     in 3d 20h · Sat 19:05 · Untouched; route work here
+  3  OpenAI · work@example.com · Weekly 1% used
+     in 4d 6h · Sun 05:12 · Untouched; route work here
+  3  OpenAI · home@example.com · Weekly 2% used
+     in 4d 12h · Sun 11:35 · 1. Burn weekly first
+     └─ 1 ready full reset · in 7d 7h · 2 Dec · 2. Reset buffer; claim at cap
+  4  Z.AI · default · Weekly 0% used
+     in 5d 0h · Sun 22:49 · Untouched; route work here
   4  Claude · work2@example.com · Weekly 2% used
-     in 5d 3h (Mon 02:00) · Untouched; route work here
+     in 5d 3h · Mon 02:00 · Untouched; route work here
   4  OpenCode · work@example.com · Weekly 8% used
-     in 5d 8h (Mon 07:00) · On pace; keep steady
-  4  Kimi · Kimi Code · Weekly <1% used
-     in 5d 22h (Mon 21:33) · On pace; keep steady
+     in 5d 8h · Mon 07:00 · On pace; keep steady
+  4  Kimi · default · Weekly <1% used
+     in 5d 22h · Mon 21:33 · On pace; keep steady
+
+Subscriptions (13)
 
 Claude                                                                2 accounts
-  work@example.com · Ultra                           stale · fetched 13h 57m ago
-    Weekly           █░░░░░░░   9% used  resets in 2d 15h · Fri 13:59
-      Fable weekly   ░░░░░░░░   0% used  resets in 2d 15h · Fri 14:00
-      Limit resets   3 ready · next expires 11 Dec
+  work@example.com                                   stale · fetched 13h 57m ago
+    Ultra
+    Weekly           █░░░░░░░   9% used  2d 15h  Fri 13:59
+    ├─ Fable weekly  ░░░░░░░░   0% used  2d 15h  Fri 14:00
+    ├─ Weekly reset  1 ready             16d 6h  11 Dec
+    └─ Fable reset   2 ready               104d  9 Mar 2027
 
-  work2@example.com · Ultra                          stale · fetched 13h 57m ago
-    Weekly           █░░░░░░░   2% used  resets in 5d 3h · Mon 02:00
-      Fable weekly   █░░░░░░░   4% used  resets in 5d 3h · Mon 02:00
-      Extra usage    ░░░░░░░░   0% used  reset not reported
+  work2@example.com                                  stale · fetched 13h 57m ago
+    Ultra
+    Weekly           █░░░░░░░   2% used   5d 3h  Mon 02:00
+    ├─ Fable weekly  █░░░░░░░   4% used   5d 3h  Mon 02:00
+    ├─ Extra usage   ░░░░░░░░   0% used       -  not reported
                      0 of 20 SGD used · 20 SGD left
-      Limit resets   2 ready · next expires 11 Dec
+    ├─ Weekly reset  1 ready             16d 6h  11 Dec
+    └─ Fable reset   1 ready               104d  9 Mar 2027
 
-ChatGPT / Codex                                                       2 accounts
-  work@example.com · Pro 200                         stale · fetched 13h 57m ago
-    Weekly           █░░░░░░░   1% used  resets in 4d 6h · Sun 05:12
+OpenAI                                                                2 accounts
+  work@example.com                                   stale · fetched 13h 57m ago
+    Pro 200
+    Weekly           █░░░░░░░   1% used   4d 6h  Sun 05:12
+    └─ Full reset    1 ready             18d 6h  13 Dec
       Credits        19,290 credits · ≈ 771.60 USD
-      Limit resets   1 ready · next expires 13 Dec
       Tokens         today n/a · yesterday 420K · 30 days 96.7B
 
-  home@example.com · Pro 200                         stale · fetched 13h 57m ago
-    Weekly           █░░░░░░░   2% used  resets in 4d 12h · Sun 11:35
+  home@example.com                                   stale · fetched 13h 57m ago
+    Pro 200
+    Weekly           █░░░░░░░   2% used  4d 12h  Sun 11:35
+    ├─ Full reset    1 ready              7d 7h  2 Dec
+    └─ Full reset    1 ready             18d 7h  13 Dec
       Credits        44,515 credits · ≈ 1,780.60 USD
-      Limit resets   2 ready · next expires 2 Dec
       Tokens         today n/a · yesterday 4.17M · 30 days 60.8B
 
 Muse                                                                   1 account
-  work@example.com · Muse Code Max Usage             reset · fetched 13h 57m ago
-    Weekly           ███████░  99% used  resets in 5d 8h · Mon 07:00
-      Session        ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago · 11:10 · was 9%
+  work@example.com                                   reset · fetched 13h 57m ago
+    Muse Code Max
+    Weekly           ███████░  99% used   5d 8h  Mon 07:00
+    └─ Session       ╌╌╌╌╌╌╌╌    -       reset 11h 26m ago · 11:10 · was 9%
 
 Grok                                                                   1 account
-  Grok Account · SuperGrok Heavy                     reset · fetched 13h 57m ago
+  default                                            reset · fetched 13h 57m ago
+    SuperGrok Heavy
     Weekly           ╌╌╌╌╌╌╌╌    -       reset 1h 49m ago · 20:47 · was 55%
 
 Kimi                                                                   1 account
-  Kimi Code                                          reset · fetched 13h 57m ago
-    Weekly           █░░░░░░░  <1% used  resets in 5d 22h · Mon 21:33
-      Session        ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago · 12:33 · was 0%
+  default                                            reset · fetched 13h 57m ago
+    Weekly           █░░░░░░░  <1% used  5d 22h  Mon 21:33
+    └─ Session       ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago · 12:33 · was 0%
 
 Z.AI                                                                   1 account
-  Z.ai Account · GLM Coding Max                      stale · fetched 13h 57m ago
-    Weekly           ░░░░░░░░   0% used  resets in 5d 0h · Sun 22:49
-      Session        ░░░░░░░░   0% used  reset not reported
-      Web searches   █░░░░░░░  <1% used  resets in 7d 1h · 2 Dec 00:08
+  default                                            stale · fetched 13h 57m ago
+    GLM Coding Max
+    Weekly           ░░░░░░░░   0% used   5d 0h  Sun 22:49
+    ├─ Session       ░░░░░░░░   0% used       -  not reported
+    ├─ Web searches  █░░░░░░░  <1% used   7d 1h  2 Dec
                      10 of 4,000 searches used · 3,990 left
-      Limit resets   1 ready, 1 queued · next expires 22 Dec
+    ├─ Weekly reset  1 ready             28d 0h  22 Dec
+    └─ Weekly reset  1 queued            28d 0h  22 Dec
 
 MiniMax                                                                1 account
-  MiniMax Token Plan                                 reset · fetched 13h 57m ago
-    General weekly   ███░░░░░  34% used  resets in 8h 27m · Wed 07:04
-      General 5h     ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago · 13:39 · was 0%
+  default                                            reset · fetched 13h 57m ago
+    General weekly   ███░░░░░  34% used  8h 27m  Wed 07:04
+    └─ General 5h    ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago · 13:39 · was 0%
 
 MiMo                                                                   1 account
-  MiMo Token Plan · max                              stale · fetched 13h 57m ago
-    Token Plan       ███░░░░░  38% used  resets in 17d 8h · 12 Dec 06:59
+  default                                            stale · fetched 13h 57m ago
+    max
+    Token Plan       ███░░░░░  38% used  17d 8h  12 Dec
                      31.5B of 82B credits used · 50.5B left
 
-Antigravity (Google AI)                                               2 accounts
-  personal@example.com #a0000013 · Google AI Ultra     reset · fetched 1d 7h ago
-    Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
-      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
-      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
-      Weekly         █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+Google AI                                                             2 accounts
+  personal@example.com #a0000013                       reset · fetched 1d 7h ago
+    Google AI Ultra
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
+    └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
+    └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 5h ago · Mon 17:15 · was 0%
     ! also connected as #a0000014 (same provider and label)
 
-  personal@example.com #a0000014 · Google AI Ultra    failed · fetched 1d 5h ago
-    Claude Weekly    ███████░ >99% used  resets in 1d 7h · Thu 06:19
-      Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
-      Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
-      Weekly         █░░░░░░░  <1% used  resets in 3d 20h · Sat 19:05
+  personal@example.com #a0000014                      failed · fetched 1d 5h ago
+    Google AI Ultra
+    Weekly            █░░░░░░░  <1% used  3d 20h  Sat 19:05
+    └─ Session        ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
+    Claude Weekly     ███████░ >99% used   1d 7h  Thu 06:19
+    └─ Claude Session ╌╌╌╌╌╌╌╌    -       reset 1d 0h ago · Mon 22:06 · was 0%
     ! refresh failed: HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28
     ! also connected as #a0000013 (same provider and label)
 
 OpenCode                                                               1 account
-  work@example.com · Go Plus                         reset · fetched 13h 57m ago
-    Monthly          █░░░░░░░  11% used  resets in 13d 15h · 8 Dec 14:15
-      Session        ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago · 13:28 · was 0%
-      Weekly         █░░░░░░░   8% used  resets in 5d 8h · Mon 07:00
+  work@example.com                                   reset · fetched 13h 57m ago
+    Go Plus
+    Monthly          █░░░░░░░  11% used  13d 15h  8 Dec
+    ├─ Session       ╌╌╌╌╌╌╌╌    -       reset 9h 8m ago · 13:28 · was 0%
+    └─ Weekly        █░░░░░░░   8% used   5d 8h  Mon 07:00
+
+Balances (1)
 
 OpenRouter                                                             1 account
-  OpenRouter Account · Pay-as-you-go                 stale · fetched 13h 57m ago
-    Free requests    ░░░░░░░░   0% used  resets in 8h 23m · Wed 07:00
+  default                                            stale · fetched 13h 57m ago
+    Pay-as-you-go
+    Free requests    ░░░░░░░░   0% used  8h 23m  Wed 07:00
                      0 of 1,000 requests used · 1,000 left
       Spend          today 0 USD · week 0 USD · month 0 USD

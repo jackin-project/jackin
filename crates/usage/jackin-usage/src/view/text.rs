@@ -5,8 +5,10 @@ use jackin_core::Timestamp;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{AccountQuota, Currency, ProviderGroup, Unit, UsedFraction};
-use super::render::{Line, Span, Tone};
+use super::model::{
+    AccountQuota, Currency, Fact, MatchedLocalProfile, ProviderGroup, Unit, UsedFraction,
+};
+use super::render::{Cell, Line, Span, Tone};
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
@@ -224,7 +226,12 @@ pub fn rel(seconds: i64) -> String {
     if hours < 24 {
         return format!("{hours}h {}m", minutes % 60);
     }
-    format!("{}d {}h", hours / 24, hours % 24)
+    let days = hours / 24;
+    if days >= 30 {
+        format!("{days}d")
+    } else {
+        format!("{days}d {}h", hours % 24)
+    }
 }
 
 fn local(at: Timestamp, utc_offset_secs: i32) -> Option<OffsetDateTime> {
@@ -312,6 +319,71 @@ pub(super) fn deadline_date_tone(seconds: i64) -> Tone {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DeadlineKind {
+    Meter,
+    Balance,
+    Reset { queued: bool },
+    Attention,
+}
+
+pub(super) fn deadline_cells(
+    at: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+    kind: DeadlineKind,
+) -> (Cell, Cell) {
+    let Some(at) = at else {
+        let date = match kind {
+            DeadlineKind::Meter => "not reported",
+            DeadlineKind::Balance | DeadlineKind::Reset { .. } => "no expiry",
+            DeadlineKind::Attention => "-",
+        };
+        return (Cell::styled("-", Tone::Dim), Cell::styled(date, Tone::Dim));
+    };
+    if at <= now {
+        let date = deadline_date(at, now, utc_offset_secs);
+        return match kind {
+            DeadlineKind::Balance => (
+                Cell::styled("expired", Tone::Crit),
+                Cell::styled(date, Tone::Crit),
+            ),
+            DeadlineKind::Attention => (
+                Cell::styled("now", Tone::Crit),
+                Cell::styled(date, Tone::Crit),
+            ),
+            DeadlineKind::Meter => (Cell::styled("-", Tone::Dim), Cell::styled(date, Tone::Dim)),
+            DeadlineKind::Reset { .. } => (
+                Cell::styled("expired", Tone::Dim),
+                Cell::styled(date, Tone::Dim),
+            ),
+        };
+    }
+    let seconds = at.0.saturating_sub(now.0);
+    let in_text = rel(seconds);
+    let date_text = deadline_date(at, now, utc_offset_secs);
+    let (in_tone, date_tone) = match kind {
+        DeadlineKind::Reset { queued: true } => (Tone::Dim, Tone::Dim),
+        DeadlineKind::Balance => {
+            let tone = if seconds <= DAY {
+                Tone::Crit
+            } else if seconds <= 14 * DAY {
+                Tone::Warn
+            } else {
+                Tone::Dim
+            };
+            (tone, tone)
+        }
+        DeadlineKind::Meter | DeadlineKind::Reset { queued: false } | DeadlineKind::Attention => {
+            (deadline_tone(seconds), deadline_date_tone(seconds))
+        }
+    };
+    (
+        Cell::styled(in_text, in_tone),
+        Cell::styled(date_text, date_tone),
+    )
+}
+
 pub fn full_date(at: Timestamp, now: Timestamp, utc_offset_secs: i32, with_year: bool) -> String {
     let (Some(then), Some(today)) = (local(at, utc_offset_secs), local(now, utc_offset_secs))
     else {
@@ -362,12 +434,83 @@ pub fn short_identity(identity: &str) -> String {
     }
 }
 
-pub(super) fn table_account_label(group: &ProviderGroup, account: &AccountQuota) -> String {
+fn region_display(region: &str) -> &str {
+    match region.trim() {
+        "cn" => "China",
+        "global" => "Global",
+        "sgp" => "Singapore",
+        "ams" => "Amsterdam",
+        other => other,
+    }
+}
+
+fn account_region(account: &AccountQuota) -> Option<&str> {
+    account.facts.iter().find_map(|fact| match fact {
+        Fact::Region(region) if !region.trim().is_empty() => Some(region_display(region)),
+        _ => None,
+    })
+}
+
+pub(super) fn account_identity_spans(group: &ProviderGroup, account: &AccountQuota) -> Vec<Span> {
     let compact = compact_account_label(group.provider, group.name, &account.label);
+    if group.provider.is_generic_placeholder_label(&compact) {
+        if group.accounts.len() > 1 {
+            if let Some(region) = account_region(account) {
+                let unique_regions = group
+                    .accounts
+                    .iter()
+                    .filter(|other| other.id != account.id)
+                    .all(|other| account_region(other) != Some(region));
+                if unique_regions {
+                    return vec![Span::dim(region)];
+                }
+            }
+            return vec![Span::dim(format!("#{}", account.short()))];
+        }
+        return vec![Span::dim("default")];
+    }
+    let mut spans = vec![Span::strong(compact)];
     if account.is_duplicate() {
-        format!("{compact} #{}", account.short())
+        spans.push(Span::dim(format!(" #{}", account.short())));
+    }
+    spans
+}
+
+pub fn account_identity_text(group: &ProviderGroup, account: &AccountQuota) -> String {
+    account_identity_spans(group, account)
+        .into_iter()
+        .map(|span| span.text)
+        .collect()
+}
+
+pub(super) fn format_matched_profiles(
+    profiles: &[MatchedLocalProfile],
+    max_width: usize,
+) -> String {
+    let Some(first) = profiles.first() else {
+        return String::new();
+    };
+    if profiles.len() == 1 {
+        if let Some(alias) = first.alias.as_deref().filter(|a| !a.is_empty()) {
+            let with_alias = format!("↳ {} ({alias})", first.display_path);
+            if width(&with_alias) <= max_width {
+                return with_alias;
+            }
+        }
+        return format!("↳ {}", first.display_path);
+    }
+    let joined = format!(
+        "↳ {}",
+        profiles
+            .iter()
+            .map(|p| p.display_path.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if width(&joined) <= max_width {
+        joined
     } else {
-        compact
+        format!("↳ {} +{}", first.display_path, profiles.len() - 1)
     }
 }
 

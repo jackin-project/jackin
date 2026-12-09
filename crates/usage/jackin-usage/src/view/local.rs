@@ -34,6 +34,11 @@ pub fn overview_rollup_lines(inventory: &LocalInventory, ctx: &Ctx) -> Vec<Line>
         .iter()
         .filter(|p| is_active_30d(p, inventory.generated_at))
         .count();
+    let matched = inventory
+        .profiles
+        .iter()
+        .filter(|p| p.linked.is_some())
+        .count();
     let total_tokens: u64 = inventory
         .profiles
         .iter()
@@ -43,6 +48,9 @@ pub fn overview_rollup_lines(inventory: &LocalInventory, ctx: &Ctx) -> Vec<Line>
         Part::new(format!("{total} discovered"), Tone::Plain),
         Part::new(format!("{active_30d} active (30d)"), Tone::Plain),
     ];
+    if matched > 0 {
+        parts.push(Part::new(format!("{matched} matched"), Tone::Plain));
+    }
     if total_tokens > 0 {
         parts.push(Part::new(
             format!("{} local tokens", text::number(total_tokens as f64)),
@@ -343,11 +351,11 @@ fn dormant_summary_line(dormant: &[&LocalProfile], ctx: Ctx) -> Line {
 
 pub(crate) fn format_provider_linked(profile: &LocalProfile) -> String {
     if let Some(linked) = &profile.linked {
-        let pname = linked.provider.metric_group();
+        let pname = linked.provider.display_name();
         return format!("{pname} · {}", jackin_core::plain(&linked.label));
     }
     if let Some(provider) = profile.routing.inferred_provider {
-        let pname = provider.metric_group();
+        let pname = provider.display_name();
         if let Some(host) = &profile.routing.endpoint_host {
             return format!("{pname} · {}", jackin_core::plain(host));
         }

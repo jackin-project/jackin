@@ -291,7 +291,7 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
         &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
         &secret,
     )?;
-    let kimi_acct_id = reg.add(
+    let _kimi_acct_id = reg.add(
         &write,
         UsageProvider::Kimi,
         "kimi-team",
@@ -354,9 +354,7 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
         .iter()
         .find(|p| p.display_path == "~/.claude-kimi")
         .ok_or("missing ~/.claude-kimi")?;
-    let linked_kimi = kimi.linked.as_ref().ok_or("expected kimi link")?;
-    assert_eq!(linked_kimi.account_id, kimi_acct_id);
-    assert_eq!(linked_kimi.match_kind, LinkMatchKind::UniqueProvider);
+    assert!(kimi.linked.is_none());
 
     let json_str = serde_json::to_string(&inv)?;
     assert!(!json_str.contains("alice@example.com"));
@@ -433,7 +431,7 @@ async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom
         &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
         &secret,
     )?;
-    let kimi_id = reg.add(
+    let _kimi_id = reg.add(
         &write,
         UsageProvider::Kimi,
         "kimi-main",
@@ -490,10 +488,7 @@ async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom
         .iter()
         .find(|p| p.display_path == "~/.claude-kimi")
         .ok_or("missing ~/.claude-kimi")?;
-    assert_eq!(
-        claude_kimi.linked.as_ref().map(|l| l.account_id),
-        Some(kimi_id)
-    );
+    assert!(claude_kimi.linked.is_none());
 
     let concealed = scan_local_profiles(
         &fs,
@@ -610,6 +605,182 @@ alias evil2='omp --profile ../outside'
         !inv.profiles
             .iter()
             .any(|p| p.display_path.contains("outside"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_without_forcing()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join(DATABASE_PATH);
+    let mut reg = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+    let write = CriticalWrite::begin();
+    let secret = SecretBytes::new(b"{}".to_vec());
+    let kimi_key = jackin_core::Secret::new("sk-kimi-secret-123".to_owned());
+
+    let claude_acct_id = reg.add(
+        &write,
+        UsageProvider::Claude,
+        "Claude Account",
+        &CandidateIdentity::OAuth(Some("acct-uuid-1/org-uuid-1".to_owned())),
+        &secret,
+    )?;
+    let codex_acct_id = reg.add(
+        &write,
+        UsageProvider::ChatGpt,
+        "ChatGPT Account",
+        &CandidateIdentity::OAuth(Some("chatgpt-acct-9/dev@example.com".to_owned())),
+        &secret,
+    )?;
+    let kimi_acct_id = reg.add(
+        &write,
+        UsageProvider::Kimi,
+        "Kimi Code",
+        &CandidateIdentity::api_key(&kimi_key),
+        &secret,
+    )?;
+    let zai_acct_id = reg.add(
+        &write,
+        UsageProvider::Zai,
+        "Z.AI Account",
+        &CandidateIdentity::api_key(&jackin_core::Secret::new("zai-secret-other".to_owned())),
+        &secret,
+    )?;
+    let _ = zai_acct_id;
+
+    let fs = MemFs::new();
+    let home = host("/Users/tester")?;
+    fs.create_dir_all(&home).await?;
+
+    write_mem(
+        &fs,
+        "/Users/tester/.claude/.claude.json",
+        br#"{"oauthAccount":{"accountUuid":"acct-uuid-1","organizationUuid":"org-uuid-1"}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.codex/auth.json",
+        br#"{"auth_mode":"chatgpt","tokens":{"account_id":"chatgpt-acct-9"}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.claude-kimi/settings.json",
+        br#"{"env":{"ANTHROPIC_BASE_URL":"https://api.moonshot.ai/anthropic","ANTHROPIC_AUTH_TOKEN":"sk-kimi-secret-123"}}"#,
+    )
+    .await?;
+    write_mem(
+        &fs,
+        "/Users/tester/.claude-zai/settings.json",
+        br#"{"env":{"ANTHROPIC_BASE_URL":"https://api.z.ai/api/anthropic","ANTHROPIC_AUTH_TOKEN":"zai-wrong-key"}}"#,
+    )
+    .await?;
+
+    let inv = scan_local_profiles(
+        &fs,
+        &EnvSnapshot::default(),
+        &home,
+        NOW,
+        OFFSET,
+        Some(&reg),
+        false,
+    )
+    .await;
+
+    let claude = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude")
+        .ok_or("missing ~/.claude")?;
+    assert_eq!(
+        claude.linked.as_ref().map(|l| (l.account_id, l.match_kind)),
+        Some((claude_acct_id, LinkMatchKind::AccountId))
+    );
+
+    let codex = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.codex")
+        .ok_or("missing ~/.codex")?;
+    assert_eq!(
+        codex.linked.as_ref().map(|l| (l.account_id, l.match_kind)),
+        Some((codex_acct_id, LinkMatchKind::AccountId))
+    );
+
+    let kimi = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude-kimi")
+        .ok_or("missing ~/.claude-kimi")?;
+    assert_eq!(
+        kimi.linked.as_ref().map(|l| (l.account_id, l.match_kind)),
+        Some((kimi_acct_id, LinkMatchKind::ApiKey))
+    );
+
+    let zai = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.claude-zai")
+        .ok_or("missing ~/.claude-zai")?;
+    assert!(zai.linked.is_none());
+
+    let json_str = serde_json::to_string(&inv)?;
+    assert!(!json_str.contains("sk-kimi-secret-123"));
+    assert!(!json_str.contains("zai-wrong-key"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn linking_preserves_email_match_when_account_label_matches_own_email() -> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join(DATABASE_PATH);
+    let mut reg = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
+    let write = CriticalWrite::begin();
+    let secret = SecretBytes::new(b"{}".to_vec());
+
+    let codex_id = reg.add(
+        &write,
+        UsageProvider::ChatGpt,
+        "dev@example.com",
+        &CandidateIdentity::OAuth(Some("chatgpt-acct-9/dev@example.com".to_owned())),
+        &secret,
+    )?;
+
+    let fs = MemFs::new();
+    let home = host("/Users/tester")?;
+    fs.create_dir_all(&home).await?;
+    let header = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"alg":"none"}"#,
+    );
+    let payload = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"email":"dev@example.com"}"#,
+    );
+    let auth_json =
+        format!(r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{header}.{payload}.sig"}}}}"#);
+    write_mem(&fs, "/Users/tester/.codex/auth.json", auth_json.as_bytes()).await?;
+
+    let inv = scan_local_profiles(
+        &fs,
+        &EnvSnapshot::default(),
+        &home,
+        NOW,
+        OFFSET,
+        Some(&reg),
+        false,
+    )
+    .await;
+    let codex = inv
+        .profiles
+        .iter()
+        .find(|p| p.display_path == "~/.codex")
+        .ok_or("missing ~/.codex")?;
+    assert_eq!(
+        codex.linked.as_ref().map(|l| (l.account_id, l.match_kind)),
+        Some((codex_id, LinkMatchKind::Email))
     );
     Ok(())
 }

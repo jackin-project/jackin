@@ -1,39 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::{FileKind, FileSystem, HostPath, Timestamp};
-use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+use std::collections::BTreeMap;
 
-use super::{ExtractedProfile, LocalAuthKind, read_regular_text};
+use jackin_core::{FileKind, FileSystem, HostPath, Timestamp};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use super::{ExtractedProfile, LocalAuthKind, jwt_email, read_regular_text};
 use crate::accounts::UsageProvider;
 
-struct TopLevelKeys(Vec<String>);
-
-impl<'de> serde::Deserialize<'de> for TopLevelKeys {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct KeysVisitor;
-        impl<'de> Visitor<'de> for KeysVisitor {
-            type Value = TopLevelKeys;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut keys = Vec::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    let _: IgnoredAny = map.next_value()?;
-                    keys.push(key);
-                }
-                Ok(TopLevelKeys(keys))
-            }
-        }
-        deserializer.deserialize_map(KeysVisitor)
-    }
+#[derive(Deserialize)]
+struct GrokAuthEntry {
+    key: Option<String>,
+    email: Option<String>,
 }
 
 pub(super) async fn extract(
@@ -69,13 +49,18 @@ pub(super) async fn extract(
     out.metrics.sessions_total = sessions_count;
 
     if let Some(raw) = read_regular_text(fs, dir, "auth.json").await
-        && let Ok(TopLevelKeys(keys)) = serde_json::from_str::<TopLevelKeys>(&raw)
+        && let Ok(entries) = serde_json::from_str::<BTreeMap<String, GrokAuthEntry>>(&raw)
     {
-        for key in keys {
+        for (key, entry) in entries {
             if let Some(account_id) = key.strip_prefix("https://auth.x.ai::")
                 && !account_id.trim().is_empty()
             {
                 out.hints.account_id = Some(account_id.trim().to_owned());
+                out.hints.email = entry
+                    .email
+                    .map(|e| e.trim().to_owned())
+                    .filter(|e| !e.is_empty())
+                    .or_else(|| entry.key.as_deref().and_then(jwt_email));
                 out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
                 break;
             }

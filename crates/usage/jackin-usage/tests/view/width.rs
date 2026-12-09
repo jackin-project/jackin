@@ -207,9 +207,7 @@ fn detail_card_provider_and_account_headers_stop_at_140_columns() -> Result<()> 
             .ok_or("Claude heading")?;
         let header = shown
             .lines()
-            .find(|line| {
-                line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
-            })
+            .find(|line| line.starts_with("  work@example.com ") && line.contains("fetched"))
             .ok_or("Claude account header")?;
         assert_eq!(heading.width(), expected, "{heading}");
         assert_eq!(header.width(), expected, "{header}");
@@ -267,7 +265,7 @@ fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
     for width in [40u16, 50, 60, 80, 119] {
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
-        for plan in ["Google AI Ultra", "Muse Code Max Usage", "SuperGrok Heavy"] {
+        for plan in ["Google AI Ultra", "Muse Code Max", "SuperGrok Heavy"] {
             assert!(
                 shown.contains(plan),
                 "{width}: missing plan {plan}\n{shown}"
@@ -275,7 +273,7 @@ fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
         }
         assert!(!shown.contains("Google AI …"), "{width}: {shown}");
         assert!(!shown.contains("Muse Code Max…"), "{width}: {shown}");
-        assert!(shown.contains("resets in 2d 15h"), "{width}: {shown}");
+        assert!(shown.contains("2d 15h"), "{width}: {shown}");
         assert!(shown.contains("reset 11h 26m ago"), "{width}: {shown}");
     }
     Ok(())
@@ -567,5 +565,63 @@ fn stale_browser_capture_command_stays_atomic_in_summary_at_60_columns() -> Resu
         shown.lines().any(|line| line.trim() == expected),
         "capture command split across lines at 60 cols:\n{shown}"
     );
+    Ok(())
+}
+
+#[test]
+fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_commands_or_short_ids()
+-> Result<()> {
+    let seeded = Seeded::new()?;
+    let view = seeded.view(&ViewFilter::default(), NOW)?;
+    let (dup_keep, dup_remove) = view
+        .attention
+        .iter()
+        .find_map(|item| match item {
+            jackin_usage::view::Attention::Duplicate { accounts, remove } => {
+                let keep = accounts.iter().copied().find(|id| id != remove)?;
+                Some((keep, *remove))
+            }
+            _ => None,
+        })
+        .ok_or("missing duplicate attention entry")?;
+    let keep_short = jackin_usage::view::short_id(dup_keep);
+    let rm_short = jackin_usage::view::short_id(dup_remove);
+    let rm_cmd = format!("jackin account usage rm {dup_remove}");
+
+    for width in [100u16, 112, 120, 130] {
+        let rendered = text(&view, width, Report::Usage);
+        assert_fits(&rendered, width);
+        assert!(!rendered.contains("NEAR LIMIT"), "{width}:\n{rendered}");
+        assert!(!rendered.contains("EXPIRING"), "{width}:\n{rendered}");
+        let attention = rendered
+            .split("\nStale")
+            .next()
+            .ok_or("missing Needs attention section")?;
+        if width == 130 {
+            assert!(
+                attention.contains('┌'),
+                "expected 130-col attention table:\n{attention}"
+            );
+        }
+        assert!(
+            !attention.contains("in 1d 0h")
+                && attention.contains("now")
+                && attention.contains("23 Nov"),
+            "expected past deadline to render as `now` / `23 Nov` at {width} cols:\n{attention}"
+        );
+        assert!(
+            attention.lines().any(|line| line.contains(&rm_cmd)),
+            "expected full rm command without ellipsis at {width} cols:\n{attention}"
+        );
+        assert!(
+            attention.contains(&format!("#{rm_short}"))
+                && attention.contains(&format!("Duplicate of #{keep_short}")),
+            "expected DUPLICATE row to target #{rm_short} and name #{keep_short} at {width} cols:\n{attention}"
+        );
+        assert!(
+            !attention.contains("DUPLICA…"),
+            "expected untruncated DUPLICATE status tag at {width} cols:\n{attention}"
+        );
+    }
     Ok(())
 }

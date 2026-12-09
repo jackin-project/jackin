@@ -11,21 +11,52 @@ pub struct UsageProduct {
 }
 
 impl UsageProvider {
-    pub fn metric_group(self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
-            Self::ChatGpt => "ChatGPT",
+            Self::ChatGpt => "OpenAI",
+            Self::OpenAiPlatform => "OpenAI API",
+            Self::Antigravity => "Google AI",
+            Self::GoogleCloudBilling => "Google Cloud",
             Self::Muse => "Muse",
             Self::Grok => "Grok",
             Self::Kimi => "Kimi",
-            Self::Zai => "Z.ai",
+            Self::Zai => "Z.AI",
             Self::MiniMax => "MiniMax",
             Self::Mimo => "MiMo",
-            Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::OpenRouter => "OpenRouter",
-            Self::OpenAiPlatform => "OpenAI Platform",
-            Self::GoogleCloudBilling => "Google Cloud",
+        }
+    }
+
+    pub fn is_generic_placeholder_label(self, label: &str) -> bool {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let display_lower = self.display_name().to_ascii_lowercase();
+        if lower == "default"
+            || lower == display_lower
+            || lower == self.as_str().to_ascii_lowercase()
+            || lower == format!("{display_lower} account")
+        {
+            return true;
+        }
+        match self {
+            Self::Mimo => matches!(lower.as_str(), "mimo token plan" | "mimo balance"),
+            Self::Kimi => lower == "kimi code",
+            Self::MiniMax => matches!(lower.as_str(), "minimax token plan" | "minimax balance"),
+            Self::Muse => lower == "muse code account",
+            Self::ChatGpt => lower == "chatgpt account",
+            Self::Antigravity => matches!(lower.as_str(), "google account" | "antigravity account"),
+            Self::OpenAiPlatform
+            | Self::GoogleCloudBilling
+            | Self::Claude
+            | Self::Grok
+            | Self::Zai
+            | Self::OpenCode
+            | Self::OpenRouter => false,
         }
     }
 }
@@ -33,14 +64,7 @@ impl UsageProvider {
 pub fn providers() -> impl Iterator<Item = UsageProduct> {
     UsageProvider::ALL.into_iter().map(|provider| UsageProduct {
         id: provider.as_str(),
-        name: match provider {
-            UsageProvider::ChatGpt => "ChatGPT / Codex",
-            UsageProvider::OpenAiPlatform => "OpenAI Platform",
-            UsageProvider::GoogleCloudBilling => "Google Cloud",
-            UsageProvider::Antigravity => "Antigravity (Google AI)",
-            UsageProvider::Zai => "Z.AI",
-            _ => provider.metric_group(),
-        },
+        name: provider.display_name(),
         provider,
     })
 }
@@ -58,7 +82,7 @@ pub fn info_only() -> impl Iterator<Item = InfoProduct> {
         id: "gemini-app",
         name: "Gemini app (web)",
         reason: "chat limits are not tracked; there is no usage source",
-        hint: "Google AI plan quotas appear under Antigravity (Google AI).",
+        hint: "Google AI plan quotas appear under Google AI.",
     }]
     .into_iter()
 }

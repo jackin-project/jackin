@@ -8,8 +8,8 @@ use serde::Deserialize;
 
 use super::{
     ExtractedProfile, LocalAuthKind, classify_endpoint_url, classify_provider_name, day_windows,
-    is_plain_table, normalize_epoch, parse_rfc3339_or_epoch, query_image, read_regular_text,
-    top_models_from_map,
+    fingerprint_secret, is_plain_table, jwt_email, normalize_epoch, parse_rfc3339_or_epoch,
+    query_image, read_regular_text, top_models_from_map,
 };
 use crate::accounts::UsageProvider;
 
@@ -23,12 +23,15 @@ const CODEX_CAPTURE_LIMITS: CaptureLimits = CaptureLimits {
 #[derive(Deserialize)]
 struct CodexAuth {
     auth_mode: Option<String>,
+    #[serde(rename = "OPENAI_API_KEY")]
+    openai_api_key: Option<String>,
     tokens: Option<CodexAuthTokens>,
 }
 
 #[derive(Deserialize)]
 struct CodexAuthTokens {
     account_id: Option<String>,
+    id_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -151,31 +154,8 @@ pub(super) async fn extract(
         out.metrics.last_active = last_active;
     }
 
-    if let Some(raw) = read_regular_text(fs, dir, "auth.json").await
-        && let Ok(auth) = serde_json::from_str::<CodexAuth>(&raw)
-    {
-        if let Some(account_id) = auth
-            .tokens
-            .and_then(|t| t.account_id)
-            .filter(|s| !s.trim().is_empty())
-        {
-            out.hints.account_id = Some(account_id);
-        }
-        match auth.auth_mode.as_deref().map(str::trim) {
-            Some("chatgpt" | "oauth") => {
-                out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
-                out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
-            }
-            Some("api_key" | "apikey") => {
-                out.routing.auth_kind = LocalAuthKind::ApiKey;
-                out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
-            }
-            _ if out.hints.account_id.is_some() => {
-                out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
-                out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
-            }
-            _ => {}
-        }
+    if let Some(raw) = read_regular_text(fs, dir, "auth.json").await {
+        apply_auth_json(&mut out, &raw);
     }
 
     if let Some(raw) = read_regular_text(fs, dir, "config.toml").await
@@ -205,6 +185,38 @@ pub(super) async fn extract(
     }
 
     out
+}
+
+fn apply_auth_json(out: &mut ExtractedProfile, raw: &str) {
+    let Ok(auth) = serde_json::from_str::<CodexAuth>(raw) else {
+        return;
+    };
+    if let Some(tokens) = auth.tokens {
+        if let Some(account_id) = tokens.account_id.filter(|s| !s.trim().is_empty()) {
+            out.hints.account_id = Some(account_id.trim().to_owned());
+        }
+        if let Some(id_token) = tokens.id_token.as_deref() {
+            out.hints.email = jwt_email(id_token);
+        }
+    }
+    if let Some(api_key) = auth.openai_api_key.as_deref() {
+        out.hints.key_fingerprint = fingerprint_secret(api_key);
+    }
+    match auth.auth_mode.as_deref().map(str::trim) {
+        Some("chatgpt" | "oauth") => {
+            out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
+            out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
+        }
+        Some("api_key" | "apikey") => {
+            out.routing.auth_kind = LocalAuthKind::ApiKey;
+            out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
+        }
+        _ if out.hints.account_id.is_some() => {
+            out.routing.auth_kind = LocalAuthKind::OAuthSubscription;
+            out.routing.inferred_provider = Some(UsageProvider::ChatGpt);
+        }
+        _ => {}
+    }
 }
 
 async fn find_highest_state_db(fs: &dyn FileSystem, dir: &HostPath) -> Option<HostPath> {

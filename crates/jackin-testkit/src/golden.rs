@@ -27,6 +27,14 @@ fn redact(actual: &str, ids: &[Uuid]) -> String {
     for (real, fake) in &pairs {
         text = text.replace(&real[..8], &fake[..8]);
     }
+    for len in (1..8).rev() {
+        for (real, fake) in &pairs {
+            text = text.replace(
+                &format!("#{}…", &real[..len]),
+                &format!("#{}…", &fake[..len]),
+            );
+        }
+    }
     text
 }
 

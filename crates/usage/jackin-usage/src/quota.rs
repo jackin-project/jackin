@@ -127,6 +127,19 @@ fn percent(used: f64, reset: Option<i64>, period: i64) -> Value {
     )
 }
 
+pub(crate) fn normalize_plan_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    for suffix in [" Plan Usage", " Usage"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim_end();
+        }
+    }
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.replace("Z.ai", "Z.AI"))
+}
+
 fn blank() -> Value {
     json!({"resources":{}})
 }
@@ -142,11 +155,21 @@ async fn muse(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         )
         .await?;
     let mut out = blank();
+    if let Some(email) = body["user_email"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out["accountEmail"] = json!(email);
+    }
     if !body["is_subs_active"].as_bool().ok_or(INVALID)? {
         out["notice"] = json!("No Muse Code subscription on this account.");
         return Ok(out);
     }
-    if let Some(plan) = body["subs_tier_name"].as_str() {
+    if let Some(plan) = body["subs_tier_name"]
+        .as_str()
+        .and_then(normalize_plan_name)
+    {
         out["plan"] = json!(plan);
     }
     let usage = &body["subs_usage"];
@@ -227,7 +250,7 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 Some("go-teams") => Some("Go Teams"),
                 _ => None,
             };
-            if let Some(name) = name {
+            if let Some(name) = name.and_then(normalize_plan_name) {
                 out["plan"] = json!(name);
             }
         }
@@ -294,8 +317,7 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .await
             && let Some(plan) = settings["subscription_tier_display"]
                 .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .and_then(normalize_plan_name)
         {
             out["plan"] = json!(plan);
         }

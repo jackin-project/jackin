@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 
 use jackin_core::Timestamp;
 
 use super::card;
 use super::model::{
-    AccountQuota, Attention, Meter, Note, ProviderGroup, SHORT_ID, UsageView, Used, short_id,
+    AccountQuota, Attention, Currency, Meter, Note, ProviderGroup, SHORT_ID, Unit, UsageView, Used,
+    short_id,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
-use super::text::{self, IdForm, Part};
+use super::resets;
+use super::text::{self, DeadlineKind, IdForm, Part};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 pub const ACCOUNTS_TABLE_MIN_WIDTH: u16 = 120;
@@ -39,8 +42,25 @@ struct AccountBlock<'a> {
 
 enum Content<'a> {
     Meter(&'a Meter),
+    ResetBucket {
+        kind: &'a str,
+        queued: bool,
+        expires_at: Timestamp,
+        remaining: u128,
+    },
+    InlineBalance {
+        label: &'a str,
+        amount: f64,
+        unit: Unit,
+        approx: Option<(f64, Currency)>,
+        expires_at: Option<Timestamp>,
+    },
     Note(&'a Note),
     Wide(Vec<Part>),
+}
+
+pub(super) fn is_subscription_extra_balance(key: &str) -> bool {
+    key == "credits" || key == "payAsYouGo" || key == "booster" || key.ends_with("/booster")
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +110,7 @@ pub fn accounts_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             group
                 .accounts
                 .iter()
-                .filter(|account| !account.is_balance_only() || !account.is_healthy_live())
+                .filter(|account| account.is_subscription_account(group.provider))
                 .enumerate()
                 .map(|(index, account)| AccountBlock {
                     first_in_group: index == 0,
@@ -142,13 +162,7 @@ pub fn accounts_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
 
     let geometry = Geometry { widths };
     let rows = table_rows(&blocks, view, Some(&geometry));
-    let visible = blocks.len();
-    let total = view.account_count();
-    let heading = if visible == total {
-        format!("Accounts ({visible})")
-    } else {
-        format!("Accounts ({visible} of {total})")
-    };
+    let heading = format!("Subscriptions ({})", blocks.len());
     let mut lines = vec![Line::of(vec![Span::strong(heading)])];
     lines.extend(render::table_rich(HEADERS, ALIGNS, &rows, |widths| {
         *widths = geometry.widths;
@@ -178,7 +192,7 @@ fn shrink(
     full: usize,
     short: usize,
 ) {
-    widths[3] = USAGE_WIDTH;
+    widths[3] = widths[3].max(USAGE_WIDTH);
     let mut minimums = HEADERS.map(text::width);
     minimums[1] = account_floor;
     minimums[3] = USAGE_WIDTH;
@@ -201,6 +215,7 @@ fn shrink(
         [locked, locked, locked, locked, locked, locked, 8],
         [locked, locked, locked, locked, 7, locked, locked],
         [locked, locked, locked, locked, 6, locked, locked],
+        [locked, locked, locked, USAGE_WIDTH, locked, locked, locked],
         minimums,
     ] {
         let floors = std::array::from_fn(|column| floors[column].max(minimums[column]));
@@ -234,94 +249,152 @@ fn reserve_command_room(
     }
 }
 
-impl AccountBlock<'_> {
-    fn push_rows(&self, rows: &mut Vec<RowKind>, view: &UsageView, geometry: Option<&Geometry>) {
-        let account = self.account;
-        let note = account.notes.first().filter(|_| account.main.is_none());
-        let failure = match &account.outcome {
-            LastOutcome::Failed { message, .. } if account.main.is_none() && note.is_none() => {
-                Some(single_line(message))
+fn collect_inline_notes(account: &AccountQuota, now: Timestamp) -> Vec<Content<'_>> {
+    let mut inline_notes = Vec::new();
+    let mut seen_resets = false;
+    for note in &account.notes {
+        match note {
+            Note::Resets(_) => {
+                if !seen_resets {
+                    seen_resets = true;
+                    for ((kind, queued, expires_at), remaining) in
+                        resets::reset_buckets(account, now)
+                    {
+                        inline_notes.push(Content::ResetBucket {
+                            kind,
+                            queued,
+                            expires_at,
+                            remaining,
+                        });
+                    }
+                }
             }
-            _ => None,
-        };
-        let failed_only = failure.is_some();
-        let (summary, remaining) = failure
-            .as_deref()
-            .map_or(("", ""), |message| failure_summary(message, geometry));
-
-        let mut children = Vec::new();
-        if let Some(part) = account.main.as_ref().and_then(quantity) {
-            children.push(Content::Wide(vec![part]));
-        }
-        children.extend(account.secondary.iter().map(Content::Meter));
-        children.extend(
-            account
-                .notes
-                .iter()
-                .skip(usize::from(note.is_some()))
-                .map(Content::Note),
-        );
-        children.extend(
-            self.alerts(view, failed_only, remaining)
-                .into_iter()
-                .map(Content::Wide),
-        );
-
-        let display_label =
-            text::compact_account_label(self.group.provider, self.group.name, &account.label);
-        let mut label = Cell::styled(single_line(&display_label), Tone::Strong);
-        if account.is_duplicate() {
-            label
-                .spans
-                .push(Span::dim(format!(" #{}", account.short())));
-        }
-        let primary_width = label.width();
-        if let Some(geometry) = geometry
-            && let [name, short] = label.spans.as_mut_slice()
-        {
-            name.text =
-                text::truncate(&name.text, geometry.widths[1].saturating_sub(short.width()));
-        }
-        let mut moved = None;
-        if let Some(subtitle) = card::account_subtitle(Some(self.group.provider), account) {
-            let subtitle = single_line(&subtitle);
-            if !children.is_empty()
-                && geometry.is_some_and(|geometry| {
-                    primary_width + 3 + text::width(&subtitle) > geometry.widths[1]
-                })
-            {
-                moved = Some(Cell::styled(format!("  · {subtitle}"), Tone::Dim));
-            } else {
-                label.spans.push(Span::dim(format!(" · {subtitle}")));
+            Note::Balance {
+                key,
+                label,
+                amount,
+                unit,
+                approx,
+                expires_at,
+            } => {
+                if is_subscription_extra_balance(key) {
+                    inline_notes.push(Content::InlineBalance {
+                        label,
+                        amount: *amount,
+                        unit: *unit,
+                        approx: *approx,
+                        expires_at: *expires_at,
+                    });
+                }
             }
+            _ => inline_notes.push(Content::Note(note)),
         }
+    }
+    inline_notes
+}
 
-        let provider = if self.first_in_group {
-            single_line(self.group.name)
-        } else {
-            Cow::Borrowed("")
-        };
-        let provider_cell = single(Cell::plain(provider));
-        let updated_cell = if failed_only {
-            Cell::styled("failed", Tone::Crit)
-        } else {
-            updated(account, view.now)
-        };
-        if let Some(note) = note {
+fn account_sub_cells(account: &AccountQuota, geometry: Option<&Geometry>) -> VecDeque<Cell> {
+    let mut cells = VecDeque::new();
+    if let Some(plan) = account.plan.as_deref().filter(|p| !p.trim().is_empty()) {
+        cells.push_back(Cell::styled(single_line(plan), Tone::Dim));
+    }
+    if !account.matched_profiles.is_empty() {
+        let max_w = geometry.map_or(usize::MAX, |g| g.widths[1]);
+        let formatted = text::format_matched_profiles(&account.matched_profiles, max_w);
+        if !formatted.is_empty() {
+            cells.push_back(Cell::styled(formatted, Tone::Dim));
+        }
+    }
+    cells
+}
+
+#[expect(clippy::too_many_arguments, reason = "table row builder context")]
+fn push_unmetered_rows(
+    rows: &mut Vec<RowKind>,
+    provider_cell: Segment,
+    label: Cell,
+    updated_cell: Cell,
+    first_note: bool,
+    failed_only: bool,
+    summary: &str,
+    inline_notes: Vec<Content<'_>>,
+    alerts: Vec<Vec<Part>>,
+    next_account_cell: &mut impl FnMut() -> Cell,
+    view: &UsageView,
+    geometry: Option<&Geometry>,
+) {
+    let mut tail = inline_notes;
+    tail.extend(alerts.into_iter().map(Content::Wide));
+    let first = if first_note {
+        Some(tail.remove(0))
+    } else {
+        None
+    };
+    match first {
+        Some(Content::Note(note)) => {
+            let mut dummy = None;
             push_note_rows(
                 rows,
                 [provider_cell, single(label)],
                 note,
                 Branch::Main,
                 Some(updated_cell),
-                &mut moved,
+                &mut dummy,
                 (view, geometry),
             );
-        } else {
+        }
+        Some(Content::ResetBucket {
+            kind,
+            queued,
+            expires_at,
+            remaining,
+        }) => {
             let mut root = vec![provider_cell, single(label)];
-            if let Some(meter) = &account.main {
-                root.extend(meter_cells(meter, Branch::Main, view, geometry));
-            } else if failed_only {
+            root.extend(reset_bucket_cells(
+                kind,
+                queued,
+                expires_at,
+                remaining,
+                Branch::Main,
+                view,
+            ));
+            root.push(single(updated_cell));
+            rows.push(RowKind::Data(root));
+        }
+        Some(Content::InlineBalance {
+            label: bal_label,
+            amount,
+            unit,
+            approx,
+            expires_at,
+        }) => {
+            let mut root = vec![provider_cell, single(label)];
+            root.extend(inline_balance_cells(
+                bal_label,
+                amount,
+                unit,
+                expires_at,
+                Branch::Main,
+                view,
+            ));
+            root.push(single(updated_cell));
+            rows.push(RowKind::Data(root));
+            if let Some((usd, Currency::USD)) = approx {
+                let part = Part::new(format!("≈ {}", text::money(usd, Currency::USD)), Tone::Dim);
+                push_wide(
+                    rows,
+                    next_account_cell(),
+                    Branch::Quantity {
+                        parent_last: tail.is_empty(),
+                    },
+                    &[part],
+                    geometry,
+                );
+            }
+        }
+        _ => {
+            let mut root = vec![provider_cell, single(label)];
+            if failed_only {
                 root.extend([
                     single(Cell::styled("! refresh failed", Tone::Crit)),
                     segment(3, Align::Left, Cell::styled(summary, Tone::Crit)),
@@ -335,45 +408,156 @@ impl AccountBlock<'_> {
             root.push(single(updated_cell));
             rows.push(RowKind::Data(root));
         }
+    }
+    push_children_list(rows, next_account_cell, tail, view, geometry);
+}
 
-        let count = children.len();
-        for (index, child) in children.into_iter().enumerate() {
-            let last = index + 1 == count;
-            let branch = Branch::Child { last };
-            let account_cell = moved.take().unwrap_or_else(|| Cell::plain(""));
-            match child {
-                Content::Meter(meter) => {
-                    push_child(
-                        rows,
-                        account_cell,
-                        meter_cells(meter, branch, view, geometry),
-                    );
-                    if let Some(part) = quantity(meter) {
-                        push_wide(
-                            rows,
-                            Cell::plain(""),
-                            Branch::Quantity { parent_last: last },
-                            &[part],
-                            geometry,
-                        );
-                    }
-                }
-                Content::Note(note) => {
-                    push_note_rows(
-                        rows,
-                        [single(Cell::plain("")), single(account_cell)],
-                        note,
-                        branch,
-                        None,
-                        &mut None,
-                        (view, geometry),
-                    );
-                }
-                Content::Wide(parts) => push_wide(rows, account_cell, branch, &parts, geometry),
+impl AccountBlock<'_> {
+    fn push_rows(&self, rows: &mut Vec<RowKind>, view: &UsageView, geometry: Option<&Geometry>) {
+        let account = self.account;
+        let has_meters = !account.meter_trees.is_empty();
+        let inline_notes = collect_inline_notes(account, view.now);
+        let first_note = !has_meters && !inline_notes.is_empty();
+        let failure = match &account.outcome {
+            LastOutcome::Failed { message, .. } if !has_meters && !first_note => {
+                Some(single_line(message))
             }
+            _ => None,
+        };
+        let failed_only = failure.is_some();
+        let (summary, remaining) = failure
+            .as_deref()
+            .map_or(("", ""), |message| failure_summary(message, geometry));
+
+        let mut account_sub_cells = account_sub_cells(account, geometry);
+        let mut next_account_cell = || {
+            account_sub_cells
+                .pop_front()
+                .unwrap_or_else(|| Cell::plain(""))
+        };
+
+        let mut label = Cell::from_spans(text::account_identity_spans(self.group, account));
+        if let Some(geometry) = geometry
+            && let [name, short] = label.spans.as_mut_slice()
+        {
+            name.text =
+                text::truncate(&name.text, geometry.widths[1].saturating_sub(short.width()));
+        }
+
+        let provider = if self.first_in_group {
+            single_line(self.group.name)
+        } else {
+            Cow::Borrowed("")
+        };
+        let provider_cell = single(Cell::plain(provider));
+        let updated_cell = if failed_only {
+            Cell::styled("failed", Tone::Crit)
+        } else {
+            updated(account, view.now)
+        };
+
+        let alerts: Vec<Vec<Part>> = self.alerts(view, failed_only, remaining);
+        if has_meters {
+            push_meter_tree_rows(
+                account,
+                rows,
+                provider_cell,
+                label,
+                updated_cell,
+                inline_notes,
+                &alerts,
+                &mut next_account_cell,
+                view,
+                geometry,
+            );
+        } else {
+            push_unmetered_rows(
+                rows,
+                provider_cell,
+                label,
+                updated_cell,
+                first_note,
+                failed_only,
+                summary,
+                inline_notes,
+                alerts,
+                &mut next_account_cell,
+                view,
+                geometry,
+            );
+        }
+
+        while let Some(extra_acc) = account_sub_cells.pop_front() {
+            rows.push(RowKind::Data(vec![
+                single(Cell::plain("")),
+                single(extra_acc),
+                single(Cell::plain("")),
+                segment(3, Align::Left, Cell::plain("")),
+                single(Cell::plain("")),
+            ]));
         }
     }
+}
 
+#[expect(clippy::too_many_arguments, reason = "table row builder context")]
+fn push_meter_tree_rows<'a>(
+    account: &'a AccountQuota,
+    rows: &mut Vec<RowKind>,
+    provider_cell: Segment,
+    label: Cell,
+    updated_cell: Cell,
+    mut inline_notes: Vec<Content<'a>>,
+    alerts: &[Vec<Part>],
+    next_account_cell: &mut impl FnMut() -> Cell,
+    view: &UsageView,
+    geometry: Option<&Geometry>,
+) {
+    let tree_count = account.meter_trees.len();
+    let multi_tree = tree_count > 1;
+    for (tree_idx, tree) in account.meter_trees.iter().enumerate() {
+        let is_first_row = tree_idx == 0;
+        let is_last_tree = tree_idx + 1 == tree_count;
+        let mut tree_children: Vec<Content<'_>> =
+            tree.children.iter().map(Content::Meter).collect();
+        if is_last_tree {
+            tree_children.append(&mut inline_notes);
+        }
+        if is_last_tree && !multi_tree {
+            tree_children.extend(alerts.iter().cloned().map(Content::Wide));
+        }
+        let mut root = if is_first_row {
+            vec![provider_cell.clone(), single(label.clone())]
+        } else {
+            vec![single(Cell::plain("")), single(next_account_cell())]
+        };
+        root.extend(meter_cells(&tree.root, Branch::Main, view, geometry, true));
+        root.push(single(if is_first_row {
+            updated_cell.clone()
+        } else {
+            Cell::plain("")
+        }));
+        rows.push(RowKind::Data(root));
+        if let Some(part) = quantity(&tree.root) {
+            push_wide(
+                rows,
+                next_account_cell(),
+                Branch::Quantity {
+                    parent_last: tree_children.is_empty(),
+                },
+                &[part],
+                geometry,
+            );
+        }
+        push_children_list(rows, next_account_cell, tree_children, view, geometry);
+    }
+    if multi_tree {
+        for alert in alerts {
+            push_wide(rows, next_account_cell(), Branch::Main, alert, geometry);
+        }
+    }
+}
+
+impl AccountBlock<'_> {
     fn alerts(&self, view: &UsageView, failed_only: bool, remaining: &str) -> Vec<Vec<Part>> {
         let account = self.account;
         let mut alerts = Vec::new();
@@ -474,11 +658,164 @@ fn failure_summary<'a>(message: &'a str, geometry: Option<&Geometry>) -> (&'a st
     (message[..split].trim_end(), message[split..].trim_start())
 }
 
+fn push_children_list(
+    rows: &mut Vec<RowKind>,
+    next_account_cell: &mut impl FnMut() -> Cell,
+    children: Vec<Content<'_>>,
+    view: &UsageView,
+    geometry: Option<&Geometry>,
+) {
+    let count = children.len();
+    for (index, child) in children.into_iter().enumerate() {
+        let last = index + 1 == count;
+        let branch = Branch::Child { last };
+        let account_cell = next_account_cell();
+        match child {
+            Content::Meter(meter) => {
+                push_child(
+                    rows,
+                    account_cell,
+                    meter_cells(meter, branch, view, geometry, false),
+                );
+                if let Some(part) = quantity(meter) {
+                    push_wide(
+                        rows,
+                        next_account_cell(),
+                        Branch::Quantity { parent_last: last },
+                        &[part],
+                        geometry,
+                    );
+                }
+            }
+            Content::ResetBucket {
+                kind,
+                queued,
+                expires_at,
+                remaining,
+            } => {
+                push_child(
+                    rows,
+                    account_cell,
+                    reset_bucket_cells(kind, queued, expires_at, remaining, branch, view),
+                );
+            }
+            Content::InlineBalance {
+                label,
+                amount,
+                unit,
+                approx,
+                expires_at,
+            } => {
+                let mut cells = inline_balance_cells(label, amount, unit, expires_at, branch, view);
+                cells.push(single(Cell::plain("")));
+                push_child(rows, account_cell, cells);
+                if let Some((usd, Currency::USD)) = approx {
+                    let part =
+                        Part::new(format!("≈ {}", text::money(usd, Currency::USD)), Tone::Dim);
+                    push_wide(
+                        rows,
+                        next_account_cell(),
+                        Branch::Quantity { parent_last: last },
+                        &[part],
+                        geometry,
+                    );
+                }
+            }
+            Content::Note(note) => {
+                push_note_rows(
+                    rows,
+                    [single(Cell::plain("")), single(account_cell)],
+                    note,
+                    branch,
+                    None,
+                    &mut None,
+                    (view, geometry),
+                );
+            }
+            Content::Wide(parts) => push_wide(rows, account_cell, branch, &parts, geometry),
+        }
+    }
+}
+
+fn reset_bucket_cells(
+    kind: &str,
+    queued: bool,
+    expires_at: Timestamp,
+    remaining: u128,
+    branch: Branch,
+    view: &UsageView,
+) -> Vec<Segment> {
+    let label = format!("{} reset", resets::kind_label(kind));
+    let seconds = expires_at.0.saturating_sub(view.now.0);
+    let (status_text, status_tone) = if queued {
+        (format!("{remaining} queued"), Tone::Dim)
+    } else {
+        let tone = if seconds <= 3 * text::DAY {
+            text::deadline_tone(seconds)
+        } else {
+            Tone::Plain
+        };
+        (format!("{remaining} ready"), tone)
+    };
+    let (in_cell, date_cell) = text::deadline_cells(
+        Some(expires_at),
+        view.now,
+        view.utc_offset_secs,
+        DeadlineKind::Reset { queued },
+    );
+    let mut cells = vec![
+        single(Cell::from_spans(vec![
+            Span::dim(branch.connector()),
+            Span::plain(label),
+        ])),
+        single(Cell::styled(status_text, status_tone)),
+        segment(1, Align::Right, in_cell),
+        single(date_cell),
+    ];
+    if !matches!(branch, Branch::Main) {
+        cells.push(single(Cell::plain("")));
+    }
+    cells
+}
+
+fn inline_balance_cells(
+    label: &str,
+    amount: f64,
+    unit: Unit,
+    expires_at: Option<Timestamp>,
+    branch: Branch,
+    view: &UsageView,
+) -> Vec<Segment> {
+    let usage_cell = match unit {
+        Unit::Credits => Cell::from_spans(vec![
+            Span::plain(text::number(amount)),
+            Span::dim(" credits"),
+        ]),
+        _ => Cell::plain(text::amount(amount, unit)),
+    };
+    let (in_cell, date_cell) = text::deadline_cells(
+        expires_at,
+        view.now,
+        view.utc_offset_secs,
+        DeadlineKind::Balance,
+    );
+    vec![
+        single(Cell::from_spans(vec![
+            Span::dim(branch.connector()),
+            Span::plain(single_line(label)),
+        ])),
+        single(usage_cell),
+        segment(1, Align::Right, in_cell),
+        single(date_cell),
+    ]
+}
+
 fn meter_cells(
     meter: &Meter,
     branch: Branch,
     view: &UsageView,
     geometry: Option<&Geometry>,
+    is_root: bool,
 ) -> Vec<Segment> {
     let mut cells = vec![single(Cell::from_spans(vec![
         Span::dim(branch.connector()),
@@ -513,23 +850,15 @@ fn meter_cells(
         };
         cells.push(segment(2, Align::Left, Cell::styled(timing, Tone::Dim)));
     } else {
-        let (when, date) = match meter.resets_at {
-            Some(at) if at > view.now => (
-                Cell::plain(text::rel(at.0.saturating_sub(view.now.0))),
-                Cell::plain(text::clock(at, view.now, view.utc_offset_secs)),
-            ),
-            Some(at) => (
-                Cell::styled("-", Tone::Dim),
-                Cell::styled(text::clock(at, view.now, view.utc_offset_secs), Tone::Dim),
-            ),
-            None => (
-                Cell::styled("-", Tone::Dim),
-                Cell::styled("not reported", Tone::Dim),
-            ),
-        };
+        let (when, date) = text::deadline_cells(
+            meter.resets_at,
+            view.now,
+            view.utc_offset_secs,
+            DeadlineKind::Meter,
+        );
         cells.extend([segment(1, Align::Right, when), single(date)]);
     }
-    if !matches!(branch, Branch::Main) {
+    if !is_root {
         cells.push(single(Cell::plain("")));
     }
     cells
@@ -608,7 +937,7 @@ fn quantity(meter: &Meter) -> Option<Part> {
     }
 }
 
-fn updated(account: &AccountQuota, now: Timestamp) -> Cell {
+pub(super) fn updated(account: &AccountQuota, now: Timestamp) -> Cell {
     let seconds = account.age(now);
     let age = seconds.map(text::rel);
     let age_text = |prefix: &str, suffix: &str| {

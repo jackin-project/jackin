@@ -69,7 +69,7 @@ fn ansi_output_adds_only_tone_codes_to_the_plain_characters() -> Result<()> {
     assert!(!plain.contains('\u{1b}'));
     assert_eq!(strip_escapes(&ansi), plain);
     assert!(ansi.contains(
-        "\u{1b}[31m███████\u{1b}[0m\u{1b}[2m░\u{1b}[0m \u{1b}[31m 99%\u{1b}[0m used  resets in 5d 8h · Mon 07:00"
+        "\u{1b}[31m███████\u{1b}[0m\u{1b}[2m░\u{1b}[0m \u{1b}[31m 99%\u{1b}[0m used   5d 8h  Mon 07:00"
     ));
     assert!(ansi.contains("\u{1b}[33mreset · fetched 13h 57m ago\u{1b}[0m"));
     assert!(ansi.contains("\u{1b}[1mMuse\u{1b}[0m"));
@@ -138,7 +138,7 @@ fn a_mixed_board_counts_its_stale_readings_and_shows_fresh_ones_plainly() -> Res
     assert!(text.contains("Stale  2 of 14 readings, fetched 15h 33m to 17h 46m ago"));
     let header = text
         .lines()
-        .find(|line| line.starts_with("  work@example.com · Ultra"))
+        .find(|line| line.starts_with("  work@example.com"))
         .ok_or("no Claude header")?;
     assert!(header.ends_with("fetched <1m ago"));
     assert!(!header.contains("stale"));

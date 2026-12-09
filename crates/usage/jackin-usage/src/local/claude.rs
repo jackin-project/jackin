@@ -9,7 +9,7 @@ use time::Date;
 
 use super::{
     ExtractedProfile, LinkHints, LocalAuthKind, LocalMetrics, SECONDS_PER_DAY,
-    classify_endpoint_url, day_windows, read_regular_text, top_models_from_map,
+    classify_endpoint_url, day_windows, fingerprint_secret, read_regular_text, top_models_from_map,
 };
 use crate::accounts::UsageProvider;
 
@@ -79,6 +79,10 @@ struct ClaudeSettingsEnv {
     anthropic_model: Option<String>,
     #[serde(rename = "ANTHROPIC_BASE_URL")]
     anthropic_base_url: Option<String>,
+    #[serde(rename = "ANTHROPIC_AUTH_TOKEN")]
+    anthropic_auth_token: Option<String>,
+    #[serde(rename = "ANTHROPIC_API_KEY")]
+    anthropic_api_key: Option<String>,
 }
 
 pub(super) async fn extract(
@@ -143,6 +147,17 @@ pub(super) async fn extract(
             }
             if matches!(out.routing.auth_kind, LocalAuthKind::Unauthenticated) {
                 out.routing.auth_kind = LocalAuthKind::CustomEndpoint;
+            }
+        }
+        if let Some(token) = settings.env.as_ref().and_then(|env| {
+            env.anthropic_auth_token
+                .as_deref()
+                .or(env.anthropic_api_key.as_deref())
+        }) && let Some(fp) = fingerprint_secret(token)
+        {
+            out.hints.key_fingerprint = Some(fp);
+            if matches!(out.routing.auth_kind, LocalAuthKind::Unauthenticated) {
+                out.routing.auth_kind = LocalAuthKind::ApiKey;
             }
         }
     }

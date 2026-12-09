@@ -264,7 +264,9 @@ impl<'a> LiveRefresh<'a> {
 
     pub(super) fn complete(
         &mut self,
-        name: &str,
+        provider: &str,
+        account: &str,
+        widths: overview::RefreshColumns,
         elapsed: Duration,
         status: Status<'_>,
     ) -> Result<(), CommandError> {
@@ -274,9 +276,11 @@ impl<'a> LiveRefresh<'a> {
             *count = count.saturating_sub(1);
         }
         self.progress.counts.done += 1;
-        let name = one_line(name);
-        let (tag, tone, body, timed, recovery) = match status {
-            Status::Ok => ("  ok      ", Tone::Ok, name, true, None),
+        let provider = one_line(provider);
+        let account = one_line(account);
+        let detail_owned;
+        let (tag, tone, detail, timed, recovery) = match status {
+            Status::Ok => ("  ok      ", Tone::Ok, None, true, None),
             Status::Skipped {
                 reason,
                 text,
@@ -290,29 +294,32 @@ impl<'a> LiveRefresh<'a> {
                             | SkipReason::WithinPollCooldown
                             | SkipReason::BrowserNotConnected
                     );
+                detail_owned = one_line(text);
                 (
                     "  skipped ",
                     Tone::Warn,
-                    format!("{name}: {}", one_line(text)),
+                    Some(detail_owned.as_str()),
                     timed,
                     recovery,
                 )
             }
             Status::Failed { error, recovery } => {
                 self.progress.counts.failed += 1;
+                detail_owned = one_line(error);
                 (
                     "  failed  ",
                     Tone::Crit,
-                    format!("{name}: {}", one_line(error)),
+                    Some(detail_owned.as_str()),
                     true,
                     recovery,
                 )
             }
         };
-        let columns = self.columns();
-        let mut lines = overview::entry(tag, tone, &body, columns);
+        let columns = self.live_columns().min(self.columns());
+        let mut lines =
+            overview::refresh_entry(tag, tone, &provider, &account, widths, detail, columns);
         if timed {
-            time_row(&mut lines, &format_elapsed(elapsed), self.live_columns());
+            time_row(&mut lines, &format_elapsed(elapsed), columns);
         }
         if let Some((id, command)) = recovery {
             lines.extend(overview::recovery_row(id, command, columns));
