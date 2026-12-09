@@ -19,6 +19,7 @@ const OTHER_ACCOUNT: &str = "654321-FEDCBA-109876";
 const GCP_PAGE: &str = "https://console.cloud.google.com/billing/012345-ABCDEF-678901";
 const GCP_CREDITS: &str = "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits";
 const GCP_POST: &str = "https://cloudbilling.clients6.google.com/v1/CloudBilling/GetCredits";
+const GCP_FREETRIAL_GRAPHQL: &str = "https://cloudconsole-pa.clients6.google.com/v3/entityServices/FreetrialEntityService/schemas/FREETRIAL_GRAPHQL:batchGraphql";
 const OPENAI_PAGE: &str = "https://platform.openai.com/settings/organization/billing/overview";
 const OPENAI_GRANTS: &str = "https://api.openai.com/v1/dashboard/billing/credit_grants";
 const OPENAI_OFFER: &str = "https://api.openai.com/v1/dashboard/data_sharing/status";
@@ -97,6 +98,72 @@ fn google_get_and_post_extract_typed_credit_snapshots() -> TestResult {
         );
         assert_eq!(snapshot["resources"]["freeTrial"]["state"], "eligible");
     }
+    Ok(())
+}
+
+#[test]
+fn google_freetrial_graphql_extracts_sgd_credits_expiry_and_active_trial() -> TestResult {
+    let page = page(GCP_PAGE)?;
+    let body = json!({
+        "billingAccountIds": [],
+        "remainingAmount": {"currencyCode": "SGD", "units": 384, "nanos": 830_000_000},
+        "expires_at": 1_801_930_122,
+        "trial_active": true,
+        "label": "Welcome credit",
+    });
+    let bytes = ready(extract_google_cloud_billing(
+        ACCOUNT,
+        &page,
+        &[gcp_response(GCP_FREETRIAL_GRAPHQL, "POST", body)?],
+        NOW,
+    ))?;
+    let (_, snapshot) = build_snapshot(
+        UsageProvider::GoogleCloudBilling,
+        ACCOUNT,
+        &bytes,
+        NOW,
+        None,
+        None,
+    )?;
+    assert_eq!(snapshot["identity"], ACCOUNT);
+    assert_eq!(snapshot["resources"]["cloudCredits"]["available"], 38_483.0);
+    assert_eq!(snapshot["resources"]["cloudCredits"]["currency"], "SGD");
+    assert_eq!(
+        snapshot["resources"]["cloudCredits"]["expires_at"],
+        1_801_930_122
+    );
+    assert_eq!(
+        snapshot["resources"]["cloudCredits"]["label"],
+        "Welcome credit"
+    );
+    assert_eq!(snapshot["resources"]["freeTrial"]["state"], "eligible");
+    assert_eq!(snapshot["grants_verified"], true);
+
+    assert_eq!(
+        extract_google_cloud_billing(
+            ACCOUNT,
+            &page,
+            &[gcp_response(GCP_FREETRIAL_GRAPHQL, "GET", gcp_body())?],
+            NOW,
+        ),
+        ExtractOutcome::Pending,
+    );
+    assert!(matches!(
+        extract_google_cloud_billing(
+            ACCOUNT,
+            &page,
+            &[response(
+                GCP_FREETRIAL_GRAPHQL,
+                "POST",
+                200,
+                None,
+                None,
+                gcp_body()
+            )?],
+            NOW,
+        ),
+        ExtractOutcome::ParseError(_),
+    ));
     Ok(())
 }
 

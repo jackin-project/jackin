@@ -3,7 +3,7 @@
 
 import { mkdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { EXTENSION_VERSION, GOOGLE_API, GOOGLE_PAGE, OPENAI_API, OPENAI_PAGE } from "./src/protocol";
+import { EXTENSION_VERSION, GOOGLE_API, GOOGLE_CONSOLE_API, GOOGLE_PAGE, OPENAI_API, OPENAI_PAGE } from "./src/protocol";
 
 const root = new URL(".", import.meta.url);
 const dist = new URL("dist/", root);
@@ -14,7 +14,7 @@ const manifest = {
   name: "jackin Usage Bridge",
   version: EXTENSION_VERSION,
   permissions: ["alarms", "cookies", "declarativeNetRequest", "nativeMessaging", "scripting", "storage", "webRequest"],
-  host_permissions: [OPENAI_PAGE, OPENAI_API, GOOGLE_PAGE, GOOGLE_API].map((origin) => `${origin}/*`),
+  host_permissions: [OPENAI_PAGE, OPENAI_API, GOOGLE_PAGE, GOOGLE_API, GOOGLE_CONSOLE_API].map((origin) => `${origin}/*`),
   background: { service_worker: "background.js", type: "module" },
   content_scripts: [
     { matches: openAiMatches, js: ["content-main.js"], run_at: "document_start", world: "MAIN" },

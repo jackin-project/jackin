@@ -458,6 +458,17 @@ fn google_credit_endpoint<'a>(url: &'a Url, method: &str) -> Option<GoogleCredit
                 operation,
             ],
         ) if is_credit_rpc(operation) => Some(GoogleCreditEndpoint::Rpc),
+        (
+            "cloudconsole-pa.clients6.google.com",
+            "POST",
+            [
+                "v3",
+                "entityServices",
+                "FreetrialEntityService",
+                "schemas",
+                "FREETRIAL_GRAPHQL:batchGraphql",
+            ],
+        ) => Some(GoogleCreditEndpoint::Rpc),
         _ => None,
     }
 }

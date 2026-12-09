@@ -14,6 +14,7 @@ export const OPENAI_PAGE = "https://platform.openai.com";
 export const OPENAI_API = "https://api.openai.com";
 export const GOOGLE_PAGE = "https://console.cloud.google.com";
 export const GOOGLE_API = "https://cloudbilling.clients6.google.com";
+export const GOOGLE_CONSOLE_API = "https://cloudconsole-pa.clients6.google.com";
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const MAX_BRIDGE_FRAME_BYTES = 4 * 1024 * 1024;
@@ -119,6 +120,23 @@ const googleQueryFields = new Map<string, RegExp>([
   ["prettyPrint", /^(?:true|false)$/],
   ["pageSize", /^\d{1,4}$/],
 ]);
+const freeTrialOperationName = "GetUserFreeTrialStatus";
+const freeTrialTopLevelKeys = new Set(["operationName", "querySignature", "requestContext", "variables"]);
+const forbiddenObjectKeys = new Set(["__proto__", "constructor", "prototype"]);
+const sensitiveContextWords = new Set([
+  "token", "tokens", "cookie", "cookies", "secret", "secrets",
+  "password", "passwords", "authorization", "authorizations",
+  "key", "keys", "credential", "credentials",
+]);
+const sensitiveContextTokens = [
+  "token", "cookie", "secret", "password", "authorization", "credential", "apikey",
+];
+const MAX_GRAPHQL_CONTEXT_DEPTH = 8;
+const MAX_GRAPHQL_CONTEXT_NODES = 256;
+
+export function googleApiKey(value: unknown): string | null {
+  return typeof value === "string" && /^AIza[\w-]{35}$/.test(value) ? value : null;
+}
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -213,14 +231,19 @@ interface GoogleEndpoint {
   identity: string | null;
   get: boolean;
   post: boolean;
+  freeTrialGraphql: boolean;
 }
 
 function googleRestEndpoint(resource: string, operation: string | undefined): GoogleEndpoint | null {
   const [account, action, ...rest] = resource.split(":");
   const identity = normalizeIdentity("google-cloud-billing", account);
   if (!identity || rest.length) return null;
-  if (action === undefined && operation && googleCreditResources.has(operation)) return { identity, get: true, post: false };
-  if (action === "getCreditBalance" && operation === undefined) return { identity, get: true, post: true };
+  if (action === undefined && operation && googleCreditResources.has(operation)) {
+    return { identity, get: true, post: false, freeTrialGraphql: false };
+  }
+  if (action === "getCreditBalance" && operation === undefined) {
+    return { identity, get: true, post: true, freeTrialGraphql: false };
+  }
   return null;
 }
 
@@ -229,7 +252,19 @@ function googleCreditEndpoint(url: URL): GoogleEndpoint | null {
   const [prefix, service, resource, operation] = segments;
   if (url.origin === GOOGLE_PAGE && prefix === "m" && service === "billing" && segments.length === 4) {
     const identity = normalizeIdentity("google-cloud-billing", resource);
-    return identity && operation && googleCreditResources.has(operation) ? { identity, get: true, post: false } : null;
+    return identity && operation && googleCreditResources.has(operation)
+      ? { identity, get: true, post: false, freeTrialGraphql: false }
+      : null;
+  }
+  if (url.origin === GOOGLE_CONSOLE_API) {
+    return segments.length === 5 &&
+      segments[0] === "v3" &&
+      segments[1] === "entityServices" &&
+      segments[2] === "FreetrialEntityService" &&
+      segments[3] === "schemas" &&
+      segments[4] === "FREETRIAL_GRAPHQL:batchGraphql"
+      ? { identity: null, get: false, post: true, freeTrialGraphql: true }
+      : null;
   }
   if (url.origin !== GOOGLE_API || !prefix || !service || !resource) return null;
   if (googleVersions.has(prefix) && service === "billingAccounts" && segments.length <= 4) {
@@ -237,7 +272,13 @@ function googleCreditEndpoint(url: URL): GoogleEndpoint | null {
   }
   if (segments.length !== 3 || !googleCreditRpcs.has(resource)) return null;
   const rpc = prefix === "$rpc" && googleRpcServices.has(service) || googleVersions.has(prefix) && service === "CloudBilling";
-  return rpc ? { identity: null, get: false, post: true } : null;
+  return rpc ? { identity: null, get: false, post: true, freeTrialGraphql: false } : null;
+}
+
+export function isGoogleFreeTrialGraphqlEndpoint(value: string, method: string): boolean {
+  const url = safeHttpsUrl(value);
+  const endpoint = url && googleCreditEndpoint(url);
+  return Boolean(endpoint?.freeTrialGraphql && method === "POST" && endpoint.post);
 }
 
 export function isGoogleCreditEndpoint(value: string, method: string, account: string): boolean {
@@ -377,12 +418,108 @@ function openAiRecipe(url: URL, method: string, identity: string | null): Reques
   };
 }
 
-function googleRecipeIdentity(endpoint: GoogleEndpoint, method: string, record: Record<string, unknown>) {
+function isSensitiveContextKey(key: string): boolean {
+  if (forbiddenObjectKeys.has(key)) return true;
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (words.some((word) => sensitiveContextWords.has(word))) return true;
+  const compact = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+  return sensitiveContextTokens.some((token) =>
+    compact === token || compact === `${token}s` || compact.startsWith(token) || compact.endsWith(token),
+  );
+}
+
+function normalizeGraphqlValue(value: unknown, depth: number, budget: { remaining: number }): unknown {
+  if (depth > MAX_GRAPHQL_CONTEXT_DEPTH || --budget.remaining < 0) return undefined;
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    const normalized: unknown[] = [];
+    for (const item of value) {
+      const next = normalizeGraphqlValue(item, depth + 1, budget);
+      if (next === undefined) return undefined;
+      normalized.push(next);
+    }
+    return normalized;
+  }
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+  const entries: Array<[string, unknown]> = [];
+  for (const key of keys) {
+    if (isSensitiveContextKey(key)) return undefined;
+    const next = normalizeGraphqlValue(record[key], depth + 1, budget);
+    if (next === undefined) return undefined;
+    entries.push([key, next]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function parseGoogleFreeTrialGraphqlBody(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > MAX_REQUEST_BODY || byteLength(value) > MAX_REQUEST_BODY) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const isArray = Array.isArray(parsed);
+  let target: unknown = parsed;
+  if (Array.isArray(parsed)) {
+    if (parsed.length !== 1) return null;
+    target = parsed[0];
+  }
+  const entry = asRecord(target);
+  if (!entry) return null;
+  const keys = Object.keys(entry);
+  if (keys.some((key) => !freeTrialTopLevelKeys.has(key))) return null;
+  if (entry.operationName !== freeTrialOperationName) return null;
+  if (typeof entry.querySignature !== "string" || entry.querySignature.length < 1 ||
+      entry.querySignature.length > 256 || /[\s\p{C}]/u.test(entry.querySignature)) {
+    return null;
+  }
+  const normalized: Record<string, unknown> = {};
+  for (const key of keys.sort((a, b) => a.localeCompare(b))) {
+    if (key === "operationName" || key === "querySignature") {
+      normalized[key] = entry[key];
+    } else if (key === "variables") {
+      const variables = entry.variables;
+      if (variables === null) {
+        normalized.variables = null;
+      } else {
+        const record = asRecord(variables);
+        if (!record || Object.keys(record).length !== 0) return null;
+        normalized.variables = {};
+      }
+    } else if (key === "requestContext") {
+      const context = asRecord(entry.requestContext);
+      if (!context) return null;
+      const normalizedContext = normalizeGraphqlValue(context, 0, { remaining: MAX_GRAPHQL_CONTEXT_NODES });
+      if (normalizedContext === undefined) return null;
+      normalized.requestContext = normalizedContext;
+    }
+  }
+  const serialized = JSON.stringify(isArray ? [normalized] : normalized);
+  return serialized.length <= MAX_REQUEST_BODY && byteLength(serialized) <= MAX_REQUEST_BODY ? serialized : null;
+}
+
+function googleRecipeIdentity(
+  endpoint: GoogleEndpoint, method: string, hint: string | null, record: Record<string, unknown>,
+) {
   if (method === "GET" && endpoint.get) return { identity: endpoint.identity, contentType: null, requestBody: null };
   if (method !== "POST" || !endpoint.post || typeof record.contentType !== "string") return null;
   const [rawType, charset, ...rest] = record.contentType.toLowerCase().split(";").map((part) => part.trim());
-  if (rest.length || charset !== undefined && charset !== "charset=utf-8" ||
-      rawType !== "application/json" && rawType !== "application/json+protobuf") return null;
+  if (rest.length || (charset !== undefined && charset !== "charset=utf-8")) return null;
+  if (endpoint.freeTrialGraphql) {
+    if (rawType !== "application/json" && rawType !== "application/json+protobuf" && rawType !== "text/plain") return null;
+    if (!hint) return null;
+    const requestBody = parseGoogleFreeTrialGraphqlBody(record.requestBody);
+    return requestBody ? { identity: hint, contentType: rawType, requestBody } : null;
+  }
+  if (rawType !== "application/json" && rawType !== "application/json+protobuf") return null;
   const request = parseGoogleRecipeBody(record.requestBody);
   if (!request || endpoint.identity && endpoint.identity !== request.identity) return null;
   return { identity: request.identity, contentType: rawType, requestBody: request.body };
@@ -391,13 +528,18 @@ function googleRecipeIdentity(endpoint: GoogleEndpoint, method: string, record: 
 function googleCreditRecipe(url: URL, method: string, hint: string | null, record: Record<string, unknown>): RequestRecipe | null {
   const endpoint = googleCreditEndpoint(url);
   if (!endpoint) return null;
+  if (url.searchParams.has("key")) {
+    const keys = url.searchParams.getAll("key");
+    if (keys.length !== 1 || !googleApiKey(keys[0])) return null;
+    url.searchParams.delete("key");
+  }
   for (const [key, param] of url.searchParams) {
     if (!googleQueryFields.get(key)?.test(param) || url.searchParams.getAll(key).length !== 1) return null;
   }
   const authUser = typeof record.authUser === "string" && /^\d{1,3}$/.test(record.authUser) ? record.authUser : null;
   const queryUser = url.searchParams.get("authuser");
   if (authUser && queryUser && authUser !== queryUser) return null;
-  const request = googleRecipeIdentity(endpoint, method, record);
+  const request = googleRecipeIdentity(endpoint, method, hint, record);
   if (!request?.identity || hint && hint !== request.identity) return null;
   const { identity: identityHint, contentType, requestBody } = request;
   return { provider: "google-cloud-billing", identityHint, url: url.href, method, contentType, requestBody, authUser: authUser ?? queryUser };
