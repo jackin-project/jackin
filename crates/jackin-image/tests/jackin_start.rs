@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use jackin_core::Agent;
+use jackin_testkit::{run_env_output, wait_for_process_exit};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
@@ -936,10 +937,12 @@ async fn jackin_start_test_wrapper_exits_when_spawner_dies() -> TestResult {
             .as_ref()
             .ok_or("missing supervisor child")?
             .id();
-        let mut out = std::io::stdout().lock();
-        std::io::Write::write_all(&mut out, format!("CHILD:{pid}\n").as_bytes())?;
-        std::io::Write::flush(&mut out)?;
-        drop(out);
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut out = std::io::stdout().lock();
+            std::io::Write::write_all(&mut out, format!("CHILD:{pid}\n").as_bytes())?;
+            std::io::Write::flush(&mut out)
+        })
+        .await??;
         #[expect(
             clippy::exit,
             reason = "simulate SIGKILL of test runner before Supervisor::drop runs"
@@ -948,39 +951,42 @@ async fn jackin_start_test_wrapper_exits_when_spawner_dies() -> TestResult {
     }
 
     let parent_dir = TempDir::new()?;
-    let mut spawner = Command::new("/usr/bin/env")
-        .arg(std::env::current_exe()?)
-        .args([
+    let exe = std::env::current_exe()?;
+    let spawner = run_env_output(
+        &exe,
+        &[
             "--exact",
             "jackin_start_test_wrapper_exits_when_spawner_dies",
             "--nocapture",
-        ])
-        .env("JACKIN_START_ORPHAN_PARENT_DIR", parent_dir.path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdout = String::new();
-    if let Some(mut pipe) = spawner.stdout.take() {
-        std::io::Read::read_to_string(&mut pipe, &mut stdout)?;
-    }
-    let status = spawner.wait()?;
-    assert!(status.success(), "spawner failed: {status}");
-    let raw_pid: i32 = stdout
+        ],
+        &[(
+            "JACKIN_START_ORPHAN_PARENT_DIR",
+            parent_dir.path().as_os_str(),
+        )],
+    )
+    .await?;
+    assert!(
+        spawner.status.success(),
+        "spawner failed: {} ({})",
+        spawner.status,
+        String::from_utf8_lossy(&spawner.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&spawner.stdout);
+    let raw_pid: u32 = stdout
         .lines()
         .find_map(|line| line.strip_prefix("CHILD:"))
         .ok_or_else(|| format!("missing CHILD:<pid> in {stdout:?}"))?
         .trim()
         .parse()?;
-    let pid = rustix::process::Pid::from_raw(raw_pid).ok_or("invalid child pid")?;
+    let pid = i32::try_from(raw_pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or("invalid child pid")?;
     let mut guard = OrphanGuard(Some(pid));
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if rustix::process::test_kill_process(pid).is_err() {
-            guard.0 = None;
-            return Ok(());
-        }
-        sleep(Duration::from_millis(25)).await;
+    if wait_for_process_exit(raw_pid, Duration::from_secs(2)).await? {
+        guard.0 = None;
+        return Ok(());
     }
     Err(format!("jackin-start test wrapper (pid {raw_pid}) leaked after spawner exited").into())
 }

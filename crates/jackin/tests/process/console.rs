@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use jackin_testkit::{PtyCommand, TestResult, guard_within};
+use jackin_testkit::{PtyCommand, TestResult, guard_within, wait_for_process_exit};
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -141,21 +141,20 @@ async fn run_pty_hangup_case(controlling_tty: bool) -> TestResult {
             break;
         }
     }
-    let raw_pid: i32 = ready.ok_or("holder exited without READY:<pid>")?.parse()?;
-    let pid = rustix::process::Pid::from_raw(raw_pid).ok_or("invalid child pid")?;
+    let raw_pid: u32 = ready.ok_or("holder exited without READY:<pid>")?.parse()?;
+    let pid = i32::try_from(raw_pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or("invalid child pid")?;
     let mut child_guard = ChildGuard(Some(pid));
 
     drop(holder.stdin.take());
     let holder_status = holder.wait().await?;
     assert!(holder_status.success(), "holder failed: {holder_status}");
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if rustix::process::test_kill_process(pid).is_err() {
-            child_guard.0 = None;
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    if wait_for_process_exit(raw_pid, Duration::from_secs(5)).await? {
+        child_guard.0 = None;
+        return Ok(());
     }
     Err(format!(
         "jackin (pid {raw_pid}, controlling_tty={controlling_tty}) lingered past 5s after PTY master closed"
@@ -181,12 +180,16 @@ async fn jackin_exits_when_pty_master_closes() -> TestResult {
         run.wait_for(ENTER_SCREEN).await?;
         run.wait_for("beta").await?;
         let pid = run.process_id().ok_or("missing jackin pid")?;
-        let mut out = std::io::stdout().lock();
-        std::io::Write::write_all(&mut out, format!("READY:{pid}\n").as_bytes())?;
-        std::io::Write::flush(&mut out)?;
-        drop(out);
-        let mut buf = [0_u8; 1];
-        let _unused = std::io::Read::read(&mut std::io::stdin(), &mut buf);
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut out = std::io::stdout().lock();
+            std::io::Write::write_all(&mut out, format!("READY:{pid}\n").as_bytes())?;
+            std::io::Write::flush(&mut out)?;
+            drop(out);
+            let mut buf = [0_u8; 1];
+            let _unused = std::io::Read::read(&mut std::io::stdin(), &mut buf)?;
+            Ok(())
+        })
+        .await??;
         #[expect(
             clippy::exit,
             reason = "exit immediately to close all PTY master fds without Drop killing jackin or sending VEOF"
