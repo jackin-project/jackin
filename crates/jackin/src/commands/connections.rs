@@ -700,6 +700,8 @@ async fn refresh_selected(
         },
         outcome: RefreshOutcome::default(),
         metadata: BTreeMap::new(),
+        provider_width: 12,
+        account_width: 0,
     };
     if use_live && !hubs.is_empty() {
         run.output = run.output.start()?;
@@ -730,6 +732,12 @@ async fn refresh_selected(
         .partition(|account| account.acquisition == AcquisitionMode::BrowserCapture);
     run.poll_accounts(polled).await?;
     run.capture_accounts(&browser).await?;
+    let remaining: Vec<_> = run.metadata.keys().copied().collect();
+    for id in remaining {
+        if !run.outcome.recorded(id) {
+            run.record_account(id, Ok(Some(SkipReason::WithinPollCooldown)), Duration::ZERO)?;
+        }
+    }
     let streamed = if let Some(live) = run.output.live().filter(|_| total > 0) {
         live.settle()?;
         true
@@ -836,7 +844,7 @@ impl<'a> RefreshOutput<'a> {
 struct RefreshAccount {
     provider: UsageProvider,
     acquisition: AcquisitionMode,
-    display: Option<(String, view::AccountQuota)>,
+    display: Option<(String, String, view::AccountQuota)>,
 }
 
 struct RefreshRun<'a> {
@@ -847,6 +855,8 @@ struct RefreshRun<'a> {
     output: RefreshOutput<'a>,
     outcome: RefreshOutcome,
     metadata: BTreeMap<Uuid, RefreshAccount>,
+    provider_width: usize,
+    account_width: usize,
 }
 
 impl RefreshRun<'_> {
@@ -869,9 +879,13 @@ impl RefreshRun<'_> {
         self.metadata = accounts
             .iter()
             .map(|account| {
-                let display = quotas
-                    .get(&account.id)
-                    .map(|&(group, quota)| (overview::account_name(group, quota), quota.clone()));
+                let display = quotas.get(&account.id).map(|&(group, quota)| {
+                    (
+                        group.name.to_owned(),
+                        overview::account_label(group, quota),
+                        quota.clone(),
+                    )
+                });
                 (
                     account.id,
                     RefreshAccount {
@@ -882,6 +896,20 @@ impl RefreshRun<'_> {
                 )
             })
             .collect();
+        self.provider_width = self
+            .metadata
+            .values()
+            .map(|acct| view::text::width(&acct.provider_name()))
+            .max()
+            .unwrap_or(0)
+            .max(12);
+        self.account_width = self
+            .metadata
+            .iter()
+            .map(|(&id, acct)| view::text::width(&acct.account_label(id)))
+            .max()
+            .unwrap_or(0)
+            .min(28);
         Ok(())
     }
 
@@ -996,6 +1024,15 @@ impl RefreshRun<'_> {
             for (id, result) in results {
                 self.record_account(id, result, elapsed)?;
             }
+            for account in accounts {
+                if !self.outcome.recorded(account.id) {
+                    self.record_account(
+                        account.id,
+                        Ok(Some(SkipReason::BrowserNotConnected)),
+                        elapsed,
+                    )?;
+                }
+            }
             return Ok(());
         }
         self.reconcile_committed_browser_snapshots(accounts, &before, elapsed)
@@ -1050,13 +1087,21 @@ impl RefreshRun<'_> {
             .metadata
             .get_mut(&id)
             .ok_or_else(|| failure(LoginError::Worker))?;
+        let provider_name = account.provider_name().into_owned();
+        let account_label = account.account_label(id).into_owned();
+        let widths = overview::RefreshColumns {
+            provider_width: self.provider_width,
+            account_width: self.account_width,
+        };
         if let Some(reason) = self.outcome.skipped_reason(id) {
             let text =
                 overview::skip_reason_text(reason, self.clock.now(), self.clock.utc_offset_secs());
             let command = (reason == SkipReason::BrowserSignInRequired)
                 .then(|| view::text::capture_command(id, view::text::IdForm::Hyphenated));
             live.complete(
-                &account.name(id),
+                &provider_name,
+                &account_label,
+                widths,
                 elapsed,
                 Status::Skipped {
                     reason,
@@ -1067,7 +1112,9 @@ impl RefreshRun<'_> {
         } else if let Some(error) = self.outcome.message(id) {
             let command = account.recovery(self.db, id)?;
             live.complete(
-                &account.name(id),
+                &provider_name,
+                &account_label,
+                widths,
                 elapsed,
                 Status::Failed {
                     error,
@@ -1075,24 +1122,39 @@ impl RefreshRun<'_> {
                 },
             )
         } else {
-            live.complete(&account.name(id), elapsed, Status::Ok)
+            live.complete(&provider_name, &account_label, widths, elapsed, Status::Ok)
         }
     }
 }
 
 impl RefreshAccount {
-    fn name(&self, id: Uuid) -> Cow<'_, str> {
-        if let Some((name, _)) = &self.display {
-            return Cow::Borrowed(name);
+    fn provider_name(&self) -> Cow<'_, str> {
+        if let Some((provider, _, _)) = &self.display {
+            return Cow::Borrowed(provider);
         }
         let group = jackin_usage::catalog::providers()
             .find(|product| product.provider == self.provider)
             .map_or_else(|| self.provider.metric_group(), |product| product.name);
-        Cow::Owned(format!("{group} · #{}", view::short_id(id)))
+        Cow::Borrowed(group)
+    }
+
+    fn account_label(&self, id: Uuid) -> Cow<'_, str> {
+        if let Some((_, label, _)) = &self.display {
+            return Cow::Borrowed(label);
+        }
+        Cow::Owned(format!("#{}", view::short_id(id)))
+    }
+
+    fn name(&self, id: Uuid) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "{} · {}",
+            self.provider_name(),
+            self.account_label(id)
+        ))
     }
 
     fn recovery(&mut self, db: &AccountRegistry, id: Uuid) -> Result<Option<String>, CommandError> {
-        let Some((_, quota)) = &mut self.display else {
+        let Some((_, _, quota)) = &mut self.display else {
             return Ok(None);
         };
         let stored = db.failure(id).map_err(failure)?;

@@ -101,7 +101,9 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             if resolved_org.is_none() {
                 resolved_org = profile_org(&profile);
             }
-            if let Some(name) = plan(&profile["organization"]) {
+            if let Some(name) =
+                plan(&profile["organization"]).and_then(|p| super::normalize_plan_name(&p))
+            {
                 out["plan"] = json!(name);
             }
         }

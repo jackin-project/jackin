@@ -13,7 +13,6 @@ pub(super) struct LinkIndex {
     accounts: Vec<IndexedAccount>,
     by_identity: BTreeMap<(UsageProviderKey, String), Option<usize>>,
     by_email: BTreeMap<(UsageProviderKey, String), Option<usize>>,
-    unique_by_provider: BTreeMap<UsageProviderKey, Option<usize>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,7 +50,6 @@ impl LinkIndex {
             accounts: Vec::new(),
             by_identity: BTreeMap::new(),
             by_email: BTreeMap::new(),
-            unique_by_provider: BTreeMap::new(),
         };
         let Some(registry) = registry else {
             return index;
@@ -70,6 +68,7 @@ impl LinkIndex {
         ) in list.into_iter().enumerate()
         {
             let idx = index.accounts.len();
+            let raw_label = label.trim().to_owned();
             let display_label = if conceal_names {
                 concealed_label(pos)
             } else {
@@ -81,19 +80,16 @@ impl LinkIndex {
                 label: display_label,
             });
             let pkey = UsageProviderKey::of(provider);
-            insert_unique(&mut index.unique_by_provider, pkey, idx);
+            if raw_label.contains('@') {
+                insert_unique(
+                    &mut index.by_email,
+                    (pkey, raw_label.to_ascii_lowercase()),
+                    idx,
+                );
+            }
 
             if let Some(identity) = identities.get(&id) {
-                let trimmed = identity.trim();
-                if trimmed.contains('@') {
-                    insert_unique(
-                        &mut index.by_email,
-                        (pkey, trimmed.to_ascii_lowercase()),
-                        idx,
-                    );
-                } else if !trimmed.is_empty() {
-                    insert_unique(&mut index.by_identity, (pkey, trimmed.to_owned()), idx);
-                }
+                index_identity(&mut index, provider, pkey, identity, idx);
             }
         }
         index
@@ -124,8 +120,10 @@ impl LinkIndex {
         {
             return Some(self.to_linked(*idx, LinkMatchKind::Email));
         }
-        if let Some(Some(idx)) = self.unique_by_provider.get(&pkey) {
-            return Some(self.to_linked(*idx, LinkMatchKind::UniqueProvider));
+        if let Some(fp) = hints.key_fingerprint.as_deref()
+            && let Some(Some(idx)) = self.by_identity.get(&(pkey, fp.trim().to_owned()))
+        {
+            return Some(self.to_linked(*idx, LinkMatchKind::ApiKey));
         }
         None
     }
@@ -138,6 +136,89 @@ impl LinkIndex {
             label: acct.label.clone(),
             match_kind,
         }
+    }
+}
+
+fn index_identity(
+    index: &mut LinkIndex,
+    provider: UsageProvider,
+    pkey: UsageProviderKey,
+    raw_identity: &str,
+    idx: usize,
+) {
+    let trimmed = raw_identity.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed.contains('@') && !trimmed.contains('/') && !trimmed.contains(':') {
+        insert_unique(
+            &mut index.by_email,
+            (pkey, trimmed.to_ascii_lowercase()),
+            idx,
+        );
+    } else {
+        insert_unique(&mut index.by_identity, (pkey, trimmed.to_owned()), idx);
+    }
+    index_provider_identity(index, provider, pkey, trimmed, idx);
+}
+
+fn index_provider_identity(
+    index: &mut LinkIndex,
+    provider: UsageProvider,
+    pkey: UsageProviderKey,
+    identity: &str,
+    idx: usize,
+) {
+    match provider {
+        UsageProvider::Claude => {
+            if let Some((account_uuid, org_uuid)) = identity.split_once('/') {
+                if !account_uuid.is_empty() {
+                    insert_unique(&mut index.by_identity, (pkey, account_uuid.to_owned()), idx);
+                }
+                if !org_uuid.is_empty() {
+                    insert_unique(&mut index.by_identity, (pkey, org_uuid.to_owned()), idx);
+                }
+            }
+        }
+        UsageProvider::ChatGpt => {
+            if let Some((account_id, email)) = identity.split_once('/') {
+                if !account_id.is_empty() {
+                    insert_unique(&mut index.by_identity, (pkey, account_id.to_owned()), idx);
+                }
+                if email.contains('@') {
+                    insert_unique(&mut index.by_email, (pkey, email.to_ascii_lowercase()), idx);
+                }
+            }
+        }
+        UsageProvider::Muse => {
+            if let Some(email) = identity.strip_prefix("muse:")
+                && email.contains('@')
+            {
+                insert_unique(&mut index.by_email, (pkey, email.to_ascii_lowercase()), idx);
+            }
+        }
+        UsageProvider::OpenCode => {
+            if let Some(rest) = identity.strip_prefix("opencode:")
+                && let Some((uid, org)) = rest.split_once(':')
+            {
+                if !uid.is_empty() {
+                    insert_unique(&mut index.by_identity, (pkey, uid.to_owned()), idx);
+                }
+                if !org.is_empty() {
+                    insert_unique(&mut index.by_identity, (pkey, org.to_owned()), idx);
+                }
+            }
+        }
+        UsageProvider::Kimi => {
+            if let Some(uid) = identity
+                .strip_prefix("global/")
+                .or_else(|| identity.strip_prefix("cn/"))
+                && !uid.is_empty()
+            {
+                insert_unique(&mut index.by_identity, (pkey, uid.to_owned()), idx);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -102,7 +102,10 @@ impl Credential {
         }
     }
 
-    pub(super) async fn snapshot(&self, http: &Http) -> Result<Value, LoginError> {
+    pub(super) async fn snapshot_with_nickname(
+        &self,
+        http: &Http,
+    ) -> Result<(Value, Option<String>), LoginError> {
         let profile = kimi::identify(http, self.region, self.access.expose()).await?;
         if self.subject != profile.user_id {
             return Err(crate::accounts::ConnectionError::DifferentIdentity.into());
@@ -110,10 +113,18 @@ impl Credential {
         let mut snap =
             crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
         snap["authMethod"] = "device".into();
-        if let Some(plan) = profile.plan {
+        if let Some(plan) = profile
+            .plan
+            .as_deref()
+            .and_then(crate::quota::normalize_plan_name)
+        {
             snap["plan"] = plan.into();
         }
-        Ok(snap)
+        let nickname = profile
+            .nickname
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty());
+        Ok((snap, nickname))
     }
 }
 
@@ -156,7 +167,11 @@ pub(super) async fn connect(
     let mut snapshot =
         crate::connected::kimi_snapshot(http, selected, tokens.access_token.expose()).await?;
     snapshot["authMethod"] = "device".into();
-    if let Some(plan) = profile.plan {
+    if let Some(plan) = profile
+        .plan
+        .as_deref()
+        .and_then(crate::quota::normalize_plan_name)
+    {
         snapshot["plan"] = plan.into();
     }
     let identity = format!("{}/{}", region_name(selected), profile.user_id);
@@ -176,7 +191,11 @@ pub(super) async fn connect(
         expires_at,
     };
     Ok(Candidate {
-        label: profile.nickname.unwrap_or_else(|| "Kimi Code".into()),
+        label: profile
+            .nickname
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Kimi Code".into()),
         identity: CandidateIdentity::OAuth(Some(identity)),
         material: credential.encode()?,
         snapshot: Ok(snapshot),

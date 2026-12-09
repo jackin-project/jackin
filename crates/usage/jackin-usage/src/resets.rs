@@ -372,7 +372,7 @@ impl ResetSelection {
                     Ok(ClaimOutcome::Spent)
                 } else {
                     Err(ResetError::Provider(ProviderError::Decode(
-                        "Z.ai refused the reset",
+                        "Z.AI refused the reset",
                     )))
                 }
             }

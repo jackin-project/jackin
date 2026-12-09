@@ -162,8 +162,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
     }
     print(app, &view, kind)?;
     if kind == Report::Usage {
-        let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
-        let inventory = local::scan(app, Some(&db), conceal_names).await;
+        let inventory = scan_local_for_report(app, &db).await;
         let rollup = view::local::overview_rollup_lines(&inventory, &context(app));
         if !rollup.is_empty() {
             app.io.lines(&[vec![Line::blank()], rollup].concat())?;
@@ -362,14 +361,33 @@ pub(super) fn refreshed(
         &view::text::split_parts(&headline, Tone::Strong),
         columns,
     );
-    for (group, quota) in view.accounts() {
-        let name = account_name(group, quota);
+    let rows: Vec<_> = view.accounts().collect();
+    let provider_width = rows
+        .iter()
+        .map(|(group, _)| view::text::width(group.name))
+        .max()
+        .unwrap_or(0)
+        .max(12);
+    let account_width = rows
+        .iter()
+        .map(|(group, quota)| view::text::width(&account_label(group, quota)))
+        .max()
+        .unwrap_or(0)
+        .min(28);
+    for (group, quota) in rows {
+        let label = account_label(group, quota);
         if let Some(reason) = outcome.skipped_reason(quota.id) {
             let text = skip_reason_text(reason, view.now, view.utc_offset_secs);
-            lines.extend(entry(
+            lines.extend(refresh_entry(
                 "  skipped ",
                 Tone::Warn,
-                &format!("{name}: {text}"),
+                group.name,
+                &label,
+                RefreshColumns {
+                    provider_width,
+                    account_width,
+                },
+                Some(&text),
                 columns,
             ));
             if reason == SkipReason::BrowserSignInRequired {
@@ -379,12 +397,29 @@ pub(super) fn refreshed(
             continue;
         }
         match outcome.message(quota.id) {
-            None => lines.extend(entry("  ok      ", Tone::Ok, &name, columns)),
+            None => lines.extend(refresh_entry(
+                "  ok      ",
+                Tone::Ok,
+                group.name,
+                &label,
+                RefreshColumns {
+                    provider_width,
+                    account_width,
+                },
+                None,
+                columns,
+            )),
             Some(message) => {
-                lines.extend(entry(
+                lines.extend(refresh_entry(
                     "  failed  ",
                     Tone::Crit,
-                    &format!("{name}: {message}"),
+                    group.name,
+                    &label,
+                    RefreshColumns {
+                        provider_width,
+                        account_width,
+                    },
+                    Some(message),
                     columns,
                 ));
                 if let Some(command) =
@@ -400,12 +435,20 @@ pub(super) fn refreshed(
     app.io.lines(&lines)
 }
 
-pub(super) fn account_name(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
+pub(super) async fn scan_local_for_report(
+    app: &App,
+    db: &AccountRegistry,
+) -> jackin_usage::local::LocalInventory {
+    let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
+    local::scan(app, Some(db), conceal_names).await
+}
+
+pub(super) fn account_label(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
     let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
     if quota.is_duplicate() {
-        format!("{} · {compact} #{}", group.name, quota.short())
+        format!("{compact} #{}", quota.short())
     } else {
-        format!("{} · {compact}", group.name)
+        compact
     }
 }
 
@@ -427,10 +470,9 @@ pub(super) fn skip_reason_text(reason: SkipReason, now: Timestamp, utc_offset_se
 
 pub(super) fn recovery_row(id: uuid::Uuid, command: &str, columns: usize) -> Vec<Line> {
     view::text::wrap(
-        vec![Span::plain(" ".repeat(ENTRY_INDENT))],
-        ENTRY_INDENT,
-        &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
-            .atom(id.hyphenated().to_string())],
+        vec![Span::plain(" ".repeat(ENTRY_INDENT)), Span::dim("↳ ")],
+        ENTRY_INDENT + 2,
+        &[view::text::Part::new(command, Tone::Plain).atom(id.hyphenated().to_string())],
         columns,
     )
 }
@@ -455,11 +497,48 @@ const VIEW_COMMANDS: [&str; 3] = [
     "jackin usage refresh --json",
 ];
 
-pub(super) fn entry(tag: &str, tone: Tone, text: &str, columns: usize) -> Vec<Line> {
+#[derive(Clone, Copy)]
+pub(super) struct RefreshColumns {
+    pub(super) provider_width: usize,
+    pub(super) account_width: usize,
+}
+
+pub(super) fn refresh_entry(
+    tag: &str,
+    tone: Tone,
+    provider: &str,
+    account: &str,
+    widths: RefreshColumns,
+    detail: Option<&str>,
+    columns: usize,
+) -> Vec<Line> {
+    let provider_pad = widths
+        .provider_width
+        .saturating_sub(view::text::width(provider))
+        + 2;
+    let mut prefix = vec![
+        Span::new(tag, tone),
+        Span::plain(provider),
+        Span::plain(" ".repeat(provider_pad)),
+        Span::strong(account),
+    ];
+    let Some(detail) = detail.map(str::trim).filter(|s| !s.is_empty()) else {
+        return vec![Line::of(prefix)];
+    };
+    let account_pad = widths
+        .account_width
+        .saturating_sub(view::text::width(account))
+        + 2;
+    prefix.push(Span::plain(" ".repeat(account_pad)));
+    let indent = ENTRY_INDENT
+        + widths.provider_width
+        + 2
+        + widths.account_width.max(view::text::width(account))
+        + 2;
     view::text::wrap(
-        vec![Span::new(tag, tone)],
-        ENTRY_INDENT,
-        &[view::text::Part::new(text, Tone::Plain)],
+        prefix,
+        indent.min(columns.saturating_sub(12)),
+        &[view::text::Part::new(detail, Tone::Plain)],
         columns,
     )
 }

@@ -117,9 +117,15 @@ pub(super) async fn read(
             res["window_seconds"] = json!(end - start);
         }
     }
-    Ok(
-        json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":history}),
-    )
+    let mut out = json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":history});
+    if let Some(label) = data["label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("sk-or-"))
+    {
+        out["label"] = json!(label);
+    }
+    Ok(out)
 }
 
 fn bounds(today: Date, interval: &str) -> Option<(i64, i64)> {

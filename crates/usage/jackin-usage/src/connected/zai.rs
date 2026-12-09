@@ -104,8 +104,7 @@ pub(super) async fn read(
                 if let Some(plan) = body
                     .pointer("/data/0/productName")
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|plan| !plan.is_empty())
+                    .and_then(crate::quota::normalize_plan_name)
                 {
                     out["plan"] = json!(plan);
                 }
