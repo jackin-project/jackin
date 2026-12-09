@@ -741,21 +741,26 @@ fn expand_spanned_widths(widths: &mut [usize], table_rows: &[RowKind]) {
         };
         let mut column = 0;
         for segment in segments {
-            if segment.span > 1 && column + segment.span <= widths.len() {
-                let needed = segment.cell.width();
-                let current = render::segment_width(&widths[column..column + segment.span]);
-                if needed > current {
-                    let deficit = needed - current;
-                    let per = deficit / segment.span;
-                    let rem = deficit % segment.span;
-                    for (offset, width) in
-                        widths[column..column + segment.span].iter_mut().enumerate()
-                    {
-                        *width += per + usize::from(offset < rem);
-                    }
-                }
-            }
+            let start = column;
             column += segment.span;
+            if segment.span <= 1 {
+                continue;
+            }
+            let Some(slice) = widths.get_mut(start..column) else {
+                continue;
+            };
+            let deficit = segment
+                .cell
+                .width()
+                .saturating_sub(render::segment_width(slice));
+            if deficit == 0 {
+                continue;
+            }
+            let per = deficit / segment.span;
+            let rem = deficit % segment.span;
+            for (offset, width) in slice.iter_mut().enumerate() {
+                *width += per + usize::from(offset < rem);
+            }
         }
     }
 }
