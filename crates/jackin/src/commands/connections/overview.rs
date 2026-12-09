@@ -93,13 +93,23 @@ fn print(app: &mut App, view: &UsageView, kind: Report) -> Result<(), CommandErr
 }
 
 pub(super) fn note(app: &mut App, text: &str, atoms: &[String]) {
+    let columns = context(app).columns();
+    wrapped_note(&mut app.io, text, atoms, columns);
+}
+
+pub(super) fn wrapped_note(
+    io: &mut crate::output::Io,
+    text: &str,
+    atoms: &[String],
+    columns: usize,
+) {
     let lines = view::text::wrap(
         Vec::new(),
         2,
         &view::text::split_atomic(text, Tone::Plain, atoms),
-        context(app).columns(),
+        columns,
     );
-    app.io.note(&render::plain(&lines));
+    io.note(&render::plain(&lines));
 }
 
 fn introduce(app: &mut App) -> Result<(), CommandError> {
@@ -353,44 +363,18 @@ pub(super) fn refreshed(
         columns,
     );
     for (group, quota) in view.accounts() {
-        let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
-        let name = if quota.is_duplicate() {
-            format!("{} · {compact} #{}", group.name, quota.short())
-        } else {
-            format!("{} · {compact}", group.name)
-        };
+        let name = account_name(group, quota);
         if let Some(reason) = outcome.skipped_reason(quota.id) {
-            let text = match reason {
-                SkipReason::PushFeedOnly => {
-                    "updated by the Antigravity status-line hook".to_owned()
-                }
-                SkipReason::BrowserNotConnected => "browser extension is not connected".to_owned(),
-                SkipReason::BrowserSignInRequired => "browser sign-in required".to_owned(),
-                SkipReason::BrowserOnDemandOnly => {
-                    "browser capture runs only during a manual refresh".to_owned()
-                }
-                SkipReason::WithinPollCooldown => "within poll cooldown".to_owned(),
-                SkipReason::RateLimitHold { retry_at } => format!(
-                    "rate-limited until {}",
-                    view::text::clock(Timestamp(retry_at), view.now, view.utc_offset_secs)
-                ),
-            };
-            let full = format!("{name}: {text}");
-            lines.extend(view::text::wrap(
-                vec![Span::new("  skipped ", Tone::Warn)],
-                ENTRY_INDENT,
-                &[view::text::Part::new(full, Tone::Plain)],
+            let text = skip_reason_text(reason, view.now, view.utc_offset_secs);
+            lines.extend(entry(
+                "  skipped ",
+                Tone::Warn,
+                &format!("{name}: {text}"),
                 columns,
             ));
             if reason == SkipReason::BrowserSignInRequired {
                 let command = view::text::capture_command(quota.id, view::text::IdForm::Hyphenated);
-                lines.extend(view::text::wrap(
-                    vec![Span::plain(" ".repeat(ENTRY_INDENT))],
-                    ENTRY_INDENT,
-                    &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
-                        .atom(quota.id.hyphenated().to_string())],
-                    columns,
-                ));
+                lines.extend(recovery_row(quota.id, &command, columns));
             }
             continue;
         }
@@ -406,19 +390,53 @@ pub(super) fn refreshed(
                 if let Some(command) =
                     view::text::failure_recovery_command(quota, view::text::IdForm::Hyphenated)
                 {
-                    lines.extend(view::text::wrap(
-                        vec![Span::plain(" ".repeat(ENTRY_INDENT))],
-                        ENTRY_INDENT,
-                        &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
-                            .atom(quota.id.hyphenated().to_string())],
-                        columns,
-                    ));
+                    lines.extend(recovery_row(quota.id, &command, columns));
                 }
             }
         }
     }
     lines.push(Line::blank());
-    lines.extend(view::text::wrap(
+    lines.extend(view_commands(columns));
+    app.io.lines(&lines)
+}
+
+pub(super) fn account_name(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
+    let compact = view::text::compact_account_label(group.provider, group.name, &quota.label);
+    if quota.is_duplicate() {
+        format!("{} · {compact} #{}", group.name, quota.short())
+    } else {
+        format!("{} · {compact}", group.name)
+    }
+}
+
+pub(super) fn skip_reason_text(reason: SkipReason, now: Timestamp, utc_offset_secs: i32) -> String {
+    match reason {
+        SkipReason::PushFeedOnly => "updated by the Antigravity status-line hook".to_owned(),
+        SkipReason::BrowserNotConnected => "browser extension is not connected".to_owned(),
+        SkipReason::BrowserSignInRequired => "browser sign-in required".to_owned(),
+        SkipReason::BrowserOnDemandOnly => {
+            "browser capture runs only during a manual refresh".to_owned()
+        }
+        SkipReason::WithinPollCooldown => "within poll cooldown".to_owned(),
+        SkipReason::RateLimitHold { retry_at } => format!(
+            "rate-limited until {}",
+            view::text::clock(Timestamp(retry_at), now, utc_offset_secs)
+        ),
+    }
+}
+
+pub(super) fn recovery_row(id: uuid::Uuid, command: &str, columns: usize) -> Vec<Line> {
+    view::text::wrap(
+        vec![Span::plain(" ".repeat(ENTRY_INDENT))],
+        ENTRY_INDENT,
+        &[view::text::Part::new(format!("run: {command}"), Tone::Dim)
+            .atom(id.hyphenated().to_string())],
+        columns,
+    )
+}
+
+pub(super) fn view_commands(columns: usize) -> Vec<Line> {
+    view::text::wrap(
         Vec::new(),
         0,
         &view::text::split_atomic(
@@ -427,18 +445,17 @@ pub(super) fn refreshed(
             &VIEW_COMMANDS.map(str::to_owned),
         ),
         columns,
-    ));
-    app.io.lines(&lines)
+    )
 }
 
-const ENTRY_INDENT: usize = 10;
+pub(super) const ENTRY_INDENT: usize = 10;
 const VIEW_COMMANDS: [&str; 3] = [
     "jackin usage",
     "jackin usage details",
     "jackin usage refresh --json",
 ];
 
-fn entry(tag: &str, tone: Tone, text: &str, columns: usize) -> Vec<Line> {
+pub(super) fn entry(tag: &str, tone: Tone, text: &str, columns: usize) -> Vec<Line> {
     view::text::wrap(
         vec![Span::new(tag, tone)],
         ENTRY_INDENT,

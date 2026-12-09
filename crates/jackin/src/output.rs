@@ -47,6 +47,10 @@ impl Io {
         }
     }
 
+    pub(crate) fn color(&self) -> bool {
+        self.color
+    }
+
     pub(crate) fn lines(&mut self, lines: &[Line]) -> Result<(), CommandError> {
         let text = if self.color {
             render::ansi(lines)
