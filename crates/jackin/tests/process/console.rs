@@ -101,3 +101,103 @@ async fn jackin_with_no_arguments_prints_help_when_stdin_is_not_a_terminal() -> 
     })
     .await
 }
+
+struct ChildGuard(Option<rustix::process::Pid>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let _unused = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+async fn run_pty_hangup_case(controlling_tty: bool) -> TestResult {
+    let home = TempDir::new()?;
+    config(home.path())?;
+    let mut holder = tokio::process::Command::new("/usr/bin/env")
+        .arg(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "console::jackin_exits_when_pty_master_closes",
+            "--nocapture",
+        ])
+        .env(
+            "JACKIN_TEST_PTY_HOLDER",
+            if controlling_tty { "1" } else { "0" },
+        )
+        .env("JACKIN_TEST_HOME", home.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = holder.stdout.take().ok_or("missing holder stdout")?;
+    let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout));
+    let mut ready = None;
+    while let Some(line) = lines.next_line().await? {
+        if let Some(pid_text) = line.trim().strip_prefix("READY:") {
+            ready = Some(pid_text.to_owned());
+            break;
+        }
+    }
+    let raw_pid: i32 = ready.ok_or("holder exited without READY:<pid>")?.parse()?;
+    let pid = rustix::process::Pid::from_raw(raw_pid).ok_or("invalid child pid")?;
+    let mut child_guard = ChildGuard(Some(pid));
+
+    drop(holder.stdin.take());
+    let holder_status = holder.wait().await?;
+    assert!(holder_status.success(), "holder failed: {holder_status}");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if rustix::process::test_kill_process(pid).is_err() {
+            child_guard.0 = None;
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!(
+        "jackin (pid {raw_pid}, controlling_tty={controlling_tty}) lingered past 5s after PTY master closed"
+    )
+    .into())
+}
+
+#[tokio::test]
+async fn jackin_exits_when_pty_master_closes() -> TestResult {
+    if let Ok(controlling) = std::env::var("JACKIN_TEST_PTY_HOLDER") {
+        let home =
+            Path::new(&std::env::var_os("JACKIN_TEST_HOME").ok_or("missing JACKIN_TEST_HOME")?)
+                .to_path_buf();
+        let run = PtyCommand::new(jackin())
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home.display().to_string())
+            .env("TERM", "xterm-256color")
+            .env("JACKIN_NO_MOTION", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .cwd(&home)
+            .controlling_tty(controlling == "1")
+            .spawn()?;
+        run.wait_for(ENTER_SCREEN).await?;
+        run.wait_for("beta").await?;
+        let pid = run.process_id().ok_or("missing jackin pid")?;
+        let mut out = std::io::stdout().lock();
+        std::io::Write::write_all(&mut out, format!("READY:{pid}\n").as_bytes())?;
+        std::io::Write::flush(&mut out)?;
+        drop(out);
+        let mut buf = [0_u8; 1];
+        let _unused = std::io::Read::read(&mut std::io::stdin(), &mut buf);
+        #[expect(
+            clippy::exit,
+            reason = "exit immediately to close all PTY master fds without Drop killing jackin or sending VEOF"
+        )]
+        std::process::exit(0);
+    }
+
+    guard_within(LIMIT, async {
+        run_pty_hangup_case(true).await?;
+        run_pty_hangup_case(false).await?;
+        Ok(())
+    })
+    .await
+}

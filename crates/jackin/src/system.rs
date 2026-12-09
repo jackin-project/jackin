@@ -357,6 +357,22 @@ impl SystemTerminal {
     }
 }
 
+pub(crate) fn terminal_closed() -> bool {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    if !termios::isatty(&stdin)
+        || !termios::isatty(&stdout)
+        || termios::tcgetattr(&stdin).is_err()
+        || termios::tcgetwinsize(&stdout).is_err()
+    {
+        return true;
+    }
+    match rustix::io::write(&stdout, &[]) {
+        Ok(_) => false,
+        Err(error) => !matches!(error, rustix::io::Errno::INTR | rustix::io::Errno::AGAIN),
+    }
+}
+
 #[async_trait]
 impl Terminal for SystemTerminal {
     fn size(&self) -> TermSize {
@@ -375,6 +391,10 @@ impl Terminal for SystemTerminal {
 
     fn live_progress(&self) -> bool {
         true
+    }
+
+    fn hangup_probe(&self) -> Option<fn() -> bool> {
+        Some(terminal_closed)
     }
 
     fn enter_raw(&mut self) -> io::Result<RawMode> {
