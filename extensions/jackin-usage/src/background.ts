@@ -50,6 +50,10 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 15000, 30000] as const;
 const HANDSHAKE_TIMEOUT_MS = 15000;
 const REFRESH_TIMEOUT_MS = 8000;
 const FETCH_TIMEOUT_MS = 3500;
+const OPENAI_TAB_QUERY_TIMEOUT_MS = 1000;
+const OPENAI_RELOAD_WAIT_MS = 3500;
+const OPENAI_RETRY_RESERVE_MS = 2000;
+const OPENAI_RELOAD_COOLDOWN_MS = 60_000;
 const REFRESH_CONCURRENCY = 4;
 const MAX_MANUAL_BATCHES = 4;
 const MAX_WAITING_MANUAL = 256;
@@ -163,6 +167,19 @@ interface OpenAiMeInFlight {
   sessionSignal: AbortSignal;
 }
 
+interface OpenAiReloadInFlight {
+  promise: Promise<string | null>;
+  callers: Set<AbortController>;
+  controller: AbortController;
+  sessionSignal: AbortSignal;
+  settled: boolean;
+}
+
+interface OpenAiBearerWaiter {
+  failedBearer: string;
+  resolve: (bearer: string) => void;
+}
+
 let connection: Connection | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let reconnectAttempt = 0;
@@ -172,6 +189,8 @@ let googleHeaderGeneration = 0;
 let discardingGoogleHeaders = false;
 let openAiSessionChanges = new AbortController();
 let openAiMeCache: { bearer: string; value: OpenAiMeResult } | undefined;
+let openAiReloadInFlight: OpenAiReloadInFlight | undefined;
+let openAiReloadCooldownUntil = 0;
 let refreshing = 0;
 const waitingManual = new Set<() => void>();
 const waitingPassive = new Set<() => void>();
@@ -184,6 +203,7 @@ const googleRequestBodies = new Map<string, string>();
 const openAiRequests = new Map<string, OpenAiRequest>();
 const openAiOrganizations = new Map<string, string>();
 const openAiMeInFlight = new Map<string, OpenAiMeInFlight>();
+const openAiBearerWaiters = new Set<OpenAiBearerWaiter>();
 
 function browserName(): string {
   return navigator.userAgent.includes("Edg/") ? "edge" : "chrome";
@@ -764,6 +784,8 @@ function isIgnoredOpenAiCookie(name: string): boolean {
 function invalidateOpenAiSession(): void {
   openAiMeCache = undefined;
   openAiMeInFlight.clear();
+  openAiReloadInFlight = undefined;
+  openAiReloadCooldownUntil = 0;
   const previous = openAiSessionChanges;
   openAiSessionChanges = new AbortController();
   previous.abort(new BillingFailure("capture_unavailable"));
@@ -796,12 +818,25 @@ function storedBearer(value: unknown): CachedBearer | null {
   return bearer && typeof record?.cookies === "string" ? { value: bearer, cookies: record.cookies } : null;
 }
 
+function notifyOpenAiBearerWaiters(bearer: string): void {
+  for (const waiter of [...openAiBearerWaiters]) {
+    if (bearer !== waiter.failedBearer) {
+      openAiBearerWaiters.delete(waiter);
+      waiter.resolve(bearer);
+    }
+  }
+}
+
 async function storeOpenAiBearer(value: string, cookies: string, invalidateOnChange: boolean): Promise<void> {
   const stored = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
-  if (stored?.value === value && stored.cookies === cookies) return;
-  if (invalidateOnChange && stored && stored.value !== value) invalidateOpenAiSession();
-  else if (openAiMeCache && openAiMeCache.bearer !== value) openAiMeCache = undefined;
+  if (stored?.value === value && stored.cookies === cookies) {
+    notifyOpenAiBearerWaiters(value);
+    return;
+  }
+  if (invalidateOnChange && stored && stored.cookies !== cookies) invalidateOpenAiSession();
+  else if (openAiMeCache && (stored?.value !== value || openAiMeCache.bearer !== value)) openAiMeCache = undefined;
   await chrome.storage.session.set({ [OPENAI_BEARER_KEY]: { value, cookies } });
+  notifyOpenAiBearerWaiters(value);
 }
 
 async function storeOpenAiBearerWithCookies(value: string): Promise<void> {
@@ -847,10 +882,23 @@ function readOpenAiOnboardTokenFromPage(): string | null {
   }
 }
 
-async function sendOpenAiQuery(tabId: number, signal: AbortSignal): Promise<{ replied: boolean; bearer: string | null }> {
+function tabQueryBudgetMs(deadlineAt: number): number {
+  return Math.min(OPENAI_TAB_QUERY_TIMEOUT_MS, Math.max(0, Math.floor(deadlineAt - performance.now())));
+}
+
+function openAiReloadBudgetMs(deadlineAt: number): number {
+  return Math.min(OPENAI_RELOAD_WAIT_MS, Math.max(0, Math.floor(deadlineAt - performance.now() - OPENAI_RETRY_RESERVE_MS)));
+}
+
+async function sendOpenAiQuery(
+  tabId: number,
+  signal: AbortSignal,
+  deadlineAt: number,
+): Promise<{ replied: boolean; bearer: string | null }> {
   const send = chrome.tabs?.sendMessage;
-  if (!send) return { replied: false, bearer: null };
-  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const budgetMs = tabQueryBudgetMs(deadlineAt);
+  if (!send || budgetMs <= 0) return { replied: false, bearer: null };
+  const timeout = AbortSignal.timeout(budgetMs);
   try {
     const reply = await untilAbort(
       send(tabId, { source: OPENAI_SESSION_QUERY_SOURCE }, { frameId: 0 }),
@@ -866,10 +914,11 @@ async function sendOpenAiQuery(tabId: number, signal: AbortSignal): Promise<{ re
   }
 }
 
-async function executeOpenAiRead(tabId: number, signal: AbortSignal): Promise<string | null> {
+async function executeOpenAiRead(tabId: number, signal: AbortSignal, deadlineAt: number): Promise<string | null> {
   const execute = chrome.scripting?.executeScript;
-  if (!execute) return null;
-  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const budgetMs = tabQueryBudgetMs(deadlineAt);
+  if (!execute || budgetMs <= 0) return null;
+  const timeout = AbortSignal.timeout(budgetMs);
   try {
     const results = await untilAbort(
       execute({ target: { tabId, frameIds: [0] }, func: readOpenAiOnboardTokenFromPage }),
@@ -883,10 +932,199 @@ async function executeOpenAiRead(tabId: number, signal: AbortSignal): Promise<st
   }
 }
 
-async function discoverOpenAiTabBearer(signal: AbortSignal): Promise<string | null> {
+function isOpenAiBillingTab(tab: chrome.tabs.Tab): tab is chrome.tabs.Tab & { id: number } {
+  return typeof tab.id === "number" && tab.id >= 0 && !tab.incognito &&
+    classifyPageUrl(billingPageUrl(tab.url) ?? "") === "openai-platform";
+}
+
+async function readStoredFreshOpenAiBearer(failedBearer: string): Promise<string | null> {
+  const stored = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
+  if (!stored || stored.value === failedBearer) return null;
+  const cookies = await openAiCookieFingerprint();
+  return stored.cookies === cookies ? stored.value : null;
+}
+
+function waitForFreshOpenAiBearer(failedBearer: string, signal: AbortSignal, waitBudgetMs: number): Promise<string | null> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (waitBudgetMs <= 0) return Promise.resolve(null);
+  return new Promise<string | null>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      openAiBearerWaiters.delete(waiter);
+    };
+    const waiter: OpenAiBearerWaiter = {
+      failedBearer,
+      resolve(bearer) {
+        cleanup();
+        resolve(bearer);
+      },
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(null);
+    }, waitBudgetMs);
+    openAiBearerWaiters.add(waiter);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function queryOpenAiTabBearer(tabId: number, signal: AbortSignal, deadlineAt: number): Promise<string | null> {
+  const sent = await sendOpenAiQuery(tabId, signal, deadlineAt);
+  if (sent.bearer) return sent.bearer;
+  return sent.replied ? null : executeOpenAiRead(tabId, signal, deadlineAt);
+}
+
+async function performOpenAiReload(
+  failedBearer: string,
+  billingTabs: Array<chrome.tabs.Tab & { id: number }>,
+  reload: (tabId: number) => Promise<void>,
+  signal: AbortSignal,
+  waitBudgetMs: number,
+  deadlineAt: number,
+): Promise<string | null> {
+  const billingTab = billingTabs[0];
+  if (!billingTab || waitBudgetMs <= 0) return null;
+  let reloadThrew = false;
+  const reloadController = new AbortController();
+  const reloadSignal = AbortSignal.any([signal, reloadController.signal]);
+  const waiterPromise = waitForFreshOpenAiBearer(failedBearer, reloadSignal, waitBudgetMs);
+  const abortOnReloadError = (error: unknown) => {
+    reloadThrew = true;
+    reloadController.abort(error);
+  };
+  try {
+    void Promise.resolve(reload(billingTab.id)).catch(abortOnReloadError);
+  } catch (error) {
+    abortOnReloadError(error);
+  }
+  const waited = await waiterPromise.catch((error: unknown) => {
+    signal.throwIfAborted();
+    if (reloadThrew) return null;
+    throw error;
+  });
+  if (waited) return waited;
+  if (reloadThrew) return null;
+  await untilAbort(storageQueue, signal);
+  signal.throwIfAborted();
+  const fromStorage = await readStoredFreshOpenAiBearer(failedBearer);
+  if (fromStorage) return fromStorage;
+  for (const tab of billingTabs) {
+    signal.throwIfAborted();
+    if (tabQueryBudgetMs(deadlineAt) <= 0) break;
+    const bearer = await queryOpenAiTabBearer(tab.id, signal, deadlineAt);
+    if (bearer && bearer !== failedBearer) return bearer;
+  }
+  return null;
+}
+
+function activeOpenAiReload(): OpenAiReloadInFlight | undefined {
+  if (!openAiReloadInFlight) return undefined;
+  if (
+    openAiReloadInFlight.controller.signal.aborted ||
+    openAiReloadInFlight.sessionSignal.aborted ||
+    openAiReloadInFlight.sessionSignal !== openAiSessionChanges.signal
+  ) {
+    openAiReloadInFlight = undefined;
+    return undefined;
+  }
+  return openAiReloadInFlight;
+}
+
+async function reloadOpenAiBillingTabForBearer(
+  failedBearer: string,
+  candidates: Array<chrome.tabs.Tab & { id: number }>,
+  signal: AbortSignal,
+  deadlineAt = performance.now() + REFRESH_TIMEOUT_MS,
+): Promise<string | null> {
+  signal.throwIfAborted();
+  const billingTabs = candidates.filter(isOpenAiBillingTab);
+  const reload = chrome.tabs?.reload;
+  let entry = activeOpenAiReload();
+  if (!entry) {
+    await untilAbort(storageQueue, signal);
+    signal.throwIfAborted();
+    const stored = await readStoredFreshOpenAiBearer(failedBearer);
+    if (stored) return stored;
+    signal.throwIfAborted();
+    entry = activeOpenAiReload();
+  }
+  if (!entry) {
+    if (!billingTabs.length || !reload) return null;
+    if (performance.now() < openAiReloadCooldownUntil) {
+      await untilAbort(storageQueue, signal);
+      signal.throwIfAborted();
+      return await readStoredFreshOpenAiBearer(failedBearer);
+    }
+    const waitBudgetMs = openAiReloadBudgetMs(deadlineAt);
+    if (waitBudgetMs <= 0) return null;
+    openAiReloadCooldownUntil = performance.now() + OPENAI_RELOAD_COOLDOWN_MS;
+    const controller = new AbortController();
+    const callers = new Set<AbortController>();
+    const sessionSignal = openAiSessionChanges.signal;
+    let createdEntry: OpenAiReloadInFlight | undefined;
+    const promise = performOpenAiReload(
+      failedBearer,
+      billingTabs,
+      reload,
+      AbortSignal.any([sessionSignal, controller.signal]),
+      waitBudgetMs,
+      deadlineAt,
+    ).then(
+      (value) => {
+        if (createdEntry) createdEntry.settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        if (createdEntry) createdEntry.settled = true;
+        throw error;
+      },
+    ).finally(() => {
+      if (createdEntry && openAiReloadInFlight === createdEntry) {
+        openAiReloadInFlight = undefined;
+      }
+    });
+    promise.catch(() => {});
+    createdEntry = { promise, callers, controller, sessionSignal, settled: false };
+    entry = createdEntry;
+    openAiReloadInFlight = entry;
+  }
+  const caller = new AbortController();
+  entry.callers.add(caller);
+  const currentEntry = entry;
+  const onCallerAbort = () => {
+    caller.abort(signal.reason);
+    currentEntry.callers.delete(caller);
+    if (!currentEntry.callers.size && !currentEntry.settled) {
+      if (openAiReloadInFlight === currentEntry) openAiReloadInFlight = undefined;
+      openAiReloadCooldownUntil = 0;
+      currentEntry.controller.abort(signal.reason);
+    }
+  };
+  if (signal.aborted) onCallerAbort();
+  else signal.addEventListener("abort", onCallerAbort, { once: true });
+  try {
+    const resolved = await untilAbort(currentEntry.promise, caller.signal);
+    return resolved && resolved !== failedBearer ? resolved : null;
+  } finally {
+    signal.removeEventListener("abort", onCallerAbort);
+    currentEntry.callers.delete(caller);
+  }
+}
+
+async function discoverOpenAiTabBearer(
+  signal: AbortSignal,
+  failedBearer?: string,
+  deadlineAt = performance.now() + REFRESH_TIMEOUT_MS,
+): Promise<string | null> {
   const query = chrome.tabs?.query;
-  if (!query) return null;
-  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const budgetMs = tabQueryBudgetMs(deadlineAt);
+  if (!query || budgetMs <= 0) return null;
+  const timeout = AbortSignal.timeout(budgetMs);
   let tabs: chrome.tabs.Tab[];
   try {
     tabs = await untilAbort(query({ url: `${OPENAI_PAGE_ORIGIN}/*` }), AbortSignal.any([signal, timeout]));
@@ -900,17 +1138,21 @@ async function discoverOpenAiTabBearer(signal: AbortSignal): Promise<string | nu
     .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
   for (const tab of candidates) {
     signal.throwIfAborted();
-    const sent = await sendOpenAiQuery(tab.id, signal);
-    if (sent.bearer) return sent.bearer;
-    if (!sent.replied) {
-      const executed = await executeOpenAiRead(tab.id, signal);
-      if (executed) return executed;
-    }
+    const bearer = await queryOpenAiTabBearer(tab.id, signal, deadlineAt);
+    if (bearer && (failedBearer === undefined || bearer !== failedBearer)) return bearer;
+  }
+  if (failedBearer !== undefined) {
+    return await reloadOpenAiBillingTabForBearer(failedBearer, candidates, signal, deadlineAt);
   }
   return null;
 }
 
-async function sessionBearer(signal: AbortSignal, renew = false, failedBearer?: string): Promise<SessionBearer | null> {
+async function sessionBearer(
+  signal: AbortSignal,
+  renew = false,
+  failedBearer?: string,
+  deadlineAt = performance.now() + REFRESH_TIMEOUT_MS,
+): Promise<SessionBearer | null> {
   const sessionSignal = openAiSessionChanges.signal;
   const combined = AbortSignal.any([signal, sessionSignal]);
   const cached = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
@@ -920,7 +1162,7 @@ async function sessionBearer(signal: AbortSignal, renew = false, failedBearer?: 
     return { ...cached, sessionSignal };
   }
   if (cached && cached.cookies !== cookies) await forgetBearer(cached);
-  const value = await discoverOpenAiTabBearer(combined);
+  const value = await discoverOpenAiTabBearer(combined, failedBearer, deadlineAt);
   if (!value) return null;
   const after = await openAiCookieFingerprint();
   combined.throwIfAborted();
@@ -928,6 +1170,13 @@ async function sessionBearer(signal: AbortSignal, renew = false, failedBearer?: 
   const bearer = { value, cookies };
   await updateStorage(async () => {
     combined.throwIfAborted();
+    if (renew) {
+      const current = storedBearer((await chrome.storage.session.get(OPENAI_BEARER_KEY))[OPENAI_BEARER_KEY]);
+      if (current && current.cookies === cookies && failedBearer !== undefined && current.value !== failedBearer && current.value !== value) {
+        bearer.value = current.value;
+        return;
+      }
+    }
     await storeOpenAiBearer(value, cookies, false);
   });
   combined.throwIfAborted();
@@ -1178,15 +1427,20 @@ async function openAiAttempt(input: string | null, bearer: SessionBearer, signal
   }
 }
 
-async function refreshOpenAi(identity: string | null, observedAtMs: number, signal: AbortSignal): Promise<BillingResult> {
+async function refreshOpenAi(
+  identity: string | null,
+  observedAtMs: number,
+  signal: AbortSignal,
+  deadlineAt = performance.now() + REFRESH_TIMEOUT_MS,
+): Promise<BillingResult> {
   await ensureBillingRules();
-  let bearer = await sessionBearer(signal);
+  let bearer = await sessionBearer(signal, false, undefined, deadlineAt);
   if (!bearer) return { status: "not_signed_in" };
   let replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.sessionSignal]));
   if (replay.status === "unauthorized") {
     const failedValue = bearer.value;
     await forgetBearer(bearer);
-    bearer = await sessionBearer(signal, true, failedValue);
+    bearer = await sessionBearer(signal, true, failedValue, deadlineAt);
     if (!bearer) return { status: "not_signed_in" };
     replay = await openAiAttempt(identity, bearer, AbortSignal.any([signal, bearer.sessionSignal]));
     if (replay.status === "unauthorized") await forgetBearer(bearer);
@@ -1312,12 +1566,13 @@ async function untilAbort<Value>(work: Promise<Value>, signal: AbortSignal): Pro
 async function refreshBilling(provider: Provider, identity: string | null, batchSignal: AbortSignal, manual: boolean): Promise<BillingResult> {
   await waitForSlot(batchSignal, manual);
   const observedAtMs = Date.now();
+  const deadlineAt = performance.now() + REFRESH_TIMEOUT_MS;
   const deadline = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
   const signal = AbortSignal.any([deadline, batchSignal]);
   try {
     await untilAbort(storageQueue, signal);
     signal.throwIfAborted();
-    if (provider === "openai-platform") return await untilAbort(refreshOpenAi(identity, observedAtMs, signal), signal);
+    if (provider === "openai-platform") return await untilAbort(refreshOpenAi(identity, observedAtMs, signal, deadlineAt), signal);
     if (!identity) return { status: "identity_mismatch" };
     return await untilAbort(refreshGoogle(identity, observedAtMs, signal), signal);
   } catch (error) {
