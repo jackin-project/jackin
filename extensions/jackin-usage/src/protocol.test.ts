@@ -2,7 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "bun:test";
-import { classifyApiUrl, classifyPageUrl, makeCapture, normalizeIdentity, parseHostMessage, PROTOCOL_VERSION, sanitizeRecipe } from "./protocol";
+import {
+  bearerHeader,
+  classifyApiUrl,
+  classifyPageUrl,
+  extractOpenAiAccessToken,
+  makeCapture,
+  normalizeIdentity,
+  parseHostMessage,
+  PROTOCOL_VERSION,
+  sanitizeRecipe,
+} from "./protocol";
 import { projectResponse } from "./snapshots";
 
 test("allowlists provider billing and authentication endpoints", () => {
@@ -202,4 +212,27 @@ test("acknowledges a version-only handshake and bounds refresh targets", () => {
   const message = { type: "refresh", request_id: "refresh-limit", targets: Array.from({ length: 256 }, () => target) };
   expect(parseHostMessage(message)).toEqual(message);
   expect(parseHostMessage({ ...message, targets: [...message.targets, target] })).toBeNull();
+});
+
+test("extracts only validated Bearer access tokens from OpenAI onboard storage", () => {
+  const payload = JSON.stringify({
+    accessToken: "header.payload.signature-123",
+    earliestRefreshAt: 1900000000,
+    idToken: "id-secret-token",
+    expiresIn: 3600,
+    refreshToken: "refresh-secret-token",
+    scope: "openid profile",
+    tokenType: "Bearer",
+  });
+  expect(extractOpenAiAccessToken(payload)).toBe("header.payload.signature-123");
+  expect(extractOpenAiAccessToken(JSON.stringify({ accessToken: "tok_123" }))).toBe("tok_123");
+  expect(extractOpenAiAccessToken(JSON.stringify({ accessToken: "tok_123", tokenType: "bearer" }))).toBe("tok_123");
+  expect(extractOpenAiAccessToken(JSON.stringify({ accessToken: "tok_123", tokenType: "MAC" }))).toBeNull();
+  expect(extractOpenAiAccessToken(JSON.stringify({ accessToken: "tok_123", tokenType: null }))).toBeNull();
+  expect(extractOpenAiAccessToken(JSON.stringify({ accessToken: "bad token\n" }))).toBeNull();
+  expect(extractOpenAiAccessToken(JSON.stringify({ refreshToken: "refresh-secret-token" }))).toBeNull();
+  expect(extractOpenAiAccessToken("{invalid-json")).toBeNull();
+  expect(extractOpenAiAccessToken(null)).toBeNull();
+  expect(bearerHeader("Bearer  abc.def_ghi-123~+/= ")).toBeNull();
+  expect(bearerHeader("Bearer  abc.def_ghi-123~+/=")).toBe("Bearer abc.def_ghi-123~+/=");
 });

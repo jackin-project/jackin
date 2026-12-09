@@ -6,6 +6,9 @@ export const PROTOCOL_VERSION = 2;
 export const EXTENSION_VERSION = "0.1.0";
 export const MAIN_SOURCE = "jackin-usage-main";
 export const BRIDGE_SOURCE = "jackin-usage-bridge";
+export const OPENAI_AUTH_STORAGE_KEY = "oai-auth:onboard";
+export const OPENAI_SESSION_SOURCE = "jackin-usage-openai-session";
+export const OPENAI_SESSION_QUERY_SOURCE = "jackin-usage-openai-session-query";
 
 export const OPENAI_PAGE = "https://platform.openai.com";
 export const OPENAI_API = "https://api.openai.com";
@@ -124,6 +127,39 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 
 export function byteLength(value: string): number {
   return encoder.encode(value).byteLength;
+}
+
+export function safeOrigin(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function bearerHeader(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 8192) return null;
+  const match = /^Bearer +([\w.~+/-]+=*)$/i.exec(value);
+  return match ? `Bearer ${match[1]}` : null;
+}
+
+export function extractOpenAiAccessToken(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw || raw.length > MAX_BODY_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const record = asRecord(parsed);
+  if (!record) return null;
+  if (record.tokenType !== undefined && (typeof record.tokenType !== "string" || record.tokenType.toLowerCase() !== "bearer")) {
+    return null;
+  }
+  if (typeof record.accessToken !== "string") return null;
+  const header = bearerHeader(`Bearer ${record.accessToken}`);
+  return header ? header.slice("Bearer ".length) : null;
 }
 
 function hasSensitivePath(path: string): boolean {
