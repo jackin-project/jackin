@@ -8,7 +8,8 @@ use super::model::{
     AccountQuota, Meter, Note, OfferState, ResetCredit, ResetStatus, TodayTokens, Unit, UsageView,
     Used,
 };
-use super::render::{Ctx, Depth, Line, Span, Tone};
+use super::render::{self, Ctx, Depth, Line, Span, Tone};
+use super::resets;
 use super::text::{self, Part};
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
@@ -26,28 +27,53 @@ const MAX_CARD_WIDTH: usize = 140;
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
     let side_name = card_side_name_width(account, view, ctx);
+    let tree_name_width = card_tree_name_width(account, ctx);
     let mut lines = header(account, view, ctx);
-    if let Some(main) = &account.main {
+    for tree in &account.meter_trees {
         lines.extend(meter_block(
-            main,
-            (MAIN_INDENT, MAIN_NAME),
+            &tree.root,
+            (MAIN_INDENT, tree_name_width),
+            None,
             account,
             view,
             ctx,
             depth,
         ));
-    }
-    for meter in &account.secondary {
-        lines.extend(meter_block(
-            meter,
-            (SIDE_INDENT, SIDE_NAME),
-            account,
-            view,
-            ctx,
-            depth,
-        ));
+        let child_count = tree.children.len();
+        for (index, child) in tree.children.iter().enumerate() {
+            let connector = if index + 1 == child_count {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            lines.extend(meter_block(
+                child,
+                (MAIN_INDENT, tree_name_width),
+                Some(connector),
+                account,
+                view,
+                ctx,
+                depth,
+            ));
+        }
     }
     for note in &account.notes {
+        if let Note::Resets(_) = note {
+            let bucket_lines = reset_bucket_lines(account, tree_name_width, view, ctx);
+            if !bucket_lines.is_empty() {
+                lines.extend(bucket_lines);
+                if depth == Depth::Full {
+                    lines.extend(detail::note_lines_at(
+                        account,
+                        note,
+                        view,
+                        MAIN_INDENT + 3,
+                        &ctx,
+                    ));
+                }
+                continue;
+            }
+        }
         let (note_lines, detail_indent) = note_block(note, view, side_name, ctx);
         lines.extend(note_lines);
         if depth == Depth::Full {
@@ -67,6 +93,90 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
         lines.extend(detail::footer(account, view, &ctx));
     }
     lines
+}
+
+fn reset_bucket_lines(
+    account: &AccountQuota,
+    tree_name_width: usize,
+    view: &UsageView,
+    ctx: Ctx,
+) -> Vec<Line> {
+    let buckets: Vec<_> = resets::reset_buckets(account, view.now)
+        .into_iter()
+        .collect();
+    if buckets.is_empty() {
+        return Vec::new();
+    }
+    let count = buckets.len();
+    let name_room = tree_name_width.saturating_sub(3);
+    buckets
+        .into_iter()
+        .enumerate()
+        .map(|(index, ((kind, queued, expires_at), remaining))| {
+            let connector = if index + 1 == count {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            let label = format!("{} reset", resets::kind_label(kind));
+            let status = if queued {
+                format!("{remaining} queued")
+            } else {
+                format!("{remaining} ready")
+            };
+            let secs = expires_at.0.saturating_sub(view.now.0);
+            let rel = text::rel(secs);
+            let date = text::deadline_date(expires_at, view.now, view.utc_offset_secs);
+            let (status_tone, rel_tone, date_tone) = if queued {
+                (Tone::Dim, Tone::Dim, Tone::Dim)
+            } else {
+                let s_tone = if secs <= 3 * text::DAY {
+                    text::deadline_tone(secs)
+                } else {
+                    Tone::Plain
+                };
+                (
+                    s_tone,
+                    text::deadline_tone(secs),
+                    text::deadline_date_tone(secs),
+                )
+            };
+            Line::of(render::truncate_spans(
+                vec![
+                    Span::plain(" ".repeat(MAIN_INDENT)),
+                    Span::dim(connector),
+                    Span::plain(text::pad(&text::truncate(&label, name_room), name_room)),
+                    Span::plain(" "),
+                    Span::new(text::pad(&status, 10), status_tone),
+                    Span::plain(" "),
+                    Span::new(format!("{rel:>6}"), rel_tone),
+                    Span::plain("  "),
+                    Span::new(date, date_tone),
+                ],
+                ctx.columns(),
+            ))
+        })
+        .collect()
+}
+
+fn card_tree_name_width(account: &AccountQuota, ctx: Ctx) -> usize {
+    let max_needed = account
+        .meter_trees
+        .iter()
+        .flat_map(|tree| {
+            std::iter::once(text::width(&tree.root.name)).chain(
+                tree.children
+                    .iter()
+                    .map(|child| 3 + text::width(&child.name)),
+            )
+        })
+        .max()
+        .unwrap_or(MAIN_NAME);
+    if ctx.narrow() {
+        max_needed.clamp(12, 16)
+    } else {
+        max_needed.clamp(16, 20)
+    }
 }
 
 fn card_side_name_width(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> usize {
@@ -109,12 +219,12 @@ fn heading_with_count(name: &str, count: String, ctx: Ctx) -> Line {
 }
 
 fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let (provider, display_label) = view.account(account.id).map_or_else(
-        || (None, account.label.clone()),
+    let (provider, account_spans) = view.account(account.id).map_or_else(
+        || (None, vec![Span::strong(&account.label)]),
         |(group, _)| {
             (
                 Some(group.provider),
-                text::compact_account_label(group.provider, group.name, &account.label),
+                text::account_identity_spans(group, account),
             )
         },
     );
@@ -127,69 +237,81 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
         ctx.narrow(),
     );
     let right_width: usize = right.iter().map(Span::width).sum();
-    let short = account.is_duplicate().then(|| account.short());
-    let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
     let columns = ctx.columns().min(MAX_CARD_WIDTH);
-    let room = columns.saturating_sub(right_width + MIN_GAP);
-    let build = |label: String, plan: Option<&str>| -> Line {
-        let mut spans = vec![Span::plain("  "), Span::strong(label)];
-        if let Some(short) = &short {
-            spans.push(Span::plain(" "));
-            spans.push(Span::dim(format!("#{short}")));
-        }
-        if let Some(plan) = plan {
-            spans.push(Span::plain(" · "));
-            spans.push(Span::plain(plan));
-        }
-        let left_width: usize = spans.iter().map(Span::width).sum();
-        spans.push(Span::plain(
-            " ".repeat(
-                columns
-                    .saturating_sub(left_width + right_width)
-                    .max(MIN_GAP),
-            ),
+    let mut header_spans = vec![Span::plain("  ")];
+    header_spans.extend(account_spans);
+    let left_width: usize = header_spans.iter().map(Span::width).sum();
+    let mut lines = if left_width + MIN_GAP + right_width <= columns {
+        header_spans.push(Span::plain(
+            " ".repeat(columns.saturating_sub(left_width + right_width)),
         ));
-        spans.extend(right.clone());
-        Line::of(spans)
-    };
-    let wrapped_label = |label: &str| -> Vec<Line> {
-        let display = match &short {
-            Some(short) => format!("{label} #{short}"),
-            None => label.to_owned(),
-        };
-        let mut lines = text::wrap(
+        header_spans.extend(right);
+        vec![Line::of(header_spans)]
+    } else {
+        let room = columns.saturating_sub(right_width + MIN_GAP);
+        let display: String = header_spans.into_iter().skip(1).map(|s| s.text).collect();
+        let mut wrapped = text::wrap(
             vec![Span::plain("  ")],
             MAIN_INDENT,
             &[Part::new(display, Tone::Strong)],
             room,
         );
-        if let Some(first) = lines.first_mut() {
+        if let Some(first) = wrapped.first_mut() {
             let pad = columns
                 .saturating_sub(first.width() + right_width)
                 .max(MIN_GAP);
             first.0.push(Span::plain(" ".repeat(pad)));
-            first.0.extend(right.clone());
+            first.0.extend(right);
         }
-        lines
+        wrapped
     };
-    if let Some(plan) = &subtitle {
-        let fits = 2 + text::width(&display_label) + short_width + 3 + text::width(plan) <= room;
-        if fits {
-            return vec![build(display_label, Some(plan))];
+
+    let matched = text::format_matched_profiles(
+        &account.matched_profiles,
+        columns.saturating_sub(MAIN_INDENT),
+    );
+    match (subtitle, matched.is_empty()) {
+        (Some(plan), true) => {
+            lines.extend(text::wrap(
+                vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                MAIN_INDENT,
+                &[Part::new(plan, Tone::Dim)],
+                columns,
+            ));
         }
-        let mut lines = wrapped_label(&display_label);
-        lines.extend(text::wrap(
-            vec![Span::plain(" ".repeat(MAIN_INDENT))],
-            MAIN_INDENT,
-            &[Part::new(plan.clone(), Tone::Plain)],
-            columns,
-        ));
-        return lines;
+        (None, false) => {
+            lines.extend(text::wrap(
+                vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                MAIN_INDENT,
+                &[Part::new(matched, Tone::Dim)],
+                columns,
+            ));
+        }
+        (Some(plan), false) => {
+            let combined = format!("{plan} · {matched}");
+            if !ctx.narrow() && MAIN_INDENT + text::width(&combined) <= columns {
+                lines.push(Line::of(vec![
+                    Span::plain(" ".repeat(MAIN_INDENT)),
+                    Span::dim(combined),
+                ]));
+            } else {
+                lines.extend(text::wrap(
+                    vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                    MAIN_INDENT,
+                    &[Part::new(plan, Tone::Dim)],
+                    columns,
+                ));
+                lines.extend(text::wrap(
+                    vec![Span::plain(" ".repeat(MAIN_INDENT))],
+                    MAIN_INDENT,
+                    &[Part::new(matched, Tone::Dim)],
+                    columns,
+                ));
+            }
+        }
+        (None, true) => {}
     }
-    if 2 + text::width(&display_label) + short_width <= room {
-        return vec![build(display_label, None)];
-    }
-    wrapped_label(&display_label)
+    lines
 }
 
 pub(super) fn account_subtitle(
@@ -217,12 +339,13 @@ pub(super) fn account_subtitle(
 fn meter_block(
     meter: &Meter,
     (indent, name_width): (usize, usize),
+    connector: Option<&str>,
     account: &AccountQuota,
     view: &UsageView,
     ctx: Ctx,
     depth: Depth,
 ) -> Vec<Line> {
-    let mut lines = gauge(meter, indent, name_width, view, ctx);
+    let mut lines = gauge(meter, indent, name_width, connector, view, ctx);
     if let Used::Amount { used, limit, unit } = &meter.used {
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(SUB_INDENT))],
@@ -237,15 +360,31 @@ fn meter_block(
     lines
 }
 
-fn gauge(meter: &Meter, indent: usize, name_width: usize, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+fn gauge(
+    meter: &Meter,
+    indent: usize,
+    name_width: usize,
+    connector: Option<&str>,
+    view: &UsageView,
+    ctx: Ctx,
+) -> Vec<Line> {
     let name_width = name_width.min(ctx.columns().saturating_sub(indent + 21).max(1));
-    let lead = Span::plain(format!(
-        "{:indent$}{} ",
-        "",
-        text::pad(&text::truncate(&meter.name, name_width), name_width)
-    ));
+    let mut head = vec![Span::plain(" ".repeat(indent))];
+    if let Some(conn) = connector {
+        let conn_w = text::width(conn);
+        let room = name_width.saturating_sub(conn_w).max(1);
+        head.push(Span::dim(conn));
+        head.push(Span::plain(format!(
+            "{} ",
+            text::pad(&text::truncate(&meter.name, room), room)
+        )));
+    } else {
+        head.push(Span::plain(format!(
+            "{} ",
+            text::pad(&text::truncate(&meter.name, name_width), name_width)
+        )));
+    }
     let fraction = meter.fraction();
-    let mut head = vec![lead];
     if meter.rolled_over {
         head.push(Span::dim(text::track()));
         head.push(Span::plain(" "));

@@ -102,7 +102,10 @@ fn limit_resets_group_and_sort_ready_and_queued_credits_for_canonical_accounts()
     for kind in [Report::Usage, Report::Snapshot] {
         let wide = render::plain(&report(&view, &Ctx::new(120), kind));
         let narrow = render::plain(&report(&view, &Ctx::new(119), kind));
-        assert!(wide.contains("Limit resets (4)"), "{wide}");
+        assert!(!wide.contains("Limit resets ("), "{wide}");
+        assert!(wide.contains("Fable reset"), "{wide}");
+        assert!(wide.contains("4 ready"), "{wide}");
+        assert!(wide.contains("7 queued"), "{wide}");
         assert!(!narrow.contains("Limit resets ("), "{narrow}");
     }
     let details = render::plain(&report(&view, &Ctx::new(120), Report::Details));

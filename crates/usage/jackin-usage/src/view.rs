@@ -19,9 +19,9 @@ pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines}
 pub use build::{ViewFilter, build, build_from_bundle};
 pub use card::card;
 pub use model::{
-    AccountQuota, Activity, Attention, Currency, Fact, Meter, Note, OfferState, PositiveAmount,
-    ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView, Used,
-    UsedFraction, short_id,
+    AccountQuota, Activity, Attention, Currency, Fact, MatchedLocalProfile, Meter, MeterTree, Note,
+    OfferState, PositiveAmount, ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit,
+    UsageView, Used, UsedFraction, short_id,
 };
 pub use priority::{
     SPEND_PRIORITY_MIN_WIDTH, SpendKind, SpendPriorityRow, SpendPriorityStep, spend_priority_lines,

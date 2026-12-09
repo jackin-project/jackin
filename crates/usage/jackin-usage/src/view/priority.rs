@@ -23,6 +23,7 @@ pub const SPEND_PRIORITY_MIN_WIDTH: u16 = 100;
 
 const DAY: i64 = 86_400;
 const SPEND_HORIZON: i64 = 14 * DAY;
+const BALANCE_HORIZON: i64 = 30 * DAY;
 const HOUR: i64 = 3_600;
 const TWO_HOURS: i64 = 7_200;
 const MAX_USED: f64 = 0.90;
@@ -101,6 +102,9 @@ struct Step {
 struct Balance<'a> {
     label: &'a str,
     amount: String,
+    unit: Unit,
+    raw_amount: f64,
+    approx: Option<(f64, Currency)>,
     expires_at: Timestamp,
     remaining: Remaining,
 }
@@ -180,7 +184,7 @@ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
 }
 
 fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
-    let mut candidates: Vec<_> = canonical_accounts(view)
+    let mut candidates: Vec<_> = spend_accounts(view)
         .filter_map(|(group, account)| account_candidate(view, group, account))
         .collect();
     candidates.sort_by(|left, right| {
@@ -203,14 +207,54 @@ fn account_candidate(
     group: &ProviderGroup,
     account: &AccountQuota,
 ) -> Option<Candidate> {
-    let resets = ready_resets(account, view.now);
-    let quota = quota_window(account, view.now, &resets);
+    let failed = matches!(account.outcome, LastOutcome::Failed { .. });
     let balances = expiring_balances(account, view.now);
-    let mut steps = match quota {
-        Some(quota) => quota_steps(view, account, &quota, &balances, &resets),
-        None => standalone_steps(view, &balances, &resets),
+    let (resets, quotas) = if failed {
+        (Vec::new(), Vec::new())
+    } else {
+        let resets = ready_resets(account, view.now);
+        let quotas = quota_windows(account, view.now, &resets);
+        (resets, quotas)
     };
-    if steps.len() > 1 {
+    let mut steps = if quotas.len() > 1 {
+        let mut pool_steps: Vec<Step> = quotas
+            .iter()
+            .map(|quota| {
+                let name = quota_name(account, quota.meter);
+                let remaining = seconds_left(view, quota.resets_at);
+                let rec = quota_recommendation(quota, remaining);
+                quota_step(view, quota, name, rec)
+            })
+            .collect();
+        for balance in &balances {
+            pool_steps.push(balance_step(
+                view,
+                balance,
+                dated_balance_plan(view, balance),
+            ));
+        }
+        for reset in &resets {
+            pool_steps.push(reset_step(
+                reset,
+                staged_reset_plan(view, reset),
+                Tone::Plain,
+                None,
+            ));
+        }
+        pool_steps
+    } else {
+        match quotas.first() {
+            Some(quota) => quota_steps(view, account, quota, &balances, &resets),
+            None => standalone_steps(view, &balances, &resets),
+        }
+    };
+    if failed {
+        for step in &mut steps {
+            step.plan = format!("{} (stale)", step.plan);
+        }
+    }
+    let only_quota_pools = quotas.len() > 1 && balances.is_empty() && resets.is_empty();
+    if steps.len() > 1 && !only_quota_pools {
         for (index, step) in steps.iter_mut().enumerate() {
             step.plan = format!("{}. {}", index + 1, step.plan);
         }
@@ -277,6 +321,10 @@ fn in_spend_horizon(at: Timestamp, now: Timestamp) -> bool {
     at > now && at.0.saturating_sub(now.0) <= SPEND_HORIZON
 }
 
+fn in_balance_horizon(at: Timestamp, now: Timestamp) -> bool {
+    at > now && at.0.saturating_sub(now.0) <= BALANCE_HORIZON
+}
+
 fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>> {
     let mut balances: Vec<_> = account
         .notes
@@ -292,11 +340,14 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
             } if key != "payAsYouGo"
                 && amount.is_finite()
                 && *amount > 0.0
-                && in_spend_horizon(*at, now) =>
+                && in_balance_horizon(*at, now) =>
             {
                 Some(Balance {
                     label: label.strip_suffix(" balance").unwrap_or(label),
                     amount: short_amount(*amount, *unit),
+                    unit: *unit,
+                    raw_amount: *amount,
+                    approx: *approx,
                     expires_at: *at,
                     remaining: balance_remaining(*amount, *unit, *approx),
                 })
@@ -312,6 +363,27 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
             .then_with(|| left.amount.cmp(&right.amount))
     });
     balances
+}
+
+fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
+    let mut seen = HashSet::new();
+    view.groups
+        .iter()
+        .flat_map(|group| {
+            group
+                .accounts
+                .iter()
+                .enumerate()
+                .map(move |(index, account)| (group, index, account))
+        })
+        .filter_map(move |(group, index, account)| {
+            let eligible = !matches!(account.outcome, LastOutcome::Failed { .. })
+                || !expiring_balances(account, view.now).is_empty();
+            (eligible
+                && canonical_duplicate(group, account, index) == Some(account.id)
+                && seen.insert((group.provider.as_str(), account.id)))
+            .then_some((group, account))
+        })
 }
 
 pub(super) fn canonical_accounts(
@@ -468,34 +540,40 @@ fn blocked_by_limit(
     })
 }
 
-fn quota_window<'a>(
+fn quota_windows<'a>(
     account: &'a AccountQuota,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
-) -> Option<Quota<'a>> {
+) -> Vec<Quota<'a>> {
     account
-        .meters()
-        .filter_map(|meter| {
-            let resets_at = meter.resets_at?;
-            let used = meter.fraction().get();
-            (is_long_window(meter)
-                && !meter.rolled_over
-                && in_spend_horizon(resets_at, now)
-                && used < 1.0 - EPSILON
-                && (used <= MAX_USED + EPSILON || matching_resets(resets, meter).next().is_some())
-                && !blocked_by_limit(account, meter, resets_at, now))
-            .then_some(Quota {
-                meter,
-                resets_at,
-                used,
-            })
+        .meter_trees
+        .iter()
+        .filter_map(|tree| {
+            tree.meters()
+                .filter_map(|meter| {
+                    let resets_at = meter.resets_at?;
+                    let used = meter.fraction().get();
+                    (is_long_window(meter)
+                        && !meter.rolled_over
+                        && in_spend_horizon(resets_at, now)
+                        && used < 1.0 - EPSILON
+                        && (used <= MAX_USED + EPSILON
+                            || matching_resets(resets, meter).next().is_some())
+                        && !blocked_by_limit(account, meter, resets_at, now))
+                    .then_some(Quota {
+                        meter,
+                        resets_at,
+                        used,
+                    })
+                })
+                .min_by(|left, right| {
+                    (left.resets_at, left.meter.role)
+                        .cmp(&(right.resets_at, right.meter.role))
+                        .then_with(|| right.left().total_cmp(&left.left()))
+                        .then_with(|| left.meter.name.cmp(&right.meter.name))
+                })
         })
-        .min_by(|left, right| {
-            (left.resets_at, left.meter.role)
-                .cmp(&(right.resets_at, right.meter.role))
-                .then_with(|| right.left().total_cmp(&left.left()))
-                .then_with(|| left.meter.name.cmp(&right.meter.name))
-        })
+        .collect()
 }
 
 fn standalone_steps(
@@ -682,17 +760,30 @@ fn quota_step(
 }
 
 fn balance_step(view: &UsageView, balance: &Balance<'_>, plan: String) -> Step {
-    let suffix = if balance.label.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", balance.label)
-    };
     let tone = urgent(seconds_left(view, balance.expires_at));
+    let mut spendable_spans = match balance.unit {
+        Unit::Credits => vec![
+            Span::new(text::number(balance.raw_amount), Tone::Strong),
+            Span::dim(" credits"),
+        ],
+        _ => vec![Span::strong(&balance.amount)],
+    };
+    let mut plain_label = balance.amount.clone();
+    if let Some((usd, Currency::USD)) = balance.approx {
+        let approx_str = format!(" ≈ {}", text::money(usd, Currency::USD));
+        spendable_spans.push(Span::dim(&approx_str));
+        plain_label.push_str(&approx_str);
+    }
+    if !(balance.label.is_empty() || balance.unit == Unit::Credits && balance.label == "Credits") {
+        let suffix = format!(" · {}", balance.label);
+        spendable_spans.push(Span::dim(&suffix));
+        plain_label.push_str(&suffix);
+    }
     Step {
         kind: SpendKind::ExpiringBalance,
         remaining: balance.remaining,
-        spendable_spans: vec![Span::strong(&balance.amount), Span::dim(&suffix)],
-        plain_label: format!("{}{suffix}", balance.amount),
+        spendable_spans,
+        plain_label,
         deadline_at: balance.expires_at,
         deadline_is_clock: false,
         deadline_tone_override: Some(tone),
@@ -943,8 +1034,22 @@ fn narrow_lines(
     }
     let identity = cells
         .into_iter()
+        .enumerate()
         .zip(widths)
-        .map(|(cell, width)| text::truncate(cell, width))
+        .map(|((index, cell), width)| {
+            if index == 1
+                && let Some((base, suffix)) = cell.rsplit_once(" #")
+                && suffix.len() == 8
+                && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                let tag = format!(" #{suffix}");
+                let tag_w = text::width(&tag);
+                if width > tag_w {
+                    return format!("{}{tag}", text::truncate(base, width - tag_w));
+                }
+            }
+            text::truncate(cell, width)
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     let deadline = Deadline::new(view, first);
@@ -952,8 +1057,9 @@ fn narrow_lines(
     let mut timing = vec![
         Span::plain(indent.clone()),
         Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
+        Span::dim(" · "),
         Span::new(
-            format!(" ({})", deadline.date),
+            deadline.date.clone(),
             first.deadline_tone_override.unwrap_or(Tone::Dim),
         ),
     ];
@@ -990,8 +1096,9 @@ fn narrow_lines(
                     Span::plain(&step.plain_label),
                     Span::plain(" · "),
                     Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
+                    Span::dim(" · "),
                     Span::new(
-                        format!(" ({})", deadline.date),
+                        deadline.date.clone(),
                         step.deadline_tone_override.unwrap_or(Tone::Dim),
                     ),
                     Span::plain(" · "),
@@ -1009,7 +1116,7 @@ fn narrow_lines(
                         &[
                             text::Part::new(&step.plain_label, Tone::Plain),
                             text::Part::new(
-                                format!("in {} ({})", deadline.relative, deadline.date),
+                                format!("in {} · {}", deadline.relative, deadline.date),
                                 deadline.relative_tone,
                             ),
                             text::Part::new(&step.plan, step.plan_tone),

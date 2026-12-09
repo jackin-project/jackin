@@ -9,16 +9,16 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    AccountQuota, Activity, Attention, Currency, Fact, Meter, Note, OfferState, PositiveAmount,
-    ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView, Used,
-    UsedFraction,
+    AccountQuota, Activity, Attention, Currency, Fact, Meter, MeterTree, Note, OfferState,
+    PositiveAmount, ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView,
+    Used, UsedFraction,
 };
 use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
     UsageProvider,
 };
-use crate::catalog;
 use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
+use crate::fx;
 use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
 
 fn float(value: &Value) -> Option<f64> {
@@ -138,9 +138,7 @@ fn assemble(
         }
         groups.push(ProviderGroup {
             provider,
-            name: catalog::providers()
-                .find(|product| product.provider == provider)
-                .map_or_else(|| provider.metric_group(), |product| product.name),
+            name: provider.display_name(),
             accounts: members
                 .iter()
                 .map(|source| quota(source, &members, settings, now))
@@ -166,7 +164,7 @@ fn quota(
 ) -> AccountQuota {
     let body = source.payload.as_ref();
     let hidden = &source.account.preferences.hidden;
-    let (mut meters, hidden_meters) = body.map_or_default(|body| {
+    let (meters, hidden_meters) = body.map_or_default(|body| {
         split_meters(
             body,
             source.account.provider,
@@ -175,14 +173,7 @@ fn quota(
             hidden,
         )
     });
-    meters.sort_by(|left, right| {
-        (left.role, left.window_secs.unwrap_or(u32::MAX), &left.name).cmp(&(
-            right.role,
-            right.window_secs.unwrap_or(u32::MAX),
-            &right.name,
-        ))
-    });
-    let main = pick_main(&meters, now).map(|position| meters.remove(position));
+    let meter_trees = build_meter_trees(source.account.provider, meters, now);
     AccountQuota {
         id: source.account.id,
         label: if settings.conceal_names {
@@ -230,8 +221,7 @@ fn quota(
             })
             .map(|other| other.account.id)
             .collect(),
-        main,
-        secondary: meters,
+        meter_trees,
         hidden_meters,
         notes: body.map_or_default(|body| {
             notes(
@@ -243,6 +233,7 @@ fn quota(
             )
         }),
         facts: body.map_or_default(facts),
+        matched_profiles: Vec::new(),
     }
 }
 
@@ -290,11 +281,29 @@ fn is_individual_org_segment(label: &str, segment: &str) -> bool {
             .is_some_and(|handle| handle_matches_label(handle, label))
 }
 
+fn strip_usage_suffix(segment: &str) -> &str {
+    let trimmed = segment.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for suffix in [" plan usage", " usage"] {
+        if let Some(prefix_len) = lower.strip_suffix(suffix).map(str::len)
+            && let Some(prefix) = trimmed.get(..prefix_len)
+        {
+            let prefix = prefix.trim();
+            if !prefix.is_empty() {
+                return prefix;
+            }
+        }
+    }
+    trimmed
+}
+
 pub fn compact_plan_label(label: &str, plan: &str) -> String {
     let kept: Vec<&str> = plan
         .split(" · ")
         .map(str::trim)
         .filter(|segment| !segment.is_empty() && !is_individual_org_segment(label, segment))
+        .map(strip_usage_suffix)
+        .filter(|segment| !segment.is_empty())
         .collect();
     kept.join(" · ")
 }
@@ -315,6 +324,98 @@ pub fn compact_balance_label(label: &str) -> String {
     } else {
         kept.join(" · ")
     }
+}
+
+fn sort_meters(meters: &mut [Meter]) {
+    meters.sort_by(|left, right| {
+        (left.role, left.window_secs.unwrap_or(u32::MAX), &left.name).cmp(&(
+            right.role,
+            right.window_secs.unwrap_or(u32::MAX),
+            &right.name,
+        ))
+    });
+}
+
+fn build_single_tree(mut meters: Vec<Meter>, now: Timestamp) -> Option<MeterTree> {
+    if meters.is_empty() {
+        return None;
+    }
+    sort_meters(&mut meters);
+    let root_idx = pick_main(&meters, now).unwrap_or(0);
+    let root = meters.remove(root_idx);
+    Some(MeterTree {
+        root,
+        children: meters,
+    })
+}
+
+fn build_pool_tree(mut meters: Vec<Meter>, order: &[&str]) -> Option<MeterTree> {
+    if meters.is_empty() {
+        return None;
+    }
+    meters.sort_by(|left, right| {
+        let left_rank = order
+            .iter()
+            .position(|key| *key == left.key)
+            .unwrap_or(usize::MAX);
+        let right_rank = order
+            .iter()
+            .position(|key| *key == right.key)
+            .unwrap_or(usize::MAX);
+        (
+            left_rank,
+            left.role,
+            left.window_secs.unwrap_or(u32::MAX),
+            &left.name,
+        )
+            .cmp(&(
+                right_rank,
+                right.role,
+                right.window_secs.unwrap_or(u32::MAX),
+                &right.name,
+            ))
+    });
+    let root = meters.remove(0);
+    Some(MeterTree {
+        root,
+        children: meters,
+    })
+}
+
+fn build_meter_trees(
+    provider: UsageProvider,
+    meters: Vec<Meter>,
+    now: Timestamp,
+) -> Vec<MeterTree> {
+    if provider != UsageProvider::Antigravity {
+        return build_single_tree(meters, now).into_iter().collect();
+    }
+    let mut google = Vec::new();
+    let mut claude = Vec::new();
+    let mut other = Vec::new();
+    for meter in meters {
+        if meter.key.starts_with("gemini-") {
+            google.push(meter);
+        } else if meter.key.starts_with("3p-") {
+            claude.push(meter);
+        } else {
+            other.push(meter);
+        }
+    }
+    let mut trees = Vec::new();
+    if let Some(tree) = build_pool_tree(
+        google,
+        &["gemini-weekly", "gemini-5h", "gemini-argon-wtu-weekly"],
+    ) {
+        trees.push(tree);
+    }
+    if let Some(tree) = build_pool_tree(claude, &["3p-weekly", "3p-5h"]) {
+        trees.push(tree);
+    }
+    if let Some(tree) = build_single_tree(other, now) {
+        trees.push(tree);
+    }
+    trees
 }
 
 fn pick_main(meters: &[Meter], now: Timestamp) -> Option<usize> {
@@ -709,9 +810,13 @@ fn balance(key: &str, resource: &Value) -> Option<Note> {
     if optional && amount == 0.0 {
         return None;
     }
-    let approx = float(&resource["usd"])
-        .filter(|_| unit == Unit::Credits)
-        .map(|usd| (usd, Currency::USD));
+    let approx = match unit {
+        Unit::Credits => float(&resource["usd"]).map(|usd| (usd, Currency::USD)),
+        Unit::Money(currency) if currency != Currency::USD => float(&resource["usd"])
+            .or_else(|| fx::to_usd(amount, currency))
+            .map(|usd| (usd, Currency::USD)),
+        _ => None,
+    };
     Some(Note::Balance {
         key: plain(key),
         label: balance_label(key, resource, unit),

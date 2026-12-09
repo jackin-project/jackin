@@ -112,7 +112,7 @@ pub(super) fn reset_credits(account: &AccountQuota) -> impl Iterator<Item = &Res
         .flatten()
 }
 
-fn reset_buckets(
+pub(super) fn reset_buckets(
     account: &AccountQuota,
     now: Timestamp,
 ) -> BTreeMap<(&str, bool, Timestamp), u128> {
@@ -215,7 +215,7 @@ impl ResetRow<'_> {
     }
 }
 
-fn kind_label(kind: &str) -> String {
+pub(super) fn kind_label(kind: &str) -> String {
     if kind == "reset" {
         return "Limit".to_owned();
     }

@@ -243,14 +243,6 @@ pub fn markup(lines: &[Line]) -> String {
     })
 }
 
-pub(super) fn table<const N: usize>(
-    headers: [&str; N],
-    rows: &[[(&str, Tone); N]],
-    shrink: impl FnOnce(&mut [usize; N]),
-) -> Vec<Line> {
-    table_aligned(headers, [Align::Left; N], rows, shrink)
-}
-
 pub(super) fn table_aligned<const N: usize>(
     headers: [&str; N],
     aligns: [Align; N],

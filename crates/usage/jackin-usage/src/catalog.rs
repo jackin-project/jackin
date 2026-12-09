@@ -11,36 +11,33 @@ pub struct UsageProduct {
 }
 
 impl UsageProvider {
-    pub fn metric_group(self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
-            Self::ChatGpt => "ChatGPT",
+            Self::ChatGpt => "OpenAI",
+            Self::OpenAiPlatform => "OpenAI API",
+            Self::Antigravity => "Google AI",
+            Self::GoogleCloudBilling => "Google Cloud",
             Self::Muse => "Muse",
             Self::Grok => "Grok",
             Self::Kimi => "Kimi",
-            Self::Zai => "Z.ai",
+            Self::Zai => "Z.AI",
             Self::MiniMax => "MiniMax",
             Self::Mimo => "MiMo",
-            Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::OpenRouter => "OpenRouter",
-            Self::OpenAiPlatform => "OpenAI Platform",
-            Self::GoogleCloudBilling => "Google Cloud",
         }
+    }
+
+    pub fn metric_group(self) -> &'static str {
+        self.display_name()
     }
 }
 
 pub fn providers() -> impl Iterator<Item = UsageProduct> {
     UsageProvider::ALL.into_iter().map(|provider| UsageProduct {
         id: provider.as_str(),
-        name: match provider {
-            UsageProvider::ChatGpt => "ChatGPT / Codex",
-            UsageProvider::OpenAiPlatform => "OpenAI Platform",
-            UsageProvider::GoogleCloudBilling => "Google Cloud",
-            UsageProvider::Antigravity => "Antigravity (Google AI)",
-            UsageProvider::Zai => "Z.AI",
-            _ => provider.metric_group(),
-        },
+        name: provider.display_name(),
         provider,
     })
 }
@@ -58,7 +55,7 @@ pub fn info_only() -> impl Iterator<Item = InfoProduct> {
         id: "gemini-app",
         name: "Gemini app (web)",
         reason: "chat limits are not tracked; there is no usage source",
-        hint: "Google AI plan quotas appear under Antigravity (Google AI).",
+        hint: "Google AI plan quotas appear under Google AI.",
     }]
     .into_iter()
 }

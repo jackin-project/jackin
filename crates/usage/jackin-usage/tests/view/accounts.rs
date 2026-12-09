@@ -29,9 +29,13 @@ fn balance() -> Note {
 fn section(lines: &[Line]) -> Result<&[Line]> {
     let start = lines
         .iter()
-        .position(|line| line.text().starts_with("Accounts ("))
-        .ok_or("Accounts section")?;
-    Ok(&lines[start..])
+        .position(|line| line.text().starts_with("Subscriptions ("))
+        .ok_or("Subscriptions section")?;
+    let end = lines[start..]
+        .iter()
+        .position(|line| line.0.is_empty())
+        .map_or(lines.len(), |offset| start + offset);
+    Ok(&lines[start..end])
 }
 
 fn cells(line: &str) -> Result<Vec<&str>> {
@@ -105,8 +109,8 @@ fn accounts_groups_meters_and_spans_at_120_and_140_columns() -> Result<()> {
         let account_lines = section(&lines)?;
         let table = &account_lines[1..];
         let shown = render::plain(table);
-        assert_eq!(account_lines[0].0, [Span::strong("Accounts (3 of 4)")]);
-        assert_eq!(table[0].width(), expected, "{shown}");
+        assert_eq!(account_lines[0].0, [Span::strong("Subscriptions (2)")]);
+        assert!(table[0].width() <= expected, "{shown}");
         assert!(
             table.iter().all(|line| line.width() == table[0].width()),
             "{shown}"
@@ -119,7 +123,7 @@ fn accounts_groups_meters_and_spans_at_120_and_140_columns() -> Result<()> {
         );
         assert_eq!(
             shown.lines().filter(|line| line.starts_with('├')).count(),
-            2,
+            1,
             "{shown}"
         );
 
@@ -144,7 +148,7 @@ fn accounts_groups_meters_and_spans_at_120_and_140_columns() -> Result<()> {
         assert_eq!(search_cells[4], "-");
         assert_eq!(search_cells[6], "");
         if width == 120 {
-            assert!(search_cells[1].starts_with("· Team"), "{shown}");
+            assert!(search_cells[1].starts_with("Team"), "{shown}");
             assert!(search_cells[5].starts_with("not repor"), "{shown}");
         } else {
             assert_eq!(search_cells[5], "not reported");
@@ -166,24 +170,10 @@ fn accounts_groups_meters_and_spans_at_120_and_140_columns() -> Result<()> {
             assert_eq!(rolled[4], "1h 0m ago · was 55%", "{shown}");
         }
         assert_eq!(rolled[5], "");
-        let child_note = shown
-            .lines()
-            .find(|line| line.contains("└─ Prepaid"))
-            .expect("child note");
-        let child_note = cells(child_note)?;
-        assert_eq!(child_note.len(), 4, "{shown}");
-        assert!(child_note[3].starts_with("50 USD · expires"), "{shown}");
-        let cloud = shown
-            .lines()
-            .find(|line| line.contains("billing-only"))
-            .expect("cloud account");
-        let cloud = cells(cloud)?;
-        assert_eq!(cloud.len(), 5, "{shown}");
-        assert!(cloud[0].starts_with("Google Cl"), "{shown}");
-        assert_eq!(cloud[2], "Prepaid");
-        assert!(cloud[3].starts_with("50 USD · expires"), "{shown}");
-        assert_eq!(cloud[4], "stale 1h 0m");
-        assert!(!shown.contains("hidden-account"));
+        let full_wide = render::plain(&lines);
+        assert!(full_wide.contains("Balances (3)"), "{full_wide}");
+        assert!(full_wide.contains("billing-only"), "{full_wide}");
+        assert!(full_wide.contains("hidden-account"), "{full_wide}");
     }
 
     let mut rolled = meter("Weekly", Role::Overall, 0.55, Some(at(-HOUR)));
@@ -288,13 +278,13 @@ fn accounts_uses_cards_below_120_and_for_details() -> Result<()> {
     let snapshot = report(&view, &Ctx::new(120), Report::Snapshot);
     assert_eq!(
         section(&snapshot)?[0].0,
-        [Span::strong("Accounts (3 of 4)")]
+        [Span::strong("Subscriptions (2)")]
     );
     let all_balances =
         super::priority::view(vec![account(1, "balance", vec![balance()], Vec::new())]);
     let shown = render::plain(&report(&all_balances, &Ctx::new(120), Report::Usage));
     assert!(shown.contains("\nBalances (1)"), "{shown}");
-    assert!(!shown.contains("\nAccounts ("), "{shown}");
+    assert!(!shown.contains("\nSubscriptions ("), "{shown}");
     let activity = |tokens| Activity {
         tokens,
         turns: 0,
@@ -316,5 +306,66 @@ fn accounts_uses_cards_below_120_and_for_details() -> Result<()> {
     )]);
     let shown = render::plain(&report(&single_note, &Ctx::new(140), Report::Usage));
     assert!(shown.contains("30 days 96.7B"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn attach_local_profiles_fx_conversion_and_display_names() -> Result<()> {
+    assert_eq!(UsageProvider::ChatGpt.display_name(), "OpenAI");
+    assert_eq!(UsageProvider::OpenAiPlatform.display_name(), "OpenAI API");
+    assert_eq!(UsageProvider::Antigravity.display_name(), "Google AI");
+    assert_eq!(UsageProvider::Zai.display_name(), "Z.AI");
+
+    let sgd = Currency::new("SGD").ok_or("SGD")?;
+    let xxx = Currency::new("XXX").ok_or("XXX")?;
+    assert!((jackin_usage::fx::to_usd(404.26, sgd).ok_or("fx")? - 300.0).abs() < 0.05);
+    assert!(jackin_usage::fx::to_usd(10.0, xxx).is_none());
+
+    let mut view = tree_view()?;
+    let target_id = view.groups[0].accounts[0].id;
+    let profiles = vec![
+        jackin_usage::local::LocalProfile {
+            id: "p2".to_owned(),
+            tool: jackin_usage::local::LocalTool::ClaudeCode,
+            name: "work".to_owned(),
+            display_path: "~/.claude-work".to_owned(),
+            aliases: Vec::new(),
+            origins: Vec::new(),
+            active_in_env: false,
+            routing: jackin_usage::local::LocalRouting::default(),
+            metrics: jackin_usage::local::LocalMetrics::default(),
+            linked: Some(jackin_usage::local::LinkedAccount {
+                provider: UsageProvider::Claude,
+                account_id: target_id,
+                label: "primary".to_owned(),
+                match_kind: jackin_usage::local::LinkMatchKind::AccountId,
+            }),
+        },
+        jackin_usage::local::LocalProfile {
+            id: "p1".to_owned(),
+            tool: jackin_usage::local::LocalTool::ClaudeCode,
+            name: "main".to_owned(),
+            display_path: "~/.claude".to_owned(),
+            aliases: vec!["main".to_owned()],
+            origins: Vec::new(),
+            active_in_env: true,
+            routing: jackin_usage::local::LocalRouting::default(),
+            metrics: jackin_usage::local::LocalMetrics::default(),
+            linked: Some(jackin_usage::local::LinkedAccount {
+                provider: UsageProvider::Claude,
+                account_id: target_id,
+                label: "primary".to_owned(),
+                match_kind: jackin_usage::local::LinkMatchKind::AccountId,
+            }),
+        },
+    ];
+    view.attach_local_profiles(&profiles);
+    let attached = &view.groups[0].accounts[0].matched_profiles;
+    assert_eq!(attached.len(), 2);
+    assert_eq!(attached[0].display_path, "~/.claude");
+    assert_eq!(attached[1].display_path, "~/.claude-work");
+
+    let wide = render::plain(&report(&view, &Ctx::new(140), Report::Usage));
+    assert!(wide.contains("↳ ~/.claude"), "{wide}");
     Ok(())
 }

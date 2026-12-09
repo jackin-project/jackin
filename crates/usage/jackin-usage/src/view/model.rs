@@ -5,6 +5,7 @@ use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
+use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 pub(super) const SHORT_ID: usize = 8;
@@ -28,6 +29,27 @@ pub struct ProviderGroup {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MeterTree {
+    pub root: Meter,
+    pub children: Vec<Meter>,
+}
+
+impl MeterTree {
+    pub fn meters(&self) -> impl Iterator<Item = &Meter> {
+        std::iter::once(&self.root).chain(self.children.iter())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchedLocalProfile {
+    pub tool: LocalTool,
+    pub display_path: String,
+    pub alias: Option<String>,
+    pub active_in_env: bool,
+    pub recent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountQuota {
     pub id: Uuid,
     pub label: String,
@@ -37,11 +59,11 @@ pub struct AccountQuota {
     pub freshness: FreshnessState,
     pub outcome: LastOutcome,
     pub duplicates: Vec<Uuid>,
-    pub main: Option<Meter>,
-    pub secondary: Vec<Meter>,
+    pub meter_trees: Vec<MeterTree>,
     pub hidden_meters: Vec<Meter>,
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
+    pub matched_profiles: Vec<MatchedLocalProfile>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -305,7 +327,7 @@ impl AccountQuota {
     }
 
     pub fn meters(&self) -> impl Iterator<Item = &Meter> {
-        self.main.iter().chain(self.secondary.iter())
+        self.meter_trees.iter().flat_map(MeterTree::meters)
     }
 
     pub fn is_duplicate(&self) -> bool {
@@ -313,8 +335,7 @@ impl AccountQuota {
     }
 
     pub fn is_balance_only(&self) -> bool {
-        self.main.is_none()
-            && self.secondary.is_empty()
+        self.meter_trees.is_empty()
             && matches!(self.outcome, LastOutcome::Ok)
             && !self.is_duplicate()
             && !self.notes.is_empty()
@@ -324,6 +345,11 @@ impl AccountQuota {
                 .all(|note| matches!(note, Note::Balance { .. }))
     }
 
+    pub fn is_subscription_account(&self, provider: UsageProvider) -> bool {
+        !self.meter_trees.is_empty()
+            || (!provider.is_balance_only_provider() && !self.is_balance_only())
+    }
+
     pub fn is_healthy_live(&self) -> bool {
         self.acquisition.supports_active_refresh()
             && matches!(self.freshness, FreshnessState::Fresh { .. })
@@ -331,7 +357,59 @@ impl AccountQuota {
     }
 }
 
+impl UsageProvider {
+    pub fn is_balance_only_provider(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAiPlatform | Self::GoogleCloudBilling | Self::OpenRouter
+        )
+    }
+}
+
 impl UsageView {
+    pub fn attach_local_profiles(&mut self, profiles: &[LocalProfile]) {
+        const MONTH_SECS: i64 = 30 * 86_400;
+        let now = self.now.0;
+        for group in &mut self.groups {
+            for account in &mut group.accounts {
+                let mut matched: Vec<MatchedLocalProfile> = profiles
+                    .iter()
+                    .filter(|profile| {
+                        profile
+                            .linked
+                            .as_ref()
+                            .is_some_and(|linked| linked.account_id == account.id)
+                    })
+                    .map(|profile| {
+                        let recent = profile.active_in_env
+                            || profile.metrics.tokens_30d.is_some_and(|t| t > 0)
+                            || profile
+                                .metrics
+                                .last_active
+                                .is_some_and(|ts| now.saturating_sub(ts.0) <= MONTH_SECS);
+                        MatchedLocalProfile {
+                            tool: profile.tool,
+                            display_path: profile.display_path.clone(),
+                            alias: profile.aliases.first().cloned(),
+                            active_in_env: profile.active_in_env,
+                            recent,
+                        }
+                    })
+                    .collect();
+                matched.sort_by(|left, right| {
+                    (!left.active_in_env, !left.recent, left.display_path.len())
+                        .cmp(&(
+                            !right.active_in_env,
+                            !right.recent,
+                            right.display_path.len(),
+                        ))
+                        .then_with(|| left.display_path.cmp(&right.display_path))
+                });
+                account.matched_profiles = matched;
+            }
+        }
+    }
+
     pub fn accounts(&self) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
         self.groups
             .iter()

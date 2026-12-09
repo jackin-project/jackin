@@ -61,6 +61,14 @@ pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timesta
 
 pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
     let mut meters = meters.into_iter();
+    let meter_trees = meters
+        .next()
+        .map(|root| jackin_usage::view::MeterTree {
+            root,
+            children: meters.collect(),
+        })
+        .into_iter()
+        .collect();
     AccountQuota {
         id: Uuid::from_u128(id),
         label: label.to_owned(),
@@ -72,11 +80,11 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
         },
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
-        main: meters.next(),
-        secondary: meters.collect(),
+        meter_trees,
         hidden_meters: Vec::new(),
         notes,
         facts: Vec::new(),
+        matched_profiles: Vec::new(),
     }
 }
 
@@ -216,14 +224,15 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
     assert_eq!(
         found,
         [
+            (at(HOUR), SpendKind::ExpiringBalance, "failed"),
             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
             (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
         ],
     );
-    assert_eq!(rows[0].spendable, "Weekly 50% used");
-    assert_eq!(rows[0].recommendation, "1. Burn weekly before Wed 02:37");
-    assert_eq!(rows[0].recommendation_tone, Tone::Crit);
-    assert_eq!(rows[1].spendable, "Ending soon 90% used");
+    assert_eq!(rows[1].spendable, "Weekly 50% used");
+    assert_eq!(rows[1].recommendation, "1. Burn weekly before Wed 02:37");
+    assert_eq!(rows[1].recommendation_tone, Tone::Crit);
+    assert_eq!(rows[2].spendable, "Ending soon 90% used");
 }
 
 #[test]
@@ -255,11 +264,7 @@ fn spend_priority_excludes_infinity_and_prefers_usd_over_unrelated_units() {
         .collect();
     assert_eq!(
         spendable,
-        [
-            "100 USD · Dollars",
-            "1,000 credits · Credits",
-            "120 JPY · Yen",
-        ],
+        ["100 USD · Dollars", "1,000 credits", "120 JPY · Yen",],
     );
 }
 
@@ -691,7 +696,7 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
         if width >= 80 {
             assert_eq!(narrow.len(), 3, "{narrow:?}");
             assert!(
-                narrow[2].text().starts_with("     in 1d 0h (Wed 22:37) · "),
+                narrow[2].text().starts_with("     in 1d 0h · Wed 22:37 · "),
                 "{shown}"
             );
         } else {
@@ -707,7 +712,15 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
     let empty = view(Vec::new());
     assert!(spend_priority_lines(&empty, &Ctx::new(80)).is_empty());
 
-    let view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
+    let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
+    view.groups[0].accounts[0].notes.push(Note::Balance {
+        key: "prepaid".to_owned(),
+        label: "Prepaid".to_owned(),
+        amount: 25.0,
+        unit: USD,
+        approx: None,
+        expires_at: Some(at(2 * DAY)),
+    });
     let ctx = Ctx::new(120);
     for kind in [Report::Usage, Report::Snapshot] {
         let shown = render::plain(&report(&view, &ctx, kind));
@@ -1003,7 +1016,8 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
             .collect::<Vec<_>>(),
         [
             ("in 1h 0m", Tone::Crit),
-            ("(Today 23:37)", Tone::Crit),
+            ("·", Tone::Dim),
+            ("Today 23:37", Tone::Crit),
             ("Use or lose; drain today", Tone::Crit)
         ],
     );
@@ -1243,7 +1257,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             "{subrow}"
         );
         assert!(
-            subrow.ends_with(&format!("({cutoff}) · 2. Claim & burn before expiry")),
+            subrow.ends_with(&format!("· {cutoff} · 2. Claim & burn before expiry")),
             "{subrow}"
         );
         for columns in [40, 60] {
@@ -1445,10 +1459,15 @@ fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
         rows.iter()
             .map(|row| row.account.as_str())
             .collect::<Vec<_>>(),
-        ["balance inside", "reset inside", "quota inside"]
+        [
+            "balance inside",
+            "reset inside",
+            "quota inside",
+            "balance outside",
+        ]
     );
     assert!(
-        rows.iter().all(|row| {
+        rows.iter().take(3).all(|row| {
             row.deadline_at == at(14 * DAY) && !row.recommendation.starts_with("1. ")
         })
     );
