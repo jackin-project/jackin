@@ -94,7 +94,7 @@ async fn ls_json_keeps_the_existing_keys_and_adds_the_readable_fields() -> TestR
             .find(|row| row["status"] == "failing")
             .ok_or("failing row")?;
         assert_eq!(failing["last_error"], "HTTP 403 SERVICE_DISABLED");
-        assert_eq!(failing["provider_name"], "Antigravity (Google AI)");
+        assert_eq!(failing["provider_name"], "Google AI");
         let twin = rows
             .iter()
             .find(|row| row["provider"] == "antigravity" && row["id"] != failing["id"])

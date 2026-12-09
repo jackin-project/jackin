@@ -37,8 +37,8 @@ Claude                                                                2 accounts
     Ultra
     Weekly           █░░░░░░░   9% used  resets in 2d 15h · Fri 13:59
     └─ Fable weekly  ░░░░░░░░   0% used  resets in 2d 15h · Fri 14:00
-    ├─ Fable reset   2 ready      104d  9 Mar 2027
-    └─ Weekly reset  1 ready    16d 6h  11 Dec
+    ├─ Weekly reset  1 ready    16d 6h  11 Dec
+    └─ Fable reset   2 ready      104d  9 Mar 2027
 
   work2@example.com                                  stale · fetched 13h 57m ago
     Ultra
@@ -46,8 +46,8 @@ Claude                                                                2 accounts
     ├─ Fable weekly  █░░░░░░░   4% used  resets in 5d 3h · Mon 02:00
     └─ Extra usage   ░░░░░░░░   0% used  reset not reported
                      0 of 20 SGD used · 20 SGD left
-    ├─ Fable reset   1 ready      104d  9 Mar 2027
-    └─ Weekly reset  1 ready    16d 6h  11 Dec
+    ├─ Weekly reset  1 ready    16d 6h  11 Dec
+    └─ Fable reset   1 ready      104d  9 Mar 2027
 
 OpenAI                                                                2 accounts
   work@example.com                                   stale · fetched 13h 57m ago

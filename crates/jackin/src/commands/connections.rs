@@ -1134,7 +1134,7 @@ impl RefreshAccount {
         }
         let group = jackin_usage::catalog::providers()
             .find(|product| product.provider == self.provider)
-            .map_or_else(|| self.provider.metric_group(), |product| product.name);
+            .map_or_else(|| self.provider.display_name(), |product| product.name);
         Cow::Borrowed(group)
     }
 

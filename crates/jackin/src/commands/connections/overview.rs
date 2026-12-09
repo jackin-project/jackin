@@ -143,7 +143,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
             introduce(app)
         };
     };
-    let view = view::build(
+    let mut view = view::build(
         &db,
         &ViewFilter {
             provider,
@@ -160,10 +160,16 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
             introduce(app)
         };
     }
+    let inventory = if kind == Report::Usage {
+        let scanned = scan_local_for_report(app, &db).await;
+        view.attach_local_profiles(&scanned.profiles);
+        Some(scanned)
+    } else {
+        None
+    };
     print(app, &view, kind)?;
-    if kind == Report::Usage {
-        let inventory = scan_local_for_report(app, &db).await;
-        let rollup = view::local::overview_rollup_lines(&inventory, &context(app));
+    if let Some(inventory) = inventory.as_ref() {
+        let rollup = view::local::overview_rollup_lines(inventory, &context(app));
         if !rollup.is_empty() {
             app.io.lines(&[vec![Line::blank()], rollup].concat())?;
         }
@@ -512,33 +518,60 @@ pub(super) fn refresh_entry(
     detail: Option<&str>,
     columns: usize,
 ) -> Vec<Line> {
-    let provider_pad = widths
-        .provider_width
-        .saturating_sub(view::text::width(provider))
-        + 2;
-    let mut prefix = vec![
-        Span::new(tag, tone),
-        Span::plain(provider),
-        Span::plain(" ".repeat(provider_pad)),
-        Span::strong(account),
-    ];
-    let Some(detail) = detail.map(str::trim).filter(|s| !s.is_empty()) else {
-        return vec![Line::of(prefix)];
-    };
-    let account_pad = widths
-        .account_width
-        .saturating_sub(view::text::width(account))
-        + 2;
-    prefix.push(Span::plain(" ".repeat(account_pad)));
-    let indent = ENTRY_INDENT
-        + widths.provider_width
+    let provider_w = view::text::width(provider);
+    let account_w = view::text::width(account);
+    let provider_pad = widths.provider_width.saturating_sub(provider_w) + 2;
+    let aligned_account_end = ENTRY_INDENT + widths.provider_width.max(provider_w) + 2 + account_w;
+    let aligned_indent = ENTRY_INDENT
+        + widths.provider_width.max(provider_w)
         + 2
-        + widths.account_width.max(view::text::width(account))
+        + widths.account_width.max(account_w)
         + 2;
+    let detail = detail.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(detail) = detail {
+        if aligned_account_end + 2 <= columns && aligned_indent + 12 <= columns {
+            let account_pad = widths.account_width.saturating_sub(account_w) + 2;
+            let prefix = vec![
+                Span::new(tag, tone),
+                Span::plain(provider),
+                Span::plain(" ".repeat(provider_pad)),
+                Span::strong(account),
+                Span::plain(" ".repeat(account_pad)),
+            ];
+            return view::text::wrap(
+                prefix,
+                aligned_indent,
+                &[view::text::Part::new(detail, Tone::Plain)],
+                columns,
+            );
+        }
+        return view::text::wrap(
+            vec![Span::new(tag, tone)],
+            ENTRY_INDENT,
+            &[
+                view::text::Part::new(format!("{provider} · {account}"), Tone::Plain),
+                view::text::Part::new(detail, Tone::Plain),
+            ],
+            columns,
+        );
+    }
+
+    if aligned_account_end <= columns {
+        return vec![Line::of(vec![
+            Span::new(tag, tone),
+            Span::plain(provider),
+            Span::plain(" ".repeat(provider_pad)),
+            Span::strong(account),
+        ])];
+    }
     view::text::wrap(
-        prefix,
-        indent.min(columns.saturating_sub(12)),
-        &[view::text::Part::new(detail, Tone::Plain)],
+        vec![Span::new(tag, tone)],
+        ENTRY_INDENT,
+        &[view::text::Part::new(
+            format!("{provider} · {account}"),
+            Tone::Plain,
+        )],
         columns,
     )
 }

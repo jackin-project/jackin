@@ -37,8 +37,8 @@
     [dim]Ultra[/]
     Weekly           [green]█[/][dim]░░░░░░░[/]   9% used  resets in 2d 15h · Fri 13:59
     [dim]└─ [/]Fable weekly  [dim]░░░░░░░░[/]   0% used  resets in 2d 15h · Fri 14:00
-    [dim]├─ [/]Fable reset   2 ready    [dim]  104d[/]  [dim]9 Mar 2027[/]
-    [dim]└─ [/]Weekly reset  1 ready    [dim]16d 6h[/]  [dim]11 Dec[/]
+    [dim]├─ [/]Weekly reset  1 ready    [dim]16d 6h[/]  [dim]11 Dec[/]
+    [dim]└─ [/]Fable reset   2 ready    [dim]  104d[/]  [dim]9 Mar 2027[/]
 
   [bold]work2@example.com[/]                                  [yellow]stale · fetched 13h 57m ago[/]
     [dim]Ultra[/]
@@ -46,8 +46,8 @@
     [dim]├─ [/]Fable weekly  [green]█[/][dim]░░░░░░░[/]   4% used  resets in 5d 3h · Mon 02:00
     [dim]└─ [/]Extra usage   [dim]░░░░░░░░[/]   0% used  [dim]reset not reported[/]
                      [dim]0 of 20 SGD used · 20 SGD left[/]
-    [dim]├─ [/]Fable reset   1 ready    [dim]  104d[/]  [dim]9 Mar 2027[/]
-    [dim]└─ [/]Weekly reset  1 ready    [dim]16d 6h[/]  [dim]11 Dec[/]
+    [dim]├─ [/]Weekly reset  1 ready    [dim]16d 6h[/]  [dim]11 Dec[/]
+    [dim]└─ [/]Fable reset   1 ready    [dim]  104d[/]  [dim]9 Mar 2027[/]
 
 [bold]OpenAI[/]                                                                [dim]2 accounts[/]
   [bold]work@example.com[/]                                   [yellow]stale · fetched 13h 57m ago[/]

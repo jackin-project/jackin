@@ -315,11 +315,11 @@ impl<'a> LiveRefresh<'a> {
                 )
             }
         };
-        let columns = self.columns();
+        let columns = self.live_columns().min(self.columns());
         let mut lines =
             overview::refresh_entry(tag, tone, &provider, &account, widths, detail, columns);
         if timed {
-            time_row(&mut lines, &format_elapsed(elapsed), self.live_columns());
+            time_row(&mut lines, &format_elapsed(elapsed), columns);
         }
         if let Some((id, command)) = recovery {
             lines.extend(overview::recovery_row(id, command, columns));

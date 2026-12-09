@@ -42,14 +42,14 @@ Subscriptions (14)
 ├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
 │ Claude     │ work@example.com       │ Weekly            │ █░░░░░░░   9% │  2d 15h │ Fri 13:59        │ stale 13h 57m │
 │            │ Ultra                  │ ├─ Fable weekly   │ ░░░░░░░░   0% │  2d 15h │ Fri 14:00        │               │
-│            │                        │ ├─ Fable reset    │ 2 ready       │    104d │ 9 Mar 2027       │               │
-│            │                        │ └─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+│            │                        │ ├─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+│            │                        │ └─ Fable reset    │ 2 ready       │    104d │ 9 Mar 2027       │               │
 │            │ work2@example.com      │ Weekly            │ █░░░░░░░   2% │   5d 3h │ Mon 02:00        │ stale 13h 57m │
 │            │ Ultra                  │ ├─ Fable weekly   │ █░░░░░░░   4% │   5d 3h │ Mon 02:00        │               │
 │            │                        │ ├─ Extra usage    │ ░░░░░░░░   0% │       - │ not reported     │               │
 │            │                        │ │  └─ 0 of 20 SGD used · 20 SGD left                                           │
-│            │                        │ ├─ Fable reset    │ 1 ready       │    104d │ 9 Mar 2027       │               │
-│            │                        │ └─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+│            │                        │ ├─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+│            │                        │ └─ Fable reset    │ 1 ready       │    104d │ 9 Mar 2027       │               │
 ├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
 │ OpenAI     │ work@example.com       │ Weekly            │ █░░░░░░░   1% │   4d 6h │ Sun 05:12        │ stale 13h 57m │
 │            │ Pro 200                │ ├─ Credits        │ 19,290 credi… │       - │ no expiry        │               │

@@ -115,7 +115,7 @@ pub(super) fn reset_credits(account: &AccountQuota) -> impl Iterator<Item = &Res
 pub(super) fn reset_buckets(
     account: &AccountQuota,
     now: Timestamp,
-) -> BTreeMap<(&str, bool, Timestamp), u128> {
+) -> Vec<((&str, bool, Timestamp), u128)> {
     let mut buckets = BTreeMap::new();
     for credit in reset_credits(account) {
         if credit.remaining == 0 || credit.expires_at <= now {
@@ -130,7 +130,9 @@ pub(super) fn reset_buckets(
             .entry((credit.kind.as_str(), queued, credit.expires_at))
             .or_default() += u128::from(credit.remaining);
     }
-    buckets
+    let mut sorted: Vec<_> = buckets.into_iter().collect();
+    sorted.sort_by(|((ak, aq, ae), _), ((bk, bq, be), _)| (ae, aq, ak).cmp(&(be, bq, bk)));
+    sorted
 }
 
 impl ResetRow<'_> {

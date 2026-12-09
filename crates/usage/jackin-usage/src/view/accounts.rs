@@ -250,16 +250,22 @@ fn reserve_command_room(
 
 fn collect_inline_notes(account: &AccountQuota, now: Timestamp) -> Vec<Content<'_>> {
     let mut inline_notes = Vec::new();
+    let mut seen_resets = false;
     for note in &account.notes {
         match note {
             Note::Resets(_) => {
-                for ((kind, queued, expires_at), remaining) in resets::reset_buckets(account, now) {
-                    inline_notes.push(Content::ResetBucket {
-                        kind,
-                        queued,
-                        expires_at,
-                        remaining,
-                    });
+                if !seen_resets {
+                    seen_resets = true;
+                    for ((kind, queued, expires_at), remaining) in
+                        resets::reset_buckets(account, now)
+                    {
+                        inline_notes.push(Content::ResetBucket {
+                            kind,
+                            queued,
+                            expires_at,
+                            remaining,
+                        });
+                    }
                 }
             }
             Note::Balance {

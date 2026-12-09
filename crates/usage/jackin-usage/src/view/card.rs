@@ -101,9 +101,7 @@ fn reset_bucket_lines(
     view: &UsageView,
     ctx: Ctx,
 ) -> Vec<Line> {
-    let buckets: Vec<_> = resets::reset_buckets(account, view.now)
-        .into_iter()
-        .collect();
+    let buckets = resets::reset_buckets(account, view.now);
     if buckets.is_empty() {
         return Vec::new();
     }

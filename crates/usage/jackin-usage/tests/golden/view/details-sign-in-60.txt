@@ -14,8 +14,8 @@ Claude                                            2 accounts
     └─ Fable weekly ░░░░░░░░   0% used  resets in 2d 15h
                      100% left
                      7d window from Fri 20 Nov 14:00
-    ├─ Fable reset  2 ready      104d  9 Mar 2027
-    └─ Weekly reset 1 ready    16d 6h  11 Dec
+    ├─ Weekly reset 1 ready    16d 6h  11 Dec
+    └─ Fable reset  2 ready      104d  9 Mar 2027
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
        3  fable  ready       expires Tue 9 Mar 2027 14:59
@@ -35,8 +35,8 @@ Claude                                            2 accounts
     └─ Extra usage  ░░░░░░░░   0% used  reset not reported
                      0 of 20 SGD used · 20 SGD left
                      100% left
-    ├─ Fable reset  1 ready      104d  9 Mar 2027
-    └─ Weekly reset 1 ready    16d 6h  11 Dec
+    ├─ Weekly reset 1 ready    16d 6h  11 Dec
+    └─ Fable reset  1 ready      104d  9 Mar 2027
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
     id a0000003-0000-4000-8000-000000000003

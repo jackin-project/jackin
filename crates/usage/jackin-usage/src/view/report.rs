@@ -486,9 +486,20 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             ctx.columns(),
         ));
         if let Some(cmd) = &entry.command {
+            let needed = 2 + text::width(cmd);
+            let indent = if needed + DETAIL_INDENT <= ctx.columns() {
+                DETAIL_INDENT
+            } else {
+                ctx.columns().saturating_sub(needed).min(DETAIL_INDENT)
+            };
+            let lead = if indent > 0 {
+                vec![Span::plain(" ".repeat(indent)), Span::dim("↳ ")]
+            } else {
+                vec![Span::dim("↳ ")]
+            };
             lines.extend(text::wrap(
-                vec![Span::plain(" ".repeat(DETAIL_INDENT)), Span::dim("↳ ")],
-                DETAIL_INDENT + 2,
+                lead,
+                indent + 2,
                 &[Part::new(cmd, Tone::Plain).atom(cmd)],
                 ctx.columns(),
             ));
