@@ -58,20 +58,8 @@ fn main_limit_is_the_binding_overall_window_or_the_scoped_fallback() -> Result<(
         ("muse", "work@example.com", 0, "Weekly", false),
         ("opencode", "work@example.com", 0, "Monthly", false),
         ("zai", "Z.ai Account", 0, "Weekly", false),
-        (
-            "antigravity",
-            "personal@example.com",
-            0,
-            "Claude Weekly",
-            false,
-        ),
-        (
-            "antigravity",
-            "personal@example.com",
-            1,
-            "Claude Weekly",
-            false,
-        ),
+        ("antigravity", "personal@example.com", 0, "Weekly", false),
+        ("antigravity", "personal@example.com", 1, "Weekly", false),
         ("mimo", "MiMo Token Plan", 0, "Token Plan", false),
         (
             "openrouter",
@@ -87,8 +75,9 @@ fn main_limit_is_the_binding_overall_window_or_the_scoped_fallback() -> Result<(
     for (provider, label, nth, name, rolled) in expected {
         let account = find(&view, seeded.id_of(provider, label, nth)?)?;
         let main = account
-            .main
-            .as_ref()
+            .meter_trees
+            .first()
+            .map(|tree| &tree.root)
             .ok_or_else(|| format!("{provider} {label} has no main limit"))?;
         assert_eq!(
             (main.name.as_str(), main.rolled_over),
@@ -105,10 +94,15 @@ fn secondary_meters_sort_by_role_then_window_then_name() -> Result<()> {
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let secondary = |provider: &str, label: &str, nth: usize| -> Result<Vec<String>> {
         let account = find(&view, seeded.id_of(provider, label, nth)?)?;
-        Ok(names(&account.secondary)
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        Ok(names(
+            account
+                .meter_trees
+                .first()
+                .map_or_default(|tree| tree.children.as_slice()),
+        )
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
     };
     assert_eq!(
         secondary("claude", "work2@example.com", 0)?,
@@ -120,7 +114,7 @@ fn secondary_meters_sort_by_role_then_window_then_name() -> Result<()> {
     );
     assert_eq!(
         secondary("antigravity", "personal@example.com", 1)?,
-        ["Claude Session", "Session", "Weekly"]
+        ["Session"]
     );
     assert_eq!(
         secondary("zai", "Z.ai Account", 0)?,
@@ -128,8 +122,8 @@ fn secondary_meters_sort_by_role_then_window_then_name() -> Result<()> {
     );
     let work2 = find(&view, seeded.id_of("claude", "work2@example.com", 0)?)?;
     assert_eq!(
-        work2
-            .secondary
+        work2.meter_trees[0]
+            .children
             .iter()
             .map(|meter| meter.role)
             .collect::<Vec<_>>(),
@@ -186,27 +180,39 @@ fn provider_quirks_normalize_to_used_fractions_and_amounts() -> Result<()> {
         &view,
         seeded.id_of("antigravity", "personal@example.com", 0)?,
     )?;
-    let weekly = antigravity.main.as_ref().ok_or("no main")?;
+    let weekly = antigravity
+        .meter_trees
+        .get(1)
+        .map(|tree| &tree.root)
+        .ok_or("no claude pool")?;
     assert!((weekly.fraction().get() - (1.0 - 0.002_806_64)).abs() < 1e-9);
     assert_eq!(weekly.window_secs, Some(604_800));
 
     let minimax = find(&view, seeded.id_of("minimax", "MiniMax Token Plan", 0)?)?;
-    let general = minimax.main.as_ref().ok_or("no main")?;
+    let general = minimax
+        .meter_trees
+        .first()
+        .map(|tree| &tree.root)
+        .ok_or("no main")?;
     assert!(matches!(general.used, Used::Fraction(_)));
     assert!((general.fraction().get() - 0.34).abs() < 1e-9);
     assert_eq!(general.window_secs, Some(604_800));
     assert_eq!(
-        minimax
-            .secondary
+        minimax.meter_trees[0]
+            .children
             .iter()
             .map(|m| m.name.as_str())
             .collect::<Vec<_>>(),
         ["General 5h"]
     );
-    assert_eq!(minimax.secondary[0].window_secs, Some(18_000));
+    assert_eq!(minimax.meter_trees[0].children[0].window_secs, Some(18_000));
 
     let mimo = find(&view, seeded.id_of("mimo", "MiMo Token Plan", 0)?)?;
-    let plan = mimo.main.as_ref().ok_or("no main")?;
+    let plan = mimo
+        .meter_trees
+        .first()
+        .map(|tree| &tree.root)
+        .ok_or("no main")?;
     match &plan.used {
         Used::Amount { used, limit, unit } => {
             assert!((used - 31_525_748_922.0).abs() < 0.5);
@@ -218,8 +224,7 @@ fn provider_quirks_normalize_to_used_fractions_and_amounts() -> Result<()> {
 
     let claude = find(&view, seeded.id_of("claude", "work2@example.com", 0)?)?;
     let extra = claude
-        .secondary
-        .iter()
+        .meters()
         .find(|meter| meter.name == "Extra usage")
         .ok_or("no extra usage")?;
     let sgd = Currency::new("sgd").ok_or("currency")?;
@@ -650,14 +655,15 @@ fn main_of(seeded: &Seeded, body: &serde_json::Value) -> Result<Chosen> {
     let account = find(&view, id)?;
     Ok((
         account
-            .main
-            .as_ref()
-            .map(|meter| (meter.name.clone(), meter.rolled_over)),
-        account
-            .secondary
-            .iter()
-            .map(|meter| meter.name.clone())
-            .collect(),
+            .meter_trees
+            .first()
+            .map(|tree| (tree.root.name.clone(), tree.root.rolled_over)),
+        account.meter_trees.first().map_or_default(|tree| {
+            tree.children
+                .iter()
+                .map(|meter| meter.name.clone())
+                .collect()
+        }),
     ))
 }
 
@@ -698,8 +704,8 @@ fn main_limit_rules_hold_for_crafted_readings() -> Result<()> {
     assert_eq!(rest, ["Session", "Extra usage"]);
 
     let (main, rest) = main_of(&seeded, &windows(&[("extraUsage", 90.0, Some(live), week)]))?;
-    assert_eq!(main, None);
-    assert_eq!(rest, ["Extra usage"]);
+    assert_eq!(main, Some(("Extra usage".to_owned(), false)));
+    assert!(rest.is_empty());
 
     let (main, _) = main_of(
         &seeded,
@@ -821,14 +827,14 @@ fn dashboard_settings_drive_order_names_and_thresholds() -> Result<()> {
             .collect::<Vec<_>>(),
         [
             "Claude",
-            "ChatGPT / Codex",
+            "OpenAI",
             "Muse",
             "Grok",
             "Kimi",
             "Z.AI",
             "MiniMax",
             "MiMo",
-            "Antigravity (Google AI)",
+            "Google AI",
             "OpenCode",
             "OpenRouter"
         ]
@@ -853,7 +859,7 @@ fn dashboard_settings_drive_order_names_and_thresholds() -> Result<()> {
             .take(4)
             .map(|group| group.name)
             .collect::<Vec<_>>(),
-        ["OpenRouter", "MiMo", "Claude", "ChatGPT / Codex"]
+        ["OpenRouter", "MiMo", "Claude", "OpenAI"]
     );
     assert!((view.warn_at.get() - 0.6).abs() < 1e-9);
     assert!((view.critical_at.get() - 0.8).abs() < 1e-9);
@@ -891,10 +897,13 @@ fn metrics_the_user_hid_stay_out_of_the_view() -> Result<()> {
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let account = find(&view, id)?;
     assert_eq!(
-        account.main.as_ref().map(|meter| meter.name.as_str()),
+        account
+            .meter_trees
+            .first()
+            .map(|tree| tree.root.name.as_str()),
         Some("Fable weekly")
     );
-    assert!(account.secondary.is_empty());
+    assert!(account.meter_trees[0].children.is_empty());
     assert!(account.notes.is_empty());
     Ok(())
 }
@@ -1417,21 +1426,13 @@ fn browser_capture_failure_renders_capture_failed_and_capture_command() -> Resul
         jackin_usage::view::Report::Usage,
     ));
     let expected_cmd = format!("jackin usage capture {id}");
-    let (_, accounts) = rendered
-        .split_once("\nAccounts (")
-        .ok_or("missing accounts")?;
-    let cells = accounts
-        .lines()
-        .filter(|line| line.starts_with('│'))
-        .flat_map(|line| line.split('│').map(str::trim))
-        .filter(|cell| !cell.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    assert!(rendered.contains("Needs attention (1)"), "{rendered}");
+    assert!(rendered.contains("Balances (1)"), "{rendered}");
     assert!(
-        cells.contains("! capture failed: browser window was closed before sign-in finished"),
+        rendered.contains("browser window was closed before sign-in finished"),
         "{rendered}"
     );
-    assert!(accounts.contains(&expected_cmd), "{rendered}");
+    assert!(rendered.contains(&expected_cmd), "{rendered}");
     assert!(!rendered.contains("refresh failed:"), "{rendered}");
     assert!(!rendered.contains("retry due"), "{rendered}");
     let (_, quota) = view.account(id).ok_or("missing account")?;
@@ -1548,10 +1549,7 @@ fn fresh_browser_capture_has_no_warning_banner_or_capture_footer() -> Result<()>
         &jackin_usage::view::Ctx::new(80),
         jackin_usage::view::Report::Usage,
     ));
-    assert!(
-        rendered.contains("browser · captured 1h 0m ago"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("browser 1h 0m"), "{rendered}");
     assert!(!rendered.contains("Browser  "), "{rendered}");
     assert!(!rendered.contains("jackin usage capture"), "{rendered}");
     assert!(!rendered.contains("jackin usage refresh"), "{rendered}");
@@ -1740,11 +1738,11 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         },
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
-        main: None,
-        secondary: Vec::new(),
+        meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: Vec::new(),
         facts: Vec::new(),
+        matched_profiles: Vec::new(),
     };
     assert_eq!(
         jackin_usage::view::text::failure_recovery_command(

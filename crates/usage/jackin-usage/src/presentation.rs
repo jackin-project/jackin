@@ -290,7 +290,12 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
         Some(plan) => format!("{plan} · {freshness}"),
         None => freshness,
     }];
-    lines.extend(account.main.iter().map(|meter| main_line(view, meter)));
+    lines.extend(
+        account
+            .meter_trees
+            .iter()
+            .map(|tree| main_line(view, &tree.root)),
+    );
     if let LastOutcome::Failed {
         message, retry_at, ..
     } = &account.outcome
@@ -883,7 +888,7 @@ fn local_auth_label(kind: LocalAuthKind) -> &'static str {
 fn local_routing_text(profile: &LocalProfile) -> String {
     let mut parts = Vec::new();
     if let Some(provider) = profile.routing.inferred_provider {
-        parts.push(provider.metric_group().to_owned());
+        parts.push(provider.display_name().to_owned());
     }
     if let Some(host) = &profile.routing.endpoint_host {
         parts.push(plain(host));

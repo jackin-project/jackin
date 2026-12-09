@@ -3,7 +3,7 @@
 
 use jackin_core::Timestamp;
 use jackin_usage::presentation;
-use jackin_usage::view::{AccountQuota, Meter, Role, UsageView, Used, UsedFraction};
+use jackin_usage::view::{AccountQuota, Meter, MeterTree, Role, UsageView, Used, UsedFraction};
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use uuid::Uuid;
 
@@ -26,11 +26,14 @@ fn reading(percent: f64) -> presentation::ReadingText {
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
-        main: Some(meter.clone()),
-        secondary: Vec::new(),
+        meter_trees: vec![MeterTree {
+            root: meter.clone(),
+            children: Vec::new(),
+        }],
         hidden_meters: Vec::new(),
         notes: Vec::new(),
         facts: Vec::new(),
+        matched_profiles: Vec::new(),
     };
     let view = UsageView {
         now: Timestamp(0),

@@ -1,118 +1,115 @@
-Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
+Usage · Tue 24 Nov 2026 22:37 (+07) · 15 accounts · 12 providers
 
-Needs attention (4)
-  FAILING     Antigravity (Google AI) · personal@example.com #a0000014
-              HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28
-  NEAR LIMIT  Muse · work@example.com
-              Weekly 99% used · resets in 5d 8h · Mon 07:00
-  NEAR LIMIT  Antigravity (Google AI) · personal@example.com #a0000013 #a0000014
-              Claude Weekly >99% used · resets in 1d 7h · Thu 06:19
-  DUPLICATE   Antigravity (Google AI) · personal@example.com #a0000013 #a0000014
-              jackin account usage rm a0000014-0000-4000-8000-000000000014
+Needs attention (3)
+┌───────────┬────────────┬─────────────┬────────────────────────────────────────────────────────────────┬─────┬────────┐
+│ Status    │ Provider   │ Account     │ Detail                                                         │  In │ Date   │
+├───────────┼────────────┼─────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
+│ FAILING   │ Google AI  │ personal@e… │ HTTP 403 SERVICE_DISABLED                                      │ now │ 23 Nov │
+├───────────┼────────────┼─────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
+│ DUPLICATE │ Google AI  │ personal@e… │ Duplicate connected account                                    │   - │ -      │
+│           │            │             │ ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014 │     │        │
+├───────────┼────────────┼─────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
+│ CAPTURE   │ OpenAI API │ acct-a      │ Browser capture needed                                         │   - │ -      │
+│           │            │             │ ↳ jackin usage capture 00000000-0000-0000-0000-000000000000    │     │        │
+└───────────┴────────────┴─────────────┴────────────────────────────────────────────────────────────────┴─────┴────────┘
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
+Browser  1 account awaiting capture · jackin usage capture 00000000-0000-0000-0000-000000000000
 
-Spend first (9)
-┌───┬───────────────┬──────────────────┬────────────────────────────┬────────┬───────────┬─────────────────────────────┐
-│ # │ Provider      │ Account          │ Spendable                  │     In │ Date      │ Plan                        │
-├───┼───────────────┼──────────────────┼────────────────────────────┼────────┼───────────┼─────────────────────────────┤
-│ 1 │ MiniMax       │ MiniMax Token P… │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now │
-├───┼───────────────┼──────────────────┼────────────────────────────┼────────┼───────────┼─────────────────────────────┤
-│ 2 │ Claude        │ work@example.com │ Weekly  █░░░░░░░   9% used │ 2d 15h │ Fri 13:59 │ Behind pace; shift work he… │
-├───┼───────────────┼──────────────────┼────────────────────────────┼────────┼───────────┼─────────────────────────────┤
-│ 3 │ Antigravity … │ personal@exampl… │ Weekly  █░░░░░░░  <1% used │ 3d 20h │ Sat 19:05 │ Untouched; route work here  │
-│ 3 │ ChatGPT / Co… │ work@example.com │ Weekly  █░░░░░░░   1% used │  4d 6h │ Sun 05:12 │ Untouched; route work here  │
-│ 3 │ ChatGPT / Co… │ home@example.com │ Weekly  █░░░░░░░   2% used │ 4d 12h │ Sun 11:35 │ 1. Burn weekly first        │
-│   │               │                  │ └─ 1 ready full reset      │  7d 7h │ 2 Dec     │ 2. Reset buffer; claim at … │
-├───┼───────────────┼──────────────────┼────────────────────────────┼────────┼───────────┼─────────────────────────────┤
-│ 4 │ Z.AI          │ Z.ai Account     │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here  │
-│ 4 │ Claude        │ work2@example.c… │ Weekly  █░░░░░░░   2% used │  5d 3h │ Mon 02:00 │ Untouched; route work here  │
-│ 4 │ OpenCode      │ work@example.com │ Weekly  █░░░░░░░   8% used │  5d 8h │ Mon 07:00 │ On pace; keep steady        │
-│ 4 │ Kimi          │ Kimi Code        │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady        │
-└───┴───────────────┴──────────────────┴────────────────────────────┴────────┴───────────┴─────────────────────────────┘
+Spend first (10)
+┌───┬────────────┬───────────────────┬────────────────────────────┬────────┬───────────┬───────────────────────────────┐
+│ # │ Provider   │ Account           │ Spendable                  │     In │ Date      │ Plan                          │
+├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 1 │ MiniMax    │ default           │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now   │
+├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 2 │ OpenAI API │ acct-a            │ 200 USD · API credit       │  1d 0h │ Wed 22:37 │ Use or lose; drain today      │
+├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 3 │ Claude     │ work@example.com  │ Weekly  █░░░░░░░   9% used │ 2d 15h │ Fri 13:59 │ Behind pace; shift work here  │
+├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 4 │ Google AI  │ personal@example… │ Weekly  █░░░░░░░  <1% used │ 3d 20h │ Sat 19:05 │ Untouched; route work here    │
+│ 4 │ OpenAI     │ work@example.com  │ Weekly  █░░░░░░░   1% used │  4d 6h │ Sun 05:12 │ Untouched; route work here    │
+│ 4 │ OpenAI     │ home@example.com  │ Weekly  █░░░░░░░   2% used │ 4d 12h │ Sun 11:35 │ 1. Burn weekly first          │
+│   │            │                   │ └─ 1 ready full reset      │  7d 7h │ 2 Dec     │ 2. Reset buffer; claim at cap │
+├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 5 │ Z.AI       │ default           │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here    │
+│ 5 │ Claude     │ work2@example.com │ Weekly  █░░░░░░░   2% used │  5d 3h │ Mon 02:00 │ Untouched; route work here    │
+│ 5 │ OpenCode   │ work@example.com  │ Weekly  █░░░░░░░   8% used │  5d 8h │ Mon 07:00 │ On pace; keep steady          │
+│ 5 │ Kimi       │ default           │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady          │
+└───┴────────────┴───────────────────┴────────────────────────────┴────────┴───────────┴───────────────────────────────┘
 
-Balances (2)
-┌─────────────────┬──────────────────┬────────────┬───────────────────────────────┬────────┬──────────┬───────────────┐
-│ Provider        │ Account          │ Wallet/Org │ Balance                       │ Expiry │ Tracking │ Updated       │
-├─────────────────┼──────────────────┼────────────┼───────────────────────────────┼────────┼──────────┼───────────────┤
-│ ChatGPT / Codex │ home@example.com │ Credits    │ 44,515 credits ≈ 1,780.60 USD │ -      │ live     │ stale 13h 57m │
-│ ChatGPT / Codex │ work@example.com │ Credits    │ 19,290 credits ≈ 771.60 USD   │ -      │ live     │ stale 13h 57m │
-└─────────────────┴──────────────────┴────────────┴───────────────────────────────┴────────┴──────────┴───────────────┘
+Subscriptions (14)
+┌────────────┬────────────────────────┬───────────────────┬───────────────┬─────────┬──────────────────┬───────────────┐
+│ Provider   │ Account                │ Meter             │ Usage         │      In │ Date             │ Updated       │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Claude     │ work@example.com       │ Weekly            │ █░░░░░░░   9% │  2d 15h │ Fri 13:59        │ stale 13h 57m │
+│            │ Ultra                  │ ├─ Fable weekly   │ ░░░░░░░░   0% │  2d 15h │ Fri 14:00        │               │
+│            │                        │ ├─ Fable reset    │ 2 ready       │    104d │ 9 Mar 2027       │               │
+│            │                        │ └─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+│            │ work2@example.com      │ Weekly            │ █░░░░░░░   2% │   5d 3h │ Mon 02:00        │ stale 13h 57m │
+│            │ Ultra                  │ ├─ Fable weekly   │ █░░░░░░░   4% │   5d 3h │ Mon 02:00        │               │
+│            │                        │ ├─ Extra usage    │ ░░░░░░░░   0% │       - │ not reported     │               │
+│            │                        │ │  └─ 0 of 20 SGD used · 20 SGD left                                           │
+│            │                        │ ├─ Fable reset    │ 1 ready       │    104d │ 9 Mar 2027       │               │
+│            │                        │ └─ Weekly reset   │ 1 ready       │  16d 6h │ 11 Dec           │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ OpenAI     │ work@example.com       │ Weekly            │ █░░░░░░░   1% │   4d 6h │ Sun 05:12        │ stale 13h 57m │
+│            │ Pro 200                │ ├─ Credits        │ 19,290 credi… │       - │ no expiry        │               │
+│            │                        │ │  └─ ≈ 771.60 USD                                                             │
+│            │                        │ ├─ Full reset     │ 1 ready       │  18d 6h │ 13 Dec           │               │
+│            │                        │ └─ Tokens         │ today n/a · yesterday 420K · 30 days 96.7B                 │
+│            │ home@example.com       │ Weekly            │ █░░░░░░░   2% │  4d 12h │ Sun 11:35        │ stale 13h 57m │
+│            │ Pro 200                │ ├─ Credits        │ 44,515 credi… │       - │ no expiry        │               │
+│            │                        │ │  └─ ≈ 1,780.60 USD                                                           │
+│            │                        │ ├─ Full reset     │ 1 ready       │   7d 7h │ 2 Dec            │               │
+│            │                        │ ├─ Full reset     │ 1 ready       │  18d 7h │ 13 Dec           │               │
+│            │                        │ └─ Tokens         │ today n/a · yesterday 4.17M · 30 days 60.8B                │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Muse       │ work@example.com       │ Weekly            │ ███████░  99% │   5d 8h │ Mon 07:00        │ reset 13h 57m │
+│            │ Muse Code Max          │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 11h 26m ago · was 9%       │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Grok       │ default                │ Weekly            │ ╌╌╌╌╌╌╌╌    - │ 1h 49m ago · was 55%       │ reset 13h 57m │
+│            │ SuperGrok Heavy        │                   │                                            │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Kimi       │ default                │ Weekly            │ █░░░░░░░  <1% │  5d 22h │ Mon 21:33        │ reset 13h 57m │
+│            │                        │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 10h 3m ago · was 0%        │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Z.AI       │ default                │ Weekly            │ ░░░░░░░░   0% │   5d 0h │ Sun 22:49        │ stale 13h 57m │
+│            │ GLM Coding Max         │ ├─ Session        │ ░░░░░░░░   0% │       - │ not reported     │               │
+│            │                        │ ├─ Web searches   │ █░░░░░░░  <1% │   7d 1h │ 2 Dec            │               │
+│            │                        │ │  └─ 10 of 4,000 searches used · 3,990 left                                   │
+│            │                        │ ├─ Weekly reset   │ 1 ready       │  28d 0h │ 22 Dec           │               │
+│            │                        │ └─ Weekly reset   │ 1 queued      │  28d 0h │ 22 Dec           │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ MiniMax    │ default                │ General weekly    │ ███░░░░░  34% │  8h 27m │ Wed 07:04        │ reset 13h 57m │
+│            │                        │ └─ General 5h     │ ╌╌╌╌╌╌╌╌    - │ 8h 57m ago · was 0%        │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ MiMo       │ default                │ Token Plan        │ ███░░░░░  38% │  17d 8h │ 12 Dec           │ stale 13h 57m │
+│            │ max                    │    └─ 31.5B of 82B credits used · 50.5B left                                   │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ Google AI  │ personal@ex… #a0000013 │ Weekly            │ █░░░░░░░  <1% │  3d 20h │ Sat 19:05        │ reset 1d 7h   │
+│            │ Google AI Ultra        │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 1d 5h ago · was 0%         │               │
+│            │                        │ Claude Weekly     │ ███████░ >99% │   1d 7h │ Thu 06:19        │               │
+│            │                        │ └─ Claude Session │ ╌╌╌╌╌╌╌╌    - │ 1d 5h ago · was 0%         │               │
+│            │                        │ ! also connected as #a0000014 (same provider and label)                        │
+│            │ personal@ex… #a0000014 │ Weekly            │ █░░░░░░░  <1% │  3d 20h │ Sat 19:05        │ failed 1d 5h  │
+│            │ Google AI Ultra        │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 1d 0h ago · was 0%         │               │
+│            │                        │ Claude Weekly     │ ███████░ >99% │   1d 7h │ Thu 06:19        │               │
+│            │                        │ └─ Claude Session │ ╌╌╌╌╌╌╌╌    - │ 1d 0h ago · was 0%         │               │
+│            │                        │ ! refresh failed: HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28        │
+│            │                        │ ! also connected as #a0000013 (same provider and label)                        │
+│            │                        │      run: jackin account usage rm a0000014-0000-4000-8000-000000000014         │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ OpenCode   │ work@example.com       │ Monthly           │ █░░░░░░░  11% │ 13d 15h │ 8 Dec            │ reset 13h 57m │
+│            │ Go Plus                │ ├─ Session        │ ╌╌╌╌╌╌╌╌    - │ 9h 8m ago · 13:28 · was 0% │               │
+│            │                        │ └─ Weekly         │ █░░░░░░░   8% │   5d 8h │ Mon 07:00        │               │
+├────────────┼────────────────────────┼───────────────────┼───────────────┼─────────┼──────────────────┼───────────────┤
+│ OpenRouter │ default                │ Free requests     │ ░░░░░░░░   0% │  8h 23m │ Wed 07:00        │ stale 13h 57m │
+│            │ Pay-as-you-go          │ │  └─ 0 of 1,000 requests used · 1,000 left                                    │
+│            │                        │ └─ Spend          │ today 0 USD · week 0 USD · month 0 USD                     │
+└────────────┴────────────────────────┴───────────────────┴───────────────┴─────────┴──────────────────┴───────────────┘
 
-Limit resets (9)
-┌─────────────────┬───────────────────┬────────┬──────────┬──────────┬────────────┬──────────────────────┐
-│ Provider        │ Account           │ Reset  │ Status   │       In │ Date       │ Note                 │
-├─────────────────┼───────────────────┼────────┼──────────┼──────────┼────────────┼──────────────────────┤
-│ ChatGPT / Codex │ home@example.com  │ Full   │ 1 ready  │    7d 7h │ 2 Dec      │ Hold; weekly 2% used │
-│ Claude          │ work2@example.com │ Weekly │ 1 ready  │   16d 6h │ 11 Dec     │ Hold; weekly 2% used │
-│ Claude          │ work@example.com  │ Weekly │ 1 ready  │   16d 6h │ 11 Dec     │ Hold; weekly 9% used │
-│ ChatGPT / Codex │ work@example.com  │ Full   │ 1 ready  │   18d 6h │ 13 Dec     │ Hold; weekly 1% used │
-│ ChatGPT / Codex │ home@example.com  │ Full   │ 1 ready  │   18d 7h │ 13 Dec     │ Hold; weekly 2% used │
-│ Z.AI            │ Z.ai Account      │ Weekly │ 1 ready  │   28d 0h │ 22 Dec     │ Hold; weekly 0% used │
-│ Z.AI            │ Z.ai Account      │ Weekly │ 1 queued │   28d 0h │ 22 Dec     │ Queued behind active │
-│ Claude          │ work2@example.com │ Fable  │ 1 ready  │ 104d 16h │ 9 Mar 2027 │ Reserve; 4% used     │
-│ Claude          │ work@example.com  │ Fable  │ 2 ready  │ 104d 16h │ 9 Mar 2027 │ Reserve; 0% used     │
-└─────────────────┴───────────────────┴────────┴──────────┴──────────┴────────────┴──────────────────────┘
-
-Accounts (14)
-┌─────────────────┬─────────────────────┬───────────────────┬───────────────┬─────────┬────────────────┬───────────────┐
-│ Provider        │ Account             │ Meter             │ Usage         │      In │ Date           │ Updated       │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Claude          │ work@example.com    │ Weekly            │ █░░░░░░░   9% │  2d 15h │ Fri 13:59      │ stale 13h 57m │
-│                 │   · Ultra           │ ├─ Fable weekly   │ ░░░░░░░░   0% │  2d 15h │ Fri 14:00      │               │
-│                 │                     │ └─ Limit resets   │ 3 ready · next expires 11 Dec                            │
-│                 │ work2@example.com   │ Weekly            │ █░░░░░░░   2% │   5d 3h │ Mon 02:00      │ stale 13h 57m │
-│                 │   · Ultra           │ ├─ Fable weekly   │ █░░░░░░░   4% │   5d 3h │ Mon 02:00      │               │
-│                 │                     │ ├─ Extra usage    │ ░░░░░░░░   0% │       - │ not reported   │               │
-│                 │                     │ │  └─ 0 of 20 SGD used · 20 SGD left                                         │
-│                 │                     │ └─ Limit resets   │ 2 ready · next expires 11 Dec                            │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ ChatGPT / Codex │ work@example.com    │ Weekly            │ █░░░░░░░   1% │   4d 6h │ Sun 05:12      │ stale 13h 57m │
-│                 │   · Pro 200         │ ├─ Credits        │ 19,290 credits · ≈ 771.60 USD                            │
-│                 │                     │ ├─ Limit resets   │ 1 ready · next expires 13 Dec                            │
-│                 │                     │ └─ Tokens         │ today n/a · yesterday 420K · 30 days 96.7B               │
-│                 │ home@example.com    │ Weekly            │ █░░░░░░░   2% │  4d 12h │ Sun 11:35      │ stale 13h 57m │
-│                 │   · Pro 200         │ ├─ Credits        │ 44,515 credits · ≈ 1,780.60 USD                          │
-│                 │                     │ ├─ Limit resets   │ 2 ready · next expires 2 Dec                             │
-│                 │                     │ └─ Tokens         │ today n/a · yesterday 4.17M · 30 days 60.8B              │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Muse            │ work@example.com    │ Weekly            │ ███████░  99% │   5d 8h │ Mon 07:00      │ reset 13h 57m │
-│                 │   · Muse Code Max … │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 11h 26m ago · was 9%     │               │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Grok            │ Grok Account · Sup… │ Weekly            │ ╌╌╌╌╌╌╌╌    - │ 1h 49m ago · was 55%     │ reset 13h 57m │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Kimi            │ Kimi Code           │ Weekly            │ █░░░░░░░  <1% │  5d 22h │ Mon 21:33      │ reset 13h 57m │
-│                 │                     │ └─ Session        │ ╌╌╌╌╌╌╌╌    - │ 10h 3m ago · was 0%      │               │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Z.AI            │ Z.ai Account        │ Weekly            │ ░░░░░░░░   0% │   5d 0h │ Sun 22:49      │ stale 13h 57m │
-│                 │   · GLM Coding Max  │ ├─ Session        │ ░░░░░░░░   0% │       - │ not reported   │               │
-│                 │                     │ ├─ Web searches   │ █░░░░░░░  <1% │   7d 1h │ 2 Dec 00:08    │               │
-│                 │                     │ │  └─ 10 of 4,000 searches used · 3,990 left                                 │
-│                 │                     │ └─ Limit resets   │ 1 ready, 1 queued · next expires 22 Dec                  │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ MiniMax         │ MiniMax Token Plan  │ General weekly    │ ███░░░░░  34% │  8h 27m │ Wed 07:04      │ reset 13h 57m │
-│                 │                     │ └─ General 5h     │ ╌╌╌╌╌╌╌╌    - │ 8h 57m ago · was 0%      │               │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ MiMo            │ MiMo Token Plan     │ Token Plan        │ ███░░░░░  38% │  17d 8h │ 12 Dec 06:59   │ stale 13h 57m │
-│                 │   · max             │ └─ 31.5B of 82B credits used · 50.5B left                                    │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ Antigravity (G… │ personal… #a0000013 │ Claude Weekly     │ ███████░ >99% │   1d 7h │ Thu 06:19      │ reset 1d 7h   │
-│                 │   · Google AI Ultra │ ├─ Claude Session │ ╌╌╌╌╌╌╌╌    - │ 1d 5h ago · was 0%       │               │
-│                 │                     │ ├─ Session        │ ╌╌╌╌╌╌╌╌    - │ 1d 5h ago · was 0%       │               │
-│                 │                     │ ├─ Weekly         │ █░░░░░░░  <1% │  3d 20h │ Sat 19:05      │               │
-│                 │                     │ └─ ! also connected as #a0000014 (same provider and label)                   │
-│                 │ personal… #a0000014 │ Claude Weekly     │ ███████░ >99% │   1d 7h │ Thu 06:19      │ failed 1d 5h  │
-│                 │   · Google AI Ultra │ ├─ Claude Session │ ╌╌╌╌╌╌╌╌    - │ 1d 0h ago · was 0%       │               │
-│                 │                     │ ├─ Session        │ ╌╌╌╌╌╌╌╌    - │ 1d 0h ago · was 0%       │               │
-│                 │                     │ ├─ Weekly         │ █░░░░░░░  <1% │  3d 20h │ Sat 19:05      │               │
-│                 │                     │ ├─ ! refresh failed: HTTP 403 SERVICE_DISABLED · retry due since Mon 22:28   │
-│                 │                     │ └─ ! also connected as #a0000013 (same provider and label)                   │
-│                 │                     │      run: jackin account usage rm a0000014-0000-4000-8000-000000000014       │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ OpenCode        │ work@example.com    │ Monthly           │ █░░░░░░░  11% │ 13d 15h │ 8 Dec 14:15    │ reset 13h 57m │
-│                 │   · Go Plus         │ ├─ Session        │ ╌╌╌╌╌╌╌╌    - │ 9h 8m ago · was 0%       │               │
-│                 │                     │ └─ Weekly         │ █░░░░░░░   8% │   5d 8h │ Mon 07:00      │               │
-├─────────────────┼─────────────────────┼───────────────────┼───────────────┼─────────┼────────────────┼───────────────┤
-│ OpenRouter      │ OpenRouter Account  │ Free requests     │ ░░░░░░░░   0% │  8h 23m │ Wed 07:00      │ stale 13h 57m │
-│                 │   · Pay-as-you-go   │ ├─ 0 of 1,000 requests used · 1,000 left                                     │
-│                 │                     │ └─ Spend          │ today 0 USD · week 0 USD · month 0 USD                   │
-└─────────────────┴─────────────────────┴───────────────────┴───────────────┴─────────┴────────────────┴───────────────┘
+Balances (1)
+┌────────────┬─────────┬──────────┬─────────┬───────┬───────────┬───────────────┐
+│ Provider   │ Account │ Wallet   │ Balance │    In │ Date      │ Updated       │
+├────────────┼─────────┼──────────┼─────────┼───────┼───────────┼───────────────┤
+│ OpenAI API │ acct-a  │ org-AAAA │ 200 USD │ 1d 0h │ Wed 22:37 │ browser never │
+└────────────┴─────────┴──────────┴─────────┴───────┴───────────┴───────────────┘

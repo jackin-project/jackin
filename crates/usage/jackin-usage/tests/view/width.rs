@@ -207,9 +207,7 @@ fn detail_card_provider_and_account_headers_stop_at_140_columns() -> Result<()> 
             .ok_or("Claude heading")?;
         let header = shown
             .lines()
-            .find(|line| {
-                line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
-            })
+            .find(|line| line.starts_with("  work@example.com ") && line.contains("fetched"))
             .ok_or("Claude account header")?;
         assert_eq!(heading.width(), expected, "{heading}");
         assert_eq!(header.width(), expected, "{header}");
@@ -267,7 +265,7 @@ fn header_plan_and_gauge_resets_survive_narrow_widths() -> Result<()> {
     for width in [40u16, 50, 60, 80, 119] {
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
-        for plan in ["Google AI Ultra", "Muse Code Max Usage", "SuperGrok Heavy"] {
+        for plan in ["Google AI Ultra", "Muse Code Max", "SuperGrok Heavy"] {
             assert!(
                 shown.contains(plan),
                 "{width}: missing plan {plan}\n{shown}"

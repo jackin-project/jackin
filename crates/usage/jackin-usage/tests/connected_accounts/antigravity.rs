@@ -316,6 +316,7 @@ async fn account_summary_surfaces_a_limiting_fourth_window_and_counts_visible_ex
         entry.summary,
         [
             "hook · updated <1m ago",
+            "Weekly 5% used · reset not reported",
             "Claude Weekly >99% used · reset not reported",
         ]
     );

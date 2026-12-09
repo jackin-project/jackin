@@ -138,7 +138,7 @@ fn a_mixed_board_counts_its_stale_readings_and_shows_fresh_ones_plainly() -> Res
     assert!(text.contains("Stale  2 of 14 readings, fetched 15h 33m to 17h 46m ago"));
     let header = text
         .lines()
-        .find(|line| line.starts_with("  work@example.com · Ultra"))
+        .find(|line| line.starts_with("  work@example.com"))
         .ok_or("no Claude header")?;
     assert!(header.ends_with("fetched <1m ago"));
     assert!(!header.contains("stale"));
