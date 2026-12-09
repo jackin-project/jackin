@@ -580,3 +580,62 @@ fn openrouter_multi_meter_and_spend_only_accounts_render_completely_under_balanc
     assert!(narrow.contains("month 1,234.56 USD"), "{narrow}");
     Ok(())
 }
+
+#[test]
+fn openrouter_single_key_limit_subrows_do_not_truncate_at_wide_width() -> Result<()> {
+    use jackin_usage::view::{Meter, MeterTree, PositiveAmount, Role, Used};
+
+    let seeded = Seeded::new()?;
+    let mut view = seeded.view(&ViewFilter::default(), NOW)?;
+    let or_group = view
+        .groups
+        .iter_mut()
+        .find(|group| group.provider == UsageProvider::OpenRouter)
+        .ok_or("missing OpenRouter group")?;
+
+    let mut single_key = or_group.accounts[0].clone();
+    single_key.plan = Some("Pay-as-you-go".to_owned());
+    single_key.meter_trees = vec![MeterTree {
+        root: Meter {
+            key: "keyLimit".to_owned(),
+            name: "Key limit".to_owned(),
+            role: Role::Overall,
+            window_secs: None,
+            resets_at: None,
+            used: Used::Amount {
+                used: 123.45,
+                limit: PositiveAmount::new(500.0).ok_or("positive limit")?,
+                unit: Unit::Money(Currency::USD),
+            },
+            rolled_over: false,
+        },
+        children: Vec::new(),
+    }];
+    single_key.notes = vec![Note::Spend {
+        today: Some(0.0),
+        week: Some(2.0),
+        month: Some(5.0),
+        byok: None,
+        currency: Currency::USD,
+    }];
+    or_group.accounts = vec![single_key];
+
+    let wide = text(&view, 120);
+    let balances_section = wide
+        .split("Balances (")
+        .nth(1)
+        .ok_or("missing Balances section")?;
+    assert!(
+        balances_section.contains("123.45 of 500 USD used · 376.55 USD left"),
+        "{balances_section}"
+    );
+    assert!(
+        balances_section.contains("today 0 USD · week 2 USD · month 5 USD"),
+        "{balances_section}"
+    );
+    assert!(
+        !balances_section.contains('…'),
+        "unexpected truncation in single-key Balances table:\n{balances_section}"
+    );
+    Ok(())
+}

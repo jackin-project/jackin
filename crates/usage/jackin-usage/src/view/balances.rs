@@ -734,6 +734,32 @@ fn balance_profile_subrow(row: &BalanceRow, show_approx: bool) -> Option<RowKind
     Some(RowKind::Data(sub))
 }
 
+fn expand_spanned_widths(widths: &mut [usize], table_rows: &[RowKind]) {
+    for row in table_rows {
+        let RowKind::Data(segments) = row else {
+            continue;
+        };
+        let mut column = 0;
+        for segment in segments {
+            if segment.span > 1 && column + segment.span <= widths.len() {
+                let needed = segment.cell.width();
+                let current = render::segment_width(&widths[column..column + segment.span]);
+                if needed > current {
+                    let deficit = needed - current;
+                    let per = deficit / segment.span;
+                    let rem = deficit % segment.span;
+                    for (offset, width) in
+                        widths[column..column + segment.span].iter_mut().enumerate()
+                    {
+                        *width += per + usize::from(offset < rem);
+                    }
+                }
+            }
+            column += segment.span;
+        }
+    }
+}
+
 fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKind]) -> Vec<Line> {
     if show_approx {
         let headers = [
@@ -750,6 +776,7 @@ fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKin
             Align::Left,
         ];
         render::table_rich(headers, aligns, table_rows, |widths| {
+            expand_spanned_widths(widths, table_rows);
             let locked = usize::MAX;
             let mins = headers.map(text::width);
             for floors in [
@@ -775,6 +802,7 @@ fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKin
             Align::Left,
         ];
         render::table_rich(headers, aligns, table_rows, |widths| {
+            expand_spanned_widths(widths, table_rows);
             let locked = usize::MAX;
             let mins = headers.map(text::width);
             for floors in [
