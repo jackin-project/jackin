@@ -592,6 +592,49 @@ pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
+pub fn display_unit_end(value: &str) -> usize {
+    let mut chars = value.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return 0;
+    };
+    let mut in_zwj = first == '\u{200d}';
+    let mut can_modify = !first.is_ascii();
+    let mut ri_count = usize::from(('\u{1f1e6}'..='\u{1f1ff}').contains(&first));
+    let mut encoded = [0_u8; 4];
+    for (index, ch) in chars {
+        if in_zwj {
+            in_zwj = ch == '\u{200d}';
+            can_modify = !ch.is_ascii();
+            ri_count = 0;
+            continue;
+        }
+        if ch == '\u{200d}' {
+            in_zwj = true;
+            ri_count = 0;
+            continue;
+        }
+        if ('\u{1f1e6}'..='\u{1f1ff}').contains(&ch) && ri_count % 2 == 1 {
+            ri_count += 1;
+            can_modify = false;
+            continue;
+        }
+        if ('\u{1f3fb}'..='\u{1f3ff}').contains(&ch) && can_modify {
+            can_modify = false;
+            ri_count = 0;
+            continue;
+        }
+        let zero_or_tag = matches!(ch, '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}')
+            || ('\u{e0020}'..='\u{e007f}').contains(&ch)
+            || width(ch.encode_utf8(&mut encoded)) == 0;
+        if zero_or_tag {
+            ri_count = 0;
+            continue;
+        }
+        return index;
+    }
+    value.len()
+}
+
 pub fn pad(text: &str, columns: usize) -> String {
     format!("{text}{}", " ".repeat(columns.saturating_sub(width(text))))
 }

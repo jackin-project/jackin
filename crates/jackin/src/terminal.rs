@@ -35,6 +35,9 @@ impl Debug for RawMode {
 #[async_trait]
 pub trait Terminal: Send + Debug {
     fn size(&self) -> TermSize;
+    fn live_progress(&self) -> bool {
+        false
+    }
     fn enter_raw(&mut self) -> io::Result<RawMode>;
     async fn read_line(&mut self) -> io::Result<Option<String>>;
     async fn next_input(&mut self) -> TerminalInput;
