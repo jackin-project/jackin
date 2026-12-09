@@ -4,16 +4,16 @@
  │   1/p Priority    2/a All Accounts    3/l Local Profiles    4/e Execution  │ 
  │   Priority    Connect…    Providers    Refresh    Attention…    Manage     │ 
  │   Readings                                                                 │ 
- │     Account                       Reading      Value                       │ 
- │     #a0000013 ·                   Claude       >99% used · 1d 7h           │ 
- │     personal@example.com          Weekly                                   │ 
- │     #a0000014 ·                   Claude       >99% used · 1d 7h           │ 
- │     personal@example.com          Weekly                                   │ 
+ │     Account                      Reading       Value                       │ 
+ │     #a0000013 ·                  Claude        >99% used · 1d 7h           │ 
+ │     personal@example.com         Weekly                                    │ 
+ │     #a0000014 ·                  Claude        >99% used · 1d 7h           │ 
+ │     personal@example.com         Weekly                                    │ 
  │     OpenCode                                                               │ 
- │     OpenCode · work@example.com   Monthly      11% used · 13d 15h          │ 
+ │     OpenCode · work@example.com  Monthly       11% used · 13d 15h          │ 
  │     OpenRouter                                                             │ 
- │   ▎ OpenRouter Account            Free         0% used · 8h 23m            │ 
- │                                   requests                                 │ 
+ │   ▎ OpenRouter Account           Free          0% used · 8h 23m            │ 
+ │                                  requests                                  │ 
  │    OpenRouter Account                                         OpenRouter   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Free requests                  0% used · 8h 23m                         │ 

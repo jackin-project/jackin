@@ -1,17 +1,16 @@
 Usage · Tue 24 Nov 2026 22:37 (+07) · 15 accounts · 12 providers
 
 Needs attention (3)
-┌──────────┬────────────┬──────────────┬────────────────────────────────────────────────────────────────┬─────┬────────┐
-│ Status   │ Provider   │ Account      │ Detail                                                         │  In │ Date   │
-├──────────┼────────────┼──────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
-│ FAILING  │ Google AI  │ p… #a0000014 │ HTTP 403 SERVICE_DISABLED                                      │ now │ 23 Nov │
-├──────────┼────────────┼──────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
-│ DUPLICA… │ Google AI  │ p… #a0000014 │ Duplicate of #a0000013                                         │   - │ -      │
-│          │            │              │ ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014 │     │        │
-├──────────┼────────────┼──────────────┼────────────────────────────────────────────────────────────────┼─────┼────────┤
-│ CAPTURE  │ OpenAI API │ acct-a       │ Browser capture needed                                         │   - │ -      │
-│          │            │              │ ↳ jackin usage capture 00000000-0000-0000-0000-000000000000    │     │        │
-└──────────┴────────────┴──────────────┴────────────────────────────────────────────────────────────────┴─────┴────────┘
+FAILING     Google AI · personal@example.com #a0000014
+            HTTP 403 SERVICE_DISABLED · now · 23 Nov
+
+DUPLICATE   Google AI · personal@example.com #a0000014
+            Duplicate of #a0000013
+            ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014
+
+CAPTURE     OpenAI API · acct-a
+            Browser capture needed
+            ↳ jackin usage capture 00000000-0000-0000-0000-000000000000
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 Browser  1 account awaiting capture · jackin usage capture 00000000-0000-0000-0000-000000000000
 
@@ -104,9 +103,9 @@ Subscriptions (13)
 └───────────┴────────────────────────┴───────────────────┴────────────────┴─────────┴──────────────────┴───────────────┘
 
 Balances (2)
-┌────────────┬─────────┬──────────┬─────────┬───────┬───────────┬───────────────┐
-│ Provider   │ Account │ Wallet   │ Balance │    In │ Date      │ Updated       │
-├────────────┼─────────┼──────────┼─────────┼───────┼───────────┼───────────────┤
-│ OpenAI API │ acct-a  │ org-AAAA │ 200 USD │ 1d 0h │ Wed 22:37 │ browser never │
-│ OpenRouter │ default │ -        │       - │     - │ -         │ stale 13h 57m │
-└────────────┴─────────┴──────────┴─────────┴───────┴───────────┴───────────────┘
+┌────────────┬─────────┬───────────────┬─────────┬────────┬───────────┬───────────────┐
+│ Provider   │ Account │ Wallet        │ Balance │     In │ Date      │ Updated       │
+├────────────┼─────────┼───────────────┼─────────┼────────┼───────────┼───────────────┤
+│ OpenAI API │ acct-a  │ org-AAAA      │ 200 USD │  1d 0h │ Wed 22:37 │ browser never │
+│ OpenRouter │ default │ Free requests │ 0% used │ 8h 23m │ Wed 07:00 │ stale 13h 57m │
+└────────────┴─────────┴───────────────┴─────────┴────────┴───────────┴───────────────┘

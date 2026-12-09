@@ -130,5 +130,8 @@ OpenCode                                                               1 account
 Balances (1)
 
 OpenRouter                                                             1 account
-  default                                                          stale 13h 57m
-    no balance
+  default                                            stale · fetched 13h 57m ago
+    Pay-as-you-go
+    Free requests    ░░░░░░░░   0% used  8h 23m  Wed 07:00
+                     0 of 1,000 requests used · 1,000 left
+      Spend          today 0 USD · week 0 USD · month 0 USD

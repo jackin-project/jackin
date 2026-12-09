@@ -517,35 +517,40 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             ctx.columns(),
         ));
         if let Some(cmd) = &entry.command {
-            let needed = 2 + text::width(cmd);
-            let indent = if needed + DETAIL_INDENT <= ctx.columns() {
-                DETAIL_INDENT
+            if DETAIL_INDENT + 2 + text::width(cmd) <= ctx.columns() {
+                lines.extend(text::wrap(
+                    vec![Span::plain(" ".repeat(DETAIL_INDENT)), Span::dim("↳ ")],
+                    DETAIL_INDENT + 2,
+                    &[Part::new(cmd, Tone::Plain).atom(cmd)],
+                    ctx.columns(),
+                ));
             } else {
-                ctx.columns().saturating_sub(needed).min(DETAIL_INDENT)
-            };
-            let lead = if indent > 0 {
-                vec![Span::plain(" ".repeat(indent)), Span::dim("↳ ")]
-            } else {
-                vec![Span::dim("↳ ")]
-            };
-            lines.extend(text::wrap(
-                lead,
-                indent + 2,
-                &[Part::new(cmd, Tone::Plain).atom(cmd)],
-                ctx.columns(),
-            ));
+                let indent = ctx
+                    .columns()
+                    .saturating_sub(text::width(cmd))
+                    .min(DETAIL_INDENT);
+                let lead = if indent > 0 {
+                    vec![Span::plain(" ".repeat(indent))]
+                } else {
+                    Vec::new()
+                };
+                lines.extend(text::wrap(
+                    lead,
+                    indent,
+                    &[Part::new(cmd, Tone::Plain).atom(cmd)],
+                    ctx.columns(),
+                ));
+            }
         }
     }
     lines
 }
 
-fn attention_table_lines(
+fn attention_table_rows(
     view: &UsageView,
     entries: &[CliAttentionRow],
-    columns: usize,
-) -> Option<Vec<Line>> {
-    let has_deadlines = entries.iter().any(|entry| entry.deadline_at.is_some());
-    let columns = columns.min(MAX_ATTENTION_WIDTH);
+    has_deadlines: bool,
+) -> Vec<RowKind> {
     let mut rows = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
@@ -634,6 +639,17 @@ fn attention_table_lines(
             rows.push(RowKind::Data(sub));
         }
     }
+    rows
+}
+
+fn attention_table_lines(
+    view: &UsageView,
+    entries: &[CliAttentionRow],
+    columns: usize,
+) -> Option<Vec<Line>> {
+    let has_deadlines = entries.iter().any(|entry| entry.deadline_at.is_some());
+    let columns = columns.min(MAX_ATTENTION_WIDTH);
+    let rows = attention_table_rows(view, entries, has_deadlines);
     let max_cmd_width = entries
         .iter()
         .filter_map(|entry| entry.command.as_deref())
@@ -642,9 +658,9 @@ fn attention_table_lines(
         .unwrap_or(0);
     let detail_floor = 24.max(max_cmd_width);
     let account_floor = if entries.iter().any(|entry| entry.account.len() > 1) {
-        SHORT_ID + 3
+        SHORT_ID + 7
     } else {
-        text::width("Account")
+        text::width("Account").max(12)
     };
     if has_deadlines {
         let headers = ["Status", "Provider", "Account", "Detail", "In", "Date"];
@@ -671,13 +687,12 @@ fn attention_table_lines(
             ],
             [
                 locked,
-                10,
-                12.max(account_floor),
+                mins[1].max(10),
+                acct_min,
                 detail_floor,
                 locked,
                 locked,
             ],
-            [mins[0], mins[1], acct_min, detail_floor, mins[4], mins[5]],
         ] {
             render::shrink_columns(&mut widths, columns, floors);
         }
@@ -696,8 +711,7 @@ fn attention_table_lines(
         let acct_min = mins[2].max(account_floor);
         for floors in [
             [locked, locked, 16.max(account_floor), detail_floor],
-            [locked, 10, 12.max(account_floor), detail_floor],
-            [mins[0], mins[1], acct_min, detail_floor],
+            [locked, mins[1].max(10), acct_min, detail_floor],
         ] {
             render::shrink_columns(&mut widths, columns, floors);
         }

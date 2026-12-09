@@ -109,14 +109,12 @@ async fn concealed_account_keeps_its_alias_across_dashboard_and_management() -> 
     open_all(&mut lab).await?;
     let screen = lab.console.screen_at(150, 65);
     assert!(
-        screen.contains("ChatGPT / Codex · Account 2")
+        screen.contains("OpenAI · Account 2")
             && screen.contains("Weekly")
             && !screen.contains("Secret Beta"),
         "{screen}"
     );
-    let codex_alias = screen
-        .find("ChatGPT / Codex · Account 2")
-        .ok_or("missing alias")?;
+    let codex_alias = screen.find("OpenAI · Account 2").ok_or("missing alias")?;
     let claude_alias = screen.find("Claude · Account 1").ok_or("missing alias")?;
     assert!(codex_alias < claude_alias, "{screen}");
     lab.step("m").await?;

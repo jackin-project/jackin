@@ -121,7 +121,19 @@ async fn kimi_device_reconnect_checks_identity_and_recovers_lost_vault_registrat
             "grant_type=refresh_token&client_id=registered-client&refresh_token=refresh",
         ),
     );
-    login.refresh(&row, &CancellationToken::new()).await?;
+    db.rename(id, "Kimi Code")?;
+    s.replace(
+        p,
+        Method::Get,
+        "/coding/v1/me",
+        Route::json(
+            200,
+            r#"{"user_id":"one","nickname":"Kimi Refreshed","user_level_name":"Pro"}"#,
+        ),
+    );
+    let stale_row = db.list()?.pop().ok_or("missing")?;
+    login.refresh(&stale_row, &CancellationToken::new()).await?;
+    assert_eq!(db.list()?.pop().ok_or("missing")?.label, "Kimi Refreshed");
     let (before, bytes) = db.credential(id)?;
     let stored: Value = serde_json::from_slice(bytes.expose())?;
     assert_eq!(stored["refresh"], "rotated");

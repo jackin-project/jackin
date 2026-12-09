@@ -44,18 +44,19 @@ impl UsageProvider {
             return true;
         }
         match self {
-            Self::Zai => matches!(lower.as_str(), "z.ai account"),
+            Self::Zai => lower == "z.ai account",
             Self::Mimo => matches!(lower.as_str(), "mimo token plan" | "mimo balance"),
             Self::Kimi => lower == "kimi code",
             Self::MiniMax => matches!(lower.as_str(), "minimax token plan" | "minimax balance"),
             Self::Muse => lower == "muse code account",
-            Self::Grok => lower == "grok account",
-            Self::OpenRouter => lower == "openrouter account",
             Self::ChatGpt => lower == "chatgpt account",
-            Self::Claude => lower == "claude account",
             Self::Antigravity => matches!(lower.as_str(), "google account" | "antigravity account"),
-            Self::OpenCode => lower == "opencode account",
-            Self::OpenAiPlatform | Self::GoogleCloudBilling => false,
+            Self::OpenAiPlatform
+            | Self::GoogleCloudBilling
+            | Self::Claude
+            | Self::Grok
+            | Self::OpenCode
+            | Self::OpenRouter => false,
         }
     }
 }

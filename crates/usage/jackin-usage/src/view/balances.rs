@@ -11,11 +11,11 @@ use crate::accounts::UsageProvider;
 use crate::state::LastOutcome;
 
 use super::accounts;
-use super::card;
+use super::card::{self, card as render_account_card};
 use super::model::{
     AccountQuota, Currency, MatchedLocalProfile, Note, ProviderGroup, Unit, UsageView,
 };
-use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
+use super::render::{self, Align, Cell, Ctx, Depth, Line, RowKind, Segment, Span, Tone};
 use super::text::{self, DAY, DeadlineKind};
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
@@ -186,11 +186,69 @@ fn build_empty_balance_row(
         .map(|s| s.text.as_str())
         .collect::<String>();
     let updated_tone = updated_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
-    let wallet = if group.provider == UsageProvider::OpenAiPlatform {
+    let default_wallet = if group.provider == UsageProvider::OpenAiPlatform {
         org_id(account).map_or_else(|| "-".to_owned(), |org| text::short_identity(&org))
     } else {
         "-".to_owned()
     };
+    let (wallet, balance, balance_spans, balance_tone, in_cell, date_cell) =
+        if let Some(tree) = account.meter_trees.first() {
+            let meter = &tree.root;
+            let pct = format!("{} used", text::percent(meter.fraction()));
+            let (in_cell, date_cell) = text::deadline_cells(
+                meter.resets_at,
+                view.now,
+                view.utc_offset_secs,
+                DeadlineKind::Meter,
+            );
+            (
+                meter.name.clone(),
+                pct.clone(),
+                vec![Span::plain(pct)],
+                Tone::Plain,
+                in_cell,
+                date_cell,
+            )
+        } else if let Some(summary) = account.notes.iter().find_map(|note| match note {
+            Note::Spend {
+                today,
+                week,
+                month,
+                currency,
+                ..
+            } => {
+                if let Some(v) = today {
+                    Some(format!("today {}", text::money(*v, *currency)))
+                } else if let Some(v) = week {
+                    Some(format!("week {}", text::money(*v, *currency)))
+                } else {
+                    month.map(|v| format!("month {}", text::money(v, *currency)))
+                }
+            }
+            _ => None,
+        }) {
+            (
+                "Spend".to_owned(),
+                summary.clone(),
+                vec![Span::plain(summary)],
+                Tone::Plain,
+                Cell::styled("-", Tone::Dim),
+                Cell::styled("-", Tone::Dim),
+            )
+        } else {
+            (
+                default_wallet,
+                "-".to_owned(),
+                vec![Span::dim("-")],
+                Tone::Dim,
+                Cell::styled("-", Tone::Dim),
+                Cell::styled("-", Tone::Dim),
+            )
+        };
+    let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
+    let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
     BalanceRow {
@@ -199,16 +257,16 @@ fn build_empty_balance_row(
         account: account_text,
         account_spans,
         wallet,
-        balance: "-".to_owned(),
-        balance_spans: vec![Span::dim("-")],
-        balance_tone: Tone::Dim,
+        balance,
+        balance_spans,
+        balance_tone,
         approx_usd: "-".to_owned(),
         approx_tone: Tone::Dim,
         has_approx: false,
-        in_text: "-".to_owned(),
-        in_tone: Tone::Dim,
-        date_text: "-".to_owned(),
-        date_tone: Tone::Dim,
+        in_text,
+        in_tone,
+        date_text,
+        date_tone,
         updated,
         updated_tone,
         expires_at: None,
@@ -490,6 +548,18 @@ fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKin
     }
 }
 
+fn is_metered_balance_card(account: &AccountQuota) -> bool {
+    !account
+        .notes
+        .iter()
+        .any(|note| matches!(note, Note::Balance { .. }))
+        && (!account.meter_trees.is_empty()
+            || account
+                .notes
+                .iter()
+                .any(|note| matches!(note, Note::Spend { .. })))
+}
+
 pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let rows = balance_rows(view);
     if rows.is_empty() {
@@ -509,6 +579,15 @@ pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
         lines.push(card::heading(provider, group_rows.len(), &ctx));
         let mut last_account: Option<Uuid> = None;
         for row in group_rows {
+            if let Some((_, account)) = view.account(row.account_id)
+                && is_metered_balance_card(account)
+            {
+                if last_account != Some(row.account_id) {
+                    last_account = Some(row.account_id);
+                    lines.extend(render_account_card(account, view, &ctx, Depth::Summary));
+                }
+                continue;
+            }
             if last_account != Some(row.account_id) {
                 last_account = Some(row.account_id);
                 push_balance_card_header(&mut lines, row, columns);

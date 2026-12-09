@@ -27,58 +27,18 @@ const MAX_CARD_WIDTH: usize = 140;
 pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
     let ctx = *ctx;
     let side_name = card_side_name_width(account, view, ctx);
-    let tree_name_width = card_tree_name_width(account, ctx);
+    let tree_name_width = card_tree_name_width(account, view.now, ctx);
     let mut lines = header(account, view, ctx);
     let buckets = resets::reset_buckets(account, view.now);
-    let tree_count = account.meter_trees.len();
-    let mut rendered_resets = false;
-    for (tree_idx, tree) in account.meter_trees.iter().enumerate() {
-        let is_last_tree = tree_idx + 1 == tree_count;
-        lines.extend(meter_block(
-            &tree.root,
-            (MAIN_INDENT, tree_name_width),
-            None,
-            account,
-            view,
-            ctx,
-            depth,
-        ));
-        let child_count = tree.children.len();
-        let append_buckets = is_last_tree && !buckets.is_empty();
-        for (index, child) in tree.children.iter().enumerate() {
-            let connector = if index + 1 == child_count && !append_buckets {
-                "└─ "
-            } else {
-                "├─ "
-            };
-            lines.extend(meter_block(
-                child,
-                (MAIN_INDENT, tree_name_width),
-                Some(connector),
-                account,
-                view,
-                ctx,
-                depth,
-            ));
-        }
-        if append_buckets {
-            lines.extend(reset_bucket_lines(&buckets, tree_name_width, view, ctx));
-            if depth == Depth::Full {
-                for note in &account.notes {
-                    if matches!(note, Note::Resets(_)) {
-                        lines.extend(detail::note_lines_at(
-                            account,
-                            note,
-                            view,
-                            MAIN_INDENT + 3,
-                            &ctx,
-                        ));
-                    }
-                }
-            }
-            rendered_resets = true;
-        }
-    }
+    let mut rendered_resets = push_meter_trees_and_resets(
+        &mut lines,
+        account,
+        tree_name_width,
+        &buckets,
+        view,
+        ctx,
+        depth,
+    );
     for note in &account.notes {
         if let Note::Resets(_) = note {
             if rendered_resets {
@@ -118,6 +78,71 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
         lines.extend(detail::footer(account, view, &ctx));
     }
     lines
+}
+
+fn push_meter_trees_and_resets(
+    lines: &mut Vec<Line>,
+    account: &AccountQuota,
+    tree_name_width: usize,
+    buckets: &[((&str, bool, Timestamp), u128)],
+    view: &UsageView,
+    ctx: Ctx,
+    depth: Depth,
+) -> bool {
+    let tree_count = account.meter_trees.len();
+    let mut rendered_resets = false;
+    for (tree_idx, tree) in account.meter_trees.iter().enumerate() {
+        let is_last_tree = tree_idx + 1 == tree_count;
+        lines.extend(meter_block(
+            &tree.root,
+            (MAIN_INDENT, tree_name_width),
+            None,
+            account,
+            view,
+            ctx,
+            depth,
+        ));
+        let child_count = tree.children.len();
+        let append_buckets = is_last_tree && !buckets.is_empty();
+        for (index, child) in tree.children.iter().enumerate() {
+            let connector = if index + 1 == child_count && !append_buckets {
+                "└─ "
+            } else {
+                "├─ "
+            };
+            lines.extend(meter_block(
+                child,
+                (MAIN_INDENT, tree_name_width),
+                Some(connector),
+                account,
+                view,
+                ctx,
+                depth,
+            ));
+        }
+        if append_buckets {
+            lines.extend(reset_bucket_lines(buckets, tree_name_width, view, ctx));
+            if depth == Depth::Full {
+                append_reset_details(lines, account, view, ctx);
+            }
+            rendered_resets = true;
+        }
+    }
+    rendered_resets
+}
+
+fn append_reset_details(lines: &mut Vec<Line>, account: &AccountQuota, view: &UsageView, ctx: Ctx) {
+    for note in &account.notes {
+        if matches!(note, Note::Resets(_)) {
+            lines.extend(detail::note_lines_at(
+                account,
+                note,
+                view,
+                MAIN_INDENT + 3,
+                &ctx,
+            ));
+        }
+    }
 }
 
 fn reset_bucket_lines(
@@ -181,8 +206,8 @@ fn reset_bucket_lines(
         .collect()
 }
 
-fn card_tree_name_width(account: &AccountQuota, ctx: Ctx) -> usize {
-    let max_needed = account
+fn card_tree_name_width(account: &AccountQuota, now: Timestamp, ctx: Ctx) -> usize {
+    let meter_max = account
         .meter_trees
         .iter()
         .flat_map(|tree| {
@@ -193,7 +218,13 @@ fn card_tree_name_width(account: &AccountQuota, ctx: Ctx) -> usize {
             )
         })
         .max()
-        .unwrap_or(MAIN_NAME);
+        .unwrap_or(0);
+    let reset_max = resets::reset_buckets(account, now)
+        .into_iter()
+        .map(|((kind, _, _), _)| 3 + text::width(&format!("{} reset", resets::kind_label(kind))))
+        .max()
+        .unwrap_or(0);
+    let max_needed = meter_max.max(reset_max).max(MAIN_NAME);
     if ctx.narrow() {
         max_needed.clamp(12, 16)
     } else {

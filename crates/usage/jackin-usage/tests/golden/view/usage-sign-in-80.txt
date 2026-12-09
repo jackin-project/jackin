@@ -3,7 +3,7 @@ Usage · Tue 24 Nov 2026 22:37 (+07) · 14 accounts · 11 providers
 Needs attention (2)
 FAILING     Google AI · personal@example.com #a0000014
             the credential is missing; sign in again · in 10m · Today 22:47
-           ↳ jackin account usage reconnect a0000014-0000-4000-8000-000000000014
+            jackin account usage reconnect a0000014-0000-4000-8000-000000000014
 
 DUPLICATE   Google AI · personal@example.com #a0000014
             Duplicate of #a0000013
@@ -133,5 +133,8 @@ OpenCode                                                               1 account
 Balances (1)
 
 OpenRouter                                                             1 account
-  default                                                          stale 13h 57m
-    no balance
+  default                                            stale · fetched 13h 57m ago
+    Pay-as-you-go
+    Free requests    ░░░░░░░░   0% used  8h 23m  Wed 07:00
+                     0 of 1,000 requests used · 1,000 left
+      Spend          today 0 USD · week 0 USD · month 0 USD

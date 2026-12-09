@@ -5,16 +5,16 @@
  │   All Accounts    Connect…    Providers    Refresh    Attention…           │ 
  │   Details                                                                  │ 
  │  Reading                                                          Value    │ 
- │  ▎› FAILING · Antigravity (Google AI) · personal@exampl… failed 1d 0h ago  │ 
+ │  ▎› FAILING · Google AI · personal@example.com #a000001… failed 1d 0h ago  │ 
  │     NEAR LIMIT · Muse · work@example.com                 99% used · 5d 8h  │ 
- │     NEAR LIMIT · Antigravity (Google AI) · personal@ex… >99% used · 1d 7h  │ 
- │     DUPLICATE · Antigravity (Google AI) · pers… duplicate · 2 connections  │ 
+ │     NEAR LIMIT · Google AI · personal@example.com #a00… >99% used · 1d 7h  │ 
+ │     DUPLICATE · Google AI · personal@example.c… duplicate · 2 connections  │ 
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
  │                                                                            │ 
- │    FAILING · Antigravity (Google AI) · personal@example.com… Antigravity   │ 
+ │    FAILING · Google AI · personal@example.com #a0000014      Antigravity   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Refresh                                       failed 1d 0h ago          │ 
  │    Plan · Google AI Ultra                                                  │ 

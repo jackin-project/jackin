@@ -573,14 +573,6 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
 -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
-    let narrow_100 = text(&view, 100, Report::Usage);
-    assert_fits(&narrow_100, 100);
-    assert!(!narrow_100.contains("NEAR LIMIT"), "{narrow_100}");
-    assert!(!narrow_100.contains("EXPIRING"), "{narrow_100}");
-    assert!(
-        narrow_100.contains("in 1d 0h · 23 Nov") == false && narrow_100.contains("now · 23 Nov"),
-        "expected past deadline to render as `now · 23 Nov`:\n{narrow_100}"
-    );
     let (dup_keep, dup_remove) = view
         .attention
         .iter()
@@ -595,25 +587,39 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
     let keep_short = jackin_usage::view::short_id(dup_keep);
     let rm_short = jackin_usage::view::short_id(dup_remove);
     let rm_cmd = format!("jackin account usage rm {dup_remove}");
-    assert!(
-        narrow_100.lines().any(|line| line.contains(&rm_cmd)),
-        "expected full rm command without ellipsis at 100 cols:\n{narrow_100}"
-    );
-    assert!(
-        narrow_100.contains(&format!("#{rm_short}"))
-            && narrow_100.contains(&format!("Duplicate of #{keep_short}")),
-        "expected DUPLICATE row to target #{rm_short} and name #{keep_short}:\n{narrow_100}"
-    );
 
-    let wide_120 = text(&view, 120, Report::Usage);
-    assert_fits(&wide_120, 120);
-    assert!(
-        wide_120.lines().any(|line| line.contains(&rm_cmd)),
-        "expected full rm command in 120-col attention table:\n{wide_120}"
-    );
-    assert!(
-        wide_120.contains(&format!("#{rm_short}")) && wide_120.contains(&format!("#{keep_short}")),
-        "expected protected #short tags at 120 cols:\n{wide_120}"
-    );
+    for width in [100u16, 112, 120, 130] {
+        let rendered = text(&view, width, Report::Usage);
+        assert_fits(&rendered, width);
+        assert!(!rendered.contains("NEAR LIMIT"), "{width}:\n{rendered}");
+        assert!(!rendered.contains("EXPIRING"), "{width}:\n{rendered}");
+        let attention = rendered
+            .split("\nStale")
+            .next()
+            .ok_or("missing Needs attention section")?;
+        if width == 130 {
+            assert!(
+                attention.contains('┌'),
+                "expected 130-col attention table:\n{attention}"
+            );
+        }
+        assert!(
+            !attention.contains("in 1d 0h · 23 Nov") && attention.contains("now"),
+            "expected past deadline to render as `now` at {width} cols:\n{attention}"
+        );
+        assert!(
+            attention.lines().any(|line| line.contains(&rm_cmd)),
+            "expected full rm command without ellipsis at {width} cols:\n{attention}"
+        );
+        assert!(
+            attention.contains(&format!("#{rm_short}"))
+                && attention.contains(&format!("Duplicate of #{keep_short}")),
+            "expected DUPLICATE row to target #{rm_short} and name #{keep_short} at {width} cols:\n{attention}"
+        );
+        assert!(
+            !attention.contains("DUPLICA…"),
+            "expected untruncated DUPLICATE status tag at {width} cols:\n{attention}"
+        );
+    }
     Ok(())
 }

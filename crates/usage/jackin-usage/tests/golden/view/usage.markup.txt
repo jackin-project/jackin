@@ -130,5 +130,8 @@
 [bold]Balances (1)[/]
 
 [bold]OpenRouter[/]                                                             [dim]1 account[/]
-  [dim]default[/]                                                          [yellow]stale 13h 57m[/]
-    [dim]no balance[/]
+  [dim]default[/]                                            [yellow]stale · fetched 13h 57m ago[/]
+    [dim]Pay-as-you-go[/]
+    Free requests    [dim]░░░░░░░░[/]   0% used  [red]8h 23m[/]  Wed 07:00
+                     [dim]0 of 1,000 requests used · 1,000 left[/]
+      Spend          today 0 USD · week 0 USD · month 0 USD
