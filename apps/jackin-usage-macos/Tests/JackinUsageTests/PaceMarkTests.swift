@@ -90,8 +90,8 @@ final class PaceMarkTests: XCTestCase {
             lines: [.percent("Weekly", 95, resetsAt: now.addingTimeInterval(week / 2), periodMs: MetricPeriod.weekMs)],
             refreshedAt: now
         )
-        func allUsageMarks() -> [Double?] { store.accounts(in: [group]).flatMap(\.lines).map { $0.data.dashboardRow(now: now).paceMark } }
-        func priorityMarks() -> [Double?] { store.priorityBoard(in: [group], now: now).attention.map { $0.data.paceMark(now: now) } }
+        func allUsageMarks() -> [Double?] { store.concealed.accounts(in: [group]).flatMap(\.lines).map { $0.data.dashboardRow(now: now).paceMark } }
+        func priorityMarks() -> [Double?] { store.concealed.priorityBoard(in: [group], now: now).attention.map { $0.data.paceMark(now: now) } }
 
         XCTAssertFalse(store.showsPaceMarks)
         XCTAssertEqual(allUsageMarks(), [nil])

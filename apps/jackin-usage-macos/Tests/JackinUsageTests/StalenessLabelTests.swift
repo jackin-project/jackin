@@ -22,7 +22,7 @@ final class StalenessLabelTests: XCTestCase {
         for (age, hint, name) in cases {
             let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults(), now: { self.now })
             store.snapshots["devin"] = age.map { snapshot(refreshedAt: now.addingTimeInterval(-$0)) }
-            XCTAssertEqual(store.stalenessHint(for: "devin"), hint, name)
+            XCTAssertEqual(store.concealed.stalenessHint(for: "devin"), hint, name)
         }
     }
 
@@ -43,9 +43,9 @@ final class StalenessLabelTests: XCTestCase {
         await store.refreshAll()
 
         XCTAssertEqual(runtime.refreshCount, 1)
-        XCTAssertEqual(store.plan(for: "devin"), "Team 5x", "stale-while-revalidate keeps the last good snapshot")
-        XCTAssertNotNil(store.errorMessage(for: "devin"), "the failed refresh still raises the warning")
-        XCTAssertEqual(store.stalenessHint(for: "devin"), "Last updated 3h ago",
+        XCTAssertEqual(store.concealed.plan(for: "devin"), "Team 5x", "stale-while-revalidate keeps the last good snapshot")
+        XCTAssertNotNil(store.concealed.notice(for: "devin"), "the failed refresh still raises the warning")
+        XCTAssertEqual(store.concealed.stalenessHint(for: "devin"), "Last updated 3h ago",
                        "the fossil is now visibly labelled as old")
     }
 

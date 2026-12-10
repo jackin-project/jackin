@@ -65,13 +65,13 @@ final class WidgetDataStoreTests: XCTestCase {
             let store = await refreshedStore(provider, [descriptor], lines: [.values(label: "Credits", values: values)])
 
             store.meterStyle = .remaining
-            let remaining = store.data(for: descriptor)
+            let remaining = store.concealed.data(for: descriptor)
             XCTAssertFalse(remaining.isBounded, detail)
             XCTAssertEqual(remaining.unboundedDetail, detail)
             XCTAssertEqual(remaining.dashboardRow().mark, .value(detail))
 
             store.meterStyle = .used
-            let used = store.data(for: descriptor)
+            let used = store.concealed.data(for: descriptor)
             XCTAssertEqual(used.unboundedDetail, remaining.unboundedDetail, detail)
             XCTAssertEqual(used.dashboardRow(), remaining.dashboardRow(), detail)
         }
@@ -85,7 +85,7 @@ final class WidgetDataStoreTests: XCTestCase {
                 .values(label: "Rate Limit Resets", values: [MetricValue(number: available, kind: .count, label: "available")])
             ])
 
-            let data = store.data(for: descriptor)
+            let data = store.concealed.data(for: descriptor)
             let detail = "\(Int(available)) available"
             XCTAssertEqual(data.showsResetExpiries, showsResetExpiries, detail)
             XCTAssertTrue(data.hasData, detail)
@@ -107,12 +107,12 @@ final class WidgetDataStoreTests: XCTestCase {
         ])
 
         store.meterStyle = .used
-        XCTAssertEqual(store.data(for: budget).menuBarValue, "$12")
-        XCTAssertEqual(store.data(for: requests).menuBarValue, "412")
+        XCTAssertEqual(store.concealed.data(for: budget).menuBarValue, "$12")
+        XCTAssertEqual(store.concealed.data(for: requests).menuBarValue, "412")
 
         store.meterStyle = .remaining
-        XCTAssertEqual(store.data(for: budget).menuBarValue, "$8")
-        XCTAssertEqual(store.data(for: requests).menuBarValue, "88")
+        XCTAssertEqual(store.concealed.data(for: budget).menuBarValue, "$8")
+        XCTAssertEqual(store.concealed.data(for: requests).menuBarValue, "88")
     }
 
     func testAnAccountWithNoFiveHourWindowHasNoSessionRow() async {
@@ -126,8 +126,8 @@ final class WidgetDataStoreTests: XCTestCase {
             let store = WidgetDataStore.forTesting([runtime], defaults: isolatedDefaults())
             await store.refreshAll()
 
-            XCTAssertFalse(store.data(for: session).hasData)
-            XCTAssertTrue(store.data(for: weekly).hasData)
+            XCTAssertFalse(store.concealed.data(for: session).hasData)
+            XCTAssertTrue(store.concealed.data(for: weekly).hasData)
         }
     }
 

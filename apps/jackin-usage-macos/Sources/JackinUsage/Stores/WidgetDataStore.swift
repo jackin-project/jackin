@@ -13,6 +13,7 @@ final class WidgetDataStore {
     private let cache: ProviderSnapshotCache
     private let defaults: UserDefaults
     private let now: () -> Date
+    @ObservationIgnored private let currentConcealment: @MainActor () -> AccountConcealment
 
     private static let meterStyleKey = "meterStyle"
     private static let resetDisplayModeKey = "resetDisplayMode"
@@ -29,7 +30,7 @@ final class WidgetDataStore {
     var refreshingProviderIDs: Set<String> { Set(inFlight.keys) }
     var lastRefreshAt: Date?
 
-    private(set) var failures: [String: RefreshFailure] = [:]
+    private var failures: [String: RefreshFailure] = [:]
 
     var meterStyle: WidgetDisplayMode {
         didSet { defaults.set(meterStyle.rawValue, forKey: Self.meterStyleKey) }
@@ -68,8 +69,10 @@ final class WidgetDataStore {
         registry: WidgetRegistry,
         providers: [ProviderRuntime],
         defaults: UserDefaults,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        concealment: @escaping @MainActor () -> AccountConcealment = { .off }
     ) {
+        self.currentConcealment = concealment
         self.registry = registry
         self.providersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         self.cache = ProviderSnapshotCache(userDefaults: defaults)
@@ -208,20 +211,24 @@ final class WidgetDataStore {
         if burning != burningFastWindows { burningFastWindows = burning }
     }
 
-    func errorMessage(for providerID: String) -> String? {
-        failures[providerID]?.message
+    var concealment: AccountConcealment { currentConcealment() }
+
+    var concealed: ConcealedUsage { concealed(under: concealment) }
+
+    func concealed(under concealment: AccountConcealment) -> ConcealedUsage {
+        ConcealedUsage(scrubber: concealment.scrubber(labels: providersByID.values.compactMap { $0.provider.accountLabel }), store: self)
     }
 
-    func notice(for providerID: String) -> String? {
-        if failures[providerID] != nil { return errorMessage(for: providerID) }
+    fileprivate func notice(for providerID: String) -> String? {
+        if let failure = failures[providerID] { return failure.message }
         return snapshots[providerID]?.notice?.localized
     }
 
-    func usageBreakdown(for descriptor: WidgetDescriptor) -> UsageBreakdown? {
+    fileprivate func usageBreakdown(for descriptor: WidgetDescriptor) -> UsageBreakdown? {
         snapshots[descriptor.providerID]?.usageBreakdowns?[descriptor.key]
     }
 
-    func data(for descriptor: WidgetDescriptor) -> WidgetData {
+    fileprivate func data(for descriptor: WidgetDescriptor) -> WidgetData {
         var result: WidgetData
         if let snapshot = snapshots[descriptor.providerID],
            let line = snapshot.line(label: descriptor.metricLabel)
@@ -240,27 +247,15 @@ final class WidgetDataStore {
         return result
     }
 
-    func accounts(in groups: [ProviderMetrics]) -> [DashboardAccount] {
-        families(in: groups).flatMap(\.accounts)
-    }
-
-    func families(in groups: [ProviderMetrics], keeping selected: Set<String> = []) -> [DashboardFamily] {
-        DashboardFamily.make(groups: groups, keeping: selected, isWaiting: { provider in
-            snapshots[provider.id] == nil && problem(for: provider.id) == nil
-        }) {
-            DashboardLine(descriptor: $0, data: data(for: $0))
-        }
-    }
-
-    func plan(for providerID: String) -> String? {
+    fileprivate func plan(for providerID: String) -> String? {
         snapshots[providerID]?.plan
     }
 
-    func problem(for providerID: String) -> String? {
+    fileprivate func problem(for providerID: String) -> String? {
         notice(for: providerID) ?? (failures[providerID] == nil ? nil : stalenessHint(for: providerID))
     }
 
-    func stalenessHint(for providerID: String) -> String? {
+    fileprivate func stalenessHint(for providerID: String) -> String? {
         let date = now()
         if let snapshot = snapshots[providerID], snapshot.isStale(at: date),
            let duration = Formatters.duration(from: snapshot.refreshedAt, to: date) {
@@ -298,4 +293,61 @@ final class WidgetDataStore {
         }
     }
 
+}
+
+@MainActor
+struct ConcealedUsage {
+    let scrubber: AccountScrubber
+    fileprivate let store: WidgetDataStore
+
+    var concealment: AccountConcealment { scrubber.concealment }
+    var burningFast: BurningFast? { store.burningFast }
+    var showsUseItOrLoseIt: Bool { store.showsUseItOrLoseIt }
+
+    func scrub(_ text: String) -> String { scrubber.scrub(text) }
+
+    func data(for descriptor: WidgetDescriptor) -> WidgetData {
+        var data = store.data(for: descriptor)
+        data.title = scrub(data.title)
+        data.valueTextOverride = data.valueTextOverride.map(scrub)
+        data.values = data.values.map { value in
+            var value = value
+            value.label = value.label.map(scrub)
+            return value
+        }
+        return data
+    }
+
+    func notice(for providerID: String) -> String? { store.notice(for: providerID).map(scrub) }
+
+    func problem(for providerID: String) -> String? { store.problem(for: providerID).map(scrub) }
+
+    func plan(for providerID: String) -> String? { store.plan(for: providerID).map(scrub) }
+
+    func stalenessHint(for providerID: String) -> String? { store.stalenessHint(for: providerID) }
+
+    func refreshedAt(for providerID: String) -> Date? { store.snapshots[providerID]?.refreshedAt }
+
+    func usageBreakdown(for descriptor: WidgetDescriptor) -> UsageBreakdown? { store.usageBreakdown(for: descriptor) }
+
+    func providerName(_ providerID: String) -> String {
+        guard let provider = store.providersByID[providerID]?.provider else { return scrub(providerID) }
+        return scrub(concealment.blursNames ? provider.displayName : provider.fullName)
+    }
+
+    func notificationSubtitle(for descriptor: WidgetDescriptor) -> String {
+        scrub("\(providerName(descriptor.providerID)) \(data(for: descriptor).title)")
+    }
+
+    func families(in groups: [ProviderMetrics], keeping selected: Set<String> = []) -> [DashboardFamily] {
+        DashboardFamily.make(groups: groups, keeping: selected, isWaiting: { provider in
+            refreshedAt(for: provider.id) == nil && store.problem(for: provider.id) == nil
+        }) {
+            DashboardLine(descriptor: $0, data: data(for: $0))
+        }
+    }
+
+    func accounts(in groups: [ProviderMetrics]) -> [DashboardAccount] {
+        families(in: groups).flatMap(\.accounts)
+    }
 }

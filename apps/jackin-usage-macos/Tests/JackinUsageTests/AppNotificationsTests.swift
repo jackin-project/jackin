@@ -13,7 +13,9 @@ final class AppNotificationsTests: XCTestCase {
             XCTFail("Posting under XCTest must skip the system permission check")
             return .denied
         })
-        let delivered = await notifications.post(idPrefix: "claude.session.healthyToClose", title: "Cutting It Close", subtitle: "Claude Session", body: "x")
+        let delivered = await notifications.post(idPrefix: "claude.session.healthyToClose") {
+            NotificationText(title: "Cutting It Close", subtitle: "Claude Session", body: "x")
+        }
         XCTAssertFalse(delivered)
     }
 

@@ -258,7 +258,7 @@ final class PriorityBoardTests: XCTestCase {
         let group = ProviderMetrics(provider: provider, metrics: [provider.metric("orgSpend", "Org Spend")])
         let clock = TestClock(now)
         let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults(), now: { clock.now })
-        func summary() -> PriorityBoard.Summary { store.priorityBoard(in: [group], now: clock.now).summary }
+        func summary() -> PriorityBoard.Summary { store.concealed.priorityBoard(in: [group], now: clock.now).summary }
 
         XCTAssertEqual(summary(), .waitingForUsage)
         store.snapshots[provider.id] = ProviderSnapshot(provider: provider, plan: nil, lines: [], refreshedAt: now)
@@ -279,21 +279,21 @@ final class PriorityBoardTests: XCTestCase {
         let store = WidgetDataStore.forTesting([runtime], defaults: isolatedDefaults(), now: { self.now })
         let groups = [ProviderMetrics(provider: provider, metrics: [weekly]), ProviderMetrics(provider: work, metrics: [other])]
         _ = await store.refresh(providerID: provider.id, force: true)
-        XCTAssertEqual(store.priorityBoard(in: [groups[0]], now: now).summary, .unavailable)
+        XCTAssertEqual(store.concealed.priorityBoard(in: [groups[0]], now: now).summary, .unavailable)
 
         store.snapshots[provider.id] = ProviderSnapshot(provider: provider, plan: nil, lines: [.percent("Weekly", 15)], refreshedAt: now)
         store.snapshots[work.id] = ProviderSnapshot(provider: work, plan: nil, lines: [.percent("Weekly", 75)], refreshedAt: now)
-        let live = store.priorityBoard(in: groups, now: now)
+        let live = store.concealed.priorityBoard(in: groups, now: now)
         XCTAssertEqual(live.summary, .listed)
         XCTAssertEqual(live.attention.map(\.id), [other.id])
         XCTAssertEqual(live.notices.map(\.message), [failure.message])
         XCTAssertFalse(live.showsClearRow)
-        let shared = store.priorityBoard(in: groups, now: now, concealment: .emails)
+        let shared = store.concealed(under: .emails).priorityBoard(in: groups, now: now)
         let notice = try XCTUnwrap(shared.notices.first)
         XCTAssertFalse(notice.provider.fullName.contains(email))
         XCTAssertFalse(notice.message.contains(email))
         XCTAssertEqual(notice.message, "Replace the token for \(AccountConcealment.mask).")
-        let privacy = try XCTUnwrap(store.priorityBoard(in: groups, now: now, concealment: .accounts).notices.first)
+        let privacy = try XCTUnwrap(store.concealed(under: .accounts).priorityBoard(in: groups, now: now).notices.first)
         XCTAssertEqual(privacy.message, "Replace the token for \(AccountConcealment.mask).", "Privacy Mode scrubs the failure text too")
     }
 
@@ -329,21 +329,21 @@ final class PriorityBoardTests: XCTestCase {
             ProviderMetrics(provider: work, metrics: [broken]),
         ]
         _ = await store.refresh(providerID: work.id, force: true)
-        func skeletons() -> [[String]] { store.accounts(in: groups).map(\.waitingMetricIDs) }
+        func skeletons() -> [[String]] { store.concealed.accounts(in: groups).map(\.waitingMetricIDs) }
 
-        let firstLaunch = store.priorityBoard(in: groups, now: now)
+        let firstLaunch = store.concealed.priorityBoard(in: groups, now: now)
         XCTAssertEqual(firstLaunch.waiting.map(\.id), [personal.id, chatGPT.id])
         XCTAssertEqual(firstLaunch.notices.map(\.provider.id), [work.id])
         XCTAssertEqual(skeletons(), [[session.id, weekly.id], [], [codex.id]], "Work shares Claude's card, ahead of ChatGPT")
 
         store.snapshots[personal.id] = ProviderSnapshot(provider: personal, plan: nil, lines: [.percent("Weekly", 80)], refreshedAt: now)
-        let mixed = store.priorityBoard(in: groups, now: now)
+        let mixed = store.concealed.priorityBoard(in: groups, now: now)
         XCTAssertEqual(mixed.attention.map(\.id), [weekly.id])
         XCTAssertEqual(mixed.waiting.map(\.id), [chatGPT.id])
         XCTAssertEqual(skeletons(), [[], [], [codex.id]])
 
         store.snapshots[chatGPT.id] = ProviderSnapshot(provider: chatGPT, plan: nil, lines: [.percent("Weekly", 10)], refreshedAt: now)
-        XCTAssertTrue(store.priorityBoard(in: groups, now: now).waiting.isEmpty)
+        XCTAssertTrue(store.concealed.priorityBoard(in: groups, now: now).waiting.isEmpty)
         XCTAssertEqual(skeletons(), [[], [], []])
     }
 }

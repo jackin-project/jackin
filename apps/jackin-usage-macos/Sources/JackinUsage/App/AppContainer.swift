@@ -25,10 +25,13 @@ final class AppContainer {
     init(source: any UsageSource = EmptyUsageSource(), defaults: UserDefaults = .standard) {
         self.source = source
         self.defaults = defaults
-        self.hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults)
+        let hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults) { AppNotifications.shared.removeDelivered() }
+        self.hideFromScreenShare = hideFromScreenShare
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
-        self.dataStore = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        self.dataStore = WidgetDataStore(
+            registry: registry, providers: [], defaults: defaults, concealment: { hideFromScreenShare.concealment }
+        )
     }
 
     deinit {
@@ -55,16 +58,14 @@ final class AppContainer {
     }
 
     private func refreshPass() async {
-        let concealment = hideFromScreenShare.concealment
         await syncAccounts()
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
-            data: dataStore.data(for:),
+            data: dataStore.concealed.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout, concealment] id in layout.provider(id: id)?.accessibleName(under: concealment) ?? id },
-            scrubber: concealment.scrubber(labels: accounts.map(\.label))
+            subtitle: { [dataStore] in dataStore.concealed.notificationSubtitle(for: $0) }
         )
     }
 
@@ -94,6 +95,7 @@ final class AppContainer {
         let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
         guard !unchanged || current != accounts else { return }
         accounts = current
+        AppLog.conceal(labels: current.map(\.label))
         runtimesByID = Dictionary(uniqueKeysWithValues: next.map { ($0.provider.id, $0) })
         let registry = WidgetRegistry.from(next)
         layout.apply(registry: registry)

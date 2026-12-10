@@ -41,9 +41,25 @@ enum AppLog {
 
     private static let loggerLock = NSLock()
     private nonisolated(unsafe) static var loggers: [String: Logger] = [:]
+    private static let scrubberLock = NSLock()
+    private nonisolated(unsafe) static var scrubber = AccountConcealment.accounts.scrubber(labels: [])
 
     static func bootstrap() {
         info(.config, "Jackin Usage \(AppInfo.version) starting")
+    }
+
+    static func conceal(labels: [String]) {
+        scrubberLock.lock()
+        defer { scrubberLock.unlock() }
+        let known = Set(scrubber.labels)
+        scrubber = scrubber.adding(labels.filter { !known.contains($0) })
+    }
+
+    static func redacted(_ message: String) -> String {
+        scrubberLock.lock()
+        let current = scrubber
+        scrubberLock.unlock()
+        return current.scrub(LogRedaction.redactLogMessage(message))
     }
 
     static func error(_ tag: LogTag, _ message: @autoclosure () -> String) { emit(.error, tag.rawValue, message) }
@@ -54,8 +70,8 @@ enum AppLog {
 
     private static func emit(_ level: Level, _ tag: String, _ message: () -> String) {
         guard LogLevelSetting.current.includes(level.setting) else { return }
-        let redacted = LogRedaction.redactLogMessage(message())
-        logger(for: tag).log(level: level.osType, "[\(tag, privacy: .public)] \(redacted, privacy: .public)")
+        let text = redacted(message())
+        logger(for: tag).log(level: level.osType, "[\(tag, privacy: .public)] \(text, privacy: .public)")
     }
 
     private static func logger(for tag: String) -> Logger {

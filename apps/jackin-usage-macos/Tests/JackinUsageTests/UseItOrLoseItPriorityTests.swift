@@ -70,7 +70,7 @@ final class UseItOrLoseItPriorityTests: XCTestCase {
             lines: [.percent("Weekly", 30, resetsAt: now.addingTimeInterval(18 * hour), periodMs: MetricPeriod.weekMs)],
             refreshedAt: now
         )
-        func listed() -> [String] { store.priorityBoard(in: [group], now: now).useItOrLoseIt.map(\.id) }
+        func listed() -> [String] { store.concealed.priorityBoard(in: [group], now: now).useItOrLoseIt.map(\.id) }
 
         XCTAssertTrue(store.showsUseItOrLoseIt)
         XCTAssertEqual(listed(), [descriptor.id])

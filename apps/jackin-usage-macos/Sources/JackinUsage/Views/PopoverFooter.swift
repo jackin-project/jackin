@@ -48,14 +48,18 @@ struct PopoverFooter: View {
         .animation(Motion.spring, value: popover.shareNotice.id)
     }
 
+    private var sharing: ConcealedUsage {
+        dataStore.concealed(under: dataStore.concealment.sharing)
+    }
+
     private var liveBoard: PriorityBoard {
-        dataStore.priorityBoard(in: layout.displayGroups, now: Date(), concealment: container.hideFromScreenShare.concealment.sharing)
+        sharing.priorityBoard(in: layout.displayGroups, now: Date())
     }
 
     private var copyPriorityButton: some View {
         Button {
             guard ShareCardRenderer.copy(PriorityShareCard(
-                board: liveBoard, now: Date(), appearance: colorScheme, concealment: container.hideFromScreenShare.concealment.sharing
+                board: liveBoard, now: Date(), appearance: colorScheme, concealment: sharing.concealment
             ), named: "priority") else { return }
             popover.shareNotice.present()
         } label: {

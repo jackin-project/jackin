@@ -274,7 +274,7 @@ extension DashboardLiveLayoutTests {
         let (app, personal, _, other) = try await menuBarFixture()
         let layout = app.layout
         let (_, host, _) = hostList(app, editingMenuBar: true)
-        func ids() -> [String] { app.dataStore.menuBarItems(using: layout).map(\.id) }
+        func ids() -> [String] { app.dataStore.concealed.menuBarItems(using: layout).map(\.id) }
         func checked(_ name: String) -> Bool? {
             control(name, in: host, role: .checkBox)?.value(forKey: "accessibilityValue") as? Bool
         }
@@ -305,16 +305,16 @@ extension DashboardLiveLayoutTests {
         let layout = app.layout
         let data = app.dataStore
         let credits = other + ".credits"
-        layout.setMenuBar([credits], shown: true, in: data.accounts(in: layout.displayGroups))
+        layout.setMenuBar([credits], shown: true, in: data.concealed.accounts(in: layout.displayGroups))
         data.snapshots[other] = nil
-        XCTAssertEqual(data.menuBarItems(using: layout).last?.value, "—")
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).last?.value, "—")
         app.popover.isCustomizingMenuBar = true
         let (_, host, _) = hostList(app, editingMenuBar: true)
         try await waitUntil { self.control("Credits", in: host, role: .checkBox) != nil }
         try press("Credits", in: host)
-        try await waitUntil { !data.menuBarItems(using: layout).contains { $0.id == credits } }
+        try await waitUntil { !data.concealed.menuBarItems(using: layout).contains { $0.id == credits } }
         XCTAssertTrue(layout.undo())
-        XCTAssertEqual(data.menuBarItems(using: layout).last?.id, credits)
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).last?.id, credits)
         app.popover.reset()
         XCTAssertFalse(app.popover.isCustomizingMenuBar)
         XCTAssertEqual(app.popover.screen, .dashboard)
@@ -326,7 +326,7 @@ extension DashboardLiveLayoutTests {
         let data = app.dataStore
         let session = personal + ".session"
         let weekly = personal + ".weekly"
-        layout.setMenuBar([work + ".weekly"], shown: false, in: data.accounts(in: layout.displayGroups))
+        layout.setMenuBar([work + ".weekly"], shown: false, in: data.concealed.accounts(in: layout.displayGroups))
         let choices = layout.state.menuBarSelections
         let (_, host, _) = hostList(app, editingMenuBar: true)
         try await waitUntil { self.control("Weekly", in: host, role: .checkBox) != nil }
@@ -346,8 +346,8 @@ extension DashboardLiveLayoutTests {
         try move("Claude", "Move Down")
         try await waitUntil { layout.orderedProviderIDs().first == other }
         XCTAssertEqual(layout.state.menuBarSelections, choices)
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), [other + ".credits", work + ".session", weekly, session])
-        XCTAssertEqual(data.accounts(in: layout.displayGroups).last?.lines.map(\.id), [weekly, session])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), [other + ".credits", work + ".session", weekly, session])
+        XCTAssertEqual(data.concealed.accounts(in: layout.displayGroups).last?.lines.map(\.id), [weekly, session])
     }
 }
 
