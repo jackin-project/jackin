@@ -71,6 +71,20 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("\u{0301}/Users/bob/x", "\u{0301}~/x"),
             (" \u{0301}/Users/bob/x", " \u{0301}~/x"),
             ("/Users/Jane Doe/bin", "/Users/\(mask)/bin"),
+            ("/u\u{17F}ers/alice/x", "/u\u{17F}ers/\(mask)/x"),
+            ("/USERS/ALICE/x", "/USERS/\(mask)/x"),
+            ("/u\u{17F}ers/BOB/x", "~/x"),
+            ("/Users/bob/../u\u{17F}ers/alice", "~/../\(mask)/\(mask)"),
+            ("../Users/bob/x", "../Users/\(mask)/x"),
+            ("./Users/bob/x", "./Users/\(mask)/x"),
+            ("../Users/alice/x", "../Users/\(mask)/x"),
+            ("Users/alice/x", "Users/\(mask)/x"),
+            ("Users/bob/x", "Users/\(mask)/x"),
+            ("see Users/alice/x", "see Users/\(mask)/x"),
+            ("/tmp/x Users/alice", "/tmp/x Users/\(mask)"),
+            ("U\u{17F}ers/alice", "U\u{17F}ers/\(mask)"),
+            ("Users/", "Users/"),
+            ("Users x/alice", "Users x/alice"),
         ]
         for (text, expected) in cases {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
@@ -116,6 +130,17 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("~alice, ~carol", "~\(mask), ~\(mask)"),
             ("a~b", "a~b"),
             ("a ~/x", "a ~/x"),
+            ("/Users/bob/x ~carol/y", "~/x ~\(mask)/y"),
+            ("/tmp/x ~carol", "/tmp/x ~\(mask)"),
+            ("see ~/x and ~carol", "see ~/x and ~\(mask)"),
+            ("Retry ~3 times", "Retry ~3 times"),
+            ("~10 min", "~10 min"),
+            ("~. x", "~. x"),
+            ("~_svc/x", "~\(mask)/x"),
+            ("~\u{E9}mile/x", "~\(mask)/x"),
+            ("k=~carol,~dave;~erin:~fay", "k=~\(mask),~\(mask);~\(mask):~\(mask)"),
+            ("\"~carol\" '~dave' [~erin]", "\"~\(mask)\" '~\(mask)' [~\(mask)]"),
+            ("/tmp/~carol", "/tmp/~carol"),
         ]
         for (text, expected) in cases {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
@@ -213,6 +238,41 @@ final class JackinSettingsTextsTests: XCTestCase {
         }
     }
 
+    func testNoSecretSurvivesAnyMixOfUsersSpellingsTildeNamesAndSpacesBetweenTokens() {
+        let parents = ["Users", "users", "USERS", "u\u{17F}ers", "U\u{17F}ERS"]
+        let secrets = ["zxqalice", "ZxqCarol", "zxq_dave"]
+        let prefixes = ["", "..", ".", "/tmp/x", "/Users/bob", "/Users/bob/my docs"]
+        let noise = ["Retry", "~3", "~10 min", "and", "/etc/hosts", "/Users/bob/x", "~/x", "~", "(", "see:"]
+        var random = SplitMix(state: 0x7573_6572_73)
+        var seenMasks = 0
+        for _ in 0..<4_000 {
+            var tokens: [String] = []
+            var planted: [String] = []
+            for _ in 0..<Int.random(in: 1...6, using: &random) {
+                let secret = secrets.randomElement(using: &random)!
+                switch Int.random(in: 0..<4, using: &random) {
+                case 0:
+                    let prefix = prefixes.randomElement(using: &random)!
+                    tokens.append(prefix + "/" + parents.randomElement(using: &random)! + "/" + secret + "/x")
+                    planted.append(secret)
+                case 1:
+                    tokens.append(parents.randomElement(using: &random)! + "/" + secret + "/x")
+                    planted.append(secret)
+                case 2:
+                    tokens.append("~" + secret + "/x")
+                    planted.append(secret)
+                default:
+                    tokens.append(noise.randomElement(using: &random)!)
+                }
+            }
+            let text = tokens.joined(separator: " ")
+            let output = HomeDirectoryMask.masked(text, home: home).lowercased()
+            for secret in planted { XCTAssertFalse(output.contains(secret.lowercased()), "\(text) -> \(output)") }
+            if output.contains(mask) { seenMasks += 1 }
+        }
+        XCTAssertGreaterThan(seenMasks, 3_000)
+    }
+
     private func unmaskedChildren(of parent: String, in output: String, home: [String]) -> [String] {
         var tokens = output.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         var stack: [String] = []
@@ -250,7 +310,7 @@ final class JackinSettingsTextsTests: XCTestCase {
     }
 
     func testOtherPathsAndWordsStayAsTheyAre() {
-        for text in ["/opt/homebrew/bin/jackin", "/Users/", "Users/bob/x", "http://example.com/a//b/./c", "no path here", ""] {
+        for text in ["/opt/homebrew/bin/jackin", "/Users/", "http://example.com/a//b/./c", "no path here", ""] {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), text, text)
         }
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/bob/x", home: "/"), "/Users/\(mask)/x", "the root is never a home folder")
