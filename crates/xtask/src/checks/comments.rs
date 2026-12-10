@@ -21,13 +21,18 @@ impl Check for CommentsCheck {
             if file.is_third_party_source() || file.is_generated() {
                 continue;
             }
-            let found = match file.kind() {
+            let (found, uncertain) = match file.kind() {
                 FileKind::Rust => lexed_comments(lex_rust(file.text())),
                 FileKind::Swift => lexed_comments(lex_swift(file.text())),
-                FileKind::Toml => toml_comments(file.text()),
-                FileKind::Shell => shell_comments(file.text()),
-                FileKind::Dockerfile => dockerfile_comments(file.text()),
+                FileKind::Toml => (toml_comments(file.text()), Vec::new()),
+                FileKind::Shell => (shell_comments(file.text()), Vec::new()),
+                FileKind::Dockerfile => (dockerfile_comments(file.text()), Vec::new()),
             };
+            violations.extend(
+                uncertain.into_iter().map(|line| {
+                    Violation::at_line(self.step(), file.path(), line, UNCERTAIN_MESSAGE)
+                }),
+            );
             let mut next_directive = 1;
             for comment in found {
                 if !is_allowed(file.kind(), &comment, &mut next_directive) {
@@ -43,6 +48,9 @@ impl Check for CommentsCheck {
         sorted(violations)
     }
 }
+
+const UNCERTAIN_MESSAGE: &str =
+    "cannot lex Swift with certainty; rewrite the line so no comment can hide on it (D17)";
 
 const LICENSE_TAG: &str = "SPDX-License-Identifier:";
 const COPYRIGHT_TAG: &str = "SPDX-FileCopyrightText:";
@@ -156,8 +164,8 @@ fn is_directive(text: &str) -> bool {
     })
 }
 
-fn lexed_comments(lexed: Lexed) -> Vec<Found> {
-    lexed
+fn lexed_comments(lexed: Lexed) -> (Vec<Found>, Vec<u32>) {
+    let found = lexed
         .comments
         .into_iter()
         .map(|comment| Found {
@@ -165,7 +173,8 @@ fn lexed_comments(lexed: Lexed) -> Vec<Found> {
             text: comment.text,
             after_content: comment.tokens_before > 0,
         })
-        .collect()
+        .collect();
+    (found, lexed.uncertain)
 }
 
 fn hash_comment(cursor: &mut Cursor, after_content: bool) -> Found {

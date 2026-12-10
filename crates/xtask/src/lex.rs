@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+mod swift;
+
+pub(crate) use swift::lex_swift;
+
 #[derive(Debug)]
 pub(crate) struct Cursor {
     chars: Vec<char>,
@@ -65,6 +69,7 @@ impl Cursor {
 pub(crate) struct Lexed {
     pub(crate) tokens: Vec<Token>,
     pub(crate) comments: Vec<Comment>,
+    pub(crate) uncertain: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -134,15 +139,6 @@ pub(crate) fn lex_rust(text: &str) -> Lexed {
         out: Lexed::default(),
     };
     lexer.run();
-    lexer.out
-}
-
-pub(crate) fn lex_swift(text: &str) -> Lexed {
-    let mut lexer = Lexer {
-        cur: Cursor::new(text),
-        out: Lexed::default(),
-    };
-    lexer.swift_code(false);
     lexer.out
 }
 
@@ -313,120 +309,5 @@ impl Lexer {
             }
             _ => self.push(Tok::Ident(word), line),
         }
-    }
-
-    fn swift_code(&mut self, interpolation: bool) {
-        let mut depth = 0u32;
-        while let Some(c) = self.cur.peek(0) {
-            let line = self.cur.line();
-            match c {
-                '/' if self.cur.peek(1) == Some('/') => self.line_comment(line),
-                '/' if self.cur.peek(1) == Some('*') => self.block_comment(line),
-                '#' if self.swift_regex(line) => {}
-                '#' | '"' if self.swift_string(line) => {}
-                ')' if interpolation && depth == 0 => {
-                    self.cur.bump();
-                    return;
-                }
-                c if c.is_whitespace() => {
-                    self.cur.bump();
-                }
-                c => {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => depth = depth.saturating_sub(1),
-                        _ => {}
-                    }
-                    self.cur.bump();
-                    self.push(Tok::Other, line);
-                }
-            }
-        }
-    }
-
-    fn swift_regex(&mut self, line: u32) -> bool {
-        let hashes = self.cur.run_of('#');
-        if hashes == 0 || self.cur.peek(hashes) != Some('/') {
-            return false;
-        }
-        let len = self.regex_len(hashes).unwrap_or(hashes);
-        self.cur.skip(len);
-        self.push(Tok::Other, line);
-        true
-    }
-
-    fn regex_len(&self, hashes: usize) -> Option<usize> {
-        let body = hashes + 1;
-        let multiline = self.cur.peek(body) == Some('\n');
-        let mut at = body;
-        loop {
-            match self.cur.peek(at)? {
-                '\n' if !multiline => return None,
-                '\\' if multiline || self.cur.peek(at + 1) != Some('\n') => at += 2,
-                '/' if (1..=hashes).all(|k| self.cur.peek(at + k) == Some('#')) => {
-                    return Some(at + 1 + hashes);
-                }
-                _ => at += 1,
-            }
-        }
-    }
-
-    fn swift_string(&mut self, line: u32) -> bool {
-        let hashes = self.cur.run_of('#');
-        if self.cur.peek(hashes) != Some('"') {
-            return false;
-        }
-        let multiline =
-            self.cur.peek(hashes + 1) == Some('"') && self.cur.peek(hashes + 2) == Some('"');
-        let quotes = if multiline { 3 } else { 1 };
-        let start = (
-            self.cur.pos,
-            self.cur.line,
-            self.out.tokens.len(),
-            self.out.comments.len(),
-        );
-        self.cur.skip(hashes + quotes);
-        loop {
-            match self.cur.peek(0) {
-                None => return self.unterminated_string(start, hashes + quotes, line),
-                Some('\n') if !multiline => {
-                    return self.unterminated_string(start, hashes + quotes, line);
-                }
-                Some('"')
-                    if (0..quotes).all(|k| self.cur.peek(k) == Some('"'))
-                        && (quotes..quotes + hashes).all(|k| self.cur.peek(k) == Some('#')) =>
-                {
-                    self.cur.skip(quotes + hashes);
-                    break;
-                }
-                Some('\\') if (1..=hashes).all(|k| self.cur.peek(k) == Some('#')) => {
-                    let interpolated = self.cur.peek(hashes + 1) == Some('(');
-                    self.cur.skip(hashes + 2);
-                    if interpolated {
-                        self.swift_code(true);
-                    }
-                }
-                Some(_) => {
-                    self.cur.bump();
-                }
-            }
-        }
-        self.push(Tok::Other, line);
-        true
-    }
-
-    fn unterminated_string(
-        &mut self,
-        (pos, cur_line, tokens, comments): (usize, u32, usize, usize),
-        opener: usize,
-        line: u32,
-    ) -> bool {
-        self.cur.pos = pos;
-        self.cur.line = cur_line;
-        self.out.tokens.truncate(tokens);
-        self.out.comments.truncate(comments);
-        self.cur.skip(opener);
-        self.push(Tok::Other, line);
-        true
     }
 }
