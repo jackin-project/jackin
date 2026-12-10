@@ -392,34 +392,30 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let (budget, usage) = seed_spend_priority(&cli)?;
         let expected = json!([
             {
-                "rank": 1, "parallel_count": 2, "account_id": budget,
-                "kind": "expiring_balance", "provider": "OpenAI API", "account": "budget",
-                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
-                "recommendation": "1. Spend 200 USD before Today 23:37",
-                "steps": [
-                    {
-                        "kind": "expiring_balance",
-                        "spendable": "200 USD · Prepaid",
-                        "deadline": "24 Nov (in 1h 0m)",
-                        "deadline_at": USAGE_VIEW_NOW + HOUR,
-                        "recommendation": "1. Spend 200 USD before Today 23:37"
-                    },
-                    {
-                        "kind": "reset_credit",
-                        "spendable": "2 ready full resets",
-                        "deadline": "25 Nov (in 6h 0m)",
-                        "deadline_at": USAGE_VIEW_NOW + 6 * HOUR,
-                        "recommendation": "2. Claim & burn before expiry"
-                    }
-                ]
+                "rank": 1, "parallel_count": 1, "account_id": budget,
+                "route": "running_client", "urgency": "urgent_now",
+                "kind": "reset_credit", "provider": "OpenAI API", "account": "budget",
+                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "now",
+                "recommendation": "Claim reset today or lose it"
             },
             {
-                "rank": 1, "parallel_count": 2, "account_id": usage,
+                "rank": 2, "parallel_count": 1, "account_id": usage,
+                "route": "running_client", "urgency": "urgent_now",
                 "kind": "quota_window", "provider": "OpenAI API", "account": "work",
                 "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
-                "recommendation": "Low slack; save for bursts"
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "next",
+                "recommendation": "Use or lose; prioritize now",
+                "required_pct_per_hour": 3.33,
+                "pace_ratio": 5.6
+            },
+            {
+                "rank": 3, "parallel_count": 1, "account_id": budget,
+                "route": "api_key", "urgency": "other_client",
+                "kind": "expiring_balance", "provider": "OpenAI API", "account": "budget",
+                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "now",
+                "recommendation": "Use or lose; drain today"
             }
         ]);
         let commands = [
@@ -440,6 +436,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         ran.ok()?;
         let parsed: Value = serde_json::from_str(&ran.stdout)?;
         let mut single = expected[1].clone();
+        single["rank"] = json!(1);
         single["parallel_count"] = json!(1);
         single["run"] = json!("now");
         assert_eq!(parsed["spend_priority"], json!([single]));

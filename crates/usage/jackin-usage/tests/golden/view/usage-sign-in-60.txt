@@ -20,9 +20,9 @@ Spend first (9)
      in 2d 15h · Fri 13:59 · Behind pace; shift work here
   3  Google AI · personal@examp… #a0000013 · Weekly <1% used
      in 3d 20h · Sat 19:05 · Untouched; route work here
-  3  OpenAI · work@example.com · Weekly 1% used
+  4  OpenAI · work@example.com · Weekly 1% used
      in 4d 6h · Sun 05:12 · Untouched; route work here
-  3  OpenAI · home@example.com · Weekly 2% used
+  4  OpenAI · home@example.com · Weekly 2% used
      in 4d 12h · Sun 11:35 · 1. Burn weekly first
      └─ 1 ready full reset · in 7d 7h · 2 Dec
         2. Reset buffer; claim at cap
@@ -30,9 +30,9 @@ Spend first (9)
      in 5d 0h · Sun 22:49 · Untouched; route work here
   4  Claude · work2@example.com · Weekly 2% used
      in 5d 3h · Mon 02:00 · Untouched; route work here
-  4  OpenCode · work@example.com · Weekly 8% used
+  5  OpenCode · work@example.com · Weekly 8% used
      in 5d 8h · Mon 07:00 · On pace; keep steady
-  4  Kimi · default · Weekly <1% used
+  5  Kimi · default · Weekly <1% used
      in 5d 22h · Mon 21:33 · On pace; keep steady
 
 Subscriptions (13)
