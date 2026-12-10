@@ -35,7 +35,7 @@ final class CopyPriorityTests: XCTestCase {
             run: "now", recommendation: "1. Burn weekly first",
             steps: [.init(spendable: "robin", deadline: "soon", deadlineAt: SpendFirstFixture.generatedAt, recommendation: "2. Spend")]
         )
-        let plain = SpendFirstFixture.rows[2]
+        let plain = try XCTUnwrap(SpendFirstFixture.rows.first { !$0.accountLabel.contains("@") })
         let spend = SpendFirst([email, plain])
         let hidden = spend.hidingAccounts()
 
@@ -46,6 +46,18 @@ final class CopyPriorityTests: XCTestCase {
         XCTAssertEqual(scrubbed.steps.map(\.spendable), ["•••"])
         XCTAssertEqual(scrubbed.ownerName, "Claude")
         XCTAssertEqual(try XCTUnwrap(hidden.rows.first { $0.account == plain.account }), plain, "a name that is not an email stays")
+    }
+
+    func testTheCopiedTextNeverCarriesAnEmailLabel() {
+        let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults())
+        store.spendFirst = SpendFirst([
+            SpendFirstRow(
+                rank: 1, parallelCount: 1, account: UUID(), providerName: "Claude", accountLabel: "robin@example.com",
+                spendable: "Weekly 45% used", deadline: "soon", deadlineAt: SpendFirstFixture.generatedAt.addingTimeInterval(60),
+                run: "now", recommendation: "1. Burn robin@example.com weekly first"
+            )
+        ])
+        XCTAssertEqual(store.priorityCopyText, "1. Burn ••• weekly first")
     }
 
     func testTheStoreAlwaysFeedsThePriorityBoardAndHidesEmailsOnRequest() {
