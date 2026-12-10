@@ -39,6 +39,7 @@ mod support;
 mod usage;
 mod usage_bridge;
 mod usage_capture;
+mod usage_client;
 mod usage_details;
 mod usage_local;
 mod usage_ls;
