@@ -252,6 +252,8 @@ extension XCTestCase {
         )
         let container = AppContainer.forTesting(source: source, defaults: defaults ?? isolatedDefaults())
         await container.syncAccounts()
+        await Task.yield()
+        try? await waitUntil(timeout: .seconds(5)) { container.dataStore.refreshingProviderIDs.isEmpty }
         for (id, snapshot) in snapshots { container.dataStore.snapshots[id] = snapshot }
         return container
     }

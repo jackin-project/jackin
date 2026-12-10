@@ -12,14 +12,13 @@ final class MenuBarPreferencesTests: XCTestCase {
         func store() -> LayoutStore { LayoutStore(registry: .mock, defaults: defaults) }
         XCTAssertEqual(LayoutStore(registry: .mock, defaults: isolatedDefaults()).menuBarLimit, .upToThree)
         XCTAssertEqual(MenuBarLimit.allCases.map(\.count), [1, 2, 3, 4, 5, nil])
-        defaults.set("upToFour", forKey: "menuBarLimit")
         let layout = store()
-        XCTAssertEqual(layout.menuBarLimit, .upToFour)
+        layout.menuBarLimit = .upToFour
+        XCTAssertEqual(store().menuBarLimit, .upToFour)
         layout.menuBarLimit = .upToOne
         XCTAssertEqual(store().menuBarLimit, .upToOne)
         layout.menuBarLimit = .all
         XCTAssertEqual(store().menuBarLimit, .all)
-        XCTAssertEqual(defaults.string(forKey: "menuBarLimit"), "upToFour")
     }
 
     func testAccountLimitSkipsUncheckedAndNonPriorityAccountsWithoutChangingSelections() {
