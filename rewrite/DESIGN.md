@@ -273,7 +273,7 @@ The config is `~/.config/jackin/config.toml`. The file must be a regular file of
 
 Delete these features. Do not rebuild them in this program:
 
-- the native macOS app and `jackin-usage-ffi`
+- the native macOS app and `jackin-usage-ffi` (superseded for the macOS app by D30)
 - OpenTelemetry export (keep `tracing` to stderr)
 - the jackin daemon and its notifications. The console shows OpenShell gateway health instead (D28).
 - workflows and repair loops
@@ -323,6 +323,7 @@ Keep the Fumadocs site in `docs/`. Rewrite the content for OpenShell and Codex. 
 - ADR-008 stays. Launch creates or restores. It never silently reconnects.
 - ADR-009 stays. A hook failure stops the launch.
 - ADR-010 stays. Jackin never deletes a sandbox that has uncommitted or unexported work without explicit confirmation.
+- D30 returns the Jackin Usage macOS app. Read D30 with the ADR-011 entry above.
 
 ### D23. Jackin delivers the image to the gateway
 
@@ -501,6 +502,24 @@ Operator orders of 2026-11-08: the operator orders a live Claude Code subscripti
 One sandbox runs many agent instances on one task, issue, or goal. Each instance has its own process, home, provider, account, model, and branch, and its own terminal stream on the transport that task A3M proves. The gateway holds each real credential. A sandbox holds only placeholders. The core rules of D01, D03, D10, and D27 do not change: OpenShell is the only engine, the SDK boundary stays, the gateway holds each credential, and the baseline owns the console visuals. The amended text is in D04, D05, D07, D09, D10, D26, and D28.
 
 For pull requests that this program creates, the executor merges the pull request at once after its gates pass and no blocking review point is open. PR 1264 stays with the operator. This rule replaces, for this program only, the older rule that the operator merges all pull requests.
+
+### D30. Jackin Usage macOS app returns, CLI-only data path
+
+The owner brief of 2026-12-10 reverses the deletion of the native macOS app and `jackin-usage-ffi` in D16 for the Jackin Usage app only. D16 still applies to the daemon, the Capsule, and the in-process provider work.
+
+The Jackin Usage app keeps these bounds:
+
+- It reads data only from the installed `jackin` binary, through `jackin usage --json`, `jackin usage snapshot`, `jackin usage details`, and `jackin usage refresh`.
+- It runs no daemon.
+- It stores no credentials, reads no keychain, and makes no network calls.
+
+The bundle constants are:
+
+- bundle identifier: `com.jackin-project.usage`
+- executable: `JackinUsage`
+- property list key: `JackinUsageSchema`
+
+Evidence: owner brief of 2026-12-10.
 
 ## CLI surface
 
