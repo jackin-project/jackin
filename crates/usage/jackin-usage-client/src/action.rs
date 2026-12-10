@@ -4,7 +4,6 @@
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use unicode_general_category::{GeneralCategory, get_general_category};
 use uuid::Uuid;
 
 use crate::locate::{ClientConfig, Install, xdg_env};
@@ -21,10 +20,14 @@ fn invalid(detail: impl Into<String>) -> ClientError {
 fn unprintable(c: char) -> bool {
     c.is_control()
         || matches!(
-            get_general_category(c),
-            GeneralCategory::LineSeparator
-                | GeneralCategory::ParagraphSeparator
-                | GeneralCategory::Format
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
         )
 }
 
@@ -37,7 +40,7 @@ impl Label {
             Err(invalid("the label is empty"))
         } else if text.chars().any(unprintable) {
             Err(invalid(
-                "the label contains a control or invisible formatting character",
+                "the label contains a control, line break or bidirectional control character",
             ))
         } else if text.chars().count() > MAX_LABEL_CHARS {
             Err(invalid(format!(

@@ -433,10 +433,20 @@ async fn a_spawn_needs_an_absolute_executable_that_nobody_else_can_write() {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     Binary::check(&program).expect("a private directory is trusted");
     std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o775)).expect("chmod");
-    assert!(matches!(
-        Binary::check(&program),
-        Err(Unusable::Refused(ClientError::NotExecutable { .. }))
-    ));
+    Binary::check(&program).expect("a group-writable directory is trusted, as Homebrew's is");
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o1777)).expect("chmod");
+    Binary::check(&program).expect("a sticky world-writable directory is trusted");
+    for mode in [0o777, 0o757] {
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        assert!(
+            matches!(
+                Binary::check(&program),
+                Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+            ),
+            "{mode:o}"
+        );
+    }
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 #[tokio::test]

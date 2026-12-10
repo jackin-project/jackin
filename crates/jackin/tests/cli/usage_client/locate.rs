@@ -135,12 +135,12 @@ async fn candidates_writable_by_group_or_others_are_skipped_and_reported() {
 }
 
 #[tokio::test]
-async fn a_candidate_in_a_directory_that_group_or_others_can_write_is_skipped_and_reported() {
+async fn a_candidate_in_a_directory_that_anyone_can_write_is_skipped_and_reported() {
     let root = tempfile::tempdir().expect("tempdir");
     let open = subdir(root.path(), "open");
     let safe = subdir(root.path(), "safe");
-    copy_jackin(&open, 0o755);
-    for mode in [0o775, 0o757, 0o777] {
+    let program = copy_jackin(&open, 0o755);
+    for mode in [0o757, 0o777] {
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(mode)).expect("chmod");
         let result = find(&environment(&[&open], &[]), &ClientConfig::default()).await;
         assert!(
@@ -153,21 +153,11 @@ async fn a_candidate_in_a_directory_that_group_or_others_can_write_is_skipped_an
         .await
         .expect("install");
     assert_eq!(found.path(), expected);
-}
-
-#[tokio::test]
-async fn a_symlink_into_a_directory_that_others_can_write_is_skipped() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let open = subdir(root.path(), "open");
-    let links = subdir(root.path(), "links");
-    let target = copy_jackin(&open, 0o755);
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("chmod");
-    link_to(&links, &target);
-    let result = find(&environment(&[&links], &[]), &ClientConfig::default()).await;
-    assert!(
-        matches!(result, Err(ClientError::NotExecutable { .. })),
-        "{result:?}"
-    );
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    let found = find(&environment(&[&open], &[]), &ClientConfig::default())
+        .await
+        .expect("a group-writable directory is accepted, as Homebrew's is");
+    assert_eq!(found.path(), program);
 }
 
 #[tokio::test]

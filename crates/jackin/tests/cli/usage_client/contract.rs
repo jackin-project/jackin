@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use jackin_testkit::seed_usage_profile;
 use jackin_usage::accounts::DATABASE_PATH;
@@ -13,13 +14,30 @@ use jackin_usage_client::{
 };
 use uuid::Uuid;
 
-use super::jackin;
+use super::{jackin, subdir};
 
 const ACCOUNT: Uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
 
+fn sandboxed(root: &Path) -> PathBuf {
+    let home = subdir(root, "home");
+    let bin = subdir(root, "bin");
+    let path = bin.join("jackin");
+    let body = format!(
+        "#!/bin/sh\nexec /usr/bin/env -i PATH=/usr/bin:/bin HOME='{home}' /bin/sh -c '\
+[ -n \"$1\" ] && export XDG_CONFIG_HOME=\"$1\"; \
+[ -n \"$2\" ] && export XDG_CACHE_HOME=\"$2\"; \
+shift 2; exec \"$@\"' sh \"${{XDG_CONFIG_HOME-}}\" \"${{XDG_CACHE_HOME-}}\" '{real}' \"$@\"\n",
+        home = home.display(),
+        real = jackin().display(),
+    );
+    std::fs::write(&path, body).expect("write wrapper");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
 fn config(root: &Path) -> ClientConfig {
     ClientConfig {
-        binary_override: Some(jackin()),
+        binary_override: Some(sandboxed(root)),
         xdg_config_home: Some(root.join("config")),
         xdg_cache_home: Some(root.join("cache")),
     }
@@ -163,8 +181,9 @@ async fn run_script(config: &ClientConfig, action: &TerminalAction) -> (Option<i
     let out = root.path().join("stderr");
     let status = tokio::process::Command::new("/bin/sh")
         .arg(&file)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_CACHE_HOME")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.path().join("home"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(&out).expect("stderr file"))
@@ -217,7 +236,7 @@ async fn check_locates_the_built_binary_and_proves_the_schema_it_reads() {
         .await
         .expect("the built jackin answers usage --json");
     assert_eq!(checked.schema, SUPPORTED_SCHEMA);
-    assert_eq!(checked.install.path(), jackin());
+    assert_eq!(checked.install.path(), root.path().join("bin/jackin"));
     assert_eq!(checked.install.source(), InstallSource::Override);
 }
 
@@ -234,7 +253,7 @@ async fn check_reports_a_missing_override_and_a_relative_xdg_directory_as_such()
         Some(ClientError::OverrideMissing { path: missing })
     );
     let config = ClientConfig {
-        binary_override: Some(jackin()),
+        binary_override: Some(sandboxed(root.path())),
         xdg_config_home: Some("config".into()),
         ..ClientConfig::default()
     };

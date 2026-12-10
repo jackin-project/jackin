@@ -11,7 +11,9 @@ use tokio::process::{Child, Command};
 
 use crate::ClientError;
 
-const WRITABLE_BY_OTHERS: u32 = 0o022;
+const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
+const WRITABLE_BY_ANYONE: u32 = 0o002;
+const STICKY: u32 = 0o1000;
 const KEPT_VARIABLES: [&str; 8] = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM",
 ];
@@ -59,7 +61,7 @@ impl Binary {
         if mode & 0o111 == 0 {
             return Err(refused(path, "not executable"));
         }
-        if mode & WRITABLE_BY_OTHERS != 0 {
+        if mode & WRITABLE_BY_GROUP_OR_OTHERS != 0 {
             return Err(refused(path, "writable by group or others"));
         }
         let resolved =
@@ -70,11 +72,8 @@ impl Binary {
                 .ok_or_else(|| refused(path, "has no directory"))?;
             let (_, mode) =
                 mode_of(directory).map_err(|error| refused(path, &error.to_string()))?;
-            if mode & WRITABLE_BY_OTHERS != 0 {
-                return Err(refused(
-                    path,
-                    "its directory is writable by group or others",
-                ));
+            if mode & WRITABLE_BY_ANYONE != 0 && mode & STICKY == 0 {
+                return Err(refused(path, "its directory is writable by anyone"));
             }
         }
         Ok(Self(path.to_path_buf()))
