@@ -272,8 +272,15 @@ final class UnifiedAccountsTests: QuietWindowTestCase {
 
     func testEveryProviderWithAtLeastTwoAccountsCanBeUnifiedInDashboardOrder() {
         let layout = LayoutStore(registry: registry([(.claude, 1), (.grok, 2), (.kimi, 2), (.codex, 1), (.other, 3)]), defaults: isolatedDefaults())
-        XCTAssertEqual(layout.unifiableKinds, [.grok, .kimi, .other])
+        XCTAssertEqual(layout.unifiableKinds, [.grok, .kimi])
         XCTAssertEqual(LayoutStore(registry: registry([(.claude, 1), (.codex, 1)]), defaults: isolatedDefaults()).unifiableKinds, [])
+    }
+
+    func testUnknownProvidersGroupedAsOtherAreNeverOfferedUnify() {
+        let layout = LayoutStore(registry: registry([(.other, 3)]), defaults: isolatedDefaults())
+        XCTAssertEqual(layout.unifiableKinds, [])
+        XCTAssertFalse(layout.setUnifiesAccounts(true, of: .other))
+        XCTAssertFalse(layout.unifiesAccounts(of: .other))
     }
 
     func testUnifyingAProviderOtherThanClaudeAndChatGPTMergesItsAccounts() {

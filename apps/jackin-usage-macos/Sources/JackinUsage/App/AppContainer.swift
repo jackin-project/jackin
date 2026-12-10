@@ -64,6 +64,10 @@ final class AppContainer {
             now: Date(),
             providerName: { [layout] id in layout.provider(id: id)?.fullName ?? id }
         )
+        await quotaNotifications.evaluateSpend(
+            dataStore.spendFirst, lead: dataStore.spendLead,
+            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date()
+        )
     }
 
     func syncAccounts() async {

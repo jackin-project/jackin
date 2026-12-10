@@ -48,14 +48,12 @@ final class CopyPriorityTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(hidden.rows.first { $0.account == plain.account }), plain, "a name that is not an email stays")
     }
 
-    func testTheStoreFeedsThePriorityBoardOnlyWhileTheSwitchIsOnAndHidesEmailsOnRequest() {
+    func testTheStoreAlwaysFeedsThePriorityBoardAndHidesEmailsOnRequest() {
         let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults())
         store.spendFirst = SpendFirst(SpendFirstFixture.rows)
         XCTAssertEqual(store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt).spendFirst.rows.count, 17)
         let shared = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, hidingEmails: true)
         XCTAssertFalse(shared.spendFirst.rows.contains { $0.accountLabel.contains("@") })
         XCTAssertEqual(shared.summary, .listed)
-        store.showsUseItOrLoseIt = false
-        XCTAssertTrue(store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt).spendFirst.isEmpty)
     }
 }

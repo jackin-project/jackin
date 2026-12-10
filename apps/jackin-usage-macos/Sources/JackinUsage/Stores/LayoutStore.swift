@@ -47,7 +47,7 @@ final class LayoutStore {
         saved.menuBarAllLimitsByDefault = saved.menuBarAllLimitsByDefault.filter { registry.provider(id: $0) != nil }
         saved.metricOrderByProvider = saved.metricOrderByProvider.filter { registry.provider(id: $0.key) != nil || unifiedIDs.contains($0.key) }
         saved.seededProviderIDs = saved.seededProviderIDs.filter { registry.provider(id: $0) != nil }
-        let knownKinds = Set(registry.providers.map(\.kind))
+        let knownKinds = Set(registry.providers.map(\.kind)).subtracting([.other])
         saved.unifiedProviderKinds = saved.unifiedProviderKinds.filter(knownKinds.contains)
         state = saved
     }
@@ -80,7 +80,7 @@ final class LayoutStore {
             if counts[provider.kind] == nil { order.append(provider.kind) }
             counts[provider.kind, default: 0] += 1
         }
-        return order.filter { counts[$0, default: 0] > 1 }
+        return order.filter { $0 != .other && counts[$0, default: 0] > 1 }
     }
 
     func unifiesAccounts(of kind: ProviderKind) -> Bool {
@@ -89,7 +89,8 @@ final class LayoutStore {
 
     @discardableResult
     func setUnifiesAccounts(_ unifies: Bool, of kind: ProviderKind) -> Bool {
-        edit { next in
+        guard kind != .other else { return false }
+        return edit { next in
             if unifies {
                 next.unifiedProviderKinds.insert(kind)
             } else {

@@ -163,7 +163,7 @@ extension WidgetDataStore {
         let accounts = accounts(in: groups)
         let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
         let health = members.compactMap { health(for: $0.id) }.map { hidingEmails ? $0.hidingMessage : $0 }
-        let spend = showsUseItOrLoseIt ? (hidingEmails ? spendFirst.hidingAccounts() : spendFirst) : .empty
+        let spend = hidingEmails ? spendFirst.hidingAccounts() : spendFirst
         return PriorityBoard.make(
             accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
             spendFirst: spend, health: health, now: now

@@ -352,7 +352,7 @@ final class PriorityBoardTests: XCTestCase {
         )
     }
 
-    func testSpendFirstFollowsDeadlineAtNotRankWhateverTheInputOrder() {
+    func testSpendFirstIsOrderedByDeadlineThenRankThenAccountWhateverTheInputOrder() {
         let ordered = SpendFirst(SpendFirstFixture.rows.reversed())
 
         XCTAssertEqual(ordered.rows.map(\.deadlineAt), SpendFirstFixture.rows.map(\.deadlineAt).sorted())
@@ -436,6 +436,15 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(result.needsAttention.map(\.provider.id), [personal.id])
         XCTAssertEqual(result.notes.map(\.provider.id), [work.id])
         XCTAssertEqual(result.summary, .unavailable)
+    }
+
+    func testAPushFeedAccountWithNoReadingYetStillYieldsItsNoteWhileWaitingForUsage() {
+        let health = [AccountHealth(providerID: work.id, outcome: .skipped(.pushFeedOnly, retryAt: nil))]
+        let result = PriorityBoard.make(accounts: [DashboardAccount(work)], health: health, now: now)
+        XCTAssertEqual(result.summary, .waitingForUsage)
+        XCTAssertEqual(result.waiting.map(\.id), [work.id])
+        XCTAssertEqual(result.notes.map(\.provider.id), [work.id])
+        XCTAssertTrue(result.needsAttention.isEmpty)
     }
 
     func testARolledOverWindowIsNeverListedAsLowOrUsedUp() {

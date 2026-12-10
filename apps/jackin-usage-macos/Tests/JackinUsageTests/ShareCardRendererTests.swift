@@ -17,10 +17,8 @@ final class ShareCardRendererTests: XCTestCase {
             return DashboardLine(descriptor: descriptor, data: data)
         }
         let family = DashboardFamily(id: provider.id, provider: provider, accounts: [DashboardAccount(provider: provider, lines: lines)])
-        let board = PriorityBoard.make(accounts: family.accounts, now: Date())
         return try [
             AnyView(ShareCardView(family: family, appearance: .light, blursAccountNames: blursAccountNames)),
-            AnyView(PriorityShareCard(board: board, now: Date(), appearance: .light, blursAccountNames: blursAccountNames)),
         ].map { try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: $0)))) }
     }
 
@@ -71,12 +69,10 @@ final class ShareCardRendererTests: XCTestCase {
         let provider = MockData.claude
         let lines = MockData.descriptors(for: provider.id).map { DashboardLine(descriptor: $0, data: $0.sample) }
         let family = DashboardFamily(id: provider.id, provider: provider, accounts: [DashboardAccount(provider: provider, lines: lines)])
-        let board = PriorityBoard.make(accounts: family.accounts, now: Date())
 
         for appearance in [ColorScheme.light, .dark] {
             let cards: [(String, AnyView)] = [
                 ("account", AnyView(ShareCardView(family: family, appearance: appearance))),
-                ("priority", AnyView(PriorityShareCard(board: board, now: Date(), appearance: appearance))),
             ]
             for (name, card) in cards {
                 let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: card))))

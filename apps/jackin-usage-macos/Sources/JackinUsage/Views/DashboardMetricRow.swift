@@ -22,8 +22,11 @@ struct DashboardMetricRow: View {
             switch model.mark {
             case .bar(let fill, let severity, let value, let reset, let isUsedUp):
                 HStack(spacing: DashboardGrid.columnGap) {
-                    label
-                        .frame(width: DashboardGrid.labelWidth, alignment: .leading)
+                    HStack(spacing: 3) {
+                        label
+                        rolledOverGlyph
+                    }
+                    .frame(width: DashboardGrid.labelWidth, alignment: .leading)
                     LevelIndicator(fill: fill, severity: severity, paceMark: model.paceMark)
                         .frame(height: DashboardGrid.levelHeight)
                         .hoverTooltip(paceTooltip)
@@ -31,7 +34,6 @@ struct DashboardMetricRow: View {
                         .frame(width: DashboardGrid.valueWidth, alignment: .trailing)
                     resetText(reset, isUsedUp: isUsedUp)
                         .frame(width: model.showsClockTimes ? DashboardGrid.clockResetWidth : DashboardGrid.resetWidth, alignment: .trailing)
-                        .overlay(alignment: .leading) { rolledOverGlyph }
                 }
                 .opacity(model.isFaded ? 0.5 : 1)
             case .value(let text, let detail, let severity):

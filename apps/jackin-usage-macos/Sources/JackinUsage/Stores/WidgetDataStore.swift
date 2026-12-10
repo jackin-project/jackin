@@ -19,7 +19,6 @@ final class WidgetDataStore {
     private static let priorityWarningKey = "priorityWarning"
     private static let priorityCriticalKey = "priorityCritical"
     private static let priorityBurningFastKey = "priorityBurningFast"
-    private static let priorityUseItOrLoseItKey = "priorityUseItOrLoseIt"
     private static let paceMarksKey = "paceMarks"
     static let spendLeadHoursKey = "jackinusage.alerts.spendLeadHours"
     static let defaultSpendLeadHours = 24
@@ -31,7 +30,10 @@ final class WidgetDataStore {
     var refreshingProviderIDs: Set<String> { Set(inFlight.keys) }
     var lastRefreshAt: Date?
     var spendFirst = SpendFirst.empty
-    var accountHealth: [String: AccountHealth] = [:]
+    var accountHealth: [String: AccountHealth] = [:] {
+        didSet { trackBrowserSkips() }
+    }
+    @ObservationIgnored private var browserSkipSince: [String: Date] = [:]
 
     private(set) var failures: [String: RefreshFailure] = [:]
 
@@ -52,10 +54,6 @@ final class WidgetDataStore {
 
     var showsBurningFast: Bool {
         didSet { defaults.set(showsBurningFast, forKey: Self.priorityBurningFastKey) }
-    }
-
-    var showsUseItOrLoseIt: Bool {
-        didSet { defaults.set(showsUseItOrLoseIt, forKey: Self.priorityUseItOrLoseItKey) }
     }
 
     var spendLeadHours: Int {
@@ -92,7 +90,6 @@ final class WidgetDataStore {
             critical: defaults.object(forKey: Self.priorityCriticalKey) as? Int ?? PriorityLimits.standard.critical
         )
         self.showsBurningFast = defaults.bool(forKey: Self.priorityBurningFastKey, default: true)
-        self.showsUseItOrLoseIt = defaults.bool(forKey: Self.priorityUseItOrLoseItKey, default: true)
         self.showsPaceMarks = defaults.bool(forKey: Self.paceMarksKey, default: false)
         self.spendLeadHours = defaults.object(forKey: Self.spendLeadHoursKey) as? Int ?? Self.defaultSpendLeadHours
         self.snapshots = cache.load(for: registry.providers)
@@ -273,9 +270,19 @@ final class WidgetDataStore {
     }
 
     func health(for providerID: String) -> AccountHealth? {
-        if let reported = accountHealth[providerID] { return reported }
+        if var reported = accountHealth[providerID] {
+            reported.unconnectedSince = browserSkipSince[providerID]
+            return reported
+        }
         guard let message = problem(for: providerID) else { return nil }
         return AccountHealth(providerID: providerID, outcome: .failed(message: message, recovery: .retryOrWait, retryAt: nil))
+    }
+
+    private func trackBrowserSkips() {
+        let seenAt = now()
+        browserSkipSince = accountHealth.filter(\.value.isBrowserSkip).reduce(into: [:]) { result, entry in
+            result[entry.key] = browserSkipSince[entry.key] ?? seenAt
+        }
     }
 
     func stalenessHint(for providerID: String) -> String? {

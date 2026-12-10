@@ -44,6 +44,7 @@ struct PriorityBoardList: View {
         VStack(alignment: .leading, spacing: PanelMetrics.margin) {
             summary
             if !board.waiting.isEmpty { waitingSection }
+            if !board.notes.isEmpty { notesSection }
             if !board.usedUp.isEmpty { section("Used Up", board.usedUp, row: usedUpRow).opacity(0.5) }
         }
     }
@@ -61,14 +62,14 @@ struct PriorityBoardList: View {
             }
             .frame(maxWidth: .infinity, minHeight: 46)
         case .unavailable:
-            accountNotices
+            if !board.needsAttention.isEmpty { accountNotices }
         case .allClear, .listed:
             VStack(alignment: .leading, spacing: PanelMetrics.margin) {
                 if !board.spendFirst.isEmpty { spendFirstSection }
                 if !board.attention.isEmpty || board.showsClearRow {
                     section("Running Out", board.attention, showsClearRow: board.attention.isEmpty, row: limitRow)
                 }
-                if !board.needsAttention.isEmpty || !board.notes.isEmpty { accountNotices }
+                if !board.needsAttention.isEmpty { accountNotices }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -172,17 +173,25 @@ struct PriorityBoardList: View {
 
     private var accountNotices: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !board.needsAttention.isEmpty {
-                HStack(spacing: 2) {
-                    sectionLabel("Needs Attention")
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.notice)
-                        .padding(.bottom, 2)
-                        .accessibilityHidden(true)
-                }
+            HStack(spacing: 2) {
+                sectionLabel("Needs Attention")
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.notice)
+                    .padding(.bottom, 2)
+                    .accessibilityHidden(true)
             }
-            ForEach(board.needsAttention + board.notes) { entry in
+            ForEach(board.needsAttention) { entry in
+                noticeRow(entry)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var notesSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(board.notes) { entry in
                 noticeRow(entry)
                     .padding(.horizontal, 4)
             }

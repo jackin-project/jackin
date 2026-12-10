@@ -131,7 +131,7 @@ struct SettingsScreen: View {
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.severityColor(.warning))
             }
-            alertRow("Use It or Lose It", info: "A spend deadline is close", priority: $dataStore.showsUseItOrLoseIt, notify: $useItOrLoseIt) {
+            alertRow("Use It or Lose It", info: "A spend deadline is close", priority: nil, notify: $useItOrLoseIt) {
                 Image(systemName: "hourglass.tophalf.filled")
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.severityColor(.normal))

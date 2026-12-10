@@ -14,9 +14,9 @@ final class AccountAttentionTests: XCTestCase {
     }
 
     private func skipped(
-        _ reason: AccountHealth.SkipReason, retryAt: Date? = nil, expiresAt: Date? = nil
+        _ reason: AccountHealth.SkipReason, retryAt: Date? = nil, since: Date? = nil
     ) -> AccountHealth {
-        AccountHealth(providerID: id, outcome: .skipped(reason, retryAt: retryAt), expiresAt: expiresAt)
+        AccountHealth(providerID: id, outcome: .skipped(reason, retryAt: retryAt), unconnectedSince: since)
     }
 
     private func make(_ health: AccountHealth) -> AccountAttention? { AccountAttention.make(health, now: now) }
@@ -103,15 +103,14 @@ final class AccountAttentionTests: XCTestCase {
         }
     }
 
-    func testABrowserSkipCountsOnlyOnceTheCaptureHasLapsed() throws {
+    func testABrowserSkipCountsOnlyAfterTwentyFourHours() throws {
         for reason in [AccountHealth.SkipReason.browserNotConnected, .browserSignInRequired] {
-            let fresh = try XCTUnwrap(make(skipped(reason, expiresAt: now.addingTimeInterval(60))))
-            XCTAssertFalse(fresh.countsAsAttention, "\(reason)")
-            XCTAssertEqual(fresh.lines(now: now), ["Open the browser extension / sign in"])
-            XCTAssertTrue(try XCTUnwrap(make(skipped(reason, expiresAt: now.addingTimeInterval(-1)))).countsAsAttention)
-            XCTAssertTrue(try XCTUnwrap(make(skipped(reason, expiresAt: now))).countsAsAttention)
-            XCTAssertTrue(try XCTUnwrap(make(skipped(reason, expiresAt: nil))).countsAsAttention, "no anchor, no grace")
-            XCTAssertNil(fresh.action)
+            let early = try XCTUnwrap(make(skipped(reason, since: now.addingTimeInterval(-(24 * 3600 - 60)))))
+            XCTAssertFalse(early.countsAsAttention, "\(reason) at 23h59m")
+            XCTAssertEqual(early.lines(now: now), ["Open the browser extension / sign in"])
+            XCTAssertTrue(try XCTUnwrap(make(skipped(reason, since: now.addingTimeInterval(-24 * 3600)))).countsAsAttention)
+            XCTAssertFalse(try XCTUnwrap(make(skipped(reason, since: nil))).countsAsAttention, "no first sighting, no alarm")
+            XCTAssertNil(early.action)
         }
     }
 

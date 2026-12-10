@@ -29,6 +29,27 @@ final class WidgetDataStoreTests: XCTestCase {
         await refreshTask.value
     }
 
+    func testABrowserSkipClockStartsAtFirstSightingAndResetsWhenTheReasonClears() {
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults(), now: { clock })
+        let skipped = AccountHealth(providerID: "claude@1", outcome: .skipped(.browserNotConnected, retryAt: nil))
+        func counts() -> Bool? {
+            store.health(for: "claude@1").flatMap { AccountAttention.make($0, now: clock) }?.countsAsAttention
+        }
+
+        store.accountHealth["claude@1"] = skipped
+        XCTAssertEqual(counts(), false)
+        clock.addTimeInterval(24 * 3600 - 60)
+        store.accountHealth["claude@1"] = skipped
+        XCTAssertEqual(counts(), false, "23h59m")
+        clock.addTimeInterval(60)
+        XCTAssertEqual(counts(), true, "24h since the first sighting")
+
+        store.accountHealth["claude@1"] = AccountHealth(providerID: "claude@1", outcome: .ok)
+        store.accountHealth["claude@1"] = skipped
+        XCTAssertEqual(counts(), false, "the clock restarted")
+    }
+
     func testRefreshingSeveralAccountsStartsThemAllBeforeAnyFinishes() async {
         let providers = ["first", "second"].map { Provider(id: $0, kind: .codex) }
         let runtimes = providers.map {

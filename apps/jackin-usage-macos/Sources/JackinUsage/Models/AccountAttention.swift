@@ -26,8 +26,15 @@ struct AccountHealth: Equatable, Sendable {
 
     let providerID: String
     var outcome: Outcome
-    var expiresAt: Date?
+    var unconnectedSince: Date?
     var isStale = false
+
+    static let browserGrace: TimeInterval = 24 * 60 * 60
+
+    var isBrowserSkip: Bool {
+        guard case .skipped(let reason, _) = outcome else { return false }
+        return reason == .browserNotConnected || reason == .browserSignInRequired
+    }
 
     var dimsReadings: Bool {
         if case .failed = outcome { return true }
@@ -121,7 +128,7 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
             case .pushFeedOnly:
                 return AccountAttention(providerID: id, note: .pushFeedOnly, countsAsAttention: false)
             case .browserNotConnected, .browserSignInRequired:
-                let expired = health.expiresAt.map { $0 <= now } ?? true
+                let expired = health.unconnectedSince.map { now.timeIntervalSince($0) >= AccountHealth.browserGrace } ?? false
                 return AccountAttention(providerID: id, note: .openExtension, countsAsAttention: expired)
             case .browserOnDemandOnly:
                 return AccountAttention(providerID: id, note: .capturedOnDemand, countsAsAttention: false)

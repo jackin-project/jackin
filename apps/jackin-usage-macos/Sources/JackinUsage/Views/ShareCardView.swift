@@ -41,19 +41,6 @@ struct UsageBreakdownShareCard: View {
     }
 }
 
-struct PriorityShareCard: View {
-    let board: PriorityBoard
-    let now: Date
-    let appearance: ColorScheme
-    var blursAccountNames = false
-
-    var body: some View {
-        ShareCardFrame(appearance: appearance, blursAccountNames: blursAccountNames) {
-            PriorityBoardList(board: board, now: now)
-        }
-    }
-}
-
 private struct ShareCardFrame<Content: View>: View {
     let appearance: ColorScheme
     var blursAccountNames = false
