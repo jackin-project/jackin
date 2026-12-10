@@ -27,8 +27,8 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Counts
 
-- Sources: 104 kept (65 mechanical, 39 adapted), 115 removed, 4 new
-- Tests: 67 kept (34 mechanical, 33 adapted), 87 removed, 2 new
+- Sources: 104 kept (65 mechanical, 39 adapted), 115 removed, 5 new
+- Tests: 67 kept (34 mechanical, 33 adapted), 87 removed, 3 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -139,7 +139,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 - `Sources/OpenUsageApp/` (`@main` SwiftUI entry; replaced by `Sources/JackinUsageApp/main.swift`, provisional until the scaffold, #1434)
 - `Sources/OpenUsageCLI/` and `Tests/OpenUsageCLITests/` (jackin is the command line)
-- `Package.swift`, `Package.resolved` (Sparkle and PostHog dependencies; this package has its own, shaped like the scaffold manifest of #1434 with the FFI binary target and `JackinUsageBindings` enabled by `JACKIN_USAGE_FFI`)
+- `Package.swift`, `Package.resolved` (Sparkle and PostHog dependencies; this package has its own, shaped like the scaffold manifest of #1434 with the FFI binary target and `JackinUsageBindings`, which load only when `JACKIN_USAGE_FFI` is set and `Sources/JackinUsageBindings` and the xcframework both exist, so the variable alone never breaks package loading)
 - `assets/`, `script/`, `.github/`, `docs/`, `skills-lock.json`, `.agents/`, `.claude/`, `.codex/` (OpenUsage packaging, release, branding and agent files)
 
 ## Sources ported
@@ -333,11 +333,13 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views.
 
-## New files (6)
+## New files (8)
 
 Apache-2.0 (written for this port):
 
+- `Sources/JackinUsage/Models/AccountConcealment.swift`
 - `Sources/JackinUsage/Stores/UsageSource.swift`
+- `Tests/JackinUsageTests/AccountConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountNameConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 
@@ -347,7 +349,7 @@ MIT (derived from upstream, carries both copyright lines; the catalog is JSON, s
 - `Sources/JackinUsage/Resources/Localizable.xcstrings` (upstream `Localizable.xcstrings`)
 - `Sources/JackinUsage/Support/NumberParse.swift` (upstream `Support/ProviderParse.swift`)
 
-`Resources/` is a `.copy` resource of the `JackinUsage` target (the scaffold manifest of #1434), so `Localizable.xcstrings` ships uncompiled in the module resource bundle; `String(localized:)` falls back to the English key until the app bundle build compiles the catalog (#1434).
+`Resources/` is a `.process` resource of the `JackinUsage` target, so SwiftPM compiles `Localizable.xcstrings` into the module resource bundle; the app bundle build of #1434 will carry that bundle.
 
 ## Removals beyond the sections above
 
