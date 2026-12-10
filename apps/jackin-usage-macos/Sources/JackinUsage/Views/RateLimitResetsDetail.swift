@@ -6,11 +6,15 @@ import SwiftUI
 
 struct RateLimitResetsDetail: View {
     let data: WidgetData
+    var grants: [ResetGrantRow] = []
+    var onRedeem: ((Int) -> Void)?
+
+    @State private var hoveredNumber: Int?
 
     private static let width: CGFloat = 250
 
     private var content: Content {
-        Self.content(count: data.resetCreditCount, expiries: data.expiriesAt)
+        Self.content(count: data.resetCreditCount, expiries: data.expiriesAt, grants: grants)
     }
 
     var body: some View {
@@ -101,21 +105,45 @@ struct RateLimitResetsDetail: View {
     private var firstLineCenterY: CGFloat { nodeTopPadding + firstLineHeight / 2 }
 
     private func row(_ entry: Entry) -> some View {
-        HStack(spacing: 8) {
-            Text(entry.expiry)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(entry.countdown ?? String(localized: "Expiring"))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(entry.grant.map { $0.kind.capitalized } ?? entry.expiry)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                trailing(entry)
+            }
+            .frame(height: firstLineCenterY * 2)
+            if entry.grant != nil {
+                Text(entry.expiry)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.bottom, 4)
+            }
+        }
+        .opacity(entry.grant.map { $0.status == .ready ? 1 : 0.45 } ?? 1)
+        .contentShape(Rectangle())
+        .onHover { hoveredNumber = $0 ? entry.number : nil }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(entry.accessibilityLabel)
+        .accessibilityAction(named: Text("Redeem in Terminal")) {
+            if let grant = entry.grant, grant.status == .ready { onRedeem?(grant.number) }
+        }
+    }
+
+    @ViewBuilder
+    private func trailing(_ entry: Entry) -> some View {
+        if let grant = entry.grant, grant.status == .ready, let onRedeem, hoveredNumber == grant.number {
+            Button("Redeem in Terminal") { onRedeem(grant.number) }
+                .controlSize(.small)
+        } else {
+            Text(entry.grant?.status.word ?? entry.countdown ?? String(localized: "Expiring"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .frame(height: firstLineCenterY * 2)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(entry.accessibilityLabel)
     }
 }

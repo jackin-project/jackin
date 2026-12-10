@@ -27,8 +27,8 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Counts
 
-- Sources: 104 kept (56 mechanical, 48 adapted), 115 removed, 8 new
-- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 5 new
+- Sources: 104 kept (55 mechanical, 49 adapted), 115 removed, 20 new
+- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 10 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -144,7 +144,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Sources ported
 
-### Mechanical (56)
+### Mechanical (55)
 
 - `Sources/JackinUsage/App/PanelHeightController.swift`
 - `Sources/JackinUsage/App/PanelOutsideClickMonitor.swift`
@@ -159,7 +159,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Models/MetricValue.swift`
 - `Sources/JackinUsage/Models/PriorityLimits.swift`
 - `Sources/JackinUsage/Models/ResetDisplayMode.swift`
-- `Sources/JackinUsage/Models/UsageHistory.swift`
 - `Sources/JackinUsage/Models/WidgetDescriptor.swift`
 - `Sources/JackinUsage/Models/WidgetDisplayMode.swift`
 - `Sources/JackinUsage/Stores/AppearanceSetting.swift`
@@ -203,7 +202,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Views/Skeleton.swift`
 - `Sources/JackinUsage/Views/UsageBreakdownDetail.swift`
 
-### Adapted (48)
+### Adapted (49)
 
 - `Sources/JackinUsage/App/AppContainer.swift`
 - `Sources/JackinUsage/App/JackinUsageApp.swift`
@@ -216,6 +215,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Models/Provider.swift`
 - `Sources/JackinUsage/Models/ProviderSnapshot.swift`
 - `Sources/JackinUsage/Models/UnifiedAccounts.swift`
+- `Sources/JackinUsage/Models/UsageHistory.swift`
 - `Sources/JackinUsage/Models/WidgetData.swift`
 - `Sources/JackinUsage/Stores/HideFromScreenShareSetting.swift`
 - `Sources/JackinUsage/Stores/LayoutPersistence.swift`
@@ -332,7 +332,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views. `UseItOrLoseItPriorityTests.swift` is deleted: the pace-based Use It or Lose It it covered is replaced by Spend First, covered by `CopyPriorityTests` and `QuotaNotificationEvaluatorTests`.
 
-## New files (13)
+## New files (30)
 
 Apache-2.0 (written for this port):
 
@@ -343,11 +343,28 @@ Apache-2.0 (written for this port):
 - `Sources/JackinUsage/Models/SpendFirst.swift`
 - `Sources/JackinUsage/Stores/UsageSource.swift`
 - `Sources/JackinUsage/Support/TerminalActionRunning.swift`
+- `Sources/JackinUsage/Jackin/AccountDetailsProviding.swift`
+- `Sources/JackinUsage/Jackin/TerminalActionRunner.swift`
+- `Sources/JackinUsage/Jackin/TerminalScript.swift`
+- `Sources/JackinUsage/Models/AccountHealth+Acquisition.swift`
+- `Sources/JackinUsage/Models/JackinDetails.swift`
+- `Sources/JackinUsage/Models/ProviderConnectionRow.swift`
+- `Sources/JackinUsage/Models/ResetGrantRow.swift`
+- `Sources/JackinUsage/Stores/AccountDetailsStore.swift`
+- `Sources/JackinUsage/Views/AccountActionsMenu.swift`
+- `Sources/JackinUsage/Views/AttentionActionButton.swift`
+- `Sources/JackinUsage/Views/ConnectProviderSheet.swift`
+- `Sources/JackinUsage/Views/SectionLabel.swift`
+- `Tests/JackinUsageTests/AccountAcquisitionTests.swift`
 - `Tests/JackinUsageTests/AccountAttentionTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 - `Tests/JackinUsageTests/CopyPriorityTests.swift`
 - `Tests/JackinUsageTests/MenuBarDefaultTests.swift`
+- `Tests/JackinUsageTests/ProviderConnectionRowTests.swift`
+- `Tests/JackinUsageTests/RateLimitResetsDetailTests.swift`
 - `Tests/JackinUsageTests/SpendFirstFixture.swift`
+- `Tests/JackinUsageTests/TerminalActionRunnerTests.swift`
+- `Tests/JackinUsageTests/UsageHistoryMappingTests.swift`
 
 MIT (derived from upstream `Support/ProviderParse.swift`, carries both copyright lines):
 
@@ -361,5 +378,5 @@ Removed inside kept files, not as whole files:
 
 - inline account rename (`AccountRenameStore`, `InlineRenameField`) and its menu entries
 - provider and organization links in menus
-- the reset-claim UI in `RateLimitResetsDetail`
+- the reset-claim UI in `RateLimitResetsDetail`, replaced by the Redeem in Terminal inventory
 - the update dot in the menu-bar strip

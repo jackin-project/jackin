@@ -4,7 +4,12 @@
 import Foundation
 
 enum TerminalAction: Equatable, Sendable {
+    case connect(ProviderKind)
     case reconnect(providerID: String)
+    case replaceKey(providerID: String)
+    case rename(providerID: String, label: String)
+    case remove(providerID: String)
+    case redeem(providerID: String, reset: Int)
 }
 
 struct AccountHealth: Equatable, Sendable {
@@ -18,6 +23,10 @@ struct AccountHealth: Equatable, Sendable {
         case unknown
     }
 
+    enum Acquisition: Equatable, Sendable {
+        case polledApi, pushStatusLine, browserCapture, unknown
+    }
+
     enum Outcome: Equatable, Sendable {
         case ok
         case failed(message: String, recovery: Recovery, retryAt: Date?)
@@ -28,6 +37,7 @@ struct AccountHealth: Equatable, Sendable {
     var outcome: Outcome
     var unconnectedSince: Date?
     var isStale = false
+    var acquisition: Acquisition?
 
     static let browserGrace: TimeInterval = 24 * 60 * 60
 

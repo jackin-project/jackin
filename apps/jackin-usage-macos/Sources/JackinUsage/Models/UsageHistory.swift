@@ -109,6 +109,7 @@ struct UsageHistory: Hashable, Sendable {
     let asOf: Date
     var days: [Date: UsageDay] = [:]
     var reported: [UsageWindow: UsageTotals] = [:]
+    var reportedModels: [UsageWindow: [String: UsageTotals]] = [:]
 
     static func dayStarts(_ offsets: some Sequence<Int>, now: Date, calendar: Calendar) -> [Date] {
         let today = calendar.startOfDay(for: now)
@@ -129,6 +130,7 @@ struct UsageHistory: Hashable, Sendable {
             usage.totals.values.merge(reported.values) { _, reported in reported }
             unread = 0
         }
+        if let models = reportedModels[window] { usage.byModel = models }
         return (usage, unread)
     }
 }

@@ -305,5 +305,6 @@ extension View {
             .environment(container.layout)
             .environment(container.dataStore)
             .environment(container.popover)
+            .environment(container.details)
     }
 }

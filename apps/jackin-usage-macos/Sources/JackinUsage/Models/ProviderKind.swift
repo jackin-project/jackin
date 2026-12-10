@@ -37,4 +37,15 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .other: "Other"
         }
     }
+
+    var jackinID: String? {
+        switch self {
+        case .openaiPlatform: "openai-platform"
+        case .googleCloudBilling: "google-cloud-billing"
+        case .other: nil
+        default: rawValue
+        }
+    }
+
+    static let connectable: [ProviderKind] = allCases.filter { $0.jackinID != nil }
 }

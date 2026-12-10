@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+struct TerminalScript: Equatable, Sendable {
+    let fileName: String
+    let contents: String
+    let displayCommand: String
+}
+
+enum TerminalScriptRequest: Equatable, Sendable {
+    case connect(provider: String)
+    case reconnect(account: UUID)
+    case replaceKey(account: UUID)
+    case rename(account: UUID, label: String)
+    case remove(account: UUID)
+    case redeem(account: UUID, reset: Int)
+}
+
+protocol TerminalScriptProviding: Sendable {
+    var isAvailable: Bool { get }
+    func script(for request: TerminalScriptRequest) throws(TerminalActionFailure) -> TerminalScript
+}
+
+struct NoTerminalScripts: TerminalScriptProviding {
+    var isAvailable: Bool { false }
+
+    func script(for request: TerminalScriptRequest) throws(TerminalActionFailure) -> TerminalScript {
+        throw .notInstalled
+    }
+}

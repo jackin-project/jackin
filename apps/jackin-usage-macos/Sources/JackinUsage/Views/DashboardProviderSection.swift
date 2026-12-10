@@ -96,6 +96,7 @@ struct DashboardAccountCaption: View {
                     .foregroundStyle(.secondary)
             }
             status.glyph
+            status.acquisitionGlyph
             Spacer(minLength: DashboardGrid.columnGap)
             if let plan {
                 PlanBadge(plan: plan)
@@ -110,7 +111,7 @@ struct DashboardAccountCaption: View {
     }
 }
 
-private struct PlanBadge: View {
+struct PlanBadge: View {
     let plan: String
 
     var body: some View {
@@ -140,9 +141,21 @@ struct AccountStatus {
     var refreshing = false
     var notice: String?
     var staleness: String?
+    var acquisition: AccountHealth.Acquisition?
     var onFix: (() -> Void)?
 
-    var isShowing: Bool { refreshing || notice != nil || staleness != nil }
+    var isShowing: Bool { refreshing || notice != nil || staleness != nil || acquisition?.symbol != nil }
+
+    @MainActor @ViewBuilder
+    var acquisitionGlyph: some View {
+        if let symbol = acquisition?.symbol, let tooltip = acquisition?.tooltip {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .hoverTooltip(tooltip)
+                .accessibilityLabel(tooltip)
+        }
+    }
 
     @MainActor @ViewBuilder
     var glyph: some View {

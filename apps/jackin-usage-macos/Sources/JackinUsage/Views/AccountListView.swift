@@ -14,7 +14,11 @@ struct AccountListView: View {
         let providers = directProviders
         VStack(spacing: PanelMetrics.sectionSpacing) {
             if providers.isEmpty {
-                ContentUnavailableView { Label("No Accounts", systemImage: "person.crop.circle") }
+                ContentUnavailableView {
+                    Label("No Accounts", systemImage: "person.crop.circle")
+                } actions: {
+                    Button("Connect Account") { popover.showsConnectSheet = true }
+                }
             } else {
                 VStack(spacing: 0) {
                     ForEach(providers) { provider in

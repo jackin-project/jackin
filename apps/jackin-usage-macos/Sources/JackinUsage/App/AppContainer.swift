@@ -11,6 +11,8 @@ final class AppContainer {
     let layout: LayoutStore
     let dataStore: WidgetDataStore
     let popover = PopoverState()
+    let details: AccountDetailsStore
+    let terminalRunner: TerminalActionRunner
     let hideFromScreenShare: HideFromScreenShareSetting
     private(set) var accounts: [Account] = []
     private(set) var isRefreshingNow = false
@@ -22,13 +24,27 @@ final class AppContainer {
     @ObservationIgnored private var runtimesByID: [String: SourceRuntime] = [:]
     @ObservationIgnored private var syncTail: Task<Void, Never>?
 
-    init(source: any UsageSource = EmptyUsageSource(), defaults: UserDefaults = .standard) {
+    init(
+        source: any UsageSource = EmptyUsageSource(),
+        scripts: any TerminalScriptProviding = NoTerminalScripts(),
+        detailsSource: any AccountDetailsProviding = NoAccountDetails(),
+        defaults: UserDefaults = .standard
+    ) {
         self.source = source
         self.defaults = defaults
+        self.details = AccountDetailsStore(source: detailsSource)
         self.hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults)
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
         self.dataStore = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        let runner = TerminalActionRunner.live(scripts: scripts, accountID: { _ in nil })
+        self.terminalRunner = runner
+        popover.terminalRunner = runner
+        runner.accountID = { [weak self] cardID in self?.account(cardID: cardID)?.id }
+    }
+
+    func account(cardID: String) -> Account? {
+        accounts.first { $0.cardID == cardID }
     }
 
     deinit {
@@ -96,6 +112,7 @@ final class AppContainer {
         let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
         guard !unchanged || current != accounts else { return }
         accounts = current
+        details.prune(keeping: Set(current.map(\.id)))
         runtimesByID = Dictionary(uniqueKeysWithValues: next.map { ($0.provider.id, $0) })
         let registry = WidgetRegistry.from(next)
         layout.apply(registry: registry)

@@ -45,6 +45,7 @@ struct PopoverFooter: View {
             }
         }
         .animation(Motion.spring, value: popover.shareNotice.id)
+        .sheet(isPresented: Bindable(popover).showsConnectSheet) { ConnectProviderSheet() }
     }
 
     private var liveBoard: PriorityBoard {
@@ -96,6 +97,10 @@ struct PopoverFooter: View {
                 Label("Accounts", systemImage: "person.crop.circle")
             }
             .keyboardShortcut(.return, modifiers: [])
+
+            Button { popover.showsConnectSheet = true } label: {
+                Label("Connect Account…", systemImage: "plus.circle")
+            }
 
             Button { popover.toggle(.settings) } label: {
                 Label("Settings", systemImage: "gearshape")
