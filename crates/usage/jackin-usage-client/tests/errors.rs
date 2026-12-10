@@ -304,3 +304,64 @@ fn known_kinds_keep_strict_field_types() {
         );
     }
 }
+
+#[test]
+fn error_messages_escape_invisible_characters_the_standard_library_escapes() {
+    for (c, escaped) in [
+        ('\u{200b}', "\\u{200b}"),
+        ('\u{2060}', "\\u{2060}"),
+        ('\u{e0041}', "\\u{e0041}"),
+        ('\u{ad}', "\\u{ad}"),
+        ('\u{2028}', "\\u{2028}"),
+        ('\u{202e}', "\\u{202e}"),
+        ('\u{feff}', "\\u{feff}"),
+    ] {
+        let message = ClientError::Failed {
+            code: 1,
+            stderr: format!("abc{c}def"),
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            format!("jackin failed with exit code 1: abc{escaped}def")
+        );
+    }
+}
+
+#[test]
+fn error_messages_keep_ordinary_text_readable() {
+    let message = ClientError::Failed {
+        code: 1,
+        stderr: "caf\u{e9} \u{4e2d}\u{6587} it's \"x\" a b".into(),
+    }
+    .to_string();
+    assert_eq!(
+        message,
+        "jackin failed with exit code 1: caf\u{e9} \u{4e2d}\u{6587} it's \"x\" a b"
+    );
+}
+
+#[test]
+fn a_reading_that_repeats_a_key_is_an_invalid_document() {
+    for reading in [
+        r#"{"kind":"quota","used":1,"kind":"history"}"#,
+        r#"{"kind":"history","kind":"quota","used":1}"#,
+        r#"{"kind":"history","note":1,"note":2}"#,
+    ] {
+        assert!(
+            invalid(decode_snapshot(with_reading(reading).as_bytes())),
+            "{reading}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_key_error_does_not_echo_the_document() {
+    let reading = r#"{"kind":"quota","kind":"history","used":"SECRETVALUE"}"#;
+    let message = match decode_snapshot(with_reading(reading).as_bytes()) {
+        Err(error) => error.to_string(),
+        Ok(_) => String::new(),
+    };
+    assert!(message.contains("repeats a key"), "{message}");
+    assert!(!message.contains("SECRETVALUE"), "{message}");
+}

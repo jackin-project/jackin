@@ -86,3 +86,35 @@ test("a failed check on sanitised output leaves no fixture files behind", async 
   expect(stdout).not.toContain("wrote ");
   expect(await readdir(fixtures)).toEqual([]);
 });
+
+test("check reports the line of each occurrence of a repeated leaked value", async () => {
+  await writeFile(
+    join(fixtures, "leaky.json"),
+    `${JSON.stringify({ schema: 3, first: REAL_EMAIL, filler: 1, second: REAL_EMAIL }, null, 2)}\n`,
+  );
+  const { stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("leaky.json: real email at line 3");
+  expect(stderr).toContain("leaky.json: real email at line 5");
+});
+
+test("check on an invalid fixture prints a fixed message and no parser text", async () => {
+  const leaked = "leakedIdentifierToken";
+  await writeFile(join(fixtures, "broken.json"), `{"schema": 3, "note": ${leaked}}\n`);
+  const { stdout, stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("broken.json: not valid JSON");
+  expect(stderr + stdout).not.toContain(leaked);
+});
+
+test("recording from a binary with invalid output prints a fixed message and no parser text", async () => {
+  const leaked = "leakedIdentifierToken";
+  const fake = join(root, "fake-jackin");
+  await writeFile(fake, `#!/bin/sh\necho '{"schema": 3, "note": ${leaked}}'\n`);
+  await chmod(fake, 0o755);
+  const { stdout, stderr, code } = await run([], { JACKIN_BIN: fake });
+  expect(code).toBe(1);
+  expect(stderr).toContain(`${fake}: output is not a JSON document`);
+  expect(stderr + stdout).not.toContain(leaked);
+  expect(await readdir(fixtures)).toEqual([]);
+});

@@ -5,25 +5,17 @@ use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn is_format_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{61c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}'
-    )
+fn passes_through(c: char) -> bool {
+    matches!(c, '\'' | '"' | '\\') || c.escape_debug().eq(std::iter::once(c))
 }
 
 fn plain(value: impl Display) -> String {
     let mut out = String::new();
     for c in value.to_string().chars() {
-        if c.is_control() || is_format_control(c) {
-            out.extend(c.escape_debug());
-        } else {
+        if passes_through(c) {
             out.push(c);
+        } else {
+            out.extend(c.escape_debug());
         }
     }
     out

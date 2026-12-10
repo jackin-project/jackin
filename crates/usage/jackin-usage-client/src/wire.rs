@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::fmt;
 
-use serde::de::Error as _;
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
@@ -106,9 +107,29 @@ struct KindProbe {
     kind: String,
 }
 
+struct DistinctKeys;
+
+impl<'de> Visitor<'de> for DistinctKeys {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a reading object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+            if fields.insert(key, value).is_some() {
+                return Err(A::Error::custom("a reading repeats a key"));
+            }
+        }
+        Ok(serde_json::Value::Object(fields))
+    }
+}
+
 impl<'de> Deserialize<'de> for Reading {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = deserializer.deserialize_map(DistinctKeys)?;
         let KindProbe { kind } = KindProbe::deserialize(&value).map_err(D::Error::custom)?;
         match Kind::deserialize(serde_json::Value::String(kind.clone())) {
             Ok(_) => Fields::deserialize(value)
