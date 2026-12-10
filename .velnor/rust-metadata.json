@@ -3050,6 +3050,87 @@
           ]
         },
         {
+          "name": "jackin-usage-client",
+          "version": "0.1.0",
+          "manifest": "crates/usage/jackin-usage-client/Cargo.toml",
+          "dependencies": [
+            {
+              "name": "serde",
+              "kind": "normal",
+              "manifest": null,
+              "features": [
+                "derive"
+              ]
+            },
+            {
+              "name": "serde_json",
+              "kind": "normal",
+              "manifest": null
+            },
+            {
+              "name": "thiserror",
+              "kind": "normal",
+              "manifest": null
+            },
+            {
+              "name": "uuid",
+              "kind": "normal",
+              "manifest": null,
+              "features": [
+                "v4",
+                "serde"
+              ]
+            },
+            {
+              "name": "jackin-usage",
+              "kind": "dev",
+              "manifest": "crates/usage/jackin-usage/Cargo.toml"
+            }
+          ],
+          "targets": [
+            {
+              "name": "jackin_usage_client",
+              "kinds": [
+                "lib"
+              ],
+              "tests": true,
+              "doctest": true,
+              "source": "crates/usage/jackin-usage-client/src/lib.rs",
+              "requires_features": false
+            },
+            {
+              "name": "decode",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/decode.rs",
+              "requires_features": false
+            },
+            {
+              "name": "drift",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/drift.rs",
+              "requires_features": false
+            },
+            {
+              "name": "errors",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/errors.rs",
+              "requires_features": false
+            }
+          ]
+        },
+        {
           "name": "jackin-xtask",
           "version": "0.1.0",
           "manifest": "crates/xtask/Cargo.toml",
@@ -3260,7 +3341,7 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "b9c46321af3ab3446941c58c8499b1089deb622b2531aee9067277c11e15f998",
+    "Cargo.toml": "922828d9208e331155617414b9e812d6ce01385781fc261a29de3aaf14b423f8",
     "crates/jackin-core/Cargo.toml": "516b78e3ed7a0e89eb54df331cba98080adf41d49ba9e7d1c7237193e40a3da4",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
@@ -3268,6 +3349,7 @@
     "crates/jackin-testkit/Cargo.toml": "fd7d46b8ffdecdf0a729ac518cf1626c6b6d7ceab948ba7844958db574feaf07",
     "crates/jackin-tui/Cargo.toml": "6f540ae8df1d9b2c85dbafc7e1eceaf0327f9c575b6657df78a0aa4187e0342f",
     "crates/jackin/Cargo.toml": "711ccf74f0971e332c4532d2b75e510f5371cfdf97e9d70f602be0971b6ab664",
+    "crates/usage/jackin-usage-client/Cargo.toml": "6026d1913c381d1628b7ac33d1c3574b3d57ac96d2464dcb7abf661ad8c9a377",
     "crates/usage/jackin-usage-provider-claude/Cargo.toml": "8a585594e1c95c6301ad39e7173cac73f6695253fbea3d13316dcb0af570dbd7",
     "crates/usage/jackin-usage-provider-codex/Cargo.toml": "84e88b1fc2d817a7c30f5c9b387035b2792c91845f6367fdfd8a0400912d9549",
     "crates/usage/jackin-usage-provider-core/Cargo.toml": "4b52f7f9fac25356cafbcf5f9d8adc6e427935c8fc7663db3961288ea942868b",
@@ -3282,5 +3364,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "0c1fc7416bde82f12bbab2166171641c3a4afc11cbacff99c1a0ed00b3600097",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "a475d07c5dcf3b9bb59a3920e89009e84b989062bac3c7603bd0382749fc3881"
+  "layout": "9543fbbe1fd678a0509df4a2a8c65269834f24ea8aa2d9236cdd9e84057330b1"
 }
