@@ -165,7 +165,7 @@ extension ConcealedUsage {
         let accounts = accounts(in: groups)
         let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
         return PriorityBoard.make(
-            accounts: concealment == .emails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
+            accounts: accounts.map { $0.concealingLabel(under: concealment, masksNames: false) }, burningFast: burningFast,
             spendFirst: spendFirst, health: members.compactMap { health(for: $0.id) }, now: now
         ) { account in
             refreshedAt(for: account.id) == nil ? .waiting : .current
