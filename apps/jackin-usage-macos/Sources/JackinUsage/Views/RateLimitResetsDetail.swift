@@ -9,8 +9,6 @@ struct RateLimitResetsDetail: View {
     var grants: [ResetGrantRow] = []
     var onRedeem: ((Int) -> Void)?
 
-    @State private var hoveredNumber: Int?
-
     private static let width: CGFloat = 250
 
     private var content: Content {
@@ -125,7 +123,6 @@ struct RateLimitResetsDetail: View {
         }
         .opacity(entry.grant.map { $0.status == .ready ? 1 : 0.45 } ?? 1)
         .contentShape(Rectangle())
-        .onHover { hoveredNumber = $0 ? entry.number : nil }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(entry.accessibilityLabel)
         .accessibilityAction(named: Text("Redeem in Terminal")) {
@@ -135,11 +132,12 @@ struct RateLimitResetsDetail: View {
 
     @ViewBuilder
     private func trailing(_ entry: Entry) -> some View {
-        if let grant = entry.grant, grant.status == .ready, let onRedeem, hoveredNumber == grant.number {
-            Button("Redeem in Terminal") { onRedeem(grant.number) }
+        switch entry.trailing(canRedeem: onRedeem != nil) {
+        case .redeem(let number):
+            Button("Redeem in Terminal") { onRedeem?(number) }
                 .controlSize(.small)
-        } else {
-            Text(entry.grant?.status.word ?? entry.countdown ?? String(localized: "Expiring"))
+        case .text(let text):
+            Text(text)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()

@@ -31,6 +31,15 @@ struct WidgetData: Hashable {
 
     var isBounded: Bool { limit != nil }
 
+    func reading(values: [MetricValue], expiriesAt: [Date] = []) -> WidgetData {
+        var data = self
+        data.values = values
+        data.limit = nil
+        data.expiriesAt = expiriesAt
+        data.hasData = !values.isEmpty
+        return data
+    }
+
     var hasMeterStyleToggle: Bool {
         hasData && isBounded && valueTextOverride == nil
     }

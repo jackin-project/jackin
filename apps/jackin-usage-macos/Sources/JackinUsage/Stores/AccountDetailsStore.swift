@@ -17,6 +17,8 @@ final class AccountDetailsStore {
     @ObservationIgnored private let source: any AccountDetailsProviding
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var inFlight: Set<UUID> = []
+    @ObservationIgnored private var tracked: Set<UUID>?
+    @ObservationIgnored private var stale: Set<UUID> = []
 
     init(source: any AccountDetailsProviding = NoAccountDetails(), now: @escaping () -> Date = Date.init) {
         self.source = source
@@ -27,19 +29,46 @@ final class AccountDetailsStore {
         if case .loaded(let details)? = phases[account] { details } else { nil }
     }
 
+    func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {
+        details(for: account)?.history.map { JackinHistoryMapper.rows(for: provider, history: $0) } ?? []
+    }
+
     func load(_ account: UUID) async {
-        guard inFlight.insert(account).inserted else { return }
+        guard isTracked(account), inFlight.insert(account).inserted else { return }
         defer { inFlight.remove(account) }
-        if details(for: account) == nil { phases[account] = .loading }
+        stale.remove(account)
+        let previous = phases[account]
+        if details(for: account) == nil { write(.loading, for: account) }
         do {
             let input = try await source.details(for: account)
-            phases[account] = .loaded(JackinDetails.make(input, now: now()))
+            write(.loaded(JackinDetails.make(input, now: now())), for: account)
+        } catch is CancellationError {
+            write(previous, for: account)
         } catch {
-            if details(for: account) == nil { phases[account] = .failed(error.localizedDescription) }
+            if details(for: account) == nil { write(.failed(error.localizedDescription), for: account) }
         }
     }
 
+    func invalidate(_ account: UUID) {
+        if isTracked(account) { stale.insert(account) }
+    }
+
+    func reloadStale() async {
+        for account in Array(stale) { await load(account) }
+    }
+
     func prune(keeping accounts: Set<UUID>) {
+        tracked = accounts
         phases = phases.filter { accounts.contains($0.key) }
+        stale.formIntersection(accounts)
+    }
+
+    private func isTracked(_ account: UUID) -> Bool {
+        tracked?.contains(account) ?? true
+    }
+
+    private func write(_ phase: Phase?, for account: UUID) {
+        guard isTracked(account) else { return }
+        phases[account] = phase
     }
 }

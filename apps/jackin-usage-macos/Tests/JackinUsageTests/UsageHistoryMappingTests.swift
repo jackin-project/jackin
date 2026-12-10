@@ -112,18 +112,15 @@ final class UsageHistoryMappingTests: XCTestCase {
         XCTAssertEqual(JackinHistoryMapper.descriptors(for: codex, history: UsageHistory(calendar: utc, asOf: asOf)), [])
     }
 
-    func testAppendingFeedsTheRowsAndBreakdowns() throws {
+    func testRowsCarryTheValuesAndBreakdowns() throws {
         let provider = Provider(id: "codex@00000001", kind: .codex)
-        let history = try history(codexRanges)
-        let descriptors = JackinHistoryMapper.descriptors(for: provider, history: history)
-        var snapshot = ProviderSnapshot(provider: provider, plan: nil, lines: [])
+        let rows = JackinHistoryMapper.rows(for: provider, history: try history(codexRanges))
 
-        JackinHistoryMapper.append(to: &snapshot, for: descriptors, in: history)
-
-        XCTAssertEqual(snapshot.line(label: "Last 30 Days"), .values(label: "Last 30 Days", values: [
+        XCTAssertEqual(rows.map(\.line.descriptor.key), ["history/today", "history/yesterday", "history/last30"])
+        XCTAssertEqual(rows.last?.line.data.values, [
             MetricValue(number: 39_456_361_450, kind: .count, label: "tokens"), MetricValue(number: 3512, kind: .count, label: "turns"),
-        ]))
-        XCTAssertEqual(Set(snapshot.usageBreakdowns?.keys ?? [:].keys), ["history/today", "history/yesterday", "history/last30"])
+        ])
+        XCTAssertTrue(rows.allSatisfy { $0.breakdown != nil })
     }
 
     func testDetailsKeepTheLinesVerbatimAndGrantsInWireOrder() {

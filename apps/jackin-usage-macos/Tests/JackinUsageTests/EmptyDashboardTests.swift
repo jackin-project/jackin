@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class EmptyDashboardTests: XCTestCase {
     func testAnEmptyDashboardSaysWhereAccountsComeFrom() {
-        let copy = EmptyDashboardView().copy
+        let copy = EmptyDashboardView(connectAccount: {}).copy
         XCTAssertEqual(copy.title, "No Accounts")
         XCTAssertEqual(copy.message, "Accounts that jackin tracks show up here once they report usage.")
     }

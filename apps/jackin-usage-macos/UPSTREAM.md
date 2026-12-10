@@ -28,7 +28,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 ## Counts
 
 - Sources: 104 kept (55 mechanical, 49 adapted), 115 removed, 20 new
-- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 10 new
+- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 11 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -332,7 +332,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views. `UseItOrLoseItPriorityTests.swift` is deleted: the pace-based Use It or Lose It it covered is replaced by Spend First, covered by `CopyPriorityTests` and `QuotaNotificationEvaluatorTests`.
 
-## New files (30)
+## New files (31)
 
 Apache-2.0 (written for this port):
 
@@ -354,9 +354,9 @@ Apache-2.0 (written for this port):
 - `Sources/JackinUsage/Views/AccountActionsMenu.swift`
 - `Sources/JackinUsage/Views/AttentionActionButton.swift`
 - `Sources/JackinUsage/Views/ConnectProviderSheet.swift`
-- `Sources/JackinUsage/Views/SectionLabel.swift`
 - `Tests/JackinUsageTests/AccountAcquisitionTests.swift`
 - `Tests/JackinUsageTests/AccountAttentionTests.swift`
+- `Tests/JackinUsageTests/AccountDetailsStoreTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 - `Tests/JackinUsageTests/CopyPriorityTests.swift`
 - `Tests/JackinUsageTests/MenuBarDefaultTests.swift`
@@ -366,9 +366,10 @@ Apache-2.0 (written for this port):
 - `Tests/JackinUsageTests/TerminalActionRunnerTests.swift`
 - `Tests/JackinUsageTests/UsageHistoryMappingTests.swift`
 
-MIT (derived from upstream `Support/ProviderParse.swift`, carries both copyright lines):
+MIT (derived from upstream code, carry both copyright lines):
 
-- `Sources/JackinUsage/Support/NumberParse.swift`
+- `Sources/JackinUsage/Support/NumberParse.swift` (from `Support/ProviderParse.swift`)
+- `Sources/JackinUsage/Views/SectionLabel.swift` (from `Views/PriorityDashboardView.swift`)
 
 `Localizable.xcstrings` is excluded from the SwiftPM resources, as upstream does; `String(localized:)` falls back to the English key until the app bundle build compiles the catalog (#1434).
 

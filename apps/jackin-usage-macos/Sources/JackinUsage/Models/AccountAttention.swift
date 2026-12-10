@@ -10,6 +10,14 @@ enum TerminalAction: Equatable, Sendable {
     case rename(providerID: String, label: String)
     case remove(providerID: String)
     case redeem(providerID: String, reset: Int)
+
+    var providerID: String? {
+        switch self {
+        case .connect: nil
+        case .reconnect(let id), .replaceKey(let id), .remove(let id): id
+        case .rename(let id, _), .redeem(let id, _): id
+        }
+    }
 }
 
 struct AccountHealth: Equatable, Sendable {

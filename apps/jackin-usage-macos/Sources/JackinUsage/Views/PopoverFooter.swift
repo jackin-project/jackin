@@ -27,6 +27,9 @@ struct PopoverFooter: View {
                     optionsMenu
                 }
                 .padding(.horizontal, 4)
+            } else if screen == .accounts, popover.accountsPage == .list {
+                connectAccountButton
+                    .transition(.asymmetric(insertion: .opacity.animation(Motion.navigation), removal: .identity))
             } else {
                 EmptyView()
             }
@@ -45,7 +48,15 @@ struct PopoverFooter: View {
             }
         }
         .animation(Motion.spring, value: popover.shareNotice.id)
-        .sheet(isPresented: Bindable(popover).showsConnectSheet) { ConnectProviderSheet() }
+    }
+
+    private var connectAccountButton: some View {
+        Button { popover.showsConnectSheet = true } label: {
+            Text("Connect Account")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
     }
 
     private var liveBoard: PriorityBoard {
@@ -98,16 +109,10 @@ struct PopoverFooter: View {
             }
             .keyboardShortcut(.return, modifiers: [])
 
-            Button { popover.showsConnectSheet = true } label: {
-                Label("Connect Account…", systemImage: "plus.circle")
-            }
-
             Button { popover.toggle(.settings) } label: {
                 Label("Settings", systemImage: "gearshape")
             }
             .keyboardShortcut(",")
-
-            Divider()
 
             Divider()
 

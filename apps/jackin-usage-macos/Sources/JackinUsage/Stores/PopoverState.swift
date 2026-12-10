@@ -79,7 +79,7 @@ final class PopoverState {
     var popoverShown = false
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
-    @ObservationIgnored var terminalRunner: any TerminalActionRunning = TerminalActionRunner.live(scripts: NoTerminalScripts(), accountID: { _ in nil })
+    @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalRunner()
 
     @discardableResult
     func back() -> Bool {
@@ -120,6 +120,7 @@ final class PopoverState {
 
     func reset() {
         isCustomizingMenuBar = false
+        showsConnectSheet = false
         if screen != .dashboard { screen = .dashboard }
         settingsTab = .general
         shareNotice.clear()

@@ -41,6 +41,10 @@ final class AppContainer {
         self.terminalRunner = runner
         popover.terminalRunner = runner
         runner.accountID = { [weak self] cardID in self?.account(cardID: cardID)?.id }
+        runner.didOpen = { [weak self] action in
+            guard let self, let cardID = action.providerID, let account = self.account(cardID: cardID) else { return }
+            self.details.invalidate(account.id)
+        }
     }
 
     func account(cardID: String) -> Account? {
