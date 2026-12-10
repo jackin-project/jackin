@@ -323,7 +323,7 @@ Keep the Fumadocs site in `docs/`. Rewrite the content for OpenShell and Codex. 
 - ADR-008 stays. Launch creates or restores. It never silently reconnects.
 - ADR-009 stays. A hook failure stops the launch.
 - ADR-010 stays. Jackin never deletes a sandbox that has uncommitted or unexported work without explicit confirmation.
-- D30 returns the Jackin Usage macOS app. Read D30 with the ADR-011 entry above.
+- ADR-011 (macOS usage app) stays superseded. D30 is the new decision for the Jackin Usage macOS app.
 
 ### D23. Jackin delivers the image to the gateway
 
@@ -513,13 +513,30 @@ The Jackin Usage app keeps these bounds:
 - It runs no daemon.
 - It stores no credentials, reads no keychain, and makes no network calls.
 
+The app is derived from OpenUsage, which is MIT licensed. The OpenUsage copyright notice and MIT license stay in `NOTICE`. The app does not use the OpenUsage name or logo.
+
+The port removes these parts of upstream OpenUsage:
+
+- Sparkle, the update framework.
+- PostHog and all other telemetry.
+- Crash reporting.
+- All provider network code.
+- The SkyLight `dlsym` probe.
+- Keychain credential storage.
+
+The bundle verification tool, `app:verify` (task B3), fails the build when any removed component or the OpenUsage brand is present in the app bundle.
+
+The app uses BoltFFI for the Rust to Swift bindings. BoltFFI carries only value records and free async functions.
+
+The Rust core stays unchanged except for two new additive crates, `jackin-usage-client` and `jackin-usage-ffi`, and the registration of the `jackin usage app` command.
+
 The bundle constants are:
 
 - bundle identifier: `com.jackin-project.usage`
 - executable: `JackinUsage`
 - property list key: `JackinUsageSchema`
 
-Evidence: owner brief of 2026-12-10.
+Evidence: owner brief of 2026-12-10. Upstream OpenUsage `Package.swift` declares the Sparkle and PostHog packages.
 
 ## CLI surface
 
