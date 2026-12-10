@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{Balance, Consumption, Number, ProviderId, Quota, Reading, Status};
+
+const PERCENT: f64 = 100.0;
+const PREPAID_PREFIX: &str = "prepaidCredits/";
+
+const KNOWN: &[(&str, &str)] = &[
+    ("session", "Session"),
+    ("weekly", "Weekly"),
+    ("monthly", "Monthly"),
+    ("general/interval", "General 5h"),
+    ("general/weekly", "General weekly"),
+    ("gemini-5h", "Gemini session"),
+    ("gemini-weekly", "Gemini weekly"),
+    ("3p-5h", "Claude session"),
+    ("3p-weekly", "Claude weekly"),
+    ("fable", "Fable weekly"),
+    ("tokenPlan", "Token Plan"),
+    ("freeRequests", "Free requests"),
+    ("webSearches", "Web searches"),
+    ("extraUsage", "Extra usage"),
+    ("credits", "Credits"),
+    ("prepaidCredits", "Prepaid credits"),
+    ("platformCredits", "Platform credits"),
+    ("cloudCredits", "Cloud credits"),
+    ("freeTrial", "Free trial"),
+    ("rateLimitResets", "Limit resets"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meter {
+    pub used: f64,
+    pub limit: f64,
+    pub fraction_used: f64,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyText {
+    pub amount: String,
+    pub currency: Option<String>,
+}
+
+struct Shape<'a> {
+    used: Option<&'a Number>,
+    limit: Option<&'a Number>,
+    utilization: Option<f64>,
+    remaining_percent: Option<f64>,
+    remaining_fraction: Option<f64>,
+    status: Option<&'a Status>,
+    rolled_over: bool,
+}
+
+macro_rules! shape_of {
+    ($($measure:ty),+) => {$(
+        impl<'a> From<&'a $measure> for Shape<'a> {
+            fn from(measure: &'a $measure) -> Self {
+                Self {
+                    used: measure.used.as_ref(),
+                    limit: measure.limit.as_ref(),
+                    utilization: measure.utilization,
+                    remaining_percent: measure.remaining_percent,
+                    remaining_fraction: measure.remaining_fraction,
+                    status: measure.status.as_ref(),
+                    rolled_over: measure.rolled_over,
+                }
+            }
+        }
+    )+};
+}
+
+shape_of!(Consumption, Quota);
+
+fn percent_meter(used: f64) -> Meter {
+    Meter {
+        used,
+        limit: PERCENT,
+        fraction_used: (used / PERCENT).clamp(0.0, 1.0),
+        stale: false,
+    }
+}
+
+fn measured(shape: &Shape<'_>) -> Option<Meter> {
+    if let (Some(used), Some(limit)) = (shape.used, shape.limit)
+        && limit.value > 0.0
+    {
+        return Some(Meter {
+            used: used.value,
+            limit: limit.value,
+            fraction_used: (used.value / limit.value).clamp(0.0, 1.0),
+            stale: false,
+        });
+    }
+    shape
+        .utilization
+        .map(|fraction| percent_meter(fraction * PERCENT))
+        .or_else(|| {
+            shape
+                .remaining_percent
+                .map(|remaining| percent_meter(PERCENT - remaining))
+        })
+        .or_else(|| {
+            shape
+                .remaining_fraction
+                .map(|remaining| percent_meter((1.0 - remaining) * PERCENT))
+        })
+}
+
+fn shaped(shape: &Shape<'_>) -> Option<Meter> {
+    match shape.status {
+        Some(Status::Unlimited | Status::NotInPlan | Status::Unreported) => None,
+        _ if shape.rolled_over => Some(Meter {
+            used: 0.0,
+            fraction_used: 0.0,
+            stale: true,
+            ..measured(shape).unwrap_or_else(|| percent_meter(0.0))
+        }),
+        Some(Status::Exhausted) => Some(percent_meter(PERCENT)),
+        _ => measured(shape),
+    }
+}
+
+#[must_use]
+pub fn meter(reading: &Reading) -> Option<Meter> {
+    match reading {
+        Reading::Consumption(measure) => shaped(&Shape::from(measure)),
+        Reading::Quota(measure) => shaped(&Shape::from(measure)),
+        Reading::Balance(_) | Reading::Amount(_) | Reading::Offer(_) | Reading::Unknown { .. } => {
+            None
+        }
+    }
+}
+
+fn humanise(key: &str) -> String {
+    let mut words = String::with_capacity(key.len() + 4);
+    let mut previous: Option<char> = None;
+    for c in key.chars() {
+        if matches!(c, '/' | '-' | '_') {
+            words.push(' ');
+        } else {
+            if c.is_uppercase() && previous.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit())
+            {
+                words.push(' ');
+            }
+            words.extend(c.to_lowercase());
+        }
+        previous = Some(c);
+    }
+    let mut chars = words.trim().chars();
+    chars
+        .next()
+        .map_or_default(|first| first.to_uppercase().chain(chars).collect())
+}
+
+#[must_use]
+pub fn title(_provider: &ProviderId, key: &str) -> String {
+    if key
+        .strip_prefix(PREPAID_PREFIX)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return "Prepaid credits (organization)".to_owned();
+    }
+    KNOWN
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map_or_else(|| humanise(key), |(_, title)| (*title).to_owned())
+}
+
+#[must_use]
+pub fn resource_order(_provider: &ProviderId, key: &str) -> (u16, String) {
+    let family = if key.starts_with(PREPAID_PREFIX) {
+        "prepaidCredits"
+    } else {
+        key
+    };
+    let rank = KNOWN
+        .iter()
+        .position(|(known, _)| *known == family)
+        .and_then(|position| u16::try_from(position).ok())
+        .unwrap_or(u16::MAX);
+    (rank, key.to_owned())
+}
+
+fn minor_units(amount: &Number) -> Option<String> {
+    let text = match &amount.exact {
+        Some(exact) => {
+            let trimmed = exact.trim();
+            let whole = match trimmed.split_once('.') {
+                Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole,
+                Some(_) => return None,
+                None => trimmed,
+            };
+            whole.to_owned()
+        }
+        None if amount.value.is_finite() && amount.value.fract().abs() < f64::EPSILON => {
+            format!("{:.0}", amount.value)
+        }
+        None => return None,
+    };
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
+#[must_use]
+pub fn balance_text(balance: &Balance) -> Option<MoneyText> {
+    let decimals = usize::try_from(balance.exponent?).ok()?;
+    let text = minor_units(balance.available.as_ref()?)?;
+    let negative = text.starts_with('-');
+    let digits = text.trim_start_matches(['-', '+']).trim_start_matches('0');
+    let padded = format!("{digits:0>width$}", width = decimals + 1);
+    let (whole, fraction) = padded.split_at(padded.len() - decimals);
+    let sign = if negative && padded.bytes().any(|b| b != b'0') {
+        "-"
+    } else {
+        ""
+    };
+    let amount = if decimals == 0 {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    };
+    Some(MoneyText {
+        amount,
+        currency: balance
+            .currency
+            .as_ref()
+            .or(balance.unit.as_ref())
+            .map(|code| code.to_ascii_uppercase()),
+    })
+}
