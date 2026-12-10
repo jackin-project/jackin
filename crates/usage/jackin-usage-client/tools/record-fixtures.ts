@@ -1,59 +1,234 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
-type Counter = (typeof COUNTERS)[number];
 
-const COUNTERS = ["label", "email", "uuid", "url", "token", "identity", "project"] as const;
-const FIXTURES = new URL("../tests/fixtures/", import.meta.url);
+const FIXTURES = fileURLToPath(new URL("../tests/fixtures/", import.meta.url));
 const WIRE = new URL("../src/wire.rs", import.meta.url);
+const MODEL = new URL("../src/model.rs", import.meta.url);
 const SCHEMA = 3;
 const ACCEPTED_EXIT_CODES: readonly number[] = [0, 4];
+const STAGING = ".recording-";
 
-const SHAPE_SOURCE =
-  "(?<uuid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})" +
-  "|(?<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})" +
-  "|(?<url>https?:\\/\\/[^\\s\"'<>]+)" +
-  "|(?<token>\\b(?:sk|pk|rk|ghp|gho|xox[abprs]|AIza)[-_A-Za-z0-9]{8,}|[A-Za-z0-9_-]{32,})";
+export const HELP = `usage: bun tools/record-fixtures.ts [--check | --allow-profile-change]
 
-// String fields whose values are protocol vocabulary, not user data. Account labels and identity
-// tokens never rewrite them, so an account labelled "ok" cannot corrupt an outcome state.
-export const PROTOCOL_VALUE_FIELDS: ReadonlySet<string> = new Set([
-  "state",
-  "kind",
-  "reason",
-  "recovery",
-  "acquisition",
-  "freshness",
-  "provider",
-  "id",
-  "name",
-  "unit",
-  "status",
-  "currency",
-  "route",
-  "urgency",
-  "clears",
+Records the usage fixtures of jackin-usage-client from a live jackin and writes them
+under tests/fixtures. Every string is default-deny: a value survives only when it is a
+protocol or enum value known to src/wire.rs, src/model.rs or this tool, or a placeholder
+this tool emitted; every other string becomes a placeholder (text-N, account-N,
+userN@example.com, key-N, project-N, a zero-prefixed uuid), numbered in first-seen order.
+
+  --check                 apply the same allowlist to every file under tests/fixtures and
+                          fail on any string outside it; needs no reference data
+  --allow-profile-change  accept a recording whose account count differs from the
+                          committed snapshot.json
+
+Regenerating the fixtures:
+  1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
+     providers (4 claude, 3 codex, 3 openai-platform), 17 spend rows, 13 reset grants,
+     3 accounts with history. tests/decode.rs, tests/values.rs and tests/drift.rs pin it.
+  2. JACKIN_BIN=<path to jackin> bun tools/record-fixtures.ts
+  3. The tool refuses to replace the profile when the account count changes. Change the
+     profile only on purpose: update the pinned counts in tests/*.rs, then pass
+     --allow-profile-change.
+  4. Review the diff, run cargo nextest -p jackin-usage-client, commit.
+JACKIN_BIN names the jackin binary and defaults to jackin on PATH.
+`;
+
+const FUTURE = {
+  acquisition: "satellite_uplink",
+  freshness: "quantum",
+  failureKind: "cosmic_ray",
+  recovery: "pray",
+  skipReason: "solar_eclipse",
+  route: "relay",
+  urgency: "paused",
+  spendKind: "teleport",
+  stepKind: "wormhole",
+  readingKind: "telemetry",
+  readingStatus: "galactic",
+  catalogStatus: "paused",
+} as const;
+
+const DERIVED_TEXT = {
+  rateLimited: "the provider is rate limiting requests",
+  unknownKind: "a kind this client has never seen",
+  later: "later",
+} as const;
+
+const PROVIDER_IDS = [
+  "antigravity",
+  "claude",
+  "codex",
+  "google-cloud-billing",
+  "grok",
+  "kimi",
+  "mimo",
+  "minimax",
+  "muse",
+  "openai-platform",
+  "opencode",
+  "openrouter",
+  "zai",
+];
+
+const PROVIDER_NAMES = [
+  "Claude",
+  "Google AI",
+  "Google Cloud",
+  "Grok",
+  "Kimi",
+  "MiMo",
+  "MiniMax",
+  "Muse",
+  "OpenAI",
+  "OpenAI API",
+  "OpenCode",
+  "OpenRouter",
+  "Z.AI",
+];
+
+const CURRENCIES = ["USD", "SGD", "EUR", "GBP", "JPY", "CNY"];
+
+const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
+  provider: [...PROVIDER_IDS, ...PROVIDER_NAMES],
+  id: PROVIDER_IDS,
+  name: PROVIDER_NAMES,
+  plan: [
+    "GLM Coding Max",
+    "Go Plus",
+    "Google AI Ultra",
+    "Muse Code Max",
+    "Pay-as-you-go",
+    "Pro 200",
+    "SuperGrok Heavy",
+    "Ultra",
+    "max",
+  ],
+  unit: [
+    ...CURRENCIES.map((c) => c.toLowerCase()),
+    "count",
+    "credits",
+    "percent",
+    "requests",
+    "resets",
+    "searches",
+  ],
+  currency: CURRENCIES,
+  window: ["interval", "weekly"],
+  state: ["eligible"],
+  kind: ["full", "weekly", "fable"],
+  clears: ["seven_day", "seven_day_overage_included"],
+};
+
+const FUTURE_VOCAB: Readonly<Record<string, readonly string[]>> = {
+  acquisition: [FUTURE.acquisition],
+  freshness: [FUTURE.freshness],
+  kind: [FUTURE.failureKind, FUTURE.spendKind, FUTURE.stepKind, FUTURE.readingKind],
+  recovery: [FUTURE.recovery],
+  reason: [FUTURE.skipReason],
+  route: [FUTURE.route],
+  urgency: [FUTURE.urgency],
+  status: [FUTURE.readingStatus, FUTURE.catalogStatus],
+  message: [DERIVED_TEXT.rateLimited, DERIVED_TEXT.unknownKind],
+  new_measure: [DERIVED_TEXT.later],
+  added: [DERIVED_TEXT.later],
+};
+
+const FIELD_ENUMS: Readonly<Record<string, readonly string[]>> = {
+  acquisition: ["Acquisition"],
+  freshness: ["Freshness"],
+  kind: ["FailureKind", "SpendKind", "Kind"],
+  reason: ["SkipReason"],
+  recovery: ["Recovery"],
+  status: ["Status", "CatalogStatus"],
+  route: ["SpendRoute"],
+  urgency: ["UrgencyTier"],
+  state: ["Outcome"],
+};
+
+const UUID_FIELDS: ReadonlySet<string> = new Set(["id", "account_id"]);
+
+const EXTRA_FIELDS: ReadonlySet<string> = new Set([
+  "authMethod",
+  "auto_renew",
+  "claw_enabled",
+  "key_type",
+  "model",
+  "new_measure",
+  "oldest_reset_at",
+  "period_start",
+  "project",
+  "region",
+  "shiny_new_field",
+  "window",
+  "future_top_level",
+  "added",
+  "nested",
 ]);
 
-const EMITTED_PLACEHOLDER = new RegExp(
-  "(00000000-0000-4000-8000-\\d{12}|user\\d+@example\\.com|https://example\\.com/redacted-\\d+|" +
-    "(?:account|person|project|token)-\\d+)",
-);
-const PLACEHOLDER_UUID = /^00000000-0000-4000-8000-\d{12}$/;
-const PLACEHOLDER_LABEL = /^(?:user\d+@example\.com|account-\d+|person-\d+|default)$/;
+const METRICS: ReadonlySet<string> = new Set([
+  "byokSpend",
+  "cacheReadTokens",
+  "credits",
+  "inputTokens",
+  "outputTokens",
+  "spend",
+  "tokens",
+  "turns",
+]);
+
+const RESOURCES: ReadonlySet<string> = new Set([
+  "3p-5h",
+  "3p-weekly",
+  "cap",
+  "cloudCredits",
+  "credits",
+  "extraUsage",
+  "fable",
+  "freeRequests",
+  "freeTrial",
+  "gemini-5h",
+  "gemini-weekly",
+  "general/interval",
+  "general/weekly",
+  "monthly",
+  "platformCredits",
+  "prepaidCredits",
+  "rateLimitResets",
+  "session",
+  "telemetry",
+  "tokenPlan",
+  "wallet",
+  "webSearches",
+  "weekly",
+]);
+
+const LABEL_PATHS: ReadonlySet<string> = new Set([
+  "accounts.account.label",
+  "spend_priority.account",
+]);
+const DEFAULT_LABEL = "default";
+
+const TEXT_PLACEHOLDER = /^text-\d+$/;
+const ACCOUNT_PLACEHOLDER = /^(?:account-\d+|user\d+@example\.com)$/;
+const PROJECT_PLACEHOLDER = /^project-\d+$/;
+const KEY_PLACEHOLDER = /^key-\d+$/;
+const UUID_PLACEHOLDER = /^00000000-0000-4000-8000-\d{12}$/;
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_SUFFIX = /^(.+)\/([0-9a-f-]{36})$/i;
+const NUMERIC = /^-?\d{1,15}(?:\.\d{1,15})?(?:[eE][-+]?\d{1,3})?$/;
+const PERIOD = /^(?:today|yesterday|last\d{1,3})$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function isObject(v: Json | undefined): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function clone<T extends Json>(value: T): T {
@@ -66,6 +241,55 @@ function field(value: Json | undefined, key: string): Json | undefined {
 
 function list(value: Json | undefined): Json[] {
   return Array.isArray(value) ? value : [];
+}
+
+function snakeCase(pascal: string): string {
+  return pascal.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+}
+
+function enumBlocks(source: string): Map<string, string> {
+  const blocks = new Map<string, string>();
+  for (const m of source.matchAll(/(?:pub(?:\(crate\))?\s+)?enum\s+(\w+)\s*\{([\s\S]*?)\n\}/g)) {
+    if (m[1] !== undefined && m[2] !== undefined) blocks.set(m[1], m[2]);
+  }
+  return blocks;
+}
+
+export function parseEnums(wire: string, model: string): Map<string, Set<string>> {
+  const enums = new Map<string, Set<string>>();
+  for (const m of model.matchAll(/string_enum!\(\s*(\w+)\s*\{([\s\S]*?)\}\s*\)/g)) {
+    if (m[1] === undefined || m[2] === undefined) continue;
+    enums.set(m[1], new Set([...m[2].matchAll(/=>\s*"([^"]+)"/g)].map((v) => v[1] ?? "")));
+  }
+  for (const [name, body] of enumBlocks(wire)) {
+    const variants = [...body.matchAll(/^ {4}([A-Z]\w*)/gm)].map((v) => snakeCase(v[1] ?? ""));
+    enums.set(name, new Set(variants));
+  }
+  return enums;
+}
+
+export type Vocab = ReadonlyMap<string, ReadonlySet<string>>;
+
+export function buildVocab(wire: string, model: string): Vocab {
+  const enums = parseEnums(wire, model);
+  const vocab = new Map<string, Set<string>>();
+  const add = (key: string, values: Iterable<string>): void => {
+    const into = vocab.get(key) ?? new Set<string>();
+    for (const value of values) into.add(value);
+    vocab.set(key, into);
+  };
+  for (const [key, names] of Object.entries(FIELD_ENUMS)) {
+    for (const name of names) {
+      const values = enums.get(name);
+      if (values === undefined || values.size === 0)
+        throw new Error(`no enum ${name} in the Rust sources`);
+      add(key, values);
+    }
+  }
+  for (const source of [STATIC_VOCAB, FUTURE_VOCAB]) {
+    for (const [key, values] of Object.entries(source)) add(key, values);
+  }
+  return vocab;
 }
 
 type TypeExpr =
@@ -127,9 +351,6 @@ const ITEM = /^pub\(crate\)\s+(struct|enum)\s+(\w+)\s*\{\s*$/;
 const TUPLE_VARIANT = /^\s+[A-Z]\w*\((.+)\),?\s*$/;
 const INLINE_VARIANT = /^\s+[A-Z]\w*\s*\{\s*(.+?)\s*\},?\s*$/;
 
-// Reads the serde-visible field names of every wire struct and enum straight from wire.rs. A
-// tagged enum contributes its tag and the fields of all its variants; a tuple variant contributes
-// the fields of the type it wraps.
 export function parseWire(source: string): Schema {
   const records = new Map<string, Fields>();
   const includes = new Map<string, TypeExpr[]>();
@@ -210,22 +431,197 @@ function shapeOf(schema: Schema, expr: TypeExpr | undefined): Shape | undefined 
   return fields === undefined || fields.size === 0 ? { tag: "scalar" } : { tag: "record", fields };
 }
 
-type Path = readonly (string | number)[];
+type KeyKind = "field" | "metric" | "resource" | "period" | "day" | "data";
 
-function walk(
-  value: Json,
-  visit: (text: string, path: Path, isKey: boolean) => void,
-  path: Path = [],
-): void {
-  if (typeof value === "string") {
-    visit(value, path, false);
-  } else if (Array.isArray(value)) {
-    value.forEach((item, index) => walk(item, visit, [...path, index]));
-  } else if (isObject(value)) {
-    for (const [key, child] of Object.entries(value)) {
-      visit(key, path, true);
-      walk(child, visit, [...path, key]);
+type Role =
+  | { readonly tag: "value"; readonly field: string }
+  | { readonly tag: "num" }
+  | { readonly tag: "label" }
+  | { readonly tag: "project" }
+  | { readonly tag: "key"; readonly kind: KeyKind };
+
+function mapKeyKind(shape: Shape & { readonly tag: "map" }, schema: Schema, leaf: string): KeyKind {
+  if (shapeOf(schema, shape.of)?.tag === "scalar") return "metric";
+  if (leaf === "resources") return "resource";
+  if (leaf === "ranges") return "period";
+  return leaf === "days" ? "day" : "data";
+}
+
+function rewrite(doc: Json, schema: Schema, visit: (text: string, role: Role) => string): Json {
+  const walk = (v: Json, expr: TypeExpr | undefined, trail: readonly string[]): Json => {
+    const leaf = trail[trail.length - 1] ?? "";
+    const shape = shapeOf(schema, expr);
+    if (typeof v === "string") return visit(v, valueRole(expr, trail, leaf));
+    if (Array.isArray(v)) {
+      const item = shape?.tag === "list" ? shape.of : undefined;
+      return v.map((entry) => walk(entry, item, trail));
     }
+    if (!isObject(v)) return v;
+    const out: JsonObject = {};
+    for (const [key, child] of Object.entries(v)) {
+      const known = shape?.tag === "record" ? shape.fields.get(key) : undefined;
+      const mapped = shape?.tag === "map";
+      const name =
+        shape?.tag === "record" && known !== undefined
+          ? key
+          : visit(key, { tag: "key", kind: mapped ? mapKeyKind(shape, schema, leaf) : "field" });
+      out[name] = walk(child, mapped ? shape.of : known, mapped ? trail : [...trail, key]);
+    }
+    return out;
+  };
+  return walk(doc, schema.root, []);
+}
+
+function valueRole(expr: TypeExpr | undefined, trail: readonly string[], leaf: string): Role {
+  if (LABEL_PATHS.has(trail.join("."))) return { tag: "label" };
+  if (leaf === "project") return { tag: "project" };
+  if (expr?.tag === "name" && expr.name === "Num") return { tag: "num" };
+  return { tag: "value", field: leaf };
+}
+
+function normalize(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+}
+
+function resourceBase(text: string): { base: string; uuid: string | undefined } {
+  const m = UUID_SUFFIX.exec(text);
+  return m?.[1] !== undefined && m[2] !== undefined && UUID_SHAPE.test(m[2])
+    ? { base: m[1], uuid: m[2] }
+    : { base: text, uuid: undefined };
+}
+
+function keeps(vocab: Vocab, role: Role, text: string): boolean {
+  switch (role.tag) {
+    case "label":
+      return text === DEFAULT_LABEL || ACCOUNT_PLACEHOLDER.test(text);
+    case "project":
+      return PROJECT_PLACEHOLDER.test(text);
+    case "num":
+      return NUMERIC.test(text) || TEXT_PLACEHOLDER.test(text);
+    case "value":
+      return (
+        TEXT_PLACEHOLDER.test(text) ||
+        (UUID_FIELDS.has(role.field) && UUID_PLACEHOLDER.test(text)) ||
+        vocab.get(role.field)?.has(text) === true
+      );
+    case "key": {
+      if (KEY_PLACEHOLDER.test(text)) return true;
+      switch (role.kind) {
+        case "field":
+          return EXTRA_FIELDS.has(text);
+        case "metric":
+          return METRICS.has(text);
+        case "resource": {
+          const { base, uuid } = resourceBase(text);
+          return RESOURCES.has(base) && (uuid === undefined || UUID_PLACEHOLDER.test(uuid));
+        }
+        case "period":
+          return PERIOD.test(text);
+        case "day":
+          return DAY.test(text);
+        case "data":
+          return false;
+      }
+    }
+  }
+}
+
+function everyRole(vocab: Vocab): Role[] {
+  const kinds: KeyKind[] = ["field", "metric", "resource", "period", "day", "data"];
+  return [
+    { tag: "label" },
+    { tag: "project" },
+    { tag: "num" },
+    { tag: "value", field: "" },
+    ...[...vocab.keys(), ...UUID_FIELDS].map((f): Role => ({ tag: "value", field: f })),
+    ...kinds.map((kind): Role => ({ tag: "key", kind })),
+  ];
+}
+
+function violationKind(text: string): string {
+  const normal = normalize(text);
+  if (/\S@\S/u.test(normal)) return "real email";
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu.test(normal)) {
+    return "real-looking uuid";
+  }
+  if (/https?:\/\//iu.test(normal)) return "non-placeholder url";
+  if (/[\p{L}\p{N}_-]{24,}/u.test(normal)) return "token-like string";
+  return "string outside the allowlist";
+}
+
+export class Sanitizer {
+  private readonly counts = new Map<string, number>();
+  private readonly issued = new Map<string, string>();
+  private readonly taken = new Set<string>();
+
+  constructor(
+    documents: Iterable<Json>,
+    private readonly schema: Schema,
+    private readonly vocab: Vocab,
+  ) {
+    for (const doc of documents) {
+      rewrite(doc, schema, (text) => {
+        this.taken.add(text);
+        return text;
+      });
+    }
+  }
+
+  private placeholder(kind: string, raw: string, make: (n: number) => string): string {
+    const memo = `${kind}\0${raw}`;
+    const existing = this.issued.get(memo);
+    if (existing !== undefined) return existing;
+    let n = this.counts.get(kind) ?? 0;
+    let candidate: string;
+    do {
+      n += 1;
+      candidate = make(n);
+    } while (this.taken.has(candidate));
+    this.counts.set(kind, n);
+    this.issued.set(memo, candidate);
+    return candidate;
+  }
+
+  private uuid(raw: string): string {
+    return this.placeholder(
+      "uuid",
+      raw.toLowerCase(),
+      (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    );
+  }
+
+  private text(raw: string): string {
+    return this.placeholder("text", raw, (n) => `text-${n}`);
+  }
+
+  private replace(role: Role, raw: string): string {
+    const normal = normalize(raw);
+    switch (role.tag) {
+      case "label":
+        return normal.includes("@")
+          ? this.placeholder("email", raw, (n) => `user${n}@example.com`)
+          : this.placeholder("account", raw, (n) => `account-${n}`);
+      case "project":
+        return this.placeholder("project", raw, (n) => `project-${n}`);
+      case "value":
+        return UUID_FIELDS.has(role.field) && UUID_SHAPE.test(normal)
+          ? this.uuid(normal)
+          : this.text(raw);
+      case "num":
+        return this.text(raw);
+      case "key": {
+        const { base, uuid } = resourceBase(normal);
+        return role.kind === "resource" && uuid !== undefined && RESOURCES.has(base)
+          ? `${base}/${this.uuid(uuid)}`
+          : this.placeholder("key", raw, (n) => `key-${n}`);
+      }
+    }
+  }
+
+  clean(doc: Json): Json {
+    return rewrite(doc, this.schema, (text, role) =>
+      keeps(this.vocab, role, text) ? text : this.replace(role, text),
+    );
   }
 }
 
@@ -252,69 +648,89 @@ function lineLocator(text: string): (token: string) => string {
   };
 }
 
-function labelKind(path: Path): string | undefined {
-  if (path.length === 4 && path[0] === "accounts" && path[2] === "account" && path[3] === "label") {
-    return "account";
-  }
-  return path.length === 3 && path[0] === "spend_priority" && path[2] === "account"
-    ? "spend_priority"
-    : undefined;
-}
-
-function shapeViolation(m: RegExpMatchArray): string | undefined {
-  const groups = m.groups ?? {};
-  if (groups.uuid !== undefined && !PLACEHOLDER_UUID.test(m[0])) return "real-looking uuid";
-  if (groups.email !== undefined && !m[0].endsWith("@example.com")) return "real email";
-  if (groups.url !== undefined && !m[0].startsWith("https://example.com/"))
-    return "non-placeholder url";
-  return groups.token !== undefined ? "token-like string" : undefined;
-}
-
-export function violations(name: string, doc: Json, text: string): string[] {
-  const found: string[] = [];
+export function violations(
+  name: string,
+  doc: Json,
+  text: string,
+  schema: Schema,
+  vocab: Vocab,
+): string[] {
+  const found = new Set<string>();
   const locate = lineLocator(text);
-  if (field(doc, "schema") !== SCHEMA) found.push(`${name}: schema is not ${SCHEMA}`);
-  walk(doc, (value, path, isKey) => {
+  if (field(doc, "schema") !== SCHEMA) found.add(`${name}: schema is not ${SCHEMA}`);
+  rewrite(doc, schema, (value, role) => {
     const line = locate(value);
-    const report = (kind: string): void => {
-      found.push(`${name}: ${kind} at ${line}`);
-    };
-    const label = isKey ? undefined : labelKind(path);
-    if (label !== undefined && !PLACEHOLDER_LABEL.test(value)) {
-      report(`${label} label is not a placeholder`);
-    }
-    for (const m of value.matchAll(new RegExp(SHAPE_SOURCE, "g"))) {
-      const kind = shapeViolation(m);
-      if (kind !== undefined && !text.includes(m[0])) report(kind);
-    }
+    if (!keeps(vocab, role, value)) found.add(`${name}: ${violationKind(value)} at ${line}`);
+    return value;
   });
+  const roles = everyRole(vocab);
+  const known = new Set([...schema.records.values()].flatMap((fields) => [...fields.keys()]));
   text.split("\n").forEach((rawLine, index) => {
-    for (const m of rawLine.matchAll(new RegExp(SHAPE_SOURCE, "g"))) {
-      const kind = shapeViolation(m);
-      if (kind !== undefined) found.push(`${name}: ${kind} at line ${index + 1}`);
+    for (const literal of rawLine.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+      const value = parseJson(literal[0]);
+      if (
+        typeof value === "string" &&
+        !known.has(value) &&
+        !roles.some((role) => keeps(vocab, role, value))
+      ) {
+        found.add(`${name}: ${violationKind(value)} at line ${index + 1}`);
+      }
     }
   });
-  return found;
+  return [...found];
+}
+
+type Tree = { readonly files: string[]; readonly problems: string[] };
+
+async function fixtureTree(dir: string, prefix = ""): Promise<Tree> {
+  const tree: Tree = { files: [], problems: [] };
+  const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  for (const entry of entries) {
+    const relative = `${prefix}${entry.name}`;
+    if (entry.isSymbolicLink()) {
+      tree.problems.push(`${relative}: symlink`);
+    } else if (entry.isDirectory()) {
+      const inner = await fixtureTree(join(dir, entry.name), `${relative}/`);
+      tree.files.push(...inner.files);
+      tree.problems.push(...inner.problems);
+    } else if (!entry.isFile()) {
+      tree.problems.push(`${relative}: not a regular file`);
+    } else if (entry.name.endsWith(".json")) {
+      tree.files.push(relative);
+    } else {
+      tree.problems.push(`${relative}: not a .json file`);
+    }
+  }
+  return tree;
+}
+
+async function loadRules(): Promise<{ schema: Schema; vocab: Vocab }> {
+  const wire = await Bun.file(WIRE).text();
+  const model = await Bun.file(MODEL).text();
+  return { schema: parseWire(wire), vocab: buildVocab(wire, model) };
 }
 
 async function check(): Promise<number> {
-  const names = (await readdir(FIXTURES)).filter((n) => n.endsWith(".json")).sort();
-  if (names.length === 0) {
+  const { schema, vocab } = await loadRules();
+  const tree = await fixtureTree(FIXTURES);
+  if (tree.files.length === 0) {
     console.error("no fixtures found");
     return 1;
   }
-  const found: string[] = [];
-  for (const name of names) {
-    const text = await Bun.file(new URL(name, FIXTURES)).text();
+  const found = [...tree.problems];
+  for (const name of tree.files) {
+    const text = await Bun.file(join(FIXTURES, name)).text();
     const doc = parseJson(text);
     if (doc === undefined) {
       found.push(`${name}: not valid JSON`);
     } else {
-      found.push(...violations(name, doc, text));
+      found.push(...violations(name, doc, text, schema, vocab));
     }
   }
   for (const line of found) console.error(line);
-  console.log(`checked ${names.length} fixtures, ${found.length} violations`);
+  console.log(`checked ${tree.files.length} fixtures, ${found.length} violations`);
   return found.length === 0 ? 0 : 1;
 }
 
@@ -336,187 +752,6 @@ async function capture(args: readonly string[], env: Record<string, string>): Pr
   return doc;
 }
 
-export class Sanitizer {
-  private readonly counts: Record<Counter, number> = {
-    label: 0,
-    email: 0,
-    uuid: 0,
-    url: 0,
-    token: 0,
-    identity: 0,
-    project: 0,
-  };
-  private readonly placeholders = new Map<Counter, Map<string, string>>(
-    COUNTERS.map((c) => [c, new Map()]),
-  );
-  private readonly labelToPlaceholder = new Map<string, string>();
-  private readonly identityTokens = new Set<string>();
-  private readonly accountLabels = new Set<string>();
-  private readonly resourceLabels = new Set<string>();
-  private labelAlt = "";
-  private identityAlt = "";
-
-  constructor(
-    documents: Iterable<Json>,
-    private readonly schema: Schema,
-  ) {
-    for (const doc of documents) this.collectLabels(doc);
-    this.deriveIdentityTokens([...this.accountLabels, ...this.resourceLabels]);
-    const sensitive = [
-      ...this.accountLabels,
-      ...[...this.resourceLabels].filter((l) => this.isSensitiveResourceLabel(l)),
-    ];
-    for (const label of new Set(sensitive)) {
-      this.labelToPlaceholder.set(
-        label,
-        label.includes("@")
-          ? this.placeholderFor("email", label, (n) => `user${n}@example.com`)
-          : this.placeholderFor("label", label, (n) => `account-${n}`),
-      );
-    }
-    this.labelAlt = [...this.labelToPlaceholder.keys()]
-      .sort((a, b) => b.length - a.length)
-      .map(escapeRe)
-      .join("|");
-    this.identityAlt = [...this.identityTokens]
-      .sort((a, b) => b.length - a.length)
-      .map(escapeRe)
-      .join("|");
-  }
-
-  private placeholderFor(kind: Counter, key: string, make: (n: number) => string): string {
-    const map = this.placeholders.get(kind);
-    if (map === undefined) throw new Error(`no map for ${kind}`);
-    const existing = map.get(key);
-    if (existing !== undefined) return existing;
-    this.counts[kind] += 1;
-    const placeholder = make(this.counts[kind]);
-    map.set(key, placeholder);
-    return placeholder;
-  }
-
-  private collectLabels(v: Json): void {
-    if (Array.isArray(v)) {
-      for (const item of v) this.collectLabels(item);
-    } else if (isObject(v)) {
-      const isAccount = "id" in v && "provider" in v;
-      for (const [key, child] of Object.entries(v)) {
-        if (key === "label" && typeof child === "string") {
-          (isAccount ? this.accountLabels : this.resourceLabels).add(child);
-        }
-        this.collectLabels(child);
-      }
-    }
-  }
-
-  private deriveIdentityTokens(labels: Iterable<string>): void {
-    for (const label of labels) {
-      if (label.includes("@")) {
-        const [local = "", domain = ""] = label.split("@");
-        const parts = domain.split(".");
-        this.identityTokens.add(local.toLowerCase());
-        const sld = parts[parts.length - 2];
-        if (sld !== undefined) this.identityTokens.add(sld.toLowerCase());
-      }
-      for (const m of label.matchAll(/([^\s·]+)'s\b/g)) {
-        if (m[1] !== undefined) this.identityTokens.add(m[1].toLowerCase());
-      }
-    }
-    this.identityTokens.delete("");
-  }
-
-  private isSensitiveResourceLabel(label: string): boolean {
-    if (label.includes("@") || /'s\b/.test(label)) return true;
-    return label
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .some((w) => this.identityTokens.has(w));
-  }
-
-  private shapes(input: string, labels: boolean): string {
-    const alt = labels ? this.labelAlt || "(?!)" : "(?!)";
-    const re = new RegExp(`(?<label>${alt})|${SHAPE_SOURCE}`, "g");
-    return input.replace(re, (...args: unknown[]) => {
-      const match = args[0] as string;
-      const groups = args[args.length - 1] as Record<string, string | undefined>;
-      if (groups.label !== undefined) {
-        const placeholder = this.labelToPlaceholder.get(match);
-        if (placeholder === undefined) throw new Error("label without placeholder");
-        return placeholder;
-      }
-      if (groups.uuid !== undefined) {
-        return this.placeholderFor(
-          "uuid",
-          match,
-          (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-        );
-      }
-      if (groups.email !== undefined) {
-        return this.placeholderFor("email", match, (n) => `user${n}@example.com`);
-      }
-      if (groups.url !== undefined) {
-        return this.placeholderFor("url", match, (n) => `https://example.com/redacted-${n}`);
-      }
-      return this.placeholderFor("token", match, (n) => `token-${n}`);
-    });
-  }
-
-  private identity(input: string): string {
-    if (this.identityAlt === "") return input;
-    const token = new RegExp(`\\b(?:${this.identityAlt})\\b`, "gi");
-    return input
-      .split(EMITTED_PLACEHOLDER)
-      .map((part, index) =>
-        index % 2 === 1
-          ? part
-          : part.replace(token, (match: string) =>
-              this.placeholderFor("identity", match.toLowerCase(), (n) => `person-${n}`),
-            ),
-      )
-      .join("");
-  }
-
-  private text(input: string, protocol: boolean): string {
-    const shaped = this.shapes(input, !protocol);
-    return protocol ? shaped : this.identity(shaped);
-  }
-
-  clean(doc: Json): Json {
-    return this.walk(doc, this.schema.root, undefined);
-  }
-
-  private walk(v: Json, expr: TypeExpr | undefined, field: string | undefined): Json {
-    const shape = shapeOf(this.schema, expr);
-    if (typeof v === "string") {
-      return this.text(v, field !== undefined && PROTOCOL_VALUE_FIELDS.has(field));
-    }
-    if (Array.isArray(v)) {
-      const item = shape?.tag === "list" ? shape.of : undefined;
-      return v.map((entry) => this.walk(entry, item, field));
-    }
-    if (!isObject(v)) return v;
-    const out: JsonObject = {};
-    for (const [key, child] of Object.entries(v)) {
-      const known = shape?.tag === "record" ? shape.fields.get(key) : undefined;
-      const entry = shape?.tag === "map" ? shape.of : known;
-      const value =
-        key === "project" && typeof child === "string"
-          ? this.placeholderFor("project", child, (n) => `project-${n}`)
-          : this.walk(child, entry, shape?.tag === "map" ? field : key);
-      out[this.key(key, shape)] = value;
-    }
-    return out;
-  }
-
-  private key(key: string, shape: Shape | undefined): string {
-    if (shape?.tag === "record" && shape.fields.has(key)) return key;
-    if (shape?.tag === "map" && shapeOf(this.schema, shape.of)?.tag === "scalar") {
-      return this.text(key, true);
-    }
-    return this.text(key, false);
-  }
-}
-
 function accountsOf(doc: Json): JsonObject[] {
   return list(field(doc, "accounts")).filter(isObject);
 }
@@ -535,7 +770,7 @@ function deriveRefresh(snapshot: Json): Json {
   third.outcome = {
     state: "failed",
     kind: "rate_limited",
-    message: "the provider is rate limiting requests",
+    message: DERIVED_TEXT.rateLimited,
     retry_at: generatedAt + 300,
     recovery: "retry_or_wait",
   };
@@ -561,23 +796,23 @@ function deriveEvolved(source: Json): Json {
     throw new Error("snapshot needs three accounts to derive the evolved fixture");
   }
   doc.accounts = accounts;
-  doc.future_top_level = { added: "later", nested: [1, 2, 3] };
+  doc.future_top_level = { added: DERIVED_TEXT.later, nested: [1, 2, 3] };
   first.shiny_new_field = 1;
-  first.acquisition = "satellite_uplink";
-  first.freshness = "quantum";
+  first.acquisition = FUTURE.acquisition;
+  first.freshness = FUTURE.freshness;
   first.outcome = {
     state: "failed",
-    kind: "cosmic_ray",
-    message: "a kind this client has never seen",
+    kind: FUTURE.failureKind,
+    message: DERIVED_TEXT.unknownKind,
     retry_at: Number(doc.generated_at) + 60,
-    recovery: "pray",
+    recovery: FUTURE.recovery,
   };
-  second.outcome = { state: "skipped", reason: "solar_eclipse" };
+  second.outcome = { state: "skipped", reason: FUTURE.skipReason };
   const usage = isObject(third.usage) ? third.usage : { resources: {} };
   third.usage = usage;
   const resources = isObject(usage.resources) ? usage.resources : {};
   usage.resources = resources;
-  resources.telemetry = { kind: "telemetry", unit: "count", used: 3 };
+  resources.telemetry = { kind: FUTURE.readingKind, unit: "count", used: 3 };
   resources.wallet = { kind: "amount", unit: "usd", amount: "12.50", currency: "USD" };
   resources.cap = {
     kind: "quota",
@@ -585,26 +820,72 @@ function deriveEvolved(source: Json): Json {
     used: "1234.5",
     limit: "2000",
     expires_at: 1796900000,
-    status: "galactic",
+    status: FUTURE.readingStatus,
     rolled_over: true,
-    new_measure: "later",
+    new_measure: DERIVED_TEXT.later,
   };
   const rows = list(doc.spend_priority).filter(isObject);
   const row = rows[0];
   if (row !== undefined) {
-    row.route = "relay";
-    row.urgency = "paused";
-    row.kind = "teleport";
+    row.route = FUTURE.route;
+    row.urgency = FUTURE.urgency;
+    row.kind = FUTURE.spendKind;
     const steps = list(row.steps).filter(isObject);
-    if (steps[0] !== undefined) steps[0].kind = "wormhole";
+    if (steps[0] !== undefined) steps[0].kind = FUTURE.stepKind;
   }
   const catalog = list(doc.providers).filter(isObject);
-  if (catalog[0] !== undefined) catalog[0].status = "paused";
+  if (catalog[0] !== undefined) catalog[0].status = FUTURE.catalogStatus;
   return doc;
 }
 
-async function record(): Promise<number> {
-  const schema = parseWire(await Bun.file(WIRE).text());
+async function lstatOrUndefined(
+  path: string,
+): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function committedAccountCount(): Promise<number> {
+  const path = join(FIXTURES, "snapshot.json");
+  const stat = await lstatOrUndefined(path);
+  if (stat === undefined || !stat.isFile()) return 0;
+  return accountsOf(parseJson(await Bun.file(path).text()) ?? null).length;
+}
+
+async function publish(rendered: ReadonlyMap<string, string>): Promise<void> {
+  const root = await lstatOrUndefined(FIXTURES);
+  if (root === undefined || !root.isDirectory()) {
+    throw new CaptureError("the fixtures path is not a directory");
+  }
+  for (const entry of await readdir(FIXTURES, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith(STAGING)) {
+      await rm(join(FIXTURES, entry.name), { recursive: true, force: true });
+    }
+  }
+  const stage = await mkdtemp(join(FIXTURES, STAGING));
+  try {
+    for (const [name, text] of rendered) {
+      await writeFile(join(stage, name), text, { flag: "wx" });
+      const target = await lstatOrUndefined(join(FIXTURES, name));
+      if (target !== undefined && !target.isFile()) {
+        throw new CaptureError(`${name}: the fixture path is not a regular file`);
+      }
+    }
+    for (const name of rendered.keys()) {
+      await rename(join(stage, name), join(FIXTURES, name));
+      console.log(`wrote ${name}`);
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+async function record(allowProfileChange: boolean): Promise<number> {
+  const { schema, vocab } = await loadRules();
   const scratch = await mkdtemp(join(tmpdir(), "jackin-empty-"));
   const empty = {
     HOME: scratch,
@@ -621,7 +902,7 @@ async function record(): Promise<number> {
       ["empty.json", await capture(["usage", "--json"], empty)],
       ["refresh-empty.json", await capture(["usage", "refresh", "--json"], empty)],
     ]);
-    const sanitizer = new Sanitizer(raw.values(), schema);
+    const sanitizer = new Sanitizer(raw.values(), schema, vocab);
     const clean = new Map<string, Json>(
       [...raw].map(([name, doc]) => [name, sanitizer.clean(doc)]),
     );
@@ -633,23 +914,22 @@ async function record(): Promise<number> {
     clean.set("evolved.json", deriveEvolved(usage));
     const rendered = new Map<string, string>([...clean].map(([name, doc]) => [name, render(doc)]));
     const found = [...clean].flatMap(([name, doc]) =>
-      violations(name, doc, rendered.get(name) ?? ""),
+      violations(name, doc, rendered.get(name) ?? "", schema, vocab),
     );
     if (found.length > 0) {
       for (const line of found) console.error(line);
       console.error(`${found.length} violations in sanitised fixtures, nothing written`);
       return 1;
     }
-    const staged = [...rendered].map(([name, text]) => ({ name, text, temp: `${name}.tmp` }));
-    try {
-      for (const { text, temp } of staged) await Bun.write(new URL(temp, FIXTURES), text);
-      for (const { name, temp } of staged) {
-        await rename(new URL(temp, FIXTURES), new URL(name, FIXTURES));
-        console.log(`wrote ${name}`);
-      }
-    } finally {
-      for (const { temp } of staged) await rm(new URL(temp, FIXTURES), { force: true });
+    const before = await committedAccountCount();
+    const after = accountsOf(snapshot).length;
+    if (before > 0 && before !== after && !allowProfileChange) {
+      console.error(
+        `the recording has ${after} accounts but the pinned profile has ${before}; nothing written (see --help, --allow-profile-change)`,
+      );
+      return 1;
     }
+    await publish(rendered);
     return 0;
   } catch (error) {
     if (error instanceof CaptureError) {
@@ -662,10 +942,31 @@ async function record(): Promise<number> {
   }
 }
 
+type Command =
+  | { readonly tag: "check" }
+  | { readonly tag: "record"; readonly allowProfileChange: boolean }
+  | { readonly tag: "help" };
+
+function parseCommand(args: readonly string[]): Command | undefined {
+  if (args.includes("--help")) return { tag: "help" };
+  const flags = new Set(args);
+  if (flags.size !== args.length) return undefined;
+  if (flags.delete("--check")) return flags.size === 0 ? { tag: "check" } : undefined;
+  const allowProfileChange = flags.delete("--allow-profile-change");
+  return flags.size === 0 ? { tag: "record", allowProfileChange } : undefined;
+}
+
 if (import.meta.main) {
-  if (process.argv.includes("--check")) {
-    process.exit(await check());
+  const command = parseCommand(process.argv.slice(2));
+  if (command === undefined) {
+    console.error(HELP);
+    process.exit(2);
   }
-  const recorded = await record();
+  if (command.tag === "help") {
+    console.log(HELP);
+    process.exit(0);
+  }
+  if (command.tag === "check") process.exit(await check());
+  const recorded = await record(command.allowProfileChange);
   process.exit(recorded === 0 ? await check() : recorded);
 }

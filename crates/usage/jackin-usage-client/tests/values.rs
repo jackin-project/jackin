@@ -162,20 +162,17 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!(first.pace_ratio, Some(5.66));
     assert_eq!(first.provider_name, "Claude");
     assert_eq!(first.account_label, "user6@example.com");
-    assert_eq!(first.spendable, "Weekly 53% used");
-    assert_eq!(first.deadline, "in 13h 57m · 23:59");
+    assert_eq!(first.spendable, "text-3");
+    assert_eq!(first.deadline, "text-4");
     assert_eq!(first.deadline_at, at(1_796_921_999));
-    assert_eq!(first.run, "now");
-    assert_eq!(first.recommendation, "1. Burn weekly first");
+    assert_eq!(first.run, "text-5");
+    assert_eq!(first.recommendation, "text-6");
     let second_step = first.steps.get(1).ok_or_else(|| fail("no second step"))?;
     assert_eq!(second_step.kind, SpendKind::ExpiringBalance);
-    assert_eq!(second_step.spendable, "200 USD · Prepaid · person-1");
-    assert_eq!(second_step.deadline, "15 Dec (in 4d 13h)");
+    assert_eq!(second_step.spendable, "text-7");
+    assert_eq!(second_step.deadline, "text-8");
     assert_eq!(second_step.deadline_at, at(1_797_267_600));
-    assert_eq!(
-        second_step.recommendation,
-        "2. Spend 200 USD before Tue 00:00"
-    );
+    assert_eq!(second_step.recommendation, "text-9");
 
     let second = snapshot
         .spend_priority
@@ -187,7 +184,7 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!(second.urgency, UrgencyTier::Low);
     assert_eq!(second.required_pct_per_hour, Some(0.05));
     assert_eq!(second.pace_ratio, Some(0.09));
-    assert_eq!(second.run, "parallel (2)");
+    assert_eq!(second.run, "text-12");
 
     let balance = snapshot
         .spend_priority
@@ -216,7 +213,7 @@ fn snapshot_fixture_failed_outcome_keeps_its_retry_time() -> Result<(), ClientEr
         failed.outcome,
         Outcome::Failed {
             kind: FailureKind::Limitation,
-            message: "the browser did not capture the billing data".into(),
+            message: "text-1".into(),
             retry_at: Some(at(1_796_860_651)),
             recovery: Recovery::RetryOrWait,
         }
@@ -338,7 +335,7 @@ fn details_fixture_history_and_period_spend_keep_their_numbers() -> Result<(), C
         bits(
             last30
                 .by_model
-                .get("gpt-6-chat-pro")
+                .get("key-1")
                 .and_then(|m| m.values.get("turns"))
         ),
         float(294.0)

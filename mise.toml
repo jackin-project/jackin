@@ -45,8 +45,16 @@ env = { MBX_CARGO_SHIM_MODE = "1" }
 description = "Reject unused workspace dependencies"
 run = "cargo shear --deny-warnings"
 
+[tasks."check:fixture-recorder"]
+description = "Test the usage fixture recorder and scan every committed usage fixture with its allowlist"
+run = """
+bun test crates/usage/jackin-usage-client/tools
+bun crates/usage/jackin-usage-client/tools/record-fixtures.ts --check
+"""
+
 [tasks."check:repository-steps"]
-description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors"
+description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, plus the usage fixture recorder checks"
+depends = ["check:fixture-recorder"]
 run = "cargo xtask ci --only comments,layers,pins,containers,errors"
 
 [tasks."check:zizmor"]
