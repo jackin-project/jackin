@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var concealsAccountNames = false
+}
+
+extension View {
+    func concealingAccountName(of provider: Provider) -> some View {
+        modifier(AccountNameConcealment(isNamed: provider.labelBesideName != nil))
+    }
+
+    func accountNameStyle(of provider: Provider) -> some View {
+        truncationMode(provider.isNamedByEmail ? .middle : .tail).concealingAccountName(of: provider)
+    }
+}
+
+private struct AccountNameConcealment: ViewModifier {
+    let isNamed: Bool
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
+
+    func body(content: Content) -> some View {
+        content.blur(radius: isNamed && concealsAccountNames ? 4 : 0)
+    }
+}

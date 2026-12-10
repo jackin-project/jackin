@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import SwiftUI
+
+struct PriorityDashboardView: View {
+    @Environment(LayoutStore.self) private var layout
+    @Environment(WidgetDataStore.self) private var dataStore
+    @Environment(PopoverState.self) private var popover
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            PriorityBoardList(
+                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date),
+                now: context.date,
+                onToggleMeterStyle: { dataStore.meterStyle.toggle() },
+                onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
+                onShowAllUsage: { popover.dashboardTab = .allUsage },
+                onFixAccount: { popover.openAccounts($0) },
+                onHide: { layout.setMetrics($0, shown: false) }
+            )
+        }
+    }
+}
+
+struct PriorityBoardList: View {
+    let board: PriorityBoard
+    let now: Date
+    var onToggleMeterStyle: (() -> Void)?
+    var onToggleResetDisplay: (() -> Void)?
+    var onShowAllUsage: (() -> Void)?
+    var onFixAccount: ((String) -> Void)?
+    var onHide: (([String]) -> Void)?
+
+    private static let green = Color(nsColor: .systemGreen)
+    private static let gaugeSide: CGFloat = 32
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PanelMetrics.margin) {
+            summary
+            if !board.waiting.isEmpty { waitingSection }
+            if !board.usedUp.isEmpty { section("Used Up", board.usedUp, row: usedUpRow).opacity(0.5) }
+        }
+    }
+
+    @ViewBuilder
+    private var summary: some View {
+        switch board.summary {
+        case .waitingForUsage:
+            EmptyView()
+        case .noReportedLimits:
+            VStack(spacing: 4) {
+                Text("No Reported Limits")
+                    .font(.system(size: 13, weight: .medium))
+                allUsageButton
+            }
+            .frame(maxWidth: .infinity, minHeight: 46)
+        case .unavailable:
+            accountNotices
+        case .allClear, .listed:
+            VStack(alignment: .leading, spacing: PanelMetrics.margin) {
+                if !board.attention.isEmpty || board.showsClearRow {
+                    section("Running Out", board.attention, showsClearRow: board.attention.isEmpty, row: limitRow)
+                }
+                if !board.useItOrLoseIt.isEmpty { section("Use It or Lose It", board.useItOrLoseIt, row: limitRow) }
+                if !board.notices.isEmpty { accountNotices }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var allUsageButton: some View {
+        if let onShowAllUsage {
+            Button("View All Usage", action: onShowAllUsage)
+                .buttonStyle(.link)
+                .font(.system(size: 12))
+        }
+    }
+
+    private var accountNotices: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                sectionLabel("Needs Attention")
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.notice)
+                    .padding(.bottom, 2)
+                    .accessibilityHidden(true)
+            }
+            ForEach(board.notices) { notice in
+                noticeRow(notice)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func noticeRow(_ notice: PriorityBoard.AccountNotice) -> some View {
+        HStack(spacing: 8) {
+            ProviderIcon(id: notice.provider.icon, side: 15, inset: 0.04)
+                .frame(width: 16)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(notice.provider.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+                if let account = notice.provider.labelBesideName {
+                    Text(account)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .accountNameStyle(of: notice.provider)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if let onFixAccount {
+                Button("Fix") { onFixAccount(notice.provider.id) }
+                    .controlSize(.small)
+            }
+        }
+        .frame(height: 28)
+        .accessibilityValue(notice.message)
+    }
+
+    private func section(
+        _ title: LocalizedStringKey, _ items: [PriorityItem], showsClearRow: Bool = false, row: @escaping (PriorityItem) -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sectionLabel(title)
+            if showsClearRow { clearRow }
+            ForEach(items) { item in
+                row(item)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+                    .contextMenu { metricMenu(item.line.metricIDs) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func metricMenu(_ metricIDs: [String]) -> some View {
+        if let onHide {
+            Button { onHide(metricIDs) } label: {
+                Label("Hide", systemImage: "eye.slash")
+            }
+        }
+    }
+
+    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private func toggling(_ action: (() -> Void)?, @ViewBuilder label: () -> some View) -> some View {
+        if let action {
+            Button(action: action, label: label)
+                .buttonStyle(.plain)
+        } else {
+            label()
+        }
+    }
+
+    private func callout(_ item: PriorityItem) -> (text: String, color: Color)? {
+        if let text = item.runOutText(now: now) { return (text, Theme.severityTextColor(.warning)) }
+        return item.resetsInText(now: now).map { ($0, Theme.severityTextColor(.normal)) }
+    }
+
+    private func limitRow(_ item: PriorityItem) -> some View {
+        let (provider, data) = (item.provider, item.data)
+        return HStack(spacing: 10) {
+            PriorityGauge(fraction: data.fraction, severity: item.reason.severity, icon: provider.icon, paceMark: data.paceMark(now: now))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(data.title)
+                    .font(.system(size: 13, weight: .medium))
+                accountSubtitle(provider)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 1) {
+                toggling(data.hasMeterStyleToggle ? onToggleMeterStyle : nil) {
+                    Text(data.amountText)
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                }
+                if let callout = callout(item) {
+                    Text(callout.text)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(callout.color)
+                        .monospacedDigit()
+                } else if let reset = data.compactResetText(now: now) {
+                    toggling(onToggleResetDisplay) {
+                        Text(reset)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .lineLimit(1)
+            .fixedSize()
+        }
+        .frame(height: 46)
+    }
+
+    private func accountSubtitle(_ provider: Provider) -> some View {
+        Text(provider.accountName)
+            .accessibilityLabel(provider.fullName)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .accountNameStyle(of: provider)
+    }
+
+    private func usedUpRow(_ item: PriorityItem) -> some View {
+        HStack(spacing: 8) {
+            ProviderIcon(id: item.provider.icon, side: 15, inset: 0.04)
+                .frame(width: 16)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(item.data.title)
+                    .font(.system(size: 13))
+                accountSubtitle(item.provider)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if let note = item.usedUpNote(now: now) {
+                toggling(item.data.resetsAt == nil ? nil : onToggleResetDisplay) {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+        .frame(height: 28)
+    }
+
+    private var clearRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Self.green)
+                .frame(width: Self.gaugeSide, height: Self.gaugeSide)
+                .background(Self.green.opacity(0.16), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text("All Clear")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Nothing is running out.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 46)
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var waitingSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(board.waiting) { provider in
+                HStack(spacing: 10) {
+                    Circle()
+                        .frame(width: Self.gaugeSide, height: Self.gaugeSide)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Capsule().frame(width: 84, height: 9)
+                        Capsule().frame(width: 56, height: 7)
+                    }
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Capsule().frame(width: 48, height: 9)
+                        Capsule().frame(width: 32, height: 7)
+                    }
+                }
+                .skeleton()
+                .frame(height: 46)
+                .padding(.horizontal, 4)
+                .accessibilityElement()
+                .accessibilityLabel("Waiting for Usage")
+                .accessibilityValue(provider.fullName)
+            }
+        }
+    }
+}
+
+private struct PriorityGauge: View {
+    let fraction: Double
+    let severity: WidgetData.MeterSeverity
+    let icon: String
+    let paceMark: Double?
+
+    private static let lineWidth: CGFloat = 3
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .inset(by: Self.lineWidth / 2)
+                .stroke(Theme.meterTrack, lineWidth: Self.lineWidth)
+            Circle()
+                .inset(by: Self.lineWidth / 2)
+                .trim(from: 0, to: fraction)
+                .stroke(Theme.severityColor(severity), style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if let paceMark {
+                PaceTick(mark: paceMark)
+                    .stroke(style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .blendMode(.destinationOut)
+                PaceTick(mark: paceMark)
+                    .stroke(Theme.paceMark, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            }
+            ProviderIcon(id: icon, side: 16, inset: 0.04)
+        }
+        .compositingGroup()
+        .frame(width: 32, height: 32)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PaceTick: Shape {
+    let mark: Double
+
+    func path(in rect: CGRect) -> Path {
+        let angle = mark * 2 * .pi
+        func point(_ radius: CGFloat) -> CGPoint {
+            CGPoint(x: rect.midX + radius * sin(angle), y: rect.midY - radius * cos(angle))
+        }
+        var path = Path()
+        path.move(to: point(rect.width / 2 - 4.25))
+        path.addLine(to: point(rect.width / 2 + 0.75))
+        return path
+    }
+}

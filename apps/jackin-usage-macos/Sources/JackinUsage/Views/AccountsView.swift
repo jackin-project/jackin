@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import SwiftUI
+
+struct AccountsView: View {
+    @Environment(PopoverState.self) private var popover
+    @Binding var reorderLift: ReorderLift?
+    let pageAnimation: Animation?
+
+    @State private var frameStore = ReorderFrameStore()
+
+    var body: some View {
+        PopoverScrollView {
+            content
+                .animation(pageAnimation, value: popover.accountsPage)
+                .padding(.horizontal, PanelMetrics.margin)
+                .padding(.top, DashboardContentView.barGap)
+                .padding(.bottom, popover.accountsPage == .list ? 0 : PanelMetrics.margin)
+                .frame(maxWidth: .infinity)
+        }
+        .onPreferenceChange(ReorderFramePreferenceKey.self) { frameStore.frames = $0 }
+    }
+
+    private var content: some View {
+        ZStack(alignment: .top) {
+            level
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var level: some View {
+        if let id = popover.customizeProviderID {
+            AccountDetailView(providerID: id, reorderLift: $reorderLift, frameStore: frameStore)
+                .transition(.move(edge: .trailing))
+        } else {
+            AccountListView(reorderLift: $reorderLift, frameStore: frameStore)
+                .transition(.move(edge: .leading))
+        }
+    }
+}
