@@ -9,7 +9,7 @@ import XCTest
 
 @MainActor
 final class ShareCardRendererTests: XCTestCase {
-    private func cards(label: String?, blursAccountNames: Bool) throws -> [NSBitmapImageRep] {
+    private func cards(label: String?, concealment: AccountConcealment) throws -> [NSBitmapImageRep] {
         var provider = MockData.claude
         provider.accountLabel = label
         let lines = MockData.descriptors(for: provider.id).map { descriptor in
@@ -19,15 +19,15 @@ final class ShareCardRendererTests: XCTestCase {
         let family = DashboardFamily(id: provider.id, provider: provider, accounts: [DashboardAccount(provider: provider, lines: lines)])
         let board = PriorityBoard.make(accounts: family.accounts, now: Date())
         return try [
-            AnyView(ShareCardView(family: family, appearance: .light, blursAccountNames: blursAccountNames)),
-            AnyView(PriorityShareCard(board: board, now: Date(), appearance: .light, blursAccountNames: blursAccountNames)),
+            AnyView(ShareCardView(family: family, appearance: .light, concealment: concealment)),
+            AnyView(PriorityShareCard(board: board, now: Date(), appearance: .light, concealment: concealment)),
         ].map { try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: $0)))) }
     }
 
     func testWithTheSettingOffACopiedCardLeavesAnEmailOutAndPrintsACustomName() throws {
-        let email = try XCTUnwrap(cards(label: "private@example.com", blursAccountNames: false).first)
-        let unnamed = try XCTUnwrap(cards(label: nil, blursAccountNames: false).first)
-        let named = try XCTUnwrap(cards(label: "Sunstory Studio", blursAccountNames: false).first)
+        let email = try XCTUnwrap(cards(label: "private@example.com", concealment: .emails).first)
+        let unnamed = try XCTUnwrap(cards(label: nil, concealment: .emails).first)
+        let named = try XCTUnwrap(cards(label: "Sunstory Studio", concealment: .emails).first)
         XCTAssertEqual(email.pixelsHigh, unnamed.pixelsHigh, "the email's caption is left out")
         XCTAssertGreaterThan(named.pixelsHigh, email.pixelsHigh)
         XCTAssertFalse(try recognizedText(in: try XCTUnwrap(email.cgImage)).lowercased().contains("example"))
@@ -35,9 +35,9 @@ final class ShareCardRendererTests: XCTestCase {
     }
 
     func testWithTheSettingOnCopiedCardsBlurEveryAccountNameInItsRow() throws {
-        let unnamed = try cards(label: nil, blursAccountNames: true)
+        let unnamed = try cards(label: nil, concealment: .accounts)
         for label in ["private@example.com", "Sunstory Studio"] {
-            for (card, plain) in zip(try cards(label: label, blursAccountNames: true), unnamed) {
+            for (card, plain) in zip(try cards(label: label, concealment: .accounts), unnamed) {
                 let text = try recognizedText(in: try XCTUnwrap(card.cgImage)).lowercased()
                 for word in label.lowercased().split(whereSeparator: { "@. ".contains($0) }) where word.count > 3 {
                     XCTAssertFalse(text.contains(word), "\(label) reads: \(text)")
@@ -54,7 +54,7 @@ final class ShareCardRendererTests: XCTestCase {
                 .frame(width: ShareCardView.width)
                 .background(.white)
                 .environment(\.colorScheme, .light)
-                .environment(\.concealsAccountNames, concealing)
+                .environment(\.accountConcealment, concealing ? .accounts : .off)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: row))))
             return try recognizedText(in: try XCTUnwrap(bitmap.cgImage)).lowercased()
         }

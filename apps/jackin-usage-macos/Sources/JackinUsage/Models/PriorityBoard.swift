@@ -166,14 +166,15 @@ struct PriorityBoard {
 }
 
 extension WidgetDataStore {
-    func priorityBoard(in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
+    func priorityBoard(in groups: [ProviderMetrics], now: Date, concealment: AccountConcealment = .off) -> PriorityBoard {
         let accounts = accounts(in: groups)
+        let scrubber = concealment.scrubber(labels: accounts.flatMap { [$0] + $0.members }.compactMap(\.provider.accountLabel))
         return PriorityBoard.make(
-            accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
+            accounts: concealment == .emails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
             useItOrLoseIt: showsUseItOrLoseIt, now: now
         ) { account in
             if let message = self.problem(for: account.id) {
-                return .unavailable(hidingEmails ? String(localized: "Current usage unavailable.") : message)
+                return .unavailable(scrubber.scrub(message))
             }
             return self.snapshots[account.id] == nil ? .waiting : .current
         }

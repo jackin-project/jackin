@@ -189,7 +189,7 @@ struct WidgetGroupedListView: View {
         let accounts = live.accounts.filter { accountIDs.contains($0.id) }
         let family = DashboardFamily(id: live.id, provider: accounts[0].provider, accounts: accounts)
         let card = ShareCardView(
-            family: family, plans: plans(for: family), appearance: colorScheme, blursAccountNames: container.hideFromScreenShare.isEnabled
+            family: family, plans: plans(for: family), appearance: colorScheme, concealment: container.hideFromScreenShare.concealment.sharing
         )
         guard ShareCardRenderer.copy(card, named: family.id, to: sharePasteboard) else { return false }
         popover.shareNotice.present()

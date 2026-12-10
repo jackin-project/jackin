@@ -162,12 +162,12 @@ final class DashboardLiveLayoutTests: QuietWindowTestCase {
             let probe = PrivacyProbe()
             let row = Color.clear.frame(width: 40, height: 20)
                 .hoverDetail(hover) { ProbedDetail(probe: probe) }
-                .environment(\.concealsAccountNames, true)
+                .environment(\.accountConcealment, .accounts)
                 .animationReduction(reduceMotion)
             let window = show(row).window
             hover.openDetails()
-            try await waitUntil { probe.concealsAccountNames != nil }
-            XCTAssertEqual(probe.concealsAccountNames, true, "Reduce Motion \(reduceMotion ? "on" : "off")")
+            try await waitUntil { probe.concealment != nil }
+            XCTAssertEqual(probe.concealment, .accounts, "Reduce Motion \(reduceMotion ? "on" : "off")")
             hover.dismiss()
             ReducedMotionPopoverController.dismissAll()
             window.close()
@@ -352,15 +352,15 @@ extension DashboardLiveLayoutTests {
 }
 
 @MainActor private final class PrivacyProbe {
-    var concealsAccountNames: Bool?
+    var concealment: AccountConcealment?
 }
 
 private struct ProbedDetail: View {
     let probe: PrivacyProbe
-    @Environment(\.concealsAccountNames) private var concealsAccountNames
+    @Environment(\.accountConcealment) private var accountConcealment
 
     var body: some View {
-        let _ = probe.concealsAccountNames = concealsAccountNames
+        let _ = probe.concealment = accountConcealment
         Color.clear.frame(width: 20, height: 20)
     }
 }

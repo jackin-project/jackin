@@ -36,13 +36,16 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         limit("Weekly", used: used, resetsAt: resetsAt ?? reset, periodMs: periodMs)
     }
 
-    private func evaluate(_ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil) async {
+    private func evaluate(
+        _ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil, scrubber: AccountScrubber = .off
+    ) async {
         await evaluator.evaluate(
             readings.map { WidgetDescriptor(provider: $0.provider, key: $0.data.title, metricLabel: $0.data.title, sample: $0.data) },
             data: \.sample,
             isOn: on.contains,
             now: now ?? start,
-            providerName: { id in readings.first { $0.provider.id == id }?.provider.fullName ?? id }
+            providerName: { id in readings.first { $0.provider.id == id }?.provider.fullName ?? id },
+            scrubber: scrubber
         )
     }
 
@@ -60,6 +63,14 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         await evaluate(providers.map { ($0, session(used: 75)) })
 
         XCTAssertEqual(posts.map(\.subtitle), ["Claude · Personal Session", "Claude · Work Session"])
+    }
+
+    func testPrivacyModeScrubsEveryAccountLabelOutOfTheQuotaSubtitle() async {
+        let provider = Provider(id: "claude@aaaa", kind: .claude, accountLabel: "Work")
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Work"])
+        await evaluate([(provider, session(used: 40))], scrubber: scrubber)
+        await evaluate([(provider, session(used: 75))], scrubber: scrubber)
+        XCTAssertEqual(posts.map(\.subtitle), ["Claude · \(AccountConcealment.mask) Session"])
     }
 
     func testUnderThirtyPercentFiresOnce() async {

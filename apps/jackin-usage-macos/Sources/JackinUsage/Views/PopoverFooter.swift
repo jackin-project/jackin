@@ -49,13 +49,13 @@ struct PopoverFooter: View {
     }
 
     private var liveBoard: PriorityBoard {
-        dataStore.priorityBoard(in: layout.displayGroups, now: Date(), hidingEmails: !container.hideFromScreenShare.isEnabled)
+        dataStore.priorityBoard(in: layout.displayGroups, now: Date(), concealment: container.hideFromScreenShare.concealment.sharing)
     }
 
     private var copyPriorityButton: some View {
         Button {
             guard ShareCardRenderer.copy(PriorityShareCard(
-                board: liveBoard, now: Date(), appearance: colorScheme, blursAccountNames: container.hideFromScreenShare.isEnabled
+                board: liveBoard, now: Date(), appearance: colorScheme, concealment: container.hideFromScreenShare.concealment.sharing
             ), named: "priority") else { return }
             popover.shareNotice.present()
         } label: {

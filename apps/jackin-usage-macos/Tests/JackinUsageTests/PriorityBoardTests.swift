@@ -288,10 +288,13 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(live.attention.map(\.id), [other.id])
         XCTAssertEqual(live.notices.map(\.message), [failure.message])
         XCTAssertFalse(live.showsClearRow)
-        let shared = store.priorityBoard(in: groups, now: now, hidingEmails: true)
+        let shared = store.priorityBoard(in: groups, now: now, concealment: .emails)
         let notice = try XCTUnwrap(shared.notices.first)
         XCTAssertFalse(notice.provider.fullName.contains(email))
         XCTAssertFalse(notice.message.contains(email))
+        XCTAssertEqual(notice.message, "Replace the token for \(AccountConcealment.mask).")
+        let privacy = try XCTUnwrap(store.priorityBoard(in: groups, now: now, concealment: .accounts).notices.first)
+        XCTAssertEqual(privacy.message, "Replace the token for \(AccountConcealment.mask).", "Privacy Mode scrubs the failure text too")
     }
 
     func testEachAccountWithoutAReadingWaitsInItsOwnRowBesideWhatHasReported() {

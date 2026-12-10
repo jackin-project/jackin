@@ -29,8 +29,8 @@ struct Provider: Identifiable, Hashable {
         return "\(displayName) · \(label)"
     }
 
-    func accessibleName(concealing: Bool) -> String {
-        concealing ? displayName : fullName
+    func accessibleName(under concealment: AccountConcealment) -> String {
+        concealment.blursNames ? displayName : fullName
     }
 
     var labelBesideName: String? {

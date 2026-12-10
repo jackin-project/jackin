@@ -55,6 +55,7 @@ final class AppContainer {
     }
 
     private func refreshPass() async {
+        let concealment = hideFromScreenShare.concealment
         await syncAccounts()
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
@@ -62,7 +63,8 @@ final class AppContainer {
             data: dataStore.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout] id in layout.provider(id: id)?.fullName ?? id }
+            providerName: { [layout, concealment] id in layout.provider(id: id)?.accessibleName(under: concealment) ?? id },
+            scrubber: concealment.scrubber(labels: accounts.compactMap(\.label))
         )
     }
 

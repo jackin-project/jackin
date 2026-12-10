@@ -56,7 +56,7 @@ private struct ReducedMotionPopoverPresenter<PopoverContent: View>: NSViewRepres
 
     func updateNSView(_ nsView: PopoverAnchorView, context: Context) {
         context.coordinator.isPresented = $isPresented
-        let detail = popoverContent().environment(\.concealsAccountNames, context.environment.concealsAccountNames)
+        let detail = popoverContent().environment(\.accountConcealment, context.environment.accountConcealment)
         context.coordinator.update(content: AnyView(detail), anchor: nsView)
     }
 
