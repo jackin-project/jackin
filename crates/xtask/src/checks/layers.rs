@@ -173,7 +173,7 @@ pub const LAYERS: &[LayerRule] = &[
     },
     LayerRule {
         member: "jackin-usage-client",
-        depends: &[],
+        depends: &["jackin-darwin-acl"],
         dev_depends: &["jackin-usage"],
         imports: &[],
     },

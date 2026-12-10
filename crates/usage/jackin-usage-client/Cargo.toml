@@ -21,6 +21,9 @@ tokio-util = { workspace = true }
 unicode-general-category = { workspace = true }
 uuid = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+jackin-darwin-acl = { path = "../jackin-darwin-acl", version = "0.1.0" }
+
 [dev-dependencies]
 jackin-usage = { workspace = true }
 tempfile = { workspace = true }

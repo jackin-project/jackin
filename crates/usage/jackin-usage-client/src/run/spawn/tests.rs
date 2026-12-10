@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 
-use super::{Binary, Entry, Kind, distrust, spawn_inheriting};
+use super::{Binary, Entry, Kind, distrust, spawn_inheriting, trusted_group};
 
 const ME: u32 = 501;
 const OTHER: u32 = 502;
@@ -83,23 +83,53 @@ fn a_directory_owned_by_another_account_is_never_trusted_even_when_sticky() {
 }
 
 #[test]
-fn a_group_writable_directory_is_trusted_only_for_the_admin_or_wheel_group_or_when_sticky() {
+fn a_group_writable_directory_is_trusted_only_for_a_trusted_group_or_when_sticky() {
     let refused = Some("is writable by a group other than admin or wheel");
+    let admin_group = if cfg!(target_os = "macos") {
+        None
+    } else {
+        refused
+    };
     for uid in [ME, ROOT] {
         assert_eq!(
             distrust(directory_of(uid, STAFF, 0o775), ME),
             refused,
             "{uid}"
         );
-        assert_eq!(distrust(directory_of(uid, ADMIN, 0o775), ME), None, "{uid}");
-        assert_eq!(distrust(directory_of(uid, WHEEL, 0o775), ME), None, "{uid}");
+        assert_eq!(
+            distrust(directory_of(uid, ADMIN, 0o775), ME),
+            admin_group,
+            "{uid}"
+        );
+        assert_eq!(
+            distrust(directory_of(uid, WHEEL, 0o775), ME),
+            admin_group,
+            "{uid}"
+        );
         assert_eq!(
             distrust(directory_of(uid, STAFF, 0o1775), ME),
             None,
             "{uid}"
         );
+        assert_eq!(
+            distrust(directory_of(uid, ADMIN, 0o1775), ME),
+            None,
+            "{uid}"
+        );
     }
     assert_eq!(distrust(directory_of(ME, 1000, 0o770), ME), refused);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_admin_and_wheel_groups_are_trusted_on_macos() {
+    assert!(trusted_group(ADMIN) && trusted_group(WHEEL) && !trusted_group(STAFF));
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn no_group_is_trusted_off_macos() {
+    assert!(!trusted_group(ADMIN) && !trusted_group(WHEEL) && !trusted_group(STAFF));
 }
 
 #[test]

@@ -82,6 +82,10 @@ pub(crate) struct Entry {
     pub(crate) mode: u32,
 }
 
+pub(crate) const fn trusted_group(gid: u32) -> bool {
+    cfg!(target_os = "macos") && matches!(gid, ADMIN | WHEEL)
+}
+
 pub(crate) fn distrust(entry: Entry, euid: u32) -> Option<&'static str> {
     if entry.uid != euid && entry.uid != ROOT {
         return Some("is owned by another account");
@@ -98,7 +102,7 @@ pub(crate) fn distrust(entry: Entry, euid: u32) -> Option<&'static str> {
             Some("is writable by anyone")
         }
         Kind::Directory
-            if entry.mode & GROUP_WRITE != 0 && !sticky && !matches!(entry.gid, ADMIN | WHEEL) =>
+            if entry.mode & GROUP_WRITE != 0 && !sticky && !trusted_group(entry.gid) =>
         {
             Some("is writable by a group other than admin or wheel")
         }
@@ -140,10 +144,56 @@ fn stat(of: &Path, binary: &Path) -> Result<Entry, Unusable> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn open_for_acl(of: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open};
+    const EVTONLY: u32 = 0x8000;
+    let base = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    match open(of, OFlags::RDONLY | base, Mode::empty()) {
+        Err(rustix::io::Errno::ACCESS) => Ok(open(
+            of,
+            base | OFlags::from_bits_retain(EVTONLY),
+            Mode::empty(),
+        )?),
+        other => Ok(other?),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn acl_vouch(of: &Path, entry: Entry, euid: u32, binary: &Path) -> Result<(), Unusable> {
+    if entry.kind == Kind::Symlink {
+        return Ok(());
+    }
+    let file = open_for_acl(of).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Unusable::Absent,
+        io::ErrorKind::PermissionDenied => Unusable::Inaccessible(ClientError::NotExecutable {
+            path: binary.to_path_buf(),
+            reason: format!("{}: {error}", of.display()),
+        }),
+        _ => refused(binary, &format!("{}: {error}", of.display())),
+    })?;
+    jackin_darwin_acl::verify_trusted_write_access_for_groups(&file, euid, &[ADMIN, WHEEL]).map_err(
+        |error| {
+            refused(
+                binary,
+                &format!(
+                    "{} grants write access through an ACL: {error}",
+                    of.display()
+                ),
+            )
+        },
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn acl_vouch(_of: &Path, _entry: Entry, _euid: u32, _binary: &Path) -> Result<(), Unusable> {
+    Ok(())
+}
+
 fn vouch(of: &Path, entry: Entry, euid: u32, binary: &Path) -> Result<(), Unusable> {
     match distrust(entry, euid) {
         Some(reason) => Err(refused(binary, &format!("{} {reason}", of.display()))),
-        None => Ok(()),
+        None => acl_vouch(of, entry, euid, binary),
     }
 }
 

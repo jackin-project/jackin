@@ -377,3 +377,25 @@ async fn an_install_is_checked_again_before_every_run_and_before_a_script() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_candidate_with_a_write_acl_for_everyone_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = subdir(root.path(), "bin");
+    let program = copy_jackin(&dir, 0o755);
+    find(&environment(&[&dir], &[]), &ClientConfig::default())
+        .await
+        .expect("a candidate without an ACL is trusted");
+    let status = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone allow write"])
+        .arg(&program)
+        .status()
+        .expect("chmod");
+    assert!(status.success());
+    let result = find(&environment(&[&dir], &[]), &ClientConfig::default()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
+}

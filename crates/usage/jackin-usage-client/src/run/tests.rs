@@ -684,3 +684,55 @@ async fn output_written_before_the_drain_deadline_is_kept_when_the_reader_was_st
     }
     starver.await.expect("join");
 }
+
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::process::Command;
+
+    use super::{Binary, chmod, refused, tool_in};
+
+    fn grant(path: &std::path::Path, rule: &str) {
+        let status = Command::new("/bin/chmod")
+            .args(["+a", rule])
+            .arg(path)
+            .status()
+            .expect("chmod");
+        assert!(status.success(), "chmod +a {rule}");
+    }
+
+    #[test]
+    fn a_write_acl_for_everyone_on_the_binary_or_any_ancestor_refuses_the_binary() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tool = tool_in(&root.path().join("a/b"));
+        Binary::check(&tool).expect("no ACL");
+        grant(&tool, "everyone allow write");
+        assert!(refused(Binary::check(&tool)));
+        Command::new("/bin/chmod")
+            .args(["-N"])
+            .arg(&tool)
+            .status()
+            .expect("chmod -N");
+        Binary::check(&tool).expect("ACL removed");
+        for rule in ["everyone allow add_file", "everyone allow delete_child"] {
+            let ancestor = root.path().join("a");
+            grant(&ancestor, rule);
+            assert!(refused(Binary::check(&tool)), "{rule}");
+            Command::new("/bin/chmod")
+                .args(["-N"])
+                .arg(&ancestor)
+                .status()
+                .expect("chmod -N");
+        }
+        chmod(&root.path().join("a"), 0o755);
+        Binary::check(&tool).expect("clean again");
+    }
+
+    #[test]
+    fn a_read_acl_or_an_admin_write_acl_is_trusted() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tool = tool_in(&root.path().join("a"));
+        grant(&tool, "everyone allow read,execute");
+        grant(&tool, "group:admin allow write");
+        Binary::check(&tool).expect("read grant and admin write grant");
+    }
+}

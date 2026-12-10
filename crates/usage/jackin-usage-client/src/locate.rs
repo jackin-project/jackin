@@ -352,7 +352,6 @@ pub async fn locate_in(
     locate_in_at(environment, config, cancel, Instant::now()).await
 }
 
-/// `locate_in` with the clock injected, so a test can age the remembered login probe failures.
 #[doc(hidden)]
 pub async fn locate_in_at(
     environment: &Environment,
