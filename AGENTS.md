@@ -16,7 +16,7 @@ Keep this section identical in all four repositories. Write the rules for one re
 
 ## Code
 
-- Do not write comments in code. The only exceptions are SPDX license headers, shebang lines, parser directives such as the Dockerfile `# syntax=` line, and files that a repository generator writes and verifies. In Swift, write regex literals as `#/…/#` and put spaces on both sides of the infix `/`; the comment gate rejects every other bare `/`.
+- Do not write comments in code. The only exceptions are SPDX license headers, shebang lines, parser directives such as the Dockerfile `# syntax=` line, and files that a repository generator writes and verifies.
 - Write clap help text with `#[command(about = "...")]` and `#[arg(help = "...")]`. Do not use doc comments for help text.
 - Before you fix a bug, find why the design permitted it. Find whether the same design permits related bugs. Fix the cause. Do not fix only the symptom.
 - Judge work by correctness, consistency, and fit. Do not keep a known-wrong state because of cost or effort.
@@ -50,3 +50,4 @@ Keep this section identical in all four repositories. Write the rules for one re
 - velnor-gen writes `.github/workflows/` from `.velnor/rust-ci.toml`. Do not edit the generated files. Run `velnor-gen generate`.
 - The console uses the public `termrock` facade and `jackin-console` from the same pinned revision of [Termrock](https://github.com/tailrocks/termrock) main (decision D27). Extend reusable components in their owning Termrock crates and Jackin screens in its console app. Preserve approved visuals through the upstream review process.
 - Use only `op` for 1Password. Never write a secret in a file, a log, a label, a commit, or the trail.
+- The comment gate reads Swift files by their `.swift` extension only. In Swift, write regex literals as `#/…/#` and put spaces on both sides of the infix `/`; the gate rejects every other bare `/`. A file with no known extension that starts with `#!` must have one of six exact shell shebangs (see `rewrite/API.md`) or the gate rejects it.

@@ -21,12 +21,21 @@ impl Check for CommentsCheck {
             if file.is_third_party_source() || file.is_generated() {
                 continue;
             }
+            if file.kind() == FileKind::UnsupportedShebang {
+                violations.push(Violation::at_line(
+                    self.step(),
+                    file.path(),
+                    1,
+                    UNSUPPORTED_SHEBANG_MESSAGE,
+                ));
+            }
             let (found, uncertain, bare_slash) = match file.kind() {
                 FileKind::Rust => lexed_comments(lex_rust(file.text())),
                 FileKind::Swift => lexed_comments(lex_swift(file.text())),
                 FileKind::Toml => (toml_comments(file.text()), Vec::new(), Vec::new()),
                 FileKind::Shell => (shell_comments(file.text()), Vec::new(), Vec::new()),
                 FileKind::Dockerfile => (dockerfile_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::UnsupportedShebang => (Vec::new(), Vec::new(), Vec::new()),
             };
             violations.extend(
                 uncertain.into_iter().map(|line| {
@@ -58,6 +67,8 @@ const UNCERTAIN_MESSAGE: &str =
 const BARE_SLASH_MESSAGE: &str =
     "Swift: put spaces around / (division) or write a regex literal as #/…/#";
 
+const UNSUPPORTED_SHEBANG_MESSAGE: &str = "unsupported shebang: give the file a known extension";
+
 const COPYRIGHT_HOLDERS: [&str; 2] = ["Alexey Zhokhov", "Robin Ebers"];
 
 const LICENSE_TAG: &str = concat!("SPDX-License", "-Identifier:");
@@ -82,6 +93,7 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
             }
         }
         FileKind::Rust | FileKind::Swift | FileKind::Toml => header,
+        FileKind::UnsupportedShebang => false,
     }
 }
 

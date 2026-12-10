@@ -239,12 +239,6 @@ pub enum CiError {
     Metadata(String),
     #[error("git ls-files failed: {}", plain(.0))]
     ListFiles(String),
-    #[error(
-        "unknown shebang interpreter {} in {}: add it to the map in repo.rs",
-        plain(.interpreter),
-        plain(.path)
-    )]
-    UnknownShebang { path: String, interpreter: String },
     #[error(transparent)]
     Io(#[from] io::Error),
 }
