@@ -349,10 +349,13 @@ final class SettingsTests: XCTestCase {
         let container = AppContainer(source: RecordingSource(accountList: [Account(kind: .claude, label: label)]), defaults: defaults)
         await container.refreshNow()
         let texts = [failureText, binary, home.path]
-        XCTAssertEqual(texts.map(container.dataStore.concealed.scrub), texts, "nothing is hidden while Privacy Mode is off")
+        let before = JackinSettingsTexts(scrubber: container.dataStore.concealed.scrubber)
+        XCTAssertEqual(texts.map(before.failure), texts, "nothing is hidden while Privacy Mode is off")
+        XCTAssertEqual(before.binary(binary), binary)
 
         container.hideFromScreenShare.isEnabled = true
-        for text in texts.map(container.dataStore.concealed.scrub) {
+        let hidden = JackinSettingsTexts(scrubber: container.dataStore.concealed.scrubber)
+        for text in texts.map(hidden.failure) + [hidden.binary(binary), hidden.configDirectory(draft: home.path, saved: nil)].compactMap({ $0 }) {
             XCTAssertFalse(text.contains(label), text)
             XCTAssertTrue(text.contains(AccountConcealment.mask), text)
         }

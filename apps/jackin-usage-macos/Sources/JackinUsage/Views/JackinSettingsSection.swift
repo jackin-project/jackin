@@ -39,10 +39,11 @@ struct JackinSettingsSection: View {
     var body: some View {
         @Bindable var settings = container.jackin
         let connection = container.connection
+        let texts = JackinSettingsTexts(scrubber: concealed.scrubber)
         Section {
             LabeledContent {
                 HStack(spacing: 8) {
-                    Text(settings.binaryPath.map(concealed.scrub) ?? String(localized: "Automatic"))
+                    Text(texts.binary(settings.binaryPath) ?? String(localized: "Automatic"))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -68,14 +69,14 @@ struct JackinSettingsSection: View {
                 }
             }
             if case .settingsInvalid(let message) = connection.detection {
-                Text(concealed.scrub(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+                Text(texts.failure(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
             }
             LabeledContent("Schema") {
                 Text(connection.info.map { String($0.schema) } ?? String(localized: "Not detected")).foregroundStyle(.secondary)
             }
             LabeledContent {
                 TextField("Config Directory", text: Binding(
-                    get: { concealed.scrub(configDraft ?? settings.configDirectory ?? "") },
+                    get: { texts.configDirectory(draft: configDraft, saved: settings.configDirectory) },
                     set: { configDraft = $0 }
                 ), prompt: Text("Default"))
                     .focused($editsConfig)
@@ -88,7 +89,7 @@ struct JackinSettingsSection: View {
                 SettingsTitle("Config Directory", info: "Sets XDG_CONFIG_HOME for jackin. Leave empty to use the default.")
             }
             if let editFailure {
-                Text(concealed.scrub(editFailure)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+                Text(texts.failure(editFailure)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
             }
             Picker("Refresh Interval", selection: $settings.refreshInterval) {
                 ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -100,7 +101,7 @@ struct JackinSettingsSection: View {
                 }
                 .disabled(connection.test == .running)
             } label: {
-                testResult(connection.test)
+                testResult(connection.test, texts: texts)
             }
         } header: {
             Text("Jackin")
@@ -132,7 +133,7 @@ struct JackinSettingsSection: View {
     }
 
     @ViewBuilder
-    private func testResult(_ state: JackinConnectionStatus.TestState) -> some View {
+    private func testResult(_ state: JackinConnectionStatus.TestState, texts: JackinSettingsTexts) -> some View {
         switch state {
         case .idle:
             EmptyView()
@@ -141,7 +142,7 @@ struct JackinSettingsSection: View {
         case .passed(let info):
             Text("Connected to jackin \(info.version)").foregroundStyle(.secondary)
         case .failed(let message):
-            Text(concealed.scrub(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+            Text(texts.failure(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
