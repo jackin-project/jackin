@@ -35,6 +35,7 @@ struct PriorityBoardList: View {
     var runner: (any TerminalActionRunning)?
     var onRefresh: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     @State private var expandedSpend: Set<String> = []
 
@@ -351,7 +352,7 @@ struct PriorityBoardList: View {
 
     private func accountSubtitle(_ provider: Provider) -> some View {
         Text(provider.accountName)
-            .accessibilityLabel(provider.fullName)
+            .accessibilityLabel(provider.accessibleName(concealing: concealsAccountNames))
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .accountNameStyle(of: provider)
@@ -423,7 +424,7 @@ struct PriorityBoardList: View {
                 .padding(.horizontal, 4)
                 .accessibilityElement()
                 .accessibilityLabel("Waiting for Usage")
-                .accessibilityValue(provider.fullName)
+                .accessibilityValue(provider.accessibleName(concealing: concealsAccountNames))
             }
         }
     }

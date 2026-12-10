@@ -28,7 +28,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 ## Counts
 
 - Sources: 104 kept (56 mechanical, 48 adapted), 115 removed, 8 new
-- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 5 new
+- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 6 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -332,26 +332,27 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views. `UseItOrLoseItPriorityTests.swift` is deleted: the pace-based Use It or Lose It it covered is replaced by Spend First, covered by `CopyPriorityTests` and `QuotaNotificationEvaluatorTests`.
 
-## New files (13)
+## New files (14)
 
 Apache-2.0 (written for this port):
 
-- `Sources/JackinUsage/Models/ProviderKind.swift`
-- `Sources/JackinUsage/Resources/Localizable.xcstrings`
 - `Sources/JackinUsage/Models/AccountAttention.swift`
 - `Sources/JackinUsage/Models/MenuBarDefault.swift`
 - `Sources/JackinUsage/Models/SpendFirst.swift`
 - `Sources/JackinUsage/Stores/UsageSource.swift`
 - `Sources/JackinUsage/Support/TerminalActionRunning.swift`
 - `Tests/JackinUsageTests/AccountAttentionTests.swift`
+- `Tests/JackinUsageTests/AccountNameConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 - `Tests/JackinUsageTests/CopyPriorityTests.swift`
 - `Tests/JackinUsageTests/MenuBarDefaultTests.swift`
 - `Tests/JackinUsageTests/SpendFirstFixture.swift`
 
-MIT (derived from upstream `Support/ProviderParse.swift`, carries both copyright lines):
+MIT (derived from upstream, carries both copyright lines; the catalog is JSON, so `REUSE.toml` carries them):
 
-- `Sources/JackinUsage/Support/NumberParse.swift`
+- `Sources/JackinUsage/Models/ProviderKind.swift` (upstream `ProviderKind`)
+- `Sources/JackinUsage/Resources/Localizable.xcstrings` (upstream `Localizable.xcstrings`)
+- `Sources/JackinUsage/Support/NumberParse.swift` (upstream `Support/ProviderParse.swift`)
 
 `Resources/` is a `.copy` resource of the `JackinUsage` target (the scaffold manifest of #1434), so `Localizable.xcstrings` ships uncompiled in the module resource bundle; `String(localized:)` falls back to the English key until the app bundle build compiles the catalog (#1434).
 

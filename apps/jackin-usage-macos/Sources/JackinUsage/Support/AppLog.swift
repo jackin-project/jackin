@@ -15,6 +15,8 @@ enum LogTag: String, Sendable {
 }
 
 enum AppLog {
+    static let subsystem = "com.jackin-project.usage"
+
     private enum Level {
         case error, warn, notice, info, debug
 
@@ -60,7 +62,7 @@ enum AppLog {
         loggerLock.lock()
         defer { loggerLock.unlock() }
         if let existing = loggers[tag] { return existing }
-        let logger = Logger(subsystem: "com.jackin-project.usage", category: tag)
+        let logger = Logger(subsystem: subsystem, category: tag)
         loggers[tag] = logger
         return logger
     }

@@ -25,6 +25,12 @@ final class NotificationSettingsTests: QuietWindowTestCase {
         XCTAssertEqual(opened, [expected])
     }
 
+    func testTheNotificationSettingsLinkFallsBackWithoutABundleIdentifier() throws {
+        let known = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id="
+        XCTAssertEqual(SettingsScreen.notificationSettingsURL(bundleIdentifier: "org.example.app")?.absoluteString, known + "org.example.app")
+        XCTAssertEqual(SettingsScreen.notificationSettingsURL(bundleIdentifier: nil)?.absoluteString, known + AppLog.subsystem)
+    }
+
     private func buttons(in view: NSView) -> [NSObject] {
         accessibilityNodes(in: view).filter { $0.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue }
     }
