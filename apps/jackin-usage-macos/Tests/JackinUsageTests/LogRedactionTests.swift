@@ -44,4 +44,25 @@ final class LogRedactionTests: XCTestCase {
             "read [PATH] and [PATH] failed"
         )
     }
+
+    func testAHugeRepeatedTokenPrefixIsCappedAndRedactedInLinearTime() {
+        let message = String(repeating: "eyJ", count: 7_000)
+        let start = Date()
+        let redacted = LogRedaction.redactLogMessage(message)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertEqual(redacted.unicodeScalars.count, AccountScrubber.maxLength + 1)
+        XCTAssertTrue(redacted.hasSuffix(ScrubbedText.ellipsis))
+    }
+
+    func testAJWTBuriedAfterBrokenOnesIsStillRedactedAndAShortMessageIsNotTruncated() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+        XCTAssertEqual(LogRedaction.redactLogMessage("eyJaaa.bbb eyJ.x.y eyJa..c \(token)! end"), "eyJaaa.bbb eyJ.x.y eyJa..c [REDACTED]! end")
+        XCTAssertEqual(LogRedaction.redactLogMessage("a \(token) b \(token)"), "a [REDACTED] b [REDACTED]")
+    }
+
+    func testAMessageLongerThanTheCapIsCutBeforeAnyPatternRuns() {
+        let secret = "sk-" + String(repeating: "k", count: 20)
+        let message = String(repeating: " ", count: AccountScrubber.maxLength) + secret
+        XCTAssertEqual(LogRedaction.redactLogMessage(message), String(repeating: " ", count: AccountScrubber.maxLength) + ScrubbedText.ellipsis)
+    }
 }

@@ -224,6 +224,8 @@ final class WidgetDataStore {
 
     var concealed: ConcealedUsage { concealed(under: concealment) }
 
+    var concealedForSharing: ConcealedUsage { concealed(under: concealment.sharing) }
+
     func concealed(under concealment: AccountConcealment) -> ConcealedUsage {
         ConcealedUsage(scrubber: concealment.scrubber(labels: providersByID.values.compactMap { $0.provider.accountLabel }), store: self)
     }

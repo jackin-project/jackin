@@ -41,4 +41,15 @@ final class HideFromScreenShareSettingTests: XCTestCase {
         setting.isEnabled = true
         XCTAssertEqual(withdrawals, 2)
     }
+
+    func testLaunchingWithPrivacyModeAlreadyOnWithdrawsNotificationsDeliveredBefore() {
+        let defaults = isolatedDefaults()
+        var withdrawals = 0
+        _ = HideFromScreenShareSetting(defaults: defaults) { withdrawals += 1 }
+        XCTAssertEqual(withdrawals, 0, "off at launch leaves delivered notifications alone")
+
+        defaults.set(true, forKey: HideFromScreenShareSetting.key)
+        _ = HideFromScreenShareSetting(defaults: defaults) { withdrawals += 1 }
+        XCTAssertEqual(withdrawals, 1)
+    }
 }
