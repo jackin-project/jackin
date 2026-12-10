@@ -10,6 +10,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var container: AppContainer?
     private var statusItemController: StatusItemController?
     private var singleInstanceLock: SingleInstanceLock.Token?
+    private let makeSource: @MainActor () -> any UsageSource
+
+    init(makeSource: @escaping @MainActor () -> any UsageSource) {
+        self.makeSource = makeSource
+        super.init()
+    }
+
+    public override convenience init() {
+        self.init(makeSource: { EmptyUsageSource() })
+    }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         AppLog.bootstrap()
@@ -31,7 +41,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.disableRelaunchOnLogin()
         AppearanceSetting.applyCurrent()
-        let container = AppContainer()
+        let container = AppContainer(source: makeSource())
         self.container = container
         container.startRefreshing()
         statusItemController = StatusItemController(container: container)

@@ -29,7 +29,7 @@ protocol ProviderRuntime: AnyObject {
 final class SourceRuntime: ProviderRuntime {
     let provider: Provider
     let widgetDescriptors: [WidgetDescriptor]
-    private let account: Account
+    let account: Account
     private let source: any UsageSource
 
     init(account: Account, descriptors: [WidgetDescriptor], source: any UsageSource) {
