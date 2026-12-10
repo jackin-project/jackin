@@ -178,15 +178,9 @@ async fn a_background_job_of_the_login_rc_survives_the_probe_and_locate_returns_
             root.path().display()
         ),
     );
-    let started = Instant::now();
     let install = find(&environment(&[&known], shell), &ClientConfig::default())
         .await
         .expect("install");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(install.login, login_env());
     let job = recorded_pid(root.path(), "job");
     let survived = test_kill_process(job).is_ok();

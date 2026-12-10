@@ -127,7 +127,7 @@ async fn run_script(config: &ClientConfig, action: &TerminalAction) -> (Option<i
     let file = root.path().join(&script.file_name);
     std::fs::write(&file, &script.body).expect("write");
     let out = root.path().join("stderr");
-    let status = std::process::Command::new("/bin/sh")
+    let status = tokio::process::Command::new("/bin/sh")
         .arg(&file)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_CACHE_HOME")
@@ -135,6 +135,7 @@ async fn run_script(config: &ClientConfig, action: &TerminalAction) -> (Option<i
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(&out).expect("stderr file"))
         .status()
+        .await
         .expect("sh");
     assert!(!file.exists(), "the script removes itself");
     (
