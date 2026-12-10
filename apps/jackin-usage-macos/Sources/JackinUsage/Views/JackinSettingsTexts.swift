@@ -3,54 +3,113 @@
 
 import Foundation
 
+struct UserIdentity: Equatable, Sendable {
+    var shortName: String
+    var fullName: String
+
+    static var current: UserIdentity { UserIdentity(shortName: NSUserName(), fullName: NSFullUserName()) }
+
+    var labels: [String] {
+        let parts = fullName.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count >= 3 }
+        return [shortName, fullName] + parts
+    }
+}
+
 enum HomeDirectoryMask {
-    private static let usersFolder = Array("/Users/".unicodeScalars)
-    private static let delimiters = Set("\"'()<>[],;:=".unicodeScalars)
+    private static let usersFolder = Array("users".unicodeScalars)
+    private static let delimiters = Set("\"'`()<>[]{},;:=|\\".unicodeScalars)
 
     static func masked(_ text: String, home: String) -> String {
         let scalars = Array(text.unicodeScalars)
-        let homeScalars = Array(home.unicodeScalars)
+        let homeParts = home.split(separator: "/").map { Array($0.unicodeScalars) }
         var output = String.UnicodeScalarView()
         var index = 0
         while index < scalars.count {
-            guard scalars[index] == "/", startsPath(scalars, at: index) else {
+            guard scalars[index] == "/" else {
                 output.append(scalars[index])
                 index += 1
                 continue
             }
-            if homeScalars.count > 1, scalars[index...].starts(with: homeScalars), endsName(scalars, at: index + homeScalars.count) {
+            let start = runEnd(scalars, from: index)
+            if !homeParts.isEmpty, !followsWord(scalars, before: index), let end = matchEnd(scalars, from: start, parts: homeParts) {
                 output.append("~")
-                index += homeScalars.count
-            } else if scalars[index...].starts(with: usersFolder), let end = nameEnd(scalars, from: index + usersFolder.count) {
-                output.append(contentsOf: usersFolder)
-                output.append(contentsOf: AccountConcealment.mask.unicodeScalars)
                 index = end
-            } else {
+            } else if let folder = folderMatch(scalars, from: start) {
                 output.append("/")
-                index += 1
+                output.append(contentsOf: scalars[folder.name])
+                output.append("/")
+                output.append(contentsOf: AccountConcealment.mask.unicodeScalars)
+                index = folder.end
+            } else {
+                output.append(contentsOf: scalars[index..<start])
+                index = start
             }
         }
         return String(output)
     }
 
-    private static func startsPath(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
-        index == 0 || scalars[index - 1].properties.isWhitespace || delimiters.contains(scalars[index - 1])
+    private static func runEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int {
+        var end = index
+        while end < scalars.count {
+            if scalars[end] == "/" {
+                end += 1
+            } else if scalars[end] == ".", end + 1 < scalars.count, scalars[end + 1] == "/" {
+                end += 2
+            } else {
+                break
+            }
+        }
+        return end
+    }
+
+    private static func followsWord(_ scalars: [Unicode.Scalar], before index: Int) -> Bool {
+        ScrubbedText.nearestScalar(in: scalars, from: index - 1, step: -1).map(ScrubbedText.isWord) ?? false
+    }
+
+    private static func lowered(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+        let mapped = scalar.properties.lowercaseMapping.unicodeScalars
+        return mapped.count == 1 ? mapped[mapped.startIndex] : scalar
+    }
+
+    private static func matches(_ scalars: [Unicode.Scalar], at index: Int, _ part: [Unicode.Scalar]) -> Bool {
+        index + part.count <= scalars.count && zip(scalars[index...], part).allSatisfy { lowered($0) == lowered($1) }
+    }
+
+    private static func matchEnd(_ scalars: [Unicode.Scalar], from start: Int, parts: [[Unicode.Scalar]]) -> Int? {
+        var index = start
+        for (position, part) in parts.enumerated() {
+            guard matches(scalars, at: index, part) else { return nil }
+            index += part.count
+            if position < parts.count - 1 {
+                let next = runEnd(scalars, from: index)
+                guard next > index else { return nil }
+                index = next
+            }
+        }
+        return endsName(scalars, at: index) ? index : nil
+    }
+
+    private static func folderMatch(_ scalars: [Unicode.Scalar], from start: Int) -> (name: Range<Int>, end: Int)? {
+        guard matches(scalars, at: start, usersFolder) else { return nil }
+        let afterFolder = start + usersFolder.count
+        let nameStart = runEnd(scalars, from: afterFolder)
+        guard nameStart > afterFolder, scalars[afterFolder] == "/" else { return nil }
+        var end = nameStart
+        while end < scalars.count, !endsName(scalars, at: end) { end += 1 }
+        return end > nameStart ? (start..<afterFolder, end) : nil
     }
 
     private static func endsName(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
-        index == scalars.count || scalars[index] == "/" || scalars[index].properties.isWhitespace || delimiters.contains(scalars[index])
-    }
-
-    private static func nameEnd(_ scalars: [Unicode.Scalar], from start: Int) -> Int? {
-        var end = start
-        while end < scalars.count, !endsName(scalars, at: end) { end += 1 }
-        return end > start ? end : nil
+        guard index < scalars.count else { return true }
+        let scalar = scalars[index]
+        return scalar == "/" || scalar.properties.isWhitespace || delimiters.contains(scalar) || ScrubbedText.isFormat(scalar)
     }
 }
 
 struct JackinSettingsTexts: Sendable {
     let scrubber: AccountScrubber
     var home = NSHomeDirectory()
+    var identity = UserIdentity.current
 
     func binary(_ path: String?) -> String? { path.map(visible) }
 
@@ -60,6 +119,6 @@ struct JackinSettingsTexts: Sendable {
 
     private func visible(_ text: String) -> String {
         guard scrubber.concealment != .off else { return text }
-        return scrubber.scrub(HomeDirectoryMask.masked(text, home: home))
+        return scrubber.adding(identity.labels).scrub(HomeDirectoryMask.masked(text, home: home))
     }
 }

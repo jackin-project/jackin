@@ -8,8 +8,10 @@ final class JackinSettingsTextsTests: XCTestCase {
     private let mask = AccountConcealment.mask
     private let home = "/Users/bob"
 
-    private func texts(_ concealment: AccountConcealment, labels: [String] = [], home: String? = nil) -> JackinSettingsTexts {
-        JackinSettingsTexts(scrubber: concealment.scrubber(labels: labels), home: home ?? self.home)
+    private let identity = UserIdentity(shortName: "bob", fullName: "Robert Jo Builder")
+
+    private func texts(_ concealment: AccountConcealment, labels: [String] = [], home: String? = nil, identity: UserIdentity? = nil) -> JackinSettingsTexts {
+        JackinSettingsTexts(scrubber: concealment.scrubber(labels: labels), home: home ?? self.home, identity: identity ?? self.identity)
     }
 
     func testTheHomeDirectoryCollapsesToATildeAndOtherUsersFoldersAreMasked() {
@@ -23,8 +25,66 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(HomeDirectoryMask.masked("/var/root/bin and /Users/bob", home: "/var/root"), "~/bin and /Users/\(mask)")
     }
 
+    func testTheUsersFolderIsMaskedWhereverItAppearsAndTheHomeCollapsesUnlessAWordPrecedesIt() {
+        let cases: [(String, String)] = [
+            ("file:///Users/alice/x", "file:/Users/\(mask)/x"),
+            ("file:///Users/bob/x", "file:~/x"),
+            ("`/Users/alice/x`", "`/Users/\(mask)/x`"),
+            ("`/Users/bob/x`", "`~/x`"),
+            ("{/Users/alice}", "{/Users/\(mask)}"),
+            ("{/Users/bob}", "{~}"),
+            ("a|/Users/alice/x", "a|/Users/\(mask)/x"),
+            ("a|/Users/bob/x", "a|~/x"),
+            ("\\/Users/alice/x", "\\/Users/\(mask)/x"),
+            ("\\/Users/bob/x", "\\~/x"),
+            ("\u{200B}/Users/alice/x", "\u{200B}/Users/\(mask)/x"),
+            ("\u{200B}/Users/bob/x", "\u{200B}~/x"),
+            ("-I/Users/alice/inc", "-I/Users/\(mask)/inc"),
+            ("-I/Users/bob/inc", "-I/Users/\(mask)/inc"),
+            ("x/Users/bob", "x/Users/\(mask)"),
+            ("/Volumes/X/Users/alice/x", "/Volumes/X/Users/\(mask)/x"),
+            ("/Volumes/X/Users/bob/x", "/Volumes/X/Users/\(mask)/x"),
+            ("/System/Volumes/Data/Users/alice/x", "/System/Volumes/Data/Users/\(mask)/x"),
+            ("/System/Volumes/Data/Users/bob/x", "/System/Volumes/Data/Users/\(mask)/x"),
+            ("//Users//alice//x", "/Users/\(mask)//x"),
+            ("//Users//bob//x", "~//x"),
+            ("/./Users/./alice/./x", "/Users/\(mask)/./x"),
+            ("/./Users/./bob/./x", "~/./x"),
+            ("/Users//x", "/Users/\(mask)"),
+            ("/users/ALICE.q/x", "/users/\(mask)/x"),
+            ("/USERS/BOB/x", "~/x"),
+            ("/Users/bobby", "/Users/\(mask)"),
+            ("/Users/bob\u{200B}x", "~\u{200B}x"),
+            ("/Users/alice\u{200B}x", "/Users/\(mask)\u{200B}x"),
+            ("x\u{0301}/Users/bob/x", "x\u{0301}/Users/\(mask)/x"),
+            ("\u{0301}/Users/bob/x", "\u{0301}~/x"),
+            (" \u{0301}/Users/bob/x", " \u{0301}~/x"),
+            ("/Users/Jane Doe/bin", "/Users/\(mask) Doe/bin"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+        XCTAssertEqual(HomeDirectoryMask.masked("/var//root/./bin and /var/root", home: "/var/root"), "~/./bin and ~")
+    }
+
+    func testTheUserNameIsMaskedInAnyFormWhilePrivacyModeIsOn() {
+        let on = texts(.accounts)
+        XCTAssertEqual(on.failure("signed in as bob (Robert Builder)"), "signed in as \(mask) (\(mask) \(mask))")
+        XCTAssertEqual(on.failure("Hello BOB, robert and Jo, builder."), "Hello \(mask), \(mask) and Jo, \(mask).")
+        XCTAssertEqual(on.failure("bobby bob2 xbob"), "bobby bob2 xbob")
+        XCTAssertEqual(on.failure("/Users/bob/Robert/x"), "~/\(mask)/x")
+        XCTAssertEqual(on.failure("user=bob\u{0301}"), "user=\(mask)")
+        XCTAssertEqual(on.failure("\u{0301}bob and \u{0301}Robert"), "\u{0301}\(mask) and \u{0301}\(mask)")
+        let jane = UserIdentity(shortName: "bob", fullName: "Jane Doe")
+        XCTAssertEqual(texts(.accounts, home: "/Users/Jane Doe", identity: jane).binary("/Users/Jane Doe/bin/jackin"), "~/bin/jackin")
+        XCTAssertEqual(texts(.accounts, identity: jane).binary("/Users/Jane Doe/bin/jackin"), "/Users/\(mask) \(mask)/bin/jackin")
+        XCTAssertEqual(texts(.off).failure("bob /Users/bob/x"), "bob /Users/bob/x")
+        XCTAssertEqual(texts(.accounts, identity: UserIdentity(shortName: "", fullName: "")).failure("a b /x"), "a b /x")
+        XCTAssertEqual(UserIdentity(shortName: "bob", fullName: "Robert Jo Builder").labels, ["bob", "Robert Jo Builder", "Robert", "Builder"])
+    }
+
     func testOtherPathsAndWordsStayAsTheyAre() {
-        for text in ["/opt/homebrew/bin/jackin", "/Users/", "/Users//x", "x/Users/bob", "Users/bob/x", "no path here", ""] {
+        for text in ["/opt/homebrew/bin/jackin", "/Users/", "Users/bob/x", "http://example.com/a//b/./c", "no path here", ""] {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), text, text)
         }
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/bob/x", home: "/"), "/Users/\(mask)/x", "the root is never a home folder")
