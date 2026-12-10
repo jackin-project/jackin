@@ -30,6 +30,7 @@ struct AccountDetailView: View {
                     )
                 }
                 metricsCard
+                historySection
                 detailsSection
                 AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure)
             }
@@ -54,6 +55,26 @@ struct AccountDetailView: View {
             }
             .frame(height: DashboardGrid.captionHeight)
             .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        let rows = accountUUID.flatMap { id in layout.provider(id: providerID).map { details.historyRows(for: id, provider: $0) } } ?? []
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionLabel("History")
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { row in
+                        DashboardLiveRow(line: row.line, breakdown: row.breakdown)
+                    }
+                }
+                .padding(.horizontal, DashboardGrid.cardPadding)
+                .padding(.top, DashboardGrid.cardTopPadding)
+                .padding(.bottom, DashboardGrid.cardBottomPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface()
+            }
         }
     }
 

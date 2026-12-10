@@ -1,0 +1,184 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import XCTest
+@testable import JackinUsage
+
+private actor Gate {
+    private var isOpen = false
+    private(set) var waiting = 0
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        waiting += 1
+        await withCheckedContinuation { continuations.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        continuations.forEach { $0.resume() }
+        continuations = []
+    }
+}
+
+private func input(_ account: UUID, lines: [String] = [], history: HistoryInput? = nil, spend: PeriodSpendInput? = nil) -> JackinDetailsInput {
+    JackinDetailsInput(account: account, lines: lines, resets: [], history: history, periodSpend: spend)
+}
+
+private struct StubDetails: AccountDetailsProviding {
+    let handler: @Sendable (UUID) async throws -> JackinDetailsInput
+
+    func details(for account: UUID) async throws -> JackinDetailsInput { try await handler(account) }
+}
+
+@MainActor
+final class AccountDetailsStoreTests: XCTestCase {
+    private let asOf = Date(timeIntervalSince1970: 1_796_866_262)
+    private let account = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+
+    private func makeStore(_ handler: @escaping @Sendable (UUID) async throws -> JackinDetailsInput) -> AccountDetailsStore {
+        AccountDetailsStore(source: StubDetails(handler: handler), now: { [asOf] in asOf })
+    }
+
+    func testLoadedHistoryAndPeriodSpendReachTheRowsTheAccountPageRenders() async throws {
+        let codex = Provider(id: "codex@00000002", kind: .codex)
+        let openrouter = Provider(id: "openrouter@00000014", kind: .openrouter)
+        let ranges = HistoryInput(
+            today: HistoryRangeInput(observedDays: 1),
+            yesterday: HistoryRangeInput(observedDays: 1, totals: ["tokens": 2_000, "turns": 7, "spend": 9], byModel: ["gpt-6": ["turns": 7]]),
+            last30: HistoryRangeInput(observedDays: 30, totals: ["tokens": 90_000, "turns": 400])
+        )
+        let spend = PeriodSpendInput(today: ["spend": "0"], thisWeek: ["spend": "0.5"], thisMonth: ["spend": "1.25"])
+        let ranged = account
+        let store = makeStore { [ranged] id in id == ranged ? input(id, history: ranges) : input(id, spend: spend) }
+        let other = UUID()
+        XCTAssertEqual(store.historyRows(for: account, provider: codex).count, 0, "nothing renders before the details load")
+
+        await store.load(account)
+        await store.load(other)
+
+        let tokenRows = store.historyRows(for: account, provider: codex)
+        XCTAssertEqual(tokenRows.map(\.id), ["codex@00000002.history/today", "codex@00000002.history/yesterday", "codex@00000002.history/last30"])
+        let last30 = try XCTUnwrap(tokenRows.last)
+        XCTAssertEqual(last30.line.data.values.map(\.number), [90_000, 400])
+        XCTAssertTrue(last30.line.data.hasData)
+        XCTAssertNotNil(last30.breakdown)
+        XCTAssertEqual(tokenRows[1].line.data.values.map(\.number), [2_000, 7], "range spend is never shown")
+
+        let spendRows = store.historyRows(for: other, provider: openrouter)
+        XCTAssertEqual(spendRows.map(\.line.descriptor.key), ["history/spendToday", "history/spendWeek", "history/spendMonth"])
+        XCTAssertEqual(spendRows.map { $0.line.data.values.map(\.number) }, [[0], [0.5], [1.25]])
+    }
+
+    func testDetailsWithoutHistoryRenderNoRows() async {
+        let store = makeStore { input($0, lines: ["Plan · Pro"]) }
+        await store.load(account)
+        XCTAssertEqual(store.details(for: account)?.lines, ["Plan · Pro"])
+        XCTAssertEqual(store.historyRows(for: account, provider: Provider(id: "codex@00000002", kind: .codex)).count, 0)
+    }
+
+    func testACancelledLoadReturnsToThePreviousPhaseWithoutAFailureFlash() async {
+        let cancels = TestSwitch(false)
+        let store = makeStore { id in
+            if cancels.value { throw CancellationError() }
+            return input(id, lines: ["loaded"])
+        }
+        let fresh = UUID()
+
+        await store.load(account)
+        cancels.value = true
+        await store.load(account)
+        await store.load(fresh)
+
+        XCTAssertEqual(store.details(for: account)?.lines, ["loaded"], "a loaded account keeps its details")
+        XCTAssertNil(store.phases[fresh], "an account that never loaded goes back to no phase, not failed")
+    }
+
+    func testAnOrdinaryFailureStillShowsTheMessage() async {
+        struct Boom: LocalizedError { var errorDescription: String? { "boom" } }
+        let store = makeStore { _ in throw Boom() }
+        await store.load(account)
+        XCTAssertEqual(store.phases[account], .failed("boom"))
+    }
+
+    func testALoadThatFinishesAfterPruneDoesNotReinsertTheAccount() async {
+        let gate = Gate()
+        let store = makeStore { id in
+            await gate.wait()
+            return input(id, lines: ["late"])
+        }
+        let task = Task { await store.load(account) }
+        var waiting = 0
+        for _ in 0..<200 where waiting == 0 {
+            waiting = await gate.waiting
+            if waiting == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertEqual(waiting, 1, "the load is suspended in the source")
+        XCTAssertEqual(store.phases[account], .loading)
+
+        store.prune(keeping: [])
+        await gate.open()
+        await task.value
+
+        XCTAssertNil(store.phases[account])
+        XCTAssertTrue(store.phases.isEmpty)
+    }
+
+    func testAnInvalidatedAccountReloadsOnceTheNextTimeStaleAccountsAreReloaded() async {
+        let calls = TestSwitch(0)
+        let store = makeStore { id in
+            calls.value += 1
+            return input(id, lines: ["call \(calls.value)"])
+        }
+        await store.load(account)
+        await store.reloadStale()
+        XCTAssertEqual(calls.value, 1, "nothing is stale after a fresh load")
+
+        store.invalidate(account)
+        await store.reloadStale()
+        XCTAssertEqual(store.details(for: account)?.lines, ["call 2"])
+        await store.reloadStale()
+        XCTAssertEqual(calls.value, 2, "the reload clears the stale mark")
+    }
+
+    func testAPrunedAccountIsNeverReloaded() async {
+        let calls = TestSwitch(0)
+        let store = makeStore { id in
+            calls.value += 1
+            return input(id)
+        }
+        await store.load(account)
+        store.invalidate(account)
+        store.prune(keeping: [])
+        await store.reloadStale()
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertTrue(store.phases.isEmpty)
+    }
+
+    func testStartingATerminalActionMarksThatAccountStaleInTheContainer() async {
+        let first = Account(kind: .claude, label: "Personal")
+        let second = Account(kind: .codex, label: "Work")
+        let calls = TestSwitch<[UUID]>([])
+        let container = AppContainer(
+            source: StubUsageSource.percentLimits(accounts: [first, second]),
+            detailsSource: StubDetails { id in
+                calls.value += [id]
+                return input(id)
+            },
+            defaults: isolatedDefaults()
+        )
+        await container.syncAccounts()
+        await container.details.load(first.id)
+        await container.details.load(second.id)
+        calls.value = []
+
+        container.terminalRunner.didOpen(.connect(.claude))
+        await container.details.reloadStale()
+        XCTAssertEqual(calls.value, [], "connecting adds an account, it does not change a loaded one")
+
+        container.terminalRunner.didOpen(.redeem(providerID: first.cardID, reset: 1))
+        await container.details.reloadStale()
+        XCTAssertEqual(calls.value, [first.id])
+    }
+}

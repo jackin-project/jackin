@@ -6,6 +6,8 @@ import AppKit
 import SwiftUI
 
 struct EmptyDashboardView: View {
+    let connectAccount: () -> Void
+
     var copy: (title: String, message: String) {
         (String(localized: "No Accounts"), String(localized: "Accounts that jackin tracks show up here once they report usage."))
     }
@@ -30,6 +32,16 @@ struct EmptyDashboardView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 230)
+                .padding(.bottom, 20)
+
+            Button(action: connectAccount) {
+                Label("Connect Account", systemImage: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 3)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)

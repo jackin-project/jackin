@@ -36,6 +36,7 @@ struct DashboardView: View {
             }
             .coordinateSpace(name: ReorderSpace.name)
             .environment(\.concealsAccountNames, container.hideFromScreenShare.isConcealing)
+            .sheet(isPresented: $popover.showsConnectSheet) { ConnectProviderSheet() }
             .background(
                 PopoverKeyReader { key in
                     switch key {
@@ -54,6 +55,7 @@ struct DashboardView: View {
             )
             .onChange(of: popover.popoverShown) { _, shown in
                 if shown {
+                    Task { await container.details.reloadStale() }
                     if let target = heightTarget(for: popover.screen) { setHeightTarget(target, immediately: true) }
                     isOpening = true
                     openingSlideID = popover.screenSlideID

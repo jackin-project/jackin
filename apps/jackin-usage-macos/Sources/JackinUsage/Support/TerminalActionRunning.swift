@@ -24,6 +24,19 @@ protocol TerminalActionRunning: AnyObject {
     func copyCommand(for action: TerminalAction) throws(TerminalActionFailure)
 }
 
+@MainActor
+final class UnavailableTerminalRunner: TerminalActionRunning {
+    var isAvailable: Bool { false }
+
+    func run(_ action: TerminalAction) async throws(TerminalActionFailure) {
+        throw .notInstalled
+    }
+
+    func copyCommand(for action: TerminalAction) throws(TerminalActionFailure) {
+        throw .notInstalled
+    }
+}
+
 extension TerminalActionRunning {
     func start(_ action: TerminalAction, onFailure: @escaping @MainActor (TerminalActionFailure) -> Void = { _ in }) {
         Task { @MainActor in

@@ -16,9 +16,11 @@ final class TerminalActionRunner: TerminalActionRunning {
     static let privateMode: mode_t = 0o700
     static let staleAfter: TimeInterval = 3600
     static let fileExtension = "command"
+    static let runDirectoryPrefix = "run-"
 
     private let scripts: any TerminalScriptProviding
     var accountID: (String) -> UUID?
+    var didOpen: (TerminalAction) -> Void = { _ in }
     private let environment: Environment
 
     init(scripts: any TerminalScriptProviding, accountID: @escaping (String) -> UUID?, environment: Environment) {
@@ -57,14 +59,20 @@ final class TerminalActionRunner: TerminalActionRunning {
         let script = try makeScript(for: action)
         let name = try Self.validatedFileName(script.fileName)
         try prepareDirectory()
-        let url = environment.directory.appending(path: name, directoryHint: .notDirectory)
-        try write(script.contents, to: url)
-        do {
-            try await environment.open(url)
+        let runDirectory = try makeRunDirectory()
+        let url = runDirectory.appending(path: name, directoryHint: .notDirectory)
+        do throws(TerminalActionFailure) {
+            try write(script.contents, to: url)
+            do {
+                try await environment.open(url)
+            } catch {
+                throw .open(error.localizedDescription)
+            }
         } catch {
-            try? FileManager.default.removeItem(at: url)
-            throw .open(error.localizedDescription)
+            try? FileManager.default.removeItem(at: runDirectory)
+            throw error
         }
+        didOpen(action)
     }
 
     func copyCommand(for action: TerminalAction) throws(TerminalActionFailure) {
@@ -76,10 +84,11 @@ final class TerminalActionRunner: TerminalActionRunning {
         guard (try? Self.verifyDirectory(directory)) != nil,
               let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         let cutoff = environment.now().addingTimeInterval(-Self.staleAfter)
-        for name in names where name.hasSuffix(".\(Self.fileExtension)") {
-            let url = directory.appending(path: name, directoryHint: .notDirectory)
+        for name in names where name.hasPrefix(Self.runDirectoryPrefix) {
+            let url = directory.appending(path: name, directoryHint: .isDirectory)
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  attributes[.type] as? FileAttributeType == .typeDirectory,
+                  (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
                   let modified = attributes[.modificationDate] as? Date, modified < cutoff else { continue }
             try? FileManager.default.removeItem(at: url)
         }
@@ -130,6 +139,20 @@ final class TerminalActionRunner: TerminalActionRunning {
         try Self.verifyDirectory(directory, repairing: true)
     }
 
+    private func makeRunDirectory() throws(TerminalActionFailure) -> URL {
+        let url = environment.directory.appending(
+            path: "\(Self.runDirectoryPrefix)\(UUID().uuidString.lowercased())", directoryHint: .isDirectory
+        )
+        guard Darwin.mkdir(url.path, Self.privateMode) == 0 else { throw .write(String(cString: strerror(errno))) }
+        do throws(TerminalActionFailure) {
+            try Self.verifyDirectory(url, repairing: true)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        return url
+    }
+
     private static func verifyDirectory(_ directory: URL, repairing: Bool = false) throws(TerminalActionFailure) {
         let attributes: [FileAttributeKey: Any]
         do {
@@ -156,7 +179,6 @@ final class TerminalActionRunner: TerminalActionRunning {
 
     private func write(_ contents: String, to url: URL) throws(TerminalActionFailure) {
         let path = url.path
-        if unlink(path) != 0, errno != ENOENT { throw .write(String(cString: strerror(errno))) }
         let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Self.privateMode)
         guard descriptor >= 0 else { throw .write(String(cString: strerror(errno))) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -171,7 +193,6 @@ final class TerminalActionRunner: TerminalActionRunning {
             }
         } catch {
             try? handle.close()
-            try? FileManager.default.removeItem(at: url)
             throw .write(error.localizedDescription)
         }
     }

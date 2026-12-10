@@ -311,12 +311,7 @@ final class WidgetDataStore {
             result.startsOnFirstUse = descriptor.sample.startsOnFirstUse
             return result
         case .values(_, let values, let expiriesAt):
-            var data = descriptor.sample
-            data.values = values
-            data.limit = nil
-            data.expiriesAt = expiriesAt
-            data.hasData = !data.values.isEmpty
-            return data
+            return descriptor.sample.reading(values: values, expiriesAt: expiriesAt)
         case .badge(_, let text):
             var data = descriptor.sample
             data.valueTextOverride = data.unboundedValueWord.map { "\(text) \($0)" } ?? text

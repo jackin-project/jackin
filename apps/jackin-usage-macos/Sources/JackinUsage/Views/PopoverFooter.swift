@@ -21,12 +21,15 @@ struct PopoverFooter: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
                         if !layout.displayGroups.isEmpty { customizeButton }
-                    } else if !liveBoard.spendFirst.isEmpty {
+                    } else if !dataStore.spendFirst.isEmpty {
                         copyPriorityButton
                     }
                     optionsMenu
                 }
                 .padding(.horizontal, 4)
+            } else if screen == .accounts, popover.accountsPage == .list {
+                connectAccountButton
+                    .transition(.asymmetric(insertion: .opacity.animation(Motion.navigation), removal: .identity))
             } else {
                 EmptyView()
             }
@@ -45,17 +48,21 @@ struct PopoverFooter: View {
             }
         }
         .animation(Motion.spring, value: popover.shareNotice.id)
-        .sheet(isPresented: Bindable(popover).showsConnectSheet) { ConnectProviderSheet() }
     }
 
-    private var liveBoard: PriorityBoard {
-        dataStore.priorityBoard(in: layout.displayGroups, now: Date(), hidingEmails: !container.hideFromScreenShare.isEnabled)
+    private var connectAccountButton: some View {
+        Button { popover.showsConnectSheet = true } label: {
+            Text("Connect Account")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
     }
 
     private var copyPriorityButton: some View {
         Button {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(liveBoard.spendFirst.copyText, forType: .string)
+            NSPasteboard.general.setString(dataStore.priorityCopyText, forType: .string)
             popover.shareNotice.present()
         } label: {
             Image(systemName: "doc.on.doc")
@@ -98,16 +105,10 @@ struct PopoverFooter: View {
             }
             .keyboardShortcut(.return, modifiers: [])
 
-            Button { popover.showsConnectSheet = true } label: {
-                Label("Connect Account…", systemImage: "plus.circle")
-            }
-
             Button { popover.toggle(.settings) } label: {
                 Label("Settings", systemImage: "gearshape")
             }
             .keyboardShortcut(",")
-
-            Divider()
 
             Divider()
 

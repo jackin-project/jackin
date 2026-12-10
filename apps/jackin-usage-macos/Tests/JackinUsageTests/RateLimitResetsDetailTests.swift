@@ -64,6 +64,14 @@ final class RateLimitResetsDetailTests: XCTestCase {
         XCTAssertEqual(rows.map(\.status), [.ready, .unavailable, .unavailable, .used, .expired])
     }
 
+    func testAReadyGrantAlwaysOffersRedeemWithoutAHover() throws {
+        let rows = ResetGrantRow.rows(from: zaiGrants + [input(4, remaining: 0)], now: now)
+        let entries = RateLimitResetsDetail.entries(from: rows, now: now)
+
+        XCTAssertEqual(entries.map { $0.trailing(canRedeem: true) }, [.redeem(1), .text("Unavailable"), .text("Unavailable"), .text("Used")])
+        XCTAssertEqual(entries[0].trailing(canRedeem: false), .text(try XCTUnwrap(entries[0].countdown)), "no handler, no button")
+    }
+
     func testWithoutDetailsTheSnapshotExpiriesShowNoGrants() {
         let expiry = now.addingTimeInterval(3600)
         let content = RateLimitResetsDetail.content(count: 1, expiries: [expiry], grants: [], now: now)

@@ -76,17 +76,28 @@ final class TerminalActionRunnerTests: XCTestCase {
         return try XCTUnwrap(attributes[.posixPermissions] as? Int) & 0o777
     }
 
-    private func files() -> [String] {
+    private func runDirectories() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+    }
+
+    private func files() -> [String] {
+        runDirectories().flatMap { name in
+            ((try? FileManager.default.contentsOfDirectory(atPath: directory.appending(path: name).path)) ?? []).sorted().map { "\(name)/\($0)" }
+        }
     }
 
     func testWritesTheScriptContentsPrivatelyAndOpensIt() async throws {
         let scripts = StubScripts()
         try await runner(scripts: scripts).run(.reconnect(providerID: cardID))
 
-        XCTAssertEqual(files(), ["jackin-0f3a9c.command"])
-        let url = directory.appending(path: "jackin-0f3a9c.command")
+        let url = try XCTUnwrap(opened.first)
+        let runDirectory = url.deletingLastPathComponent()
+        XCTAssertEqual(url.lastPathComponent, "jackin-0f3a9c.command", "jackin's file name is kept")
+        XCTAssertEqual(runDirectory.deletingLastPathComponent().path, directory.path)
+        XCTAssertTrue(runDirectory.lastPathComponent.hasPrefix(TerminalActionRunner.runDirectoryPrefix))
+        XCTAssertEqual(files(), ["\(runDirectory.lastPathComponent)/jackin-0f3a9c.command"])
         XCTAssertEqual(try mode(url), 0o700, "an executable script only its owner can read or change")
+        XCTAssertEqual(try mode(runDirectory), 0o700, "each run has its own private directory")
         XCTAssertEqual(try mode(directory), 0o700)
         let expected = try scripts.script(for: .reconnect(account: account)).contents
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), expected)
@@ -141,7 +152,7 @@ final class TerminalActionRunnerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
-    func testAFailedOpenDeletesTheFile() async throws {
+    func testAFailedOpenDeletesTheRunsFileAndDirectory() async throws {
         failsToOpen = true
         do {
             try await runner().run(.remove(providerID: cardID))
@@ -149,7 +160,67 @@ final class TerminalActionRunnerTests: XCTestCase {
         } catch {
             guard case .open = error else { return XCTFail("\(error)") }
         }
-        XCTAssertEqual(files(), [])
+        XCTAssertEqual(runDirectories(), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testTwoRunsWithTheSameFileNameWriteTwoDistinctFiles() async throws {
+        let runner = runner()
+        try await runner.run(.connect(.claude))
+        try await runner.run(.connect(.codex))
+
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertNotEqual(opened[0], opened[1])
+        XCTAssertEqual(opened[0].lastPathComponent, opened[1].lastPathComponent)
+        XCTAssertTrue(try String(contentsOf: opened[0], encoding: .utf8).contains("account usage connect claude"))
+        XCTAssertTrue(try String(contentsOf: opened[1], encoding: .utf8).contains("account usage connect codex"))
+        XCTAssertEqual(files().count, 2)
+    }
+
+    func testAFailedOpenOfOneRunLeavesTheOtherRunsScriptAlone() async throws {
+        let runner = runner()
+        try await runner.run(.connect(.claude))
+        let first = try XCTUnwrap(opened.first)
+        failsToOpen = true
+        do {
+            try await runner.run(.connect(.codex))
+            XCTFail("expected the open to fail")
+        } catch {
+            guard case .open = error else { return XCTFail("\(error)") }
+        }
+
+        XCTAssertEqual(opened, [first])
+        XCTAssertTrue(try String(contentsOf: first, encoding: .utf8).contains("account usage connect claude"))
+        XCTAssertEqual(files(), ["\(first.deletingLastPathComponent().lastPathComponent)/jackin-0f3a9c.command"])
+    }
+
+    func testTheOpenedHookFiresForTheActionOnlyWhenTheOpenSucceeds() async throws {
+        var started: [TerminalAction] = []
+        let runner = runner()
+        runner.didOpen = { started.append($0) }
+
+        try await runner.run(.redeem(providerID: cardID, reset: 2))
+        failsToOpen = true
+        _ = try? await runner.run(.remove(providerID: cardID))
+
+        XCTAssertEqual(started, [.redeem(providerID: cardID, reset: 2)])
+    }
+
+    func testThePopoverStartsWithAnInertRunner() async {
+        let runner = PopoverState().terminalRunner
+        XCTAssertFalse(runner.isAvailable)
+        do {
+            try await runner.run(.connect(.claude))
+            XCTFail("expected notInstalled")
+        } catch {
+            XCTAssertEqual(error, .notInstalled)
+        }
+        do {
+            try runner.copyCommand(for: .connect(.claude))
+            XCTFail("expected notInstalled")
+        } catch {
+            XCTAssertEqual(error, .notInstalled)
+        }
     }
 
     func testAnUnknownAccountFailsBeforeAnythingIsWritten() async {
@@ -220,32 +291,44 @@ final class TerminalActionRunnerTests: XCTestCase {
         XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: elsewhere.path)) ?? [], [])
     }
 
-    func testRunningTwiceReplacesTheFileInsteadOfFailing() async throws {
-        let runner = runner()
-        try await runner.run(.connect(.claude))
-        try await runner.run(.connect(.claude))
-
-        XCTAssertEqual(files(), ["jackin-0f3a9c.command"])
-        XCTAssertEqual(opened.count, 2)
-    }
-
-    func testSweepRemovesOnlyStaleCommandFiles() throws {
+    func testSweepRemovesOnlyStaleRunDirectories() throws {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        func put(_ name: String, age: TimeInterval) throws {
-            let url = directory.appending(path: name)
-            try "x".write(to: url, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+        func putRun(_ name: String, age: TimeInterval) throws {
+            let run = directory.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: run, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try "x".write(to: run.appending(path: "jackin-0f3a9c.command"), atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: run.path)
         }
-        try put("old.command", age: 2 * 3600)
-        try put("fresh.command", age: 60)
-        try put("notes.txt", age: 2 * 3600)
+        try putRun("run-old", age: 2 * 3600)
+        try putRun("run-fresh", age: 60)
+        let notes = directory.appending(path: "notes.txt")
+        try "x".write(to: notes, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-2 * 3600)], ofItemAtPath: notes.path)
 
         runner().sweep()
-        XCTAssertEqual(files(), ["fresh.command", "notes.txt"])
+        XCTAssertEqual(runDirectories(), ["notes.txt", "run-fresh"])
         runner().sweep()
-        XCTAssertEqual(files(), ["fresh.command", "notes.txt"])
+        XCTAssertEqual(runDirectories(), ["notes.txt", "run-fresh"])
+    }
+
+    func testSweepNeverFollowsASymlinkNamedLikeARunDirectory() throws {
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        let elsewhere = root.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try "keep".write(to: elsewhere.appending(path: "precious.txt"), atomically: true, encoding: .utf8)
+        let link = directory.appending(path: "run-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        var epoch = [timeval(tv_sec: 0, tv_usec: 0), timeval(tv_sec: 0, tv_usec: 0)]
+        XCTAssertEqual(lutimes(link.path, &epoch), 0)
+
+        runner().sweep()
+
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), elsewhere.path)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), ["precious.txt"])
     }
 
     func testSweepLeavesAMissingDirectoryAlone() {

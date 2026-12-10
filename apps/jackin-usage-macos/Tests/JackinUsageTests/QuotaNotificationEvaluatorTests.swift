@@ -81,7 +81,7 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertTrue(posts.contains { $0.title == "Burning Fast" })
         XCTAssertEqual(PaceMilestone.burningFast.settingKey, "jackinusage.notifications.closeToRunningOut", "a saved switch keeps its key through the rename")
         XCTAssertTrue(posts.contains { $0.body == "May run out before the limit resets." })
-        XCTAssertTrue(posts.contains { $0.subtitle == "Grok Build Session" })
+        XCTAssertTrue(posts.contains { $0.subtitle == "Grok Session" })
     }
 
     func testAnOffTriggerDoesNotConsumeTheEdge() async {
@@ -144,12 +144,13 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
     private let spendNow = SpendFirstFixture.generatedAt
     private var spendLead: TimeInterval { day }
     private var rankOne: SpendFirstRow { SpendFirstFixture.rows[0] }
+    private let spendAccount = UUID()
 
     private func spendRow(
-        rank: Int = 1, deadlineIn seconds: TimeInterval, account: UUID = UUID(), label: String = "user6@example.com"
+        rank: Int = 1, deadlineIn seconds: TimeInterval, account: UUID? = nil, label: String = "user6@example.com"
     ) -> SpendFirstRow {
         SpendFirstRow(
-            rank: rank, parallelCount: 1, account: account, providerName: "Claude", accountLabel: label, spendable: "Weekly 45% used",
+            rank: rank, parallelCount: 1, account: account ?? spendAccount, providerName: "Claude", accountLabel: label, spendable: "Weekly 45% used",
             deadline: "in 15h 28m · 23:59", deadlineAt: spendNow.addingTimeInterval(seconds), run: "now", recommendation: "1. Burn weekly first"
         )
     }

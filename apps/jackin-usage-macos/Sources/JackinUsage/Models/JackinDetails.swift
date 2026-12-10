@@ -35,6 +35,13 @@ struct JackinDetailsInput: Equatable, Sendable {
     var periodSpend: PeriodSpendInput?
 }
 
+struct AccountHistoryRow: Identifiable {
+    let line: DashboardLine
+    let breakdown: UsageBreakdown?
+
+    var id: String { line.id }
+}
+
 struct JackinDetails: Equatable, Sendable {
     let account: UUID
     let lines: [String]
@@ -102,15 +109,16 @@ enum JackinHistoryMapper {
         return tokens + spend
     }
 
-    static func append(to snapshot: inout ProviderSnapshot, for descriptors: [WidgetDescriptor], in history: UsageHistory) {
-        var breakdowns = snapshot.usageBreakdowns ?? [:]
-        for descriptor in descriptors {
-            guard let row = descriptor.historyRow else { continue }
+    static func rows(for provider: Provider, history: UsageHistory) -> [AccountHistoryRow] {
+        descriptors(for: provider, history: history).compactMap { descriptor in
+            guard let row = descriptor.historyRow else { return nil }
             let reading = row.reading(label: descriptor.metricLabel, in: history)
-            if let line = reading.line { snapshot.lines.append(line) }
-            if let breakdown = reading.breakdown { breakdowns[descriptor.key] = breakdown }
+            guard case .values(_, let values, _)? = reading.line else { return nil }
+            return AccountHistoryRow(
+                line: DashboardLine(descriptor: descriptor, data: descriptor.sample.reading(values: values)),
+                breakdown: reading.breakdown
+            )
         }
-        snapshot.usageBreakdowns = breakdowns.isEmpty ? nil : breakdowns
     }
 
     private static func measures(_ values: [String: Double]) -> UsageTotals {

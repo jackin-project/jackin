@@ -38,6 +38,16 @@ extension RateLimitResetsDetail {
             let ordinal: Int
         }
 
+        enum Trailing: Equatable {
+            case redeem(Int)
+            case text(String)
+        }
+
+        func trailing(canRedeem: Bool) -> Trailing {
+            if canRedeem, let grant, grant.status == .ready { return .redeem(grant.number) }
+            return .text(grant?.status.word ?? countdown ?? String(localized: "Expiring"))
+        }
+
         var accessibilityLabel: String {
             let remaining = grant?.status.word ?? countdown.map { String(localized: "expires in \($0)") } ?? String(localized: "expiring")
             return [String(localized: "Reset \(number)"), grant?.kind, expiry, remaining].compactMap(\.self).joined(separator: ", ")
