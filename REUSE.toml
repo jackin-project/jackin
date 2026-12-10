@@ -7,7 +7,7 @@ SPDX-PackageOriginator = "Person: Alexey Zhokhov"
 
 [[annotations]]
 path = "**"
-precedence = "aggregate"
+precedence = "closest"
 SPDX-FileCopyrightText = "2026 Alexey Zhokhov"
 SPDX-License-Identifier = "Apache-2.0"
 
