@@ -1897,3 +1897,162 @@ fn spend_plan_budgets_branch2_refill_and_chains_active_buckets() -> super::Resul
 
     Ok(())
 }
+
+#[test]
+fn spend_plan_bounds_aggregate_expanded_reset_phases() -> super::Result<()> {
+    let many_same = s_account(
+        47,
+        "many-grants-same-expiry",
+        vec![Note::Resets(
+            (0..100)
+                .map(|idx| s_credit("weekly", ResetStatus::Ready, 64, sat(HOUR), idx))
+                .collect(),
+        )],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(2 * DAY))],
+    );
+    let many_distinct = s_account(
+        48,
+        "many-grants-distinct-expiries",
+        vec![Note::Resets(
+            (0..200_u32)
+                .map(|idx| {
+                    s_credit(
+                        "weekly",
+                        ResetStatus::Ready,
+                        1,
+                        sat(HOUR + i64::from(idx) * 60),
+                        idx as usize,
+                    )
+                })
+                .collect(),
+        )],
+        Vec::new(),
+    );
+    let small = s_account(
+        49,
+        "small-grants",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 1),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 2),
+        ])],
+        Vec::new(),
+    );
+    let blocker_after_64 = s_account(
+        50,
+        "blocker-after-64-earlier-weekly",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 64, sat(HOUR), 0),
+            s_credit("full", ResetStatus::Ready, 1, sat(2 * HOUR), 1),
+        ])],
+        vec![
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(5 * HOUR))
+            },
+            s_meter("Weekly", Role::Overall, 0.50, sat(3 * HOUR)),
+        ],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![many_same, many_distinct, small, blocker_after_64],
+    )]);
+    let priority_rows = spend_priority_rows(&view);
+    let same_row = priority_rows
+        .iter()
+        .find(|row| row.account == "many-grants-same-expiry")
+        .ok_or("missing many-grants-same-expiry priority row")?;
+    assert!(
+        same_row
+            .steps
+            .iter()
+            .any(|step| step.spendable == "6400 ready weekly resets"),
+        "{:?}",
+        same_row.steps
+    );
+    let blocker_row = priority_rows
+        .iter()
+        .find(|row| row.account == "blocker-after-64-earlier-weekly")
+        .ok_or("missing blocker-after-64-earlier-weekly priority row")?;
+    assert!(
+        blocker_row
+            .steps
+            .iter()
+            .any(|step| step.spendable == "Weekly 50% used")
+            && blocker_row
+                .steps
+                .iter()
+                .any(|step| step.spendable == "1 ready full reset"),
+        "{:?}",
+        blocker_row.steps
+    );
+
+    let plans = spend_plan(&view);
+
+    let p_same = find_plan(&plans, "many-grants-same-expiry")?;
+    let same_redeems: Vec<_> = p_same
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .collect();
+    assert_eq!(same_redeems.len(), 64);
+    assert!(
+        same_redeems
+            .iter()
+            .all(|phase| phase.reset_number == Some(1))
+    );
+
+    let p_distinct = find_plan(&plans, "many-grants-distinct-expiries")?;
+    let distinct_redeems: Vec<_> = p_distinct
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .collect();
+    assert_eq!(distinct_redeems.len(), 64);
+    assert_eq!(
+        distinct_redeems
+            .iter()
+            .filter_map(|phase| phase.ends_at)
+            .min(),
+        Some(sat(HOUR))
+    );
+    assert_eq!(
+        distinct_redeems
+            .iter()
+            .filter_map(|phase| phase.ends_at)
+            .max(),
+        Some(sat(HOUR + 63 * 60))
+    );
+
+    let p_small = find_plan(&plans, "small-grants")?;
+    assert_eq!(
+        p_small
+            .phases
+            .iter()
+            .map(|phase| (phase.reset_number, phase.ends_at))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(1), Some(sat(HOUR))),
+            (Some(2), Some(sat(2 * HOUR))),
+            (Some(3), Some(sat(3 * HOUR))),
+        ]
+    );
+
+    let p_blocker = find_plan(&plans, "blocker-after-64-earlier-weekly")?;
+    let blocker_redeems: Vec<_> = p_blocker
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .collect();
+    assert_eq!(blocker_redeems.len(), 64);
+    assert_eq!(blocker_redeems[0].reset_number, Some(2));
+    assert!(
+        blocker_redeems[1..]
+            .iter()
+            .all(|phase| phase.reset_number == Some(1))
+    );
+
+    Ok(())
+}

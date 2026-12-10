@@ -13,6 +13,8 @@ use super::priority::{
 use super::render::{self, Ctx, Line, Span, Tone};
 use super::text::{self, Part};
 
+const MAX_EXPANDED_RESETS_PER_ACCOUNT: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleActionKind {
@@ -96,6 +98,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
     let mut consumed = vec![false; steps.len()];
     let mut phases = Vec::new();
     let mut sort_ends = Vec::new();
+    let mut reset_budget = MAX_EXPANDED_RESETS_PER_ACCOUNT;
     let mut best_active: Option<((UrgencyTier, Timestamp, i64), String)> = None;
     let mut wait_fallback: Option<((bool, i64, UrgencyTier), String)> = None;
 
@@ -105,8 +108,19 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
         }
         let step = &steps[index];
         let unit_start = phases.len();
-        let action = emit_step_unit(view, steps, &mut consumed, index, route, &mut phases);
+        let action = emit_step_unit(
+            view,
+            steps,
+            &mut consumed,
+            index,
+            route,
+            &mut reset_budget,
+            &mut phases,
+        );
         let unit_len = phases.len() - unit_start;
+        if unit_len == 0 {
+            continue;
+        }
         let mut unit_ends: Vec<i64> = phases[unit_start..]
             .iter()
             .map(|phase| phase.ends_at.map_or(i64::MAX, |t| t.0))
@@ -207,6 +221,7 @@ fn emit_step_unit(
     consumed: &mut [bool],
     index: usize,
     route: SpendRoute,
+    budget: &mut usize,
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
     let step = &steps[index];
@@ -217,27 +232,24 @@ fn emit_step_unit(
             reset_expires_at,
             ..
         } if step.kind == SpendKind::QuotaWindow => {
-            let resets = collect_pool_resets(steps, consumed, index + 1, |other| {
-                matches!(
-                    &other.pace,
-                    StepPace::CappedBranch1 {
-                        name: n,
-                        resets_at: r,
-                        reset_expires_at: e,
-                        ..
-                    } if n == name && r == resets_at && e == reset_expires_at
-                )
-            });
-            emit_capped_branch1(
-                view,
-                step,
-                route,
-                name,
-                *resets_at,
-                *reset_expires_at,
-                &resets,
-                phases,
-            )
+            let resets = collect_pool_resets(
+                steps,
+                consumed,
+                index + 1,
+                |other| {
+                    matches!(
+                        &other.pace,
+                        StepPace::CappedBranch1 {
+                            name: n,
+                            resets_at: r,
+                            reset_expires_at: e,
+                            ..
+                        } if n == name && r == resets_at && e == reset_expires_at
+                    )
+                },
+                budget,
+            );
+            emit_capped_branch1(view, route, name, *resets_at, &resets, phases)
         }
         StepPace::CappedBranch2 {
             name,
@@ -255,6 +267,7 @@ fn emit_step_unit(
             *burn_start,
             *reset_expires_at,
             *resets_at,
+            budget,
             phases,
         ),
         StepPace::ActiveQuota {
@@ -263,7 +276,7 @@ fn emit_step_unit(
             collision,
             ..
         } => emit_active_quota(
-            view, steps, consumed, index, route, name, *resets_at, *collision, phases,
+            view, steps, consumed, index, route, name, *resets_at, *collision, budget, phases,
         ),
         StepPace::ResetCredit | StepPace::BufferReset { .. } | StepPace::CappedBranch1 { .. } => {
             let starts_at = match &step.pace {
@@ -275,9 +288,10 @@ fn emit_step_unit(
             };
             emit_reset_step_phases(
                 view,
-                &step.reset_numbers,
+                &step.reset_credits,
                 starts_at,
                 step.deadline_at,
+                budget,
                 phases,
             )
         }
@@ -297,28 +311,15 @@ fn emit_step_unit(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "capped branch 1 phase emitter")]
 fn emit_capped_branch1(
     view: &UsageView,
-    step: &Step,
     route: SpendRoute,
     name: &str,
     resets_at: Timestamp,
-    reset_expires_at: Timestamp,
     resets: &[(Timestamp, usize)],
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
-    let first = resets.first().copied();
-    let first_deadline = first.map_or(reset_expires_at, |(deadline, _)| deadline);
-    let reset_number = first.map(|(_, num)| num);
-    let burns: Vec<(f64, Timestamp)> = resets.iter().map(|&(d, _)| (100.0, d)).collect();
-    let rate = suffix_burn_rate(route, resets_at, &burns, 0)
-        .or_else(|| candidate_metrics(view, step, route).1);
-    let rate_text = format_rate(rate);
     let clock = deadline_date(view, resets_at);
-    let date = deadline_date(view, first_deadline);
-    let reset_tag = reset_label(reset_number);
-
     phases.push(SchedulePhase {
         kind: ScheduleActionKind::Wait,
         starts_at: view.now,
@@ -327,6 +328,24 @@ fn emit_capped_branch1(
         reset_number: None,
         summary: format!("Wait until {clock} for {name} reset"),
     });
+    let Some(&(first_deadline, first_number)) = resets.first() else {
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: resets_at,
+            ends_at: None,
+            target_pct_per_hour: None,
+            reset_number: None,
+            summary: format!("Burn fresh {name} window"),
+        });
+        return format!("Wait until {clock} for {name} reset, then burn fresh {name} window");
+    };
+    let burns: Vec<(f64, Timestamp)> = resets.iter().map(|&(d, _)| (100.0, d)).collect();
+    let rate = suffix_burn_rate(route, resets_at, &burns, 0);
+    let rate_text = format_rate(rate);
+    let date = deadline_date(view, first_deadline);
+    let reset_number = Some(first_number);
+    let reset_tag = reset_label(reset_number);
+
     phases.push(SchedulePhase {
         kind: ScheduleActionKind::Burn,
         starts_at: resets_at,
@@ -372,6 +391,7 @@ fn emit_capped_branch2(
     burn_start: Timestamp,
     reset_expires_at: Timestamp,
     resets_at: Timestamp,
+    budget: &mut usize,
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
     let step = &steps[index];
@@ -392,7 +412,7 @@ fn emit_capped_branch2(
         && step.deadline_at == burn_start
         && burn_start > view.now
     {
-        let resets = collect_pool_resets(steps, consumed, index + 1, same_pool);
+        let resets = collect_pool_resets(steps, consumed, index + 1, same_pool, budget);
         if let Some(k) = find_partner(steps, consumed, index + 1, |other| {
             other.kind == SpendKind::QuotaWindow
                 && other.deadline_at == resets_at
@@ -409,16 +429,13 @@ fn emit_capped_branch2(
             reset_number: None,
             summary: format!("Wait until {wait_clock} for reset"),
         });
-        let (date, rate_text, reset_tag, _) = emit_branch2_resets_and_burn(
-            view,
-            route,
-            name,
-            burn_start,
-            reset_expires_at,
-            resets_at,
-            &resets,
-            phases,
-        );
+        let (date, rate_text, reset_tag, until) =
+            emit_branch2_resets_and_burn(view, route, name, burn_start, resets_at, &resets, phases);
+        if resets.is_empty() {
+            return format!(
+                "Wait until {wait_clock} for reset, then burn {name} at {rate_text} until {until}"
+            );
+        }
         return format!(
             "Wait until {wait_clock} for reset, then redeem {reset_tag} before {date} & burn {name} at {rate_text}"
         );
@@ -433,23 +450,24 @@ fn emit_capped_branch2(
         })
     {
         consumed[k] = true;
-        let mut resets: Vec<(Timestamp, usize)> = step
-            .reset_numbers
+        let step_nums = take_reset_numbers(&step.reset_credits, budget);
+        let mut resets: Vec<(Timestamp, usize)> = step_nums
             .iter()
             .map(|&num| (step.deadline_at, num))
             .collect();
-        resets.extend(collect_pool_resets(steps, consumed, index + 1, same_pool));
+        resets.extend(collect_pool_resets(
+            steps,
+            consumed,
+            index + 1,
+            same_pool,
+            budget,
+        ));
         resets.sort_by_key(|&(deadline, num)| (deadline, num));
-        let (date, rate_text, reset_tag, until) = emit_branch2_resets_and_burn(
-            view,
-            route,
-            name,
-            burn_start,
-            reset_expires_at,
-            resets_at,
-            &resets,
-            phases,
-        );
+        let (date, rate_text, reset_tag, until) =
+            emit_branch2_resets_and_burn(view, route, name, burn_start, resets_at, &resets, phases);
+        if resets.is_empty() {
+            return format!("Burn {name} at {rate_text} until {until}");
+        }
         return format!(
             "Redeem {reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
         );
@@ -457,30 +475,38 @@ fn emit_capped_branch2(
 
     emit_reset_step_phases(
         view,
-        &step.reset_numbers,
+        &step.reset_credits,
         burn_start.max(view.now),
         step.deadline_at,
+        budget,
         phases,
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "capped branch 2 reset chain and burn emitter"
-)]
 fn emit_branch2_resets_and_burn(
     view: &UsageView,
     route: SpendRoute,
     name: &str,
     burn_start: Timestamp,
-    reset_expires_at: Timestamp,
     resets_at: Timestamp,
     resets: &[(Timestamp, usize)],
     phases: &mut Vec<SchedulePhase>,
 ) -> (String, String, String, String) {
-    let first = resets.first().copied();
-    let first_deadline = first.map_or(reset_expires_at, |(deadline, _)| deadline);
-    let reset_number = first.map(|(_, num)| num);
+    let Some(&(first_deadline, first_num)) = resets.first() else {
+        let rate = chained_burn_rate(route, 100.0, burn_start, resets_at);
+        let rate_text = format_rate(rate);
+        let until = deadline_date(view, resets_at);
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: burn_start,
+            ends_at: Some(resets_at),
+            target_pct_per_hour: rate.map(round2),
+            reset_number: None,
+            summary: format!("Burn {name} at {rate_text} until {until}"),
+        });
+        return (until.clone(), rate_text, reset_label(None), until);
+    };
+    let reset_number = Some(first_num);
     let date = deadline_date(view, first_deadline);
     let reset_tag = reset_label(reset_number);
     let post_start = resets_at.max(burn_start);
@@ -562,6 +588,7 @@ fn emit_active_quota(
     name: &str,
     resets_at: Timestamp,
     collision: Option<Timestamp>,
+    budget: &mut usize,
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
     let step = &steps[index];
@@ -583,19 +610,26 @@ fn emit_active_quota(
         }) {
             consumed[j] = true;
             let clear_at = step.deadline_at;
-            let mut resets: Vec<(Timestamp, usize)> = step
-                .reset_numbers
-                .iter()
-                .map(|&num| (clear_at, num))
-                .collect();
-            resets.extend(collect_pool_resets(steps, consumed, index + 1, same_pool));
-            if resets.len() > 1 {
-                let tail_start = usize::from(!step.reset_numbers.is_empty());
+            let step_nums = take_reset_numbers(&step.reset_credits, budget);
+            let mut resets: Vec<(Timestamp, usize)> =
+                step_nums.iter().map(|&num| (clear_at, num)).collect();
+            resets.extend(collect_pool_resets(
+                steps,
+                consumed,
+                index + 1,
+                same_pool,
+                budget,
+            ));
+            let tail_start = usize::from(!step_nums.is_empty());
+            if resets.len() > tail_start {
                 resets[tail_start..].sort_by_key(|&(deadline, num)| (deadline, num));
             }
             let (date, rate_text, reset_tag, until) = emit_branch2_resets_and_burn(
-                view, route, name, view.now, clear_at, resets_at, &resets, phases,
+                view, route, name, view.now, resets_at, &resets, phases,
             );
+            if resets.is_empty() {
+                return format!("Burn {name} at {rate_text} until {until}");
+            }
             return format!(
                 "Redeem {reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
             );
@@ -603,9 +637,10 @@ fn emit_active_quota(
 
         return emit_reset_step_phases(
             view,
-            &step.reset_numbers,
+            &step.reset_credits,
             view.now,
             step.deadline_at,
+            budget,
             phases,
         );
     }
@@ -614,7 +649,7 @@ fn emit_active_quota(
     let rate_text = format_rate(req);
 
     if collision.is_some() {
-        let resets = collect_pool_resets(steps, consumed, index + 1, same_pool);
+        let resets = collect_pool_resets(steps, consumed, index + 1, same_pool, budget);
         if !resets.is_empty() {
             return emit_active_colliding(view, step, route, name, resets_at, req, &resets, phases);
         }
@@ -755,17 +790,31 @@ fn find_partner(
     (start..steps.len()).find(|&idx| !consumed[idx] && predicate(&steps[idx]))
 }
 
+fn take_reset_numbers(credits: &[(usize, u128)], budget: &mut usize) -> Vec<usize> {
+    let mut numbers = Vec::new();
+    for &(number, count) in credits {
+        if *budget == 0 {
+            break;
+        }
+        let take = usize::try_from(count).unwrap_or(*budget).min(*budget);
+        numbers.extend(std::iter::repeat_n(number, take));
+        *budget -= take;
+    }
+    numbers
+}
+
 fn collect_pool_resets(
     steps: &[Step],
     consumed: &mut [bool],
     start: usize,
     predicate: impl Fn(&Step) -> bool,
+    budget: &mut usize,
 ) -> Vec<(Timestamp, usize)> {
     let mut resets = Vec::new();
     for idx in start..steps.len() {
         if !consumed[idx] && steps[idx].kind == SpendKind::ResetCredit && predicate(&steps[idx]) {
             consumed[idx] = true;
-            for &num in &steps[idx].reset_numbers {
+            for num in take_reset_numbers(&steps[idx].reset_credits, budget) {
                 resets.push((steps[idx].deadline_at, num));
             }
         }
@@ -856,19 +905,23 @@ fn emit_extra_resets(
 
 fn emit_reset_step_phases(
     view: &UsageView,
-    reset_numbers: &[usize],
+    reset_credits: &[(usize, u128)],
     starts_at: Timestamp,
     ends_at: Timestamp,
+    budget: &mut usize,
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
-    let first = reset_numbers.first().copied();
-    let action = reset_action(view, ends_at, first);
+    let reset_numbers = take_reset_numbers(reset_credits, budget);
+    let Some(&first) = reset_numbers.first() else {
+        return String::new();
+    };
+    let action = reset_action(view, ends_at, Some(first));
     phases.push(SchedulePhase {
         kind: ScheduleActionKind::RedeemReset,
         starts_at,
         ends_at: Some(ends_at),
         target_pct_per_hour: None,
-        reset_number: first,
+        reset_number: Some(first),
         summary: action.clone(),
     });
     if reset_numbers.len() > 1 {

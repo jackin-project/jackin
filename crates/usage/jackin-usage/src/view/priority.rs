@@ -152,7 +152,7 @@ pub(super) struct Step {
     deadline_tone_override: Option<Tone>,
     plan: String,
     plan_tone: Tone,
-    pub(super) reset_numbers: Vec<usize>,
+    pub(super) reset_credits: Vec<(usize, u128)>,
     pub(super) pace: StepPace,
 }
 
@@ -214,15 +214,6 @@ impl ReadyReset<'_> {
             }
         }
         self.credits.sort_by_key(|(number, _)| *number);
-    }
-
-    fn expanded_numbers(&self) -> Vec<usize> {
-        let mut numbers = Vec::new();
-        for &(number, count) in &self.credits {
-            let repeats = usize::try_from(count).unwrap_or(1).min(64);
-            numbers.extend(std::iter::repeat_n(number, repeats));
-        }
-        numbers
     }
 }
 
@@ -1793,7 +1784,7 @@ fn quota_step(
         deadline_tone_override: None,
         plan,
         plan_tone,
-        reset_numbers: Vec::new(),
+        reset_credits: Vec::new(),
         pace,
     }
 }
@@ -1828,7 +1819,7 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>, plan: String) -> Step {
         deadline_tone_override: Some(tone),
         plan,
         plan_tone: tone,
-        reset_numbers: Vec::new(),
+        reset_credits: Vec::new(),
         pace: StepPace::ExpiringBalance,
     }
 }
@@ -1848,7 +1839,7 @@ fn reset_step(
     };
     let noun = if count == 1 { "reset" } else { "resets" };
     let plain_label = format!("{count} ready {kind} {noun}");
-    let reset_numbers = reset.expanded_numbers();
+    let reset_credits = reset.credits.clone();
     Step {
         kind: SpendKind::ResetCredit,
         remaining: Remaining::Count(count),
@@ -1859,7 +1850,7 @@ fn reset_step(
         deadline_tone_override,
         plan,
         plan_tone,
-        reset_numbers,
+        reset_credits,
         pace,
     }
 }
