@@ -30,9 +30,10 @@ zero-prefixed uuid, with N of at most 4 digits. Everything else becomes a placeh
 numbered in first-seen order. The detail line of a reset grant keeps its
 "Reset N · kind · " prefix and the rest becomes text-N.
 
-Numbers: a number survives only under a key that src/wire.rs declares numeric, inside the
-domain of that key and within the digit cap of that domain. The caps follow what jackin
-emits (crates/usage/jackin-usage/src/export.rs):
+Numbers: a number survives only under a key that src/wire.rs declares numeric (or one of
+this tool's own extra numeric fields: oldest_reset_at and period_start, and in evolved.json
+nested and shiny_new_field), inside the domain of that key and within the digit cap of that
+domain. The caps follow what jackin emits (crates/usage/jackin-usage/src/export.rs):
   required_pct_per_hour, pace_ratio   round2 there: at most 2 decimals, below 10^6
                                       (8 significant digits)
   timestamps                          integers between 2020 and 2100 (10 digits)
@@ -64,6 +65,12 @@ follows the rule above. evolved.json alone also allows the constructed numbers n
 shiny_new_field (counts, at most 12 digits, only in that file); a number of that name
 anywhere else is outside the schema.
 
+Keys: an object key survives only as a field of wire.rs, an extra field of this tool, a
+metric, resource or period name of its vocabulary, a key-N placeholder, or a day. A day key
+is a real calendar date (YYYY-MM-DD, so 2026-02-30 and 4155-55-12 are not) with a year from
+2020 to 2100, the range of the timestamps. Any other key becomes key-N. A duplicate key in
+the output of jackin, or in a fixture, is refused.
+
   --check                 apply the same rules to every file under tests/fixtures, each
                           literal against its own position, and fail on any scalar outside
                           them and on any duplicate key; needs no reference data
@@ -71,6 +78,10 @@ anywhere else is outside the schema.
                           provider and spend rows of snapshot.json, reset grants of
                           details.json) differs from the committed fixtures, or when
                           there is no committed snapshot.json with accounts to compare to
+
+Writing: every file is first written under a staging directory, then renamed into place
+one by one. An interrupted run (crash or signal) during the renames can leave fixtures of two generations;
+rerun the recording, which converges, before committing.
 
 Regenerating the fixtures:
   1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
@@ -387,7 +398,21 @@ const NUMERIC = /^-?\d+(?:\.\d+)?(?:[eE][-+]?\d{1,3})?$/;
 const RESET_LINE = /^Reset ([1-9]\d{0,3}) · ([a-z_]+) · ([\s\S]+)$/;
 const RESET_LINE_PLACEHOLDER = /^Reset [1-9]\d{0,3} · ([a-z_]+) · text-[1-9]\d{0,3}$/;
 const PERIOD = /^(?:today|yesterday|last\d{1,3})$/;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function isDay(text: string): boolean {
+  const m = DAY.exec(text);
+  if (m === null) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    year >= 2020 &&
+    year <= 2100 &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
 
 function isObject(v: Json | undefined): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -538,8 +563,10 @@ function attributeValue(attrs: readonly string[], key: string): string | undefin
   return undefined;
 }
 
-const FIELD = /^\s*(?:pub\(crate\)\s+)?([a-z_][a-z0-9_]*)\s*:\s*(.+?),?\s*$/;
-const ITEM = /^pub\(crate\)\s+(struct|enum)\s+(\w+)\s*\{\s*$/;
+const VISIBILITY = String.raw`(?:pub(?:\((?:crate|super|self|in\s+[\w:]+)\))?\s+)?`;
+const FIELD = new RegExp(String.raw`^\s*${VISIBILITY}([a-z_][a-z0-9_]*)\s*:\s*(.+?),?\s*$`);
+const FIELD_LIKE = new RegExp(String.raw`^\s*(?:pub\b(?:\([^)]*\))?\s+)?[A-Za-z_][\w#]*\s*:(?!:)`);
+const ITEM = new RegExp(String.raw`^${VISIBILITY}(struct|enum)\s+(\w+)\s*\{\s*$`);
 const TUPLE_VARIANT = /^\s+[A-Z]\w*\((.+)\),?\s*$/;
 const INLINE_VARIANT = /^\s+[A-Z]\w*\s*\{\s*(.+?)\s*\},?\s*$/;
 
@@ -595,6 +622,8 @@ export function parseWire(source: string): Schema {
             attributeValue(attrs, "rename") ??
             (current.rename === "camelCase" ? camelCase(field[1]) : field[1]);
           current.fields.set(wire, parseType(field[2]));
+        } else if (FIELD_LIKE.test(declaration) && !trimmed.startsWith("//")) {
+          throw new Error(`wire.rs: field-like line in ${current.name} was not read: ${trimmed}`);
         }
       }
     }
@@ -1008,7 +1037,7 @@ function keeps(rules: Rules, role: Role, text: string): boolean {
         case "period":
           return PERIOD.test(text);
         case "day":
-          return DAY.test(text);
+          return isDay(text);
         case "data":
           return false;
       }
@@ -1250,6 +1279,10 @@ async function capture(args: readonly string[], env: Record<string, string>): Pr
   }
   const doc = parseJson(stdout);
   if (doc === undefined) throw new CaptureError(`${bin}: output is not a JSON document`);
+  const [duplicate] = parseLocated(stdout).duplicates;
+  if (duplicate !== undefined) {
+    throw new CaptureError(`${bin}: output has a duplicate key at line ${duplicate}`);
+  }
   return doc;
 }
 
@@ -1460,7 +1493,9 @@ async function record(allowProfileChange: boolean): Promise<number> {
       console.error(`${found.length} violations in sanitised fixtures, nothing written`);
       return 1;
     }
-    if (!allowProfileChange) {
+    if (allowProfileChange) {
+      console.log("profile shape check skipped (--allow-profile-change)");
+    } else {
       const before = await committedShape();
       const after = profileShape(snapshot, clean.get("details.json") ?? null);
       if (before === undefined) {
