@@ -18,6 +18,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true }
+unicode-general-category = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]

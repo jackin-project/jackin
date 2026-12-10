@@ -166,6 +166,10 @@ fn labels_with_control_characters_empty_or_too_long_are_rejected() {
         "mark\u{200e}x",
         "mark\u{200f}x",
         "arabic\u{061c}x",
+        "zero\u{200b}width",
+        "bom\u{feff}x",
+        "soft\u{00ad}hyphen",
+        "word\u{2060}joiner",
         "c1\u{85}x",
         "c1\u{9b}x",
     ] {
@@ -185,11 +189,11 @@ fn labels_with_control_characters_empty_or_too_long_are_rejected() {
 }
 
 #[test]
-fn other_format_characters_such_as_the_emoji_joiner_are_accepted() {
+fn the_emoji_joiner_and_variation_selector_are_accepted() {
     for text in [
         "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} family",
+        "\u{1f468}\u{200d}\u{1f469}\u{fe0f}\u{200d}\u{1f467}",
         "\u{2764}\u{fe0f} heart",
-        "soft\u{00ad}hyphen",
     ] {
         assert_eq!(label(text).as_str(), text);
     }
