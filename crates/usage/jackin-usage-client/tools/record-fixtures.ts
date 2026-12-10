@@ -43,16 +43,30 @@ function list(value: Json | undefined): Json[] {
   return Array.isArray(value) ? value : [];
 }
 
-function walk(value: Json, visit: (text: string) => void): void {
+type Path = readonly (string | number)[];
+
+function walk(
+  value: Json,
+  visit: (text: string, path: Path, isKey: boolean) => void,
+  path: Path = [],
+): void {
   if (typeof value === "string") {
-    visit(value);
+    visit(value, path, false);
   } else if (Array.isArray(value)) {
-    for (const item of value) walk(item, visit);
+    value.forEach((item, index) => walk(item, visit, [...path, index]));
   } else if (isObject(value)) {
     for (const [key, child] of Object.entries(value)) {
-      visit(key);
-      walk(child, visit);
+      visit(key, path, true);
+      walk(child, visit, [...path, key]);
     }
+  }
+}
+
+function parseJson(text: string): Json | undefined {
+  try {
+    return JSON.parse(text) as Json;
+  } catch {
+    return undefined;
   }
 }
 
@@ -60,39 +74,49 @@ function render(doc: Json): string {
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
-function lineOf(text: string, needle: string): string {
-  const at = text.indexOf(JSON.stringify(needle).slice(1, -1));
-  return at < 0 ? "line unknown" : `line ${text.slice(0, at).split("\n").length}`;
+function lineLocator(text: string): (token: string) => string {
+  let cursor = 0;
+  return (token) => {
+    const encoded = JSON.stringify(token);
+    const start = text.indexOf(encoded, cursor);
+    if (start < 0) return "line unknown";
+    cursor = start + encoded.length;
+    return `line ${text.slice(0, start).split("\n").length}`;
+  };
+}
+
+function labelKind(path: Path): string | undefined {
+  if (path.length === 4 && path[0] === "accounts" && path[2] === "account" && path[3] === "label") {
+    return "account";
+  }
+  return path.length === 3 && path[0] === "spend_priority" && path[2] === "account"
+    ? "spend_priority"
+    : undefined;
 }
 
 function violations(name: string, doc: Json, text: string): string[] {
   const found: string[] = [];
-  const report = (kind: string, value: string): void => {
-    found.push(`${name}: ${kind} at ${lineOf(text, value)}`);
-  };
+  const locate = lineLocator(text);
   if (field(doc, "schema") !== SCHEMA) found.push(`${name}: schema is not ${SCHEMA}`);
-  const labelCheck = (label: Json | undefined, where: string): void => {
-    if (typeof label === "string" && !PLACEHOLDER_LABEL.test(label)) {
-      report(`${where} label is not a placeholder`, label);
+  walk(doc, (value, path, isKey) => {
+    const line = locate(value);
+    const report = (kind: string): void => {
+      found.push(`${name}: ${kind} at ${line}`);
+    };
+    const label = isKey ? undefined : labelKind(path);
+    if (label !== undefined && !PLACEHOLDER_LABEL.test(value)) {
+      report(`${label} label is not a placeholder`);
     }
-  };
-  for (const entry of list(field(doc, "accounts"))) {
-    labelCheck(field(field(entry, "account"), "label"), "account");
-  }
-  for (const row of list(field(doc, "spend_priority"))) {
-    labelCheck(field(row, "account"), "spend_priority");
-  }
-  walk(doc, (text) => {
-    for (const m of text.matchAll(new RegExp(SHAPE_SOURCE, "g"))) {
+    for (const m of value.matchAll(new RegExp(SHAPE_SOURCE, "g"))) {
       const groups = m.groups ?? {};
       if (groups.uuid !== undefined && !PLACEHOLDER_UUID.test(m[0])) {
-        report("real-looking uuid", m[0]);
+        report("real-looking uuid");
       } else if (groups.email !== undefined && !m[0].endsWith("@example.com")) {
-        report("real email", m[0]);
+        report("real email");
       } else if (groups.url !== undefined && !m[0].startsWith("https://example.com/")) {
-        report("non-placeholder url", m[0]);
+        report("non-placeholder url");
       } else if (groups.token !== undefined) {
-        report("token-like string", m[0]);
+        report("token-like string");
       }
     }
   });
@@ -108,12 +132,19 @@ async function check(): Promise<number> {
   const found: string[] = [];
   for (const name of names) {
     const text = await Bun.file(new URL(name, FIXTURES)).text();
-    found.push(...violations(name, JSON.parse(text) as Json, text));
+    const doc = parseJson(text);
+    if (doc === undefined) {
+      found.push(`${name}: not valid JSON`);
+    } else {
+      found.push(...violations(name, doc, text));
+    }
   }
   for (const line of found) console.error(line);
   console.log(`checked ${names.length} fixtures, ${found.length} violations`);
   return found.length === 0 ? 0 : 1;
 }
+
+class CaptureError extends Error {}
 
 async function capture(args: readonly string[], env: Record<string, string>): Promise<Json> {
   const bin = Bun.env.JACKIN_BIN ?? "jackin";
@@ -124,9 +155,11 @@ async function capture(args: readonly string[], env: Record<string, string>): Pr
   });
   const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   if (!ACCEPTED_EXIT_CODES.includes(code)) {
-    throw new Error(`${bin} ${args.join(" ")} exited with ${code}`);
+    throw new CaptureError(`${bin} ${args.join(" ")} exited with ${code}`);
   }
-  return JSON.parse(stdout) as Json;
+  const doc = parseJson(stdout);
+  if (doc === undefined) throw new CaptureError(`${bin}: output is not a JSON document`);
+  return doc;
 }
 
 class Sanitizer {
@@ -400,6 +433,12 @@ async function record(): Promise<number> {
       console.log(`wrote ${name}`);
     }
     return 0;
+  } catch (error) {
+    if (error instanceof CaptureError) {
+      console.error(error.message);
+      return 1;
+    }
+    throw error;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
