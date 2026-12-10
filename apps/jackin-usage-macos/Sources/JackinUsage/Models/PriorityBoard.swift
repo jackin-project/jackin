@@ -160,7 +160,7 @@ struct PriorityBoard {
 
 extension WidgetDataStore {
     /// Every account label the app knows, for scrubbing prose that may name one.
-    private var accountLabels: [String] { providersByID.values.compactMap(\.provider.accountLabel) }
+    private var accountLabels: [String] { providersByID.values.compactMap { $0.provider.accountLabel } }
 
     func priorityCopyText(concealment: AccountConcealment) -> String {
         spendFirst.concealing(concealment.scrubber(labels: accountLabels)).copyText

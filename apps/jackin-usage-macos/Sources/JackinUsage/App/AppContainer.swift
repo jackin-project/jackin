@@ -82,9 +82,9 @@ final class AppContainer {
     private func refreshPass() async {
         await connection.refresh(with: jackin.connection)
         let concealment = hideFromScreenShare.concealment
-        let scrubber = self.scrubber(under: concealment)
         await syncAccounts()
         await dataStore.refreshAll()
+        let scrubber = self.scrubber(under: concealment)
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
             data: dataStore.data(for:),
@@ -102,7 +102,7 @@ final class AppContainer {
 
     /// Prose that may name an account reads through this: every label the app knows, under `concealment`.
     func scrubber(under concealment: AccountConcealment) -> AccountScrubber {
-        concealment.scrubber(labels: accounts.compactMap(\.label))
+        concealment.scrubber(labels: accounts.map(\.label))
     }
 
     func syncAccounts() async {
