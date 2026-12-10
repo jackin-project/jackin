@@ -19,15 +19,15 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/bob", home: home), "~")
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/alice/bin/jackin", home: home), "/Users/\(mask)/bin/jackin")
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/bobby/bin", home: home), "/Users/\(mask)/bin")
-        XCTAssertEqual(HomeDirectoryMask.masked("/Users/alice must be owned by you", home: home), "/Users/\(mask) must be owned by you")
-        XCTAssertEqual(HomeDirectoryMask.masked("XDG_CONFIG_HOME=/Users/bob/.config (/Users/bob/x), /Users/carol/y", home: home), "XDG_CONFIG_HOME=~/.config (~/x), /Users/\(mask)/y")
+        XCTAssertEqual(HomeDirectoryMask.masked("/Users/alice must be owned by you", home: home), "/Users/\(mask)")
+        XCTAssertEqual(HomeDirectoryMask.masked("XDG_CONFIG_HOME=/Users/bob/.config (/Users/bob/x), /Users/carol/y", home: home), "XDG_CONFIG_HOME=~/.config (/Users/\(mask)/x), /Users/\(mask)/y")
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/Jane Doe/bin/jackin", home: "/Users/Jane Doe"), "~/bin/jackin")
         XCTAssertEqual(HomeDirectoryMask.masked("/var/root/bin and /Users/bob", home: "/var/root"), "~/bin and /Users/\(mask)")
     }
 
     func testTheUsersFolderIsMaskedWhereverItAppearsAndTheHomeCollapsesUnlessAWordPrecedesIt() {
         let cases: [(String, String)] = [
-            ("file:///Users/alice/x", "file:/Users/\(mask)/x"),
+            ("file:///Users/alice/x", "file:///Users/\(mask)/x"),
             ("file:///Users/bob/x", "file:~/x"),
             ("`/Users/alice/x`", "`/Users/\(mask)/x`"),
             ("`/Users/bob/x`", "`~/x`"),
@@ -46,11 +46,11 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("/Volumes/X/Users/bob/x", "/Volumes/X/Users/\(mask)/x"),
             ("/System/Volumes/Data/Users/alice/x", "/System/Volumes/Data/Users/\(mask)/x"),
             ("/System/Volumes/Data/Users/bob/x", "/System/Volumes/Data/Users/\(mask)/x"),
-            ("//Users//alice//x", "/Users/\(mask)//x"),
+            ("//Users//alice//x", "//Users//\(mask)//x"),
             ("//Users//bob//x", "~//x"),
-            ("/./Users/./alice/./x", "/Users/\(mask)/./x"),
+            ("/./Users/./alice/./x", "/./Users/./\(mask)/./x"),
             ("/./Users/./bob/./x", "~/./x"),
-            ("/Users//x", "/Users/\(mask)"),
+            ("/Users//x", "/Users//\(mask)"),
             ("/users/ALICE.q/x", "/users/\(mask)/x"),
             ("/USERS/BOB/x", "~/x"),
             ("/Users/bobby", "/Users/\(mask)"),
@@ -65,20 +65,106 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("/Users/alice/../carol/x", "/Users/\(mask)/../\(mask)/x"),
             ("/Users/bob/../../etc/alice", "~/../../etc/alice"),
             ("/Users/bob/x/../y", "~/x/../y"),
-            ("/Users/bob/../Users/alice/x", "~/../Users/\(mask)/x"),
-            ("/Users/bob/../alice and /Users/carol", "~/../\(mask) and /Users/\(mask)"),
+            ("/Users/bob/../Users/alice/x", "~/../\(mask)/\(mask)/x"),
+            ("/Users/bob/../alice and /Users/carol", "~/../\(mask)/Users/\(mask)"),
             ("x\u{0301}/Users/bob/x", "x\u{0301}/Users/\(mask)/x"),
             ("\u{0301}/Users/bob/x", "\u{0301}~/x"),
             (" \u{0301}/Users/bob/x", " \u{0301}~/x"),
-            ("/Users/Jane Doe/bin", "/Users/\(mask) Doe/bin"),
+            ("/Users/Jane Doe/bin", "/Users/\(mask)/bin"),
         ]
         for (text, expected) in cases {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
         }
-        XCTAssertEqual(HomeDirectoryMask.masked("/var//root/./bin and /var/root", home: "/var/root"), "~/./bin and ~")
+        XCTAssertEqual(HomeDirectoryMask.masked("/var//root/./bin and /var/root", home: "/var/root"), "~/./bin and /var/\(mask)")
     }
 
-    func testAMillionAdversarialScalarsAreCappedAndEveryUserNameInTheKeptPartIsMasked() {
+    func testPathComponentsMayHoldSpacesAndPunctuationAndOnlyTheResolvedPositionDecidesWhatIsMasked() {
+        let cases: [(String, String)] = [
+            ("/Users/bob/my docs/../../alice/config", "~/my docs/../../\(mask)/config"),
+            ("/Users/bob/a(b)/../../alice", "~/a(b)/../../\(mask)"),
+            ("/Users/bob/a,b/../../alice", "~/a,b/../../\(mask)"),
+            ("/Users/bob/a\u{A0}b/../../alice", "~/a\u{A0}b/../../\(mask)"),
+            ("Library/Application Support/../../../alice", "Library/Application Support/../../../alice"),
+            ("../alice/x", "../alice/x"),
+            ("/Users/bob/../Users/../alice", "~/../\(mask)/../\(mask)"),
+            ("/Users/bob/../users/..//alice", "~/../\(mask)/..//\(mask)"),
+            ("/Users/../Users/../alice", "/Users/../Users/../alice"),
+            ("/Users/Jane Doe/bin", "/Users/\(mask)/bin"),
+            ("/Users/Jane Doe/../Jo, Roe/x", "/Users/\(mask)/../\(mask), Roe/x"),
+            ("/private/Users/alice/x", "/private/Users/\(mask)/x"),
+            ("/Users/alice/../../../../alice", "/Users/\(mask)/../../../../alice"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+        XCTAssertEqual(HomeDirectoryMask.masked("/home/zed/../alice", home: "/home/zed"), "~/../\(mask)")
+        XCTAssertEqual(HomeDirectoryMask.masked("/home/zed/x and /home/alice/y", home: "/home/zed"), "~/x and /home/\(mask)/y")
+        XCTAssertEqual(HomeDirectoryMask.masked("/home/zed/../zed/x", home: "/home/zed"), "~/x")
+        XCTAssertEqual(HomeDirectoryMask.masked("/etc/hosts and /root/x", home: "/root"), "/etc/hosts and /root/x")
+    }
+
+    func testATildeIsTheHomeFolderAndATildeNameIsMasked() {
+        let cases: [(String, String)] = [
+            ("~", "~"),
+            ("~ x", "~ x"),
+            ("~/x", "~/x"),
+            ("~/../alice", "~/../\(mask)"),
+            ("~/../bob/x", "~/x"),
+            ("~alice/x", "~\(mask)/x"),
+            ("~alice/../carol", "~\(mask)/../\(mask)"),
+            ("(~alice)", "(~\(mask))"),
+            ("~alice, ~carol", "~\(mask), ~\(mask)"),
+            ("a~b", "a~b"),
+            ("a ~/x", "a ~/x"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+    }
+
+    func testAPathRunEndsAtANewlineAClosingQuoteOrBracketBeforeWhitespaceOrAPunctuationMarkBeforeASpace() {
+        let cases: [(String, String)] = [
+            ("/Users/alice\n/Users/carol", "/Users/\(mask)\n/Users/\(mask)"),
+            ("/Users/alice\r\n/Users/carol/x", "/Users/\(mask)\r\n/Users/\(mask)/x"),
+            ("\"/Users/alice/a b\" and x", "\"/Users/\(mask)/a b\" and x"),
+            ("(/Users/alice)", "(/Users/\(mask))"),
+            ("[/Users/alice] x", "[/Users/\(mask)] x"),
+            ("<file:///Users/alice/x>", "<file:///Users/\(mask)/x>"),
+            ("'/Users/bob/x'", "'~/x'"),
+            ("/Users/alice, /Users/carol", "/Users/\(mask), /Users/\(mask)"),
+            ("/Users/alice; /Users/carol", "/Users/\(mask); /Users/\(mask)"),
+            ("/Users/alice: not found", "/Users/\(mask): not found"),
+            ("/Users/alice) rest", "/Users/\(mask)) rest"),
+            ("/Users/alice:/Users/carol", "/Users/\(mask)/Users/\(mask)"),
+            ("/Users/alice,x", "/Users/\(mask)"),
+            ("/Users/alice' rest", "/Users/\(mask)' rest"),
+            ("/Users/alice)x", "/Users/\(mask)"),
+            ("/Users/a(b)", "/Users/\(mask)"),
+            ("/Users/a(b) rest", "/Users/\(mask)"),
+            ("/Users/alice/a(b)", "/Users/\(mask)/a(b)"),
+            ("(/Users/a(b))", "(/Users/\(mask))"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+    }
+
+    func testNothingIsCutBeforeMaskingSoANameOrEmailStraddlingTheOldLimitIsHiddenWhole() {
+        let shrinking = String(repeating: "/Users/bob/x\n", count: 2_520) + "  "
+        XCTAssertEqual(shrinking.unicodeScalars.count, 32_762)
+        let on = texts(.accounts, labels: ["Quillfeather"])
+        let label = on.failure(shrinking + "Quillfeather tail")
+        XCTAssertTrue(label.hasSuffix("  \(mask) tail"))
+        XCTAssertFalse(label.contains("Quill"))
+        XCTAssertFalse(label.contains("feather"))
+        let email = on.failure(shrinking + "quill.f@feather.example tail")
+        XCTAssertTrue(email.hasSuffix("  \(mask) tail"))
+        XCTAssertFalse(email.contains("quill"))
+        XCTAssertFalse(email.contains("@"))
+        XCTAssertEqual(HomeDirectoryMask.masked(shrinking + "tail", home: home).unicodeScalars.count, 2_520 * 4 + 6)
+    }
+
+    func testAMillionAdversarialScalarsAreMaskedWholeAndOnlyTheVisibleTextIsCapped() {
         let unit = "/Users/alice/x "
         let inputs = [
             String(repeating: unit, count: 1_000_000 / unit.unicodeScalars.count),
@@ -86,14 +172,65 @@ final class JackinSettingsTextsTests: XCTestCase {
             String(repeating: "/Users/alice ", count: 80_000),
             String(repeating: "/Users/x ", count: 120_000),
             String(repeating: "/\u{0301}", count: 500_000),
+            String(repeating: "/..", count: 300_000),
         ]
         for input in inputs {
             let masked = HomeDirectoryMask.masked("/Users/bob/../alice " + input, home: home)
-            XCTAssertTrue(masked.hasPrefix("~/../\(mask) "))
+            XCTAssertTrue(masked.unicodeScalars.starts(with: "~/../\(mask)/".unicodeScalars))
             XCTAssertFalse(masked.contains("alice"))
-            XCTAssertTrue(masked.hasSuffix(ScrubbedText.ellipsis))
-            XCTAssertEqual(texts(.accounts).failure(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertFalse(masked.contains("Users/x"))
+            XCTAssertFalse(masked.hasSuffix(ScrubbedText.ellipsis))
+            let visible = texts(.accounts).failure(input)
+            XCTAssertEqual(visible.unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertTrue(visible.hasSuffix(ScrubbedText.ellipsis))
         }
+        let tildes = HomeDirectoryMask.masked(String(repeating: "~a ", count: 300_000), home: home)
+        XCTAssertEqual(tildes, String(repeating: "~\(mask) ", count: 300_000))
+    }
+
+    func testNoComponentThatResolvesToAChildOfTheUsersFolderOrTheHomeParentSurvivesUnmasked() {
+        let users = ["Users", "users", "bob", "alice", "..", ".", "", "my docs", "a(b)"]
+        let hosted = ["home", "HOME", "zed", "alice", "..", ".", "", "my docs", "a(b)"]
+        let scenarios: [(alphabet: [String], home: String, expandedHome: [String], parent: String)] = [
+            (users, "/Users/bob", ["Users", "bob"], "users"),
+            (hosted, "/home/zed", ["home", "zed"], "home"),
+        ]
+        for scenario in scenarios {
+            var random = SplitMix(state: 0x6A61_636B_696E)
+            var masked = 0
+            var collapsed = 0
+            for _ in 0..<4_000 {
+                let count = Int.random(in: 1...9, using: &random)
+                let components = (0..<count).map { _ in scenario.alphabet.randomElement(using: &random)! }
+                let path = "/" + components.joined(separator: "/")
+                let output = HomeDirectoryMask.masked(path, home: scenario.home)
+                XCTAssertEqual(unmaskedChildren(of: scenario.parent, in: output, home: scenario.expandedHome), [], "\(path) -> \(output)")
+                if output.contains(mask) { masked += 1 }
+                if output.hasPrefix("~") { collapsed += 1 }
+            }
+            XCTAssertGreaterThan(masked, 500)
+            XCTAssertGreaterThan(collapsed, 100)
+        }
+    }
+
+    private func unmaskedChildren(of parent: String, in output: String, home: [String]) -> [String] {
+        var tokens = output.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        var stack: [String] = []
+        if tokens.first == "~" {
+            stack = home
+            tokens.removeFirst()
+        }
+        var leaks: [String] = []
+        for token in tokens {
+            switch token {
+            case "", ".": continue
+            case "..": _ = stack.popLast()
+            default:
+                if stack.last?.lowercased() == parent, token != mask { leaks.append(token) }
+                stack.append(token)
+            }
+        }
+        return leaks
     }
 
     func testTheUserNameIsMaskedInAnyFormWhilePrivacyModeIsOn() {
@@ -106,7 +243,7 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(on.failure("\u{0301}bob and \u{0301}Robert"), "\u{0301}\(mask) and \u{0301}\(mask)")
         let jane = UserIdentity(shortName: "bob", fullName: "Jane Doe")
         XCTAssertEqual(texts(.accounts, home: "/Users/Jane Doe", identity: jane).binary("/Users/Jane Doe/bin/jackin"), "~/bin/jackin")
-        XCTAssertEqual(texts(.accounts, identity: jane).binary("/Users/Jane Doe/bin/jackin"), "/Users/\(mask) \(mask)/bin/jackin")
+        XCTAssertEqual(texts(.accounts, identity: jane).binary("/Users/Jane Doe/bin/jackin"), "/Users/\(mask)/bin/jackin")
         XCTAssertEqual(texts(.off).failure("bob /Users/bob/x"), "bob /Users/bob/x")
         XCTAssertEqual(texts(.accounts, identity: UserIdentity(shortName: "", fullName: "")).failure("a b /x"), "a b /x")
         XCTAssertEqual(UserIdentity(shortName: "bob", fullName: "Robert Jo Builder").labels, ["bob", "Robert Jo Builder", "Robert", "Builder"])
@@ -139,5 +276,17 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(off.binary(binary), binary)
         XCTAssertEqual(off.configDirectory(draft: nil, saved: "/Users/alice/x"), "/Users/alice/x")
         XCTAssertEqual(off.failure(JackinConnectionFailure.binaryNotTrusted(at: binary).message), JackinConnectionFailure.binaryNotTrusted(at: binary).message)
+    }
+}
+
+private struct SplitMix: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+        return value ^ (value >> 31)
     }
 }

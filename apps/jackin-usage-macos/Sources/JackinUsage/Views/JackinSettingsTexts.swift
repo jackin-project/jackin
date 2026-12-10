@@ -16,125 +16,177 @@ struct UserIdentity: Equatable, Sendable {
 }
 
 enum HomeDirectoryMask {
-    private static let usersFolder = Array("users".unicodeScalars)
-    private static let delimiters = Set("\"'`()<>[]{},;:=|\\".unicodeScalars)
-    private static let maskScalars = Array(AccountConcealment.mask.unicodeScalars)
-    private static let inputLimit = AccountScrubber.maxLength * 2
-
     static func masked(_ text: String, home: String) -> String {
-        let all = text.unicodeScalars
-        let scalars = Array(all.prefix(inputLimit))
-        let homeParts = home.split(separator: "/").map { Array($0.unicodeScalars) }
-        let homeDepth = homeParts.first.flatMap { $0.count == usersFolder.count && matches($0, at: 0, usersFolder) ? homeParts.count - 1 : nil }
-        var output: [Unicode.Scalar] = []
-        output.reserveCapacity(scalars.count)
-        var depth: Int?
+        var masker = PathMasker(text: text, home: home)
+        return masker.run()
+    }
+}
+
+private struct PathMasker {
+    private struct Entry {
+        let range: Range<Int>
+        let isUsers: Bool
+    }
+
+    private static let maskScalars = Array(AccountConcealment.mask.unicodeScalars)
+    private static let lineBreaks = Set("\n\r\u{0B}\u{0C}\u{85}\u{2028}\u{2029}".unicodeScalars)
+    private static let quotes = Set("\"'`|".unicodeScalars)
+    private static let brackets = Set(")]}>".unicodeScalars)
+    private static let openers = Set("([{<".unicodeScalars)
+    private static let separators = Set(",;:".unicodeScalars)
+
+    private let pool: [Unicode.Scalar]
+    private let count: Int
+    private let usersFolder: Range<Int>
+    private let homeParts: [Range<Int>]
+    private var output: [Unicode.Scalar] = []
+    private var stack: [Entry] = []
+    private var runStart = 0
+    private var homeIsBlocked = false
+
+    init(text: String, home: String) {
+        var pool = Array(text.unicodeScalars)
+        count = pool.count
+        usersFolder = count..<(count + 5)
+        pool.append(contentsOf: "users".unicodeScalars)
+        var parts: [Range<Int>] = []
+        for part in home.split(separator: "/") {
+            let start = pool.count
+            pool.append(contentsOf: part.unicodeScalars)
+            parts.append(start..<pool.count)
+        }
+        homeParts = parts
+        self.pool = pool
+        output.reserveCapacity(count)
+    }
+
+    mutating func run() -> String {
         var index = 0
-        while index < scalars.count {
-            guard scalars[index] == "/" else {
-                output.append(scalars[index])
-                depth = nil
-                index += 1
-                continue
-            }
-            let start = runEnd(scalars, from: index)
-            if !homeParts.isEmpty, !followsWord(scalars, before: index), let end = matchEnd(scalars, from: start, parts: homeParts) {
-                output.append("~")
-                depth = homeDepth
-                index = end
-            } else if let folder = folderMatch(scalars, from: start) {
-                output.append("/")
-                output.append(contentsOf: scalars[folder.name])
-                output.append("/")
-                output.append(contentsOf: maskScalars)
-                depth = 1
-                index = folder.end
-            } else if let current = depth, let end = segmentEnd(scalars, from: start) {
-                output.append(contentsOf: scalars[index..<start])
-                let segment = scalars[start..<end]
-                let isParent = segment.count == 2 && segment.allSatisfy { $0 == "." }
-                let isCurrent = segment.count == 1 && segment.first == "."
-                let masksName = current == 0 && !isParent && !isCurrent
-                if isParent {
-                    depth = current > 0 ? current - 1 : nil
-                } else if !isCurrent {
-                    depth = masksName ? 1 : current + 1
-                }
-                output.append(contentsOf: masksName ? maskScalars[...] : segment)
-                index = end
+        while index < count {
+            let scalar = pool[index]
+            if scalar == "/" {
+                index = absolutePath(at: index)
+            } else if scalar == "~", !followsWord(index) {
+                index = tildePath(at: index)
             } else {
-                output.append(contentsOf: scalars[index..<start])
-                depth = nil
-                index = start
+                output.append(scalar)
+                index += 1
             }
         }
-        if all.count > inputLimit { output.append(contentsOf: ScrubbedText.ellipsis.unicodeScalars) }
         var view = String.UnicodeScalarView()
         view.append(contentsOf: output)
         return String(view)
     }
 
-    private static func segmentEnd(_ scalars: [Unicode.Scalar], from start: Int) -> Int? {
-        var end = start
-        while end < scalars.count, !endsName(scalars, at: end) { end += 1 }
-        return end > start ? end : nil
+    private mutating func absolutePath(at start: Int) -> Int {
+        runStart = output.count
+        homeIsBlocked = followsWord(start)
+        stack.removeAll(keepingCapacity: true)
+        let end = runEnd(from: start)
+        walk(start, end)
+        return end
     }
 
-    private static func runEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int {
-        var end = index
-        while end < scalars.count {
-            if scalars[end] == "/" {
-                end += 1
-            } else if scalars[end] == ".", end + 1 < scalars.count, scalars[end + 1] == "/" {
-                end += 2
-            } else {
+    private mutating func tildePath(at start: Int) -> Int {
+        runStart = output.count
+        homeIsBlocked = false
+        stack.removeAll(keepingCapacity: true)
+        var nameEnd = start + 1
+        while nameEnd < count, !endsTildeName(at: nameEnd) { nameEnd += 1 }
+        output.append("~")
+        if nameEnd == start + 1 {
+            stack = homeParts.map { Entry(range: $0, isUsers: equal($0, usersFolder)) }
+        } else {
+            stack = [Entry(range: usersFolder, isUsers: true), Entry(range: (start + 1)..<nameEnd, isUsers: false)]
+            output.append(contentsOf: Self.maskScalars)
+        }
+        guard nameEnd < count, pool[nameEnd] == "/" else { return nameEnd }
+        let end = runEnd(from: nameEnd)
+        walk(nameEnd, end)
+        return end
+    }
+
+    private mutating func walk(_ start: Int, _ end: Int) {
+        var index = start
+        while index < end {
+            output.append("/")
+            index += 1
+            var stop = index
+            while stop < end, pool[stop] != "/" { stop += 1 }
+            component(index..<stop)
+            index = stop
+        }
+    }
+
+    private mutating func component(_ range: Range<Int>) {
+        let text = pool[range]
+        if text.isEmpty { return }
+        if text.allSatisfy({ $0 == "." }), text.count <= 2 {
+            output.append(contentsOf: text)
+            if text.count == 2 { _ = stack.popLast() }
+            return
+        }
+        stack.append(Entry(range: range, isUsers: equal(range, usersFolder)))
+        if !homeIsBlocked, isHome {
+            output.removeSubrange(runStart...)
+            output.append("~")
+        } else {
+            output.append(contentsOf: isHidden ? Self.maskScalars[...] : text)
+        }
+    }
+
+    private var isHome: Bool {
+        !homeParts.isEmpty && stack.count == homeParts.count && zip(stack, homeParts).allSatisfy { equal($0.range, $1) }
+    }
+
+    private var isHidden: Bool {
+        guard stack.count >= 2 else { return false }
+        if stack[stack.count - 2].isUsers { return true }
+        let parent = homeParts.dropLast()
+        guard !parent.isEmpty, stack.count > parent.count else { return false }
+        return zip(stack[(stack.count - 1 - parent.count)..<(stack.count - 1)], parent).allSatisfy { equal($0.range, $1) }
+    }
+
+    private func runEnd(from start: Int) -> Int {
+        var end = start
+        var open = 0
+        while end < count {
+            let scalar = pool[end]
+            let next = end + 1 < count ? pool[end + 1] : nil
+            if Self.lineBreaks.contains(scalar) { break }
+            if scalar == "/" {
+                open = 0
+            } else if Self.openers.contains(scalar) {
+                open += 1
+            } else if Self.brackets.contains(scalar), open > 0 {
+                open -= 1
+            } else if Self.quotes.contains(scalar) || Self.brackets.contains(scalar), next?.properties.isWhitespace ?? true {
+                break
+            } else if Self.separators.contains(scalar), next?.properties.isWhitespace ?? false {
                 break
             }
+            end += 1
         }
         return end
     }
 
-    private static func followsWord(_ scalars: [Unicode.Scalar], before index: Int) -> Bool {
-        ScrubbedText.nearestScalar(in: scalars, from: index - 1, step: -1).map(ScrubbedText.isWord) ?? false
+    private func endsTildeName(at index: Int) -> Bool {
+        let scalar = pool[index]
+        return scalar == "/" || scalar.properties.isWhitespace || Self.quotes.contains(scalar) || Self.brackets.contains(scalar) || Self.separators.contains(scalar)
+    }
+
+    private func followsWord(_ index: Int) -> Bool {
+        ScrubbedText.nearestScalar(in: pool, from: index - 1, step: -1).map(ScrubbedText.isWord) ?? false
+    }
+
+    private func equal(_ left: Range<Int>, _ right: Range<Int>) -> Bool {
+        left.count == right.count && zip(pool[left], pool[right]).allSatisfy { Self.lowered($0) == Self.lowered($1) }
     }
 
     private static func lowered(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+        if scalar.isASCII { return ("A"..."Z").contains(scalar) ? Unicode.Scalar(UInt8(truncatingIfNeeded: scalar.value + 32)) : scalar }
         let mapped = scalar.properties.lowercaseMapping.unicodeScalars
         return mapped.count == 1 ? mapped[mapped.startIndex] : scalar
-    }
-
-    private static func matches(_ scalars: [Unicode.Scalar], at index: Int, _ part: [Unicode.Scalar]) -> Bool {
-        index + part.count <= scalars.count && zip(scalars[index...], part).allSatisfy { lowered($0) == lowered($1) }
-    }
-
-    private static func matchEnd(_ scalars: [Unicode.Scalar], from start: Int, parts: [[Unicode.Scalar]]) -> Int? {
-        var index = start
-        for (position, part) in parts.enumerated() {
-            guard matches(scalars, at: index, part) else { return nil }
-            index += part.count
-            if position < parts.count - 1 {
-                let next = runEnd(scalars, from: index)
-                guard next > index else { return nil }
-                index = next
-            }
-        }
-        return endsName(scalars, at: index) ? index : nil
-    }
-
-    private static func folderMatch(_ scalars: [Unicode.Scalar], from start: Int) -> (name: Range<Int>, end: Int)? {
-        guard matches(scalars, at: start, usersFolder) else { return nil }
-        let afterFolder = start + usersFolder.count
-        let nameStart = runEnd(scalars, from: afterFolder)
-        guard nameStart > afterFolder, scalars[afterFolder] == "/" else { return nil }
-        var end = nameStart
-        while end < scalars.count, !endsName(scalars, at: end) { end += 1 }
-        return end > nameStart ? (start..<afterFolder, end) : nil
-    }
-
-    private static func endsName(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
-        guard index < scalars.count else { return true }
-        let scalar = scalars[index]
-        return scalar == "/" || scalar.properties.isWhitespace || delimiters.contains(scalar)
     }
 }
 
