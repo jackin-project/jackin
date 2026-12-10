@@ -495,6 +495,8 @@ let c = #/
   "multi" # not a comment
 /#  // hash-multiline
 let d = #/a\/#/#  // hash-escaped-slash
+let e = ##/a/#b/##  // hash-inner-closer
+let f = #/"([^"]*)"/#  // note
 "#;
         let source = format!("{HEADER}{body}");
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
@@ -508,6 +510,8 @@ let d = #/a\/#/#  // hash-escaped-slash
                 "hash-two",
                 "hash-multiline",
                 "hash-escaped-slash",
+                "hash-inner-closer",
+                "note",
             ],
         );
         assert_eq!(run(&fixture)?, expected);
@@ -515,12 +519,15 @@ let d = #/a\/#/#  // hash-escaped-slash
     }
 
     #[test]
-    fn swift_bare_regex_after_an_operator_or_open_bracket_does_not_hide_a_comment() -> TestResult {
+    fn swift_bare_slash_is_always_an_operator_and_never_hides_a_comment() -> TestResult {
         let body = r#"
-let a = /"([^"]*)"/  // bare-after-equals
-let b = f(/"x"/, /"y"/)  // bare-after-paren-and-comma
-return /"z"/  // bare-after-return
+let s = n!/"a/b".count + m // ))) {{ garbage
+let a = /"([^"]*)"/  // bare-quoted
+let b = f(/"x"/, /"y"/)  // bare-in-call
 let c = x.contains(/\/"/)  // bare-escaped-slash
+let d = n?/"a/b" + q // postfix-question
+let e = /"""/  // bare-triple-quote
+let g = 1 // after-triple
 "#;
         let source = format!("{HEADER}{body}");
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
@@ -530,13 +537,25 @@ let c = x.contains(/\/"/)  // bare-escaped-slash
             SWIFT_PATH,
             &source,
             &[
-                "bare-after-equals",
-                "bare-after-paren-and-comma",
-                "bare-after-return",
+                "garbage",
+                "bare-quoted",
+                "bare-in-call",
                 "bare-escaped-slash",
+                "postfix-question",
+                "bare-triple-quote",
+                "after-triple",
             ],
         );
         assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_slashes_inside_strings_next_to_a_postfix_operator_are_not_comments() -> TestResult {
+        let body = "\nlet s = f(a!/2, \"x/y\", \"https://u\")\n";
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &format!("{HEADER}{body}"))?;
+        assert_eq!(run(&fixture)?, []);
         Ok(())
     }
 
@@ -580,16 +599,21 @@ let h = f(/a, b // slash-slash-is-not-a-closer
         let generated = format!("{BINDINGS_PATH}/jackin_usage.swift");
         let hand = format!("{BINDINGS_PATH}/Hand.swift");
         let late_marker = format!("{BINDINGS_PATH}/Late.swift");
+        let sibling = format!("{BINDINGS_PATH}Extra/Hand.swift");
         let marked = format!("{BOLTFFI_MARKER}\n// swiftlint:disable all\nlet x = 1\n");
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write(&generated, &marked)?;
         fixture.write(&hand, "// hand-written note\nlet x = 1\n")?;
+        fixture.write(&sibling, &format!("{marked}// hand note\n"))?;
         fixture.write(&late_marker, &format!("let y = 2 // note\n{marked}"))?;
         let expected = vec![
             at(CiStep::Comments, &hand, 1),
             at(CiStep::Comments, &late_marker, 1),
             at(CiStep::Comments, &late_marker, 2),
             at(CiStep::Comments, &late_marker, 3),
+            at(CiStep::Comments, &sibling, 1),
+            at(CiStep::Comments, &sibling, 2),
+            at(CiStep::Comments, &sibling, 4),
         ];
         assert_eq!(run(&fixture)?, expected);
         Ok(())
@@ -603,21 +627,84 @@ let h = f(/a, b // slash-slash-is-not-a-closer
         let rust = format!("{copyright} // rust-tail\n{license} /* rust-block */\nfn f() {{}}\n");
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write(SWIFT_PATH, &swift)?;
-        let toml = format!(
-            "# SPDX-FileCopyrightText: 2026 X\n{} # hash-tail\nk = 1\n",
-            ["# SPDX-License", "-Identifier: Apache-2.0"].concat()
-        );
         fixture.write("crates/jackin-core/src/lib.rs", &rust)?;
-        fixture.write("config/extra.toml", &toml)?;
         let expected = vec![
             at(CiStep::Comments, SWIFT_PATH, 1),
             at(CiStep::Comments, SWIFT_PATH, 2),
-            at(CiStep::Comments, "config/extra.toml", 2),
             at(CiStep::Comments, "crates/jackin-core/src/lib.rs", 1),
             at(CiStep::Comments, "crates/jackin-core/src/lib.rs", 2),
         ];
-        let found = run(&fixture)?;
-        assert_eq!(found, expected);
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn spdx_license_must_be_an_expression_and_copyright_may_be_prose_without_a_comment()
+    -> TestResult {
+        let license = ["// SPDX-License", "-Identifier: "].concat();
+        let copyright = ["// SPDX-FileCopyrightText", ": "].concat();
+        let valid = [
+            "Apache-2.0",
+            "Apache-2.0 OR MIT",
+            "(MIT OR Apache-2.0) AND BSD-3-Clause+",
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+            "LicenseRef-Acme-1.0",
+        ];
+        let invalid = [
+            "Apache-2.0 TODO: drop this",
+            "Apache-2.0 drop this",
+            "Apache-2.0  OR MIT",
+            "Apache-2.0 OR",
+            "OR MIT",
+            "(MIT",
+            "MIT)",
+            "()",
+            "MIT AND AND Apache-2.0",
+            "MIT // note",
+            "MIT /* note */",
+        ];
+        let prose_ok = [
+            "2026 Acme https://acme.example",
+            "2026 Acme (c) <dev@acme.example>",
+        ];
+        let prose_bad = ["2026 X // note", "2026 X /* note */", "2026 X ://ok // bad"];
+        let mut source = String::new();
+        let mut bad_lines = Vec::new();
+        let mut line = 0;
+        let rows = valid
+            .iter()
+            .map(|value| (&license, value, true))
+            .chain(invalid.iter().map(|value| (&license, value, false)))
+            .chain(prose_ok.iter().map(|value| (&copyright, value, true)))
+            .chain(prose_bad.iter().map(|value| (&copyright, value, false)));
+        for (tag, value, ok) in rows {
+            line += 1;
+            source.push_str(&format!("{tag}{value}\n"));
+            if !ok {
+                bad_lines.push(line);
+            }
+        }
+        source.push_str("fn f() {}\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("crates/jackin-core/src/lib.rs", &source)?;
+        fixture.write(SWIFT_PATH, &source.replace("fn f() {}", "let x = 1"))?;
+        let mut expected = Vec::new();
+        for path in [SWIFT_PATH, "crates/jackin-core/src/lib.rs"] {
+            expected.extend(bad_lines.iter().map(|n| at(CiStep::Comments, path, *n)));
+        }
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn hash_spdx_headers_with_trailing_text_behave_as_before() -> TestResult {
+        let toml = format!(
+            "{HASH_HEADER}{}\nk = 1\n",
+            ["# SPDX-License", "-Identifier: Apache-2.0 # tail"].concat()
+        );
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("config/extra.toml", &toml)?;
+        assert_eq!(run(&fixture)?, []);
         Ok(())
     }
 

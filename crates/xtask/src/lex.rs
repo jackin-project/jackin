@@ -44,10 +44,6 @@ impl Cursor {
         count
     }
 
-    pub(crate) fn before(&self, distance: usize) -> Option<char> {
-        self.chars.get(self.pos.checked_sub(distance)?).copied()
-    }
-
     pub(crate) fn line(&self) -> u32 {
         self.line
     }
@@ -123,8 +119,6 @@ impl Token {
         self.ident() == Some(expected)
     }
 }
-
-const REGEX_KEYWORDS: [&str; 7] = ["return", "in", "case", "where", "try", "await", "throw"];
 
 fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
@@ -328,7 +322,7 @@ impl Lexer {
             match c {
                 '/' if self.cur.peek(1) == Some('/') => self.line_comment(line),
                 '/' if self.cur.peek(1) == Some('*') => self.block_comment(line),
-                '#' | '/' if self.swift_regex(line) => {}
+                '#' if self.swift_regex(line) => {}
                 '#' | '"' if self.swift_string(line) => {}
                 ')' if interpolation && depth == 0 => {
                     self.cur.bump();
@@ -352,70 +346,25 @@ impl Lexer {
 
     fn swift_regex(&mut self, line: u32) -> bool {
         let hashes = self.cur.run_of('#');
-        if self.cur.peek(hashes) != Some('/') || (hashes == 0 && !self.regex_may_start()) {
+        if hashes == 0 || self.cur.peek(hashes) != Some('/') {
             return false;
         }
-        let Some(len) = self.regex_len(hashes) else {
-            return false;
-        };
+        let len = self.regex_len(hashes).unwrap_or(hashes);
         self.cur.skip(len);
         self.push(Tok::Other, line);
         true
     }
 
-    fn regex_may_start(&self) -> bool {
-        let mut end = 1;
-        while self.cur.before(end).is_some_and(char::is_whitespace) {
-            end += 1;
-        }
-        let Some(prev) = self.cur.before(end) else {
-            return true;
-        };
-        if is_ident_continue(prev) {
-            let mut start = end;
-            while self.cur.before(start + 1).is_some_and(is_ident_continue) {
-                start += 1;
-            }
-            let word: String = (end..=start)
-                .rev()
-                .filter_map(|back| self.cur.before(back))
-                .collect();
-            return REGEX_KEYWORDS.contains(&word.as_str());
-        }
-        !matches!(prev, ')' | ']' | '}' | '"' | '#')
-    }
-
     fn regex_len(&self, hashes: usize) -> Option<usize> {
-        let extended = hashes > 0;
         let body = hashes + 1;
-        let multiline = extended && self.cur.peek(body) == Some('\n');
-        if !extended
-            && matches!(
-                self.cur.peek(body),
-                None | Some(' ' | '\t' | '\n' | '/' | '*')
-            )
-        {
-            return None;
-        }
+        let multiline = self.cur.peek(body) == Some('\n');
         let mut at = body;
         loop {
             match self.cur.peek(at)? {
                 '\n' if !multiline => return None,
                 '\\' if multiline || self.cur.peek(at + 1) != Some('\n') => at += 2,
-                '/' if extended => {
-                    if (1..=hashes).all(|k| self.cur.peek(at + k) == Some('#')) {
-                        return Some(at + 1 + hashes);
-                    }
-                    at += 1;
-                }
-                '/' => {
-                    if matches!(self.cur.peek(at + 1), Some('/' | '*')) {
-                        return None;
-                    }
-                    if !matches!(self.cur.peek(at - 1), Some(' ' | '\t')) {
-                        return Some(at + 1);
-                    }
-                    at += 1;
+                '/' if (1..=hashes).all(|k| self.cur.peek(at + k) == Some('#')) => {
+                    return Some(at + 1 + hashes);
                 }
                 _ => at += 1,
             }
@@ -430,11 +379,19 @@ impl Lexer {
         let multiline =
             self.cur.peek(hashes + 1) == Some('"') && self.cur.peek(hashes + 2) == Some('"');
         let quotes = if multiline { 3 } else { 1 };
+        let start = (
+            self.cur.pos,
+            self.cur.line,
+            self.out.tokens.len(),
+            self.out.comments.len(),
+        );
         self.cur.skip(hashes + quotes);
         loop {
             match self.cur.peek(0) {
-                None => break,
-                Some('\n') if !multiline => break,
+                None => return self.unterminated_string(start, hashes + quotes, line),
+                Some('\n') if !multiline => {
+                    return self.unterminated_string(start, hashes + quotes, line);
+                }
                 Some('"')
                     if (0..quotes).all(|k| self.cur.peek(k) == Some('"'))
                         && (quotes..quotes + hashes).all(|k| self.cur.peek(k) == Some('#')) =>
@@ -454,6 +411,21 @@ impl Lexer {
                 }
             }
         }
+        self.push(Tok::Other, line);
+        true
+    }
+
+    fn unterminated_string(
+        &mut self,
+        (pos, cur_line, tokens, comments): (usize, u32, usize, usize),
+        opener: usize,
+        line: u32,
+    ) -> bool {
+        self.cur.pos = pos;
+        self.cur.line = cur_line;
+        self.out.tokens.truncate(tokens);
+        self.out.comments.truncate(comments);
+        self.cur.skip(opener);
         self.push(Tok::Other, line);
         true
     }

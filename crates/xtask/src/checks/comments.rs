@@ -44,7 +44,8 @@ impl Check for CommentsCheck {
     }
 }
 
-const SPDX_TAGS: [&str; 2] = ["SPDX-FileCopyrightText:", "SPDX-License-Identifier:"];
+const LICENSE_TAG: &str = "SPDX-License-Identifier:";
+const COPYRIGHT_TAG: &str = "SPDX-FileCopyrightText:";
 
 struct Found {
     line: u32,
@@ -69,19 +70,82 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
 }
 
 fn is_spdx_header(kind: FileKind, text: &str) -> bool {
-    let (marker, nested): (&str, &[&str]) = if matches!(kind, FileKind::Rust | FileKind::Swift) {
-        ("//", &["//", "/*"])
+    let (marker, strict) = if matches!(kind, FileKind::Rust | FileKind::Swift) {
+        ("//", true)
     } else {
-        ("#", &["#"])
+        ("#", false)
     };
     let Some(body) = text.strip_prefix(marker) else {
         return false;
     };
-    SPDX_TAGS.iter().any(|tag| {
-        body.trim_start().strip_prefix(tag).is_some_and(|value| {
-            !value.trim().is_empty() && !nested.iter().any(|opener| value.contains(opener))
-        })
-    })
+    let body = body.trim_start();
+    if let Some(value) = body.strip_prefix(LICENSE_TAG) {
+        let value = value.trim();
+        !value.is_empty() && (!strict || is_license_expression(value))
+    } else if let Some(value) = body.strip_prefix(COPYRIGHT_TAG) {
+        let value = value.trim();
+        !value.is_empty() && (!strict || is_plain_copyright(value))
+    } else {
+        false
+    }
+}
+
+fn is_plain_copyright(value: &str) -> bool {
+    !value.contains("/*")
+        && value
+            .match_indices("//")
+            .all(|(at, _)| value[..at].ends_with(':'))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Operand,
+    Operator,
+    Exception,
+}
+
+fn is_license_id(word: &str) -> bool {
+    !word.is_empty()
+        && !matches!(word, "AND" | "OR" | "WITH")
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+fn is_license_expression(value: &str) -> bool {
+    let mut expect = Expect::Operand;
+    let mut depth = 0usize;
+    for segment in value.split(' ') {
+        let word = segment.trim_start_matches('(');
+        let core = word.trim_end_matches(')');
+        let opens = segment.len() - word.len();
+        let closes = word.len() - core.len();
+        let tokens = std::iter::repeat_n("(", opens)
+            .chain((!core.is_empty()).then_some(core))
+            .chain(std::iter::repeat_n(")", closes));
+        let mut seen = false;
+        for token in tokens {
+            seen = true;
+            expect = match (expect, token) {
+                (Expect::Operand, "(") => {
+                    depth += 1;
+                    Expect::Operand
+                }
+                (Expect::Operator, ")") if depth > 0 => {
+                    depth -= 1;
+                    Expect::Operator
+                }
+                (Expect::Operator, "AND" | "OR") => Expect::Operand,
+                (Expect::Operator, "WITH") => Expect::Exception,
+                (Expect::Operand | Expect::Exception, id) if is_license_id(id) => Expect::Operator,
+                _ => return false,
+            };
+        }
+        if !seen {
+            return false;
+        }
+    }
+    depth == 0 && expect == Expect::Operator
 }
 
 fn is_directive(text: &str) -> bool {
