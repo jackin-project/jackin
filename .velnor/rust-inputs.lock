@@ -6,6 +6,7 @@ Cargo.toml	jackin-session	crates/jackin-session/Cargo.toml
 Cargo.toml	jackin-testkit	crates/jackin-testkit/Cargo.toml
 Cargo.toml	jackin-tui	crates/jackin-tui/Cargo.toml
 Cargo.toml	jackin-usage	crates/usage/jackin-usage/Cargo.toml
+Cargo.toml	jackin-usage-client	crates/usage/jackin-usage-client/Cargo.toml
 Cargo.toml	jackin-usage-provider-claude	crates/usage/jackin-usage-provider-claude/Cargo.toml
 Cargo.toml	jackin-usage-provider-codex	crates/usage/jackin-usage-provider-codex/Cargo.toml
 Cargo.toml	jackin-usage-provider-core	crates/usage/jackin-usage-provider-core/Cargo.toml
@@ -26,6 +27,7 @@ clippy.toml	jackin-session	crates/jackin-session/Cargo.toml
 clippy.toml	jackin-testkit	crates/jackin-testkit/Cargo.toml
 clippy.toml	jackin-tui	crates/jackin-tui/Cargo.toml
 clippy.toml	jackin-usage	crates/usage/jackin-usage/Cargo.toml
+clippy.toml	jackin-usage-client	crates/usage/jackin-usage-client/Cargo.toml
 clippy.toml	jackin-usage-provider-claude	crates/usage/jackin-usage-provider-claude/Cargo.toml
 clippy.toml	jackin-usage-provider-codex	crates/usage/jackin-usage-provider-codex/Cargo.toml
 clippy.toml	jackin-usage-provider-core	crates/usage/jackin-usage-provider-core/Cargo.toml

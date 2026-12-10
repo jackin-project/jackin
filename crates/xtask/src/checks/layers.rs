@@ -171,6 +171,12 @@ pub const LAYERS: &[LayerRule] = &[
         dev_depends: &["jackin-testkit"],
         imports: &[],
     },
+    LayerRule {
+        member: "jackin-usage-client",
+        depends: &[],
+        dev_depends: &["jackin-usage"],
+        imports: &[],
+    },
     provider(USAGE_PROVIDERS[0]),
     provider(USAGE_PROVIDERS[1]),
     provider(USAGE_PROVIDERS[2]),

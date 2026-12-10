@@ -1,0 +1,552 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use jackin_usage_client::{
+    Account, ClientError, FailureKind, Number, Outcome, Reading, Recovery, SkipReason, Snapshot,
+    SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details, decode_snapshot,
+};
+
+const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
+const SNAPSHOT: &[u8] = include_bytes!("fixtures/snapshot.json");
+const DETAILS: &[u8] = include_bytes!("fixtures/details.json");
+const REFRESH: &[u8] = include_bytes!("fixtures/refresh.json");
+
+fn fail(detail: impl Into<String>) -> ClientError {
+    ClientError::Internal {
+        detail: detail.into(),
+    }
+}
+
+fn at(value: i64) -> UnixSeconds {
+    UnixSeconds::new(value)
+}
+
+fn bits(number: Option<&Number>) -> Option<u64> {
+    number.map(|n| n.value.to_bits())
+}
+
+fn float(value: f64) -> Option<u64> {
+    Some(value.to_bits())
+}
+
+fn nth(snapshot: &Snapshot, index: usize) -> Result<&Account, ClientError> {
+    snapshot
+        .accounts
+        .get(index)
+        .ok_or_else(|| fail(format!("no account {index}")))
+}
+
+fn reading<'a>(
+    snapshot: &'a Snapshot,
+    index: usize,
+    key: &str,
+) -> Result<&'a Reading, ClientError> {
+    nth(snapshot, index)?
+        .usage
+        .iter()
+        .flat_map(|u| &u.resources)
+        .find(|r| r.key == key)
+        .map(|r| &r.reading)
+        .ok_or_else(|| fail(format!("account {index} has no resource {key}")))
+}
+
+macro_rules! measure {
+    ($reading:expr, $variant:ident) => {
+        match $reading {
+            Reading::$variant(measure) => measure,
+            other => return Err(fail(format!("not a {}: {other:?}", stringify!($variant)))),
+        }
+    };
+}
+
+#[test]
+fn usage_fixture_consumption_values_land_in_the_right_fields() -> Result<(), ClientError> {
+    let snapshot = decode_snapshot(USAGE)?;
+    assert_eq!(snapshot.generated_at, at(1_796_871_752));
+    let codex = nth(&snapshot, 0)?;
+    assert_eq!(codex.fetched_at, Some(at(1_796_870_234)));
+    assert_eq!(codex.expires_at, Some(at(1_796_870_834)));
+    assert_eq!(codex.outcome, Outcome::Ok);
+
+    let weekly = measure!(reading(&snapshot, 0, "weekly")?, Consumption);
+    assert_eq!(bits(weekly.used.as_ref()), float(100.0));
+    assert_eq!(bits(weekly.limit.as_ref()), float(100.0));
+    assert_eq!(bits(weekly.remaining.as_ref()), float(0.0));
+    assert_eq!(weekly.utilization.map(f64::to_bits), float(1.0));
+    assert_eq!(weekly.resets_at, Some(at(1_796_888_371)));
+
+    let claude = measure!(reading(&snapshot, 1, "weekly")?, Consumption);
+    assert_eq!(bits(claude.used.as_ref()), float(66.0));
+    assert_eq!(bits(claude.limit.as_ref()), float(100.0));
+    assert_eq!(bits(claude.remaining.as_ref()), float(34.0));
+    assert_eq!(claude.utilization.map(f64::to_bits), float(0.66));
+    assert_eq!(claude.resets_at, Some(at(1_796_972_400)));
+
+    let extra = measure!(reading(&snapshot, 1, "extraUsage")?, Consumption);
+    assert_eq!(bits(extra.used.as_ref()), float(0.0));
+    assert_eq!(bits(extra.limit.as_ref()), float(50.0));
+    assert_eq!(bits(extra.remaining.as_ref()), float(50.0));
+    assert_eq!(extra.resets_at, None);
+
+    let tokens = measure!(reading(&snapshot, 10, "tokenPlan")?, Consumption);
+    assert_eq!(bits(tokens.used.as_ref()), float(44_487_072_404.0));
+    assert_eq!(bits(tokens.limit.as_ref()), float(82_000_000_000.0));
+    assert_eq!(bits(tokens.remaining.as_ref()), float(37_512_927_596.0));
+    assert_eq!(tokens.resets_at, Some(at(1_797_033_599)));
+    Ok(())
+}
+
+#[test]
+fn usage_fixture_percent_only_windows_keep_the_percent_and_no_counts() -> Result<(), ClientError> {
+    let snapshot = decode_snapshot(USAGE)?;
+    let interval = measure!(reading(&snapshot, 9, "general/interval")?, Consumption);
+    assert_eq!(bits(interval.limit.as_ref()), float(0.0));
+    assert_eq!(interval.used, None);
+    assert_eq!(interval.remaining, None);
+    assert_eq!(interval.remaining_percent.map(f64::to_bits), float(99.0));
+    assert_eq!(interval.resets_at, Some(at(1_796_880_602)));
+    Ok(())
+}
+
+#[test]
+fn usage_fixture_balances_keep_minor_units_exponent_currency_and_expiry() -> Result<(), ClientError>
+{
+    let snapshot = decode_snapshot(USAGE)?;
+    let credits = measure!(reading(&snapshot, 1, "prepaidCredits")?, Balance);
+    assert_eq!(bits(credits.available.as_ref()), float(48_583.0));
+    assert_eq!(credits.exponent, Some(2));
+    assert_eq!(credits.currency, None);
+    assert_eq!(credits.expires_at, vec![at(1_825_977_600)]);
+    assert_eq!(credits.used, None);
+    assert_eq!(credits.limit, None);
+
+    let platform = measure!(reading(&snapshot, 16, "platformCredits")?, Balance);
+    assert_eq!(bits(platform.available.as_ref()), float(20_000.0));
+    assert_eq!(platform.exponent, Some(2));
+    assert_eq!(platform.currency.as_deref(), Some("USD"));
+    assert_eq!(platform.expires_at, vec![at(1_797_489_688)]);
+    assert_eq!(nth(&snapshot, 16)?.fetched_at, Some(at(1_796_855_834)));
+    assert_eq!(nth(&snapshot, 16)?.expires_at, Some(at(1_796_942_234)));
+
+    let cloud = measure!(reading(&snapshot, 18, "cloudCredits")?, Balance);
+    assert_eq!(bits(cloud.available.as_ref()), float(38_483.0));
+    assert_eq!(cloud.exponent, Some(2));
+    assert_eq!(cloud.currency.as_deref(), Some("SGD"));
+    assert_eq!(cloud.expires_at, vec![at(1_801_930_122)]);
+
+    let codex = measure!(reading(&snapshot, 0, "credits")?, Balance);
+    assert_eq!(bits(codex.available.as_ref()), float(10_168.0));
+    assert_eq!(codex.exponent, None);
+
+    let resets = measure!(reading(&snapshot, 1, "rateLimitResets")?, Balance);
+    assert_eq!(bits(resets.available.as_ref()), float(3.0));
+    assert_eq!(
+        resets.expires_at,
+        vec![at(1_796_940_000), at(1_804_579_140), at(1_804_579_140)]
+    );
+    Ok(())
+}
+
+#[test]
+fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientError> {
+    let snapshot = decode_snapshot(USAGE)?;
+    let first = snapshot
+        .spend_priority
+        .first()
+        .ok_or_else(|| fail("no spend priority"))?;
+    assert_eq!((first.rank, first.parallel_count), (1, 1));
+    assert_eq!(first.kind, SpendKind::QuotaWindow);
+    assert_eq!(first.route, SpendRoute::RunningClient);
+    assert_eq!(first.urgency, UrgencyTier::UrgentNow);
+    assert_eq!(first.required_pct_per_hour, Some(3.37));
+    assert_eq!(first.pace_ratio, Some(5.66));
+    assert_eq!(first.provider_name, "Claude");
+    assert_eq!(first.account_label, "user6@example.com");
+    assert_eq!(first.spendable, "Weekly 53% used");
+    assert_eq!(first.deadline, "in 13h 57m · 23:59");
+    assert_eq!(first.deadline_at, at(1_796_921_999));
+    assert_eq!(first.run, "now");
+    assert_eq!(first.recommendation, "1. Burn weekly first");
+    let second_step = first.steps.get(1).ok_or_else(|| fail("no second step"))?;
+    assert_eq!(second_step.kind, SpendKind::ExpiringBalance);
+    assert_eq!(second_step.spendable, "200 USD · Prepaid · person-1");
+    assert_eq!(second_step.deadline, "15 Dec (in 4d 13h)");
+    assert_eq!(second_step.deadline_at, at(1_797_267_600));
+    assert_eq!(
+        second_step.recommendation,
+        "2. Spend 200 USD before Tue 00:00"
+    );
+
+    let second = snapshot
+        .spend_priority
+        .get(1)
+        .ok_or_else(|| fail("no second row"))?;
+    assert_eq!((second.rank, second.parallel_count), (2, 2));
+    assert_eq!(second.kind, SpendKind::ResetCredit);
+    assert_eq!(second.route, SpendRoute::RunningClient);
+    assert_eq!(second.urgency, UrgencyTier::Low);
+    assert_eq!(second.required_pct_per_hour, Some(0.05));
+    assert_eq!(second.pace_ratio, Some(0.09));
+    assert_eq!(second.run, "parallel (2)");
+
+    let balance = snapshot
+        .spend_priority
+        .iter()
+        .find(|row| row.kind == SpendKind::ExpiringBalance)
+        .ok_or_else(|| fail("no expiring balance row"))?;
+    assert_eq!(balance.route, SpendRoute::ApiKey);
+    assert_eq!(balance.urgency, UrgencyTier::OtherClient);
+    assert_eq!(
+        (balance.required_pct_per_hour, balance.pace_ratio),
+        (None, None)
+    );
+    assert_eq!(second.deadline_at, at(1_796_940_000));
+    Ok(())
+}
+
+#[test]
+fn snapshot_fixture_failed_outcome_keeps_its_retry_time() -> Result<(), ClientError> {
+    let snapshot = decode_snapshot(SNAPSHOT)?;
+    let failed = snapshot
+        .accounts
+        .iter()
+        .find(|a| a.provider.as_str() == "google-cloud-billing")
+        .ok_or_else(|| fail("no google-cloud-billing account"))?;
+    assert_eq!(
+        failed.outcome,
+        Outcome::Failed {
+            kind: FailureKind::Limitation,
+            message: "the browser did not capture the billing data".into(),
+            retry_at: Some(at(1_796_860_651)),
+            recovery: Recovery::RetryOrWait,
+        }
+    );
+    assert_eq!(failed.fetched_at, Some(at(1_796_835_908)));
+    assert_eq!(failed.expires_at, Some(at(1_796_922_308)));
+    Ok(())
+}
+
+#[test]
+fn refresh_fixture_outcomes_keep_reason_kind_and_retry_time() -> Result<(), ClientError> {
+    let snapshot = decode_snapshot(REFRESH)?;
+    let generated = 1_796_871_752;
+    assert_eq!(snapshot.generated_at, at(generated));
+    assert_eq!(
+        nth(&snapshot, 0)?.outcome,
+        Outcome::Skipped {
+            reason: SkipReason::PushFeedOnly,
+            retry_at: None
+        }
+    );
+    assert_eq!(
+        nth(&snapshot, 1)?.outcome,
+        Outcome::Skipped {
+            reason: SkipReason::RateLimitHold,
+            retry_at: Some(at(generated + 600))
+        }
+    );
+    assert_eq!(
+        nth(&snapshot, 2)?.outcome,
+        Outcome::Failed {
+            kind: FailureKind::RateLimited,
+            message: "the provider is rate limiting requests".into(),
+            retry_at: Some(at(generated + 300)),
+            recovery: Recovery::RetryOrWait,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn details_fixture_reset_grants_keep_expiry_remaining_and_flags() -> Result<(), ClientError> {
+    let details = decode_details(DETAILS)?;
+    let usage = decode_snapshot(USAGE)?;
+    let codex = &usage.accounts[0].id;
+    let codex = details
+        .iter()
+        .find(|d| d.account == *codex)
+        .ok_or_else(|| fail("no codex details"))?;
+    let grants: Vec<_> = codex
+        .resets
+        .iter()
+        .map(|g| {
+            (
+                g.number,
+                g.kind.as_str(),
+                g.expires_at,
+                g.remaining,
+                g.usable,
+            )
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        vec![
+            (1, "full", Some(at(1_797_113_965)), 1, true),
+            (2, "full", Some(at(1_798_264_252)), 1, true),
+        ]
+    );
+    let claude = &usage.accounts[1].id;
+    let claude = details
+        .iter()
+        .find(|d| d.account == *claude)
+        .ok_or_else(|| fail("no claude details"))?;
+    let grant = claude
+        .resets
+        .first()
+        .ok_or_else(|| fail("no claude reset"))?;
+    assert_eq!(grant.kind, "weekly");
+    assert_eq!(grant.expires_at, Some(at(1_796_940_000)));
+    assert_eq!(
+        grant.clears,
+        vec![
+            "seven_day".to_owned(),
+            "seven_day_overage_included".to_owned()
+        ]
+    );
+    assert!(!grant.gives_back_weekly);
+    Ok(())
+}
+
+#[test]
+fn details_fixture_history_and_period_spend_keep_their_numbers() -> Result<(), ClientError> {
+    let details = decode_details(DETAILS)?;
+    let history = details
+        .iter()
+        .filter_map(|d| d.history.as_ref())
+        .find(|h| {
+            h.ranges
+                .get("last30")
+                .is_some_and(|r| r.totals.values.contains_key("turns"))
+        })
+        .ok_or_else(|| fail("no history with turns"))?;
+    let last30 = history
+        .ranges
+        .get("last30")
+        .ok_or_else(|| fail("no last30"))?;
+    assert_eq!(
+        (last30.observed_days, last30.expected_days),
+        (Some(30), Some(30))
+    );
+    let total = |key: &str| bits(last30.totals.values.get(key));
+    assert_eq!(total("turns"), float(3_512.0));
+    assert_eq!(total("tokens"), float(39_456_361_450.0));
+    assert_eq!(total("inputTokens"), float(772_216_333.0));
+    assert_eq!(total("outputTokens"), float(95_760_989.0));
+    assert_eq!(total("cacheReadTokens"), float(38_588_384_128.0));
+    assert_eq!(
+        bits(
+            last30
+                .by_model
+                .get("gpt-6-chat-pro")
+                .and_then(|m| m.values.get("turns"))
+        ),
+        float(294.0)
+    );
+
+    let spend = details
+        .iter()
+        .find_map(|d| d.period_spend.as_ref())
+        .ok_or_else(|| fail("no period spend"))?;
+    let exact = |totals: &Option<_>, key: &str| -> Option<String> {
+        let totals: &jackin_usage_client::Totals = totals.as_ref()?;
+        totals.values.get(key)?.exact.clone()
+    };
+    assert_eq!(
+        exact(&spend.this_month, "spend").as_deref(),
+        Some("0.00000176")
+    );
+    assert_eq!(exact(&spend.this_week, "spend").as_deref(), Some("0"));
+    assert_eq!(exact(&spend.today, "byokSpend").as_deref(), Some("0"));
+    Ok(())
+}
+
+const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+fn measure_json(kind: &str) -> serde_json::Value {
+    serde_json::json!({
+        "kind": kind,
+        "unit": "u",
+        "used": 1,
+        "limit": 2,
+        "remaining": 3,
+        "available": 4,
+        "amount": 5,
+        "utilization": 0.6,
+        "remaining_percent": 0.7,
+        "base_remaining_percent": 0.8,
+        "remaining_fraction": 0.9,
+        "remaining_ms": 10,
+        "boost_permille": 11,
+        "starts_at": 12,
+        "resets_at": 13,
+        "window_seconds": 14,
+        "expires_at": [15, 16],
+        "exponent": 17,
+        "currency": "EUR",
+        "usd": 18.5,
+        "status": "limited",
+        "rolled_over": true,
+    })
+}
+
+macro_rules! assert_distinct_measure {
+    ($measure:expr) => {{
+        let m = $measure;
+        assert_eq!(m.unit.as_deref(), Some("u"));
+        assert_eq!(bits(m.used.as_ref()), float(1.0));
+        assert_eq!(bits(m.limit.as_ref()), float(2.0));
+        assert_eq!(bits(m.remaining.as_ref()), float(3.0));
+        assert_eq!(bits(m.available.as_ref()), float(4.0));
+        assert_eq!(bits(m.amount.as_ref()), float(5.0));
+        assert_eq!(m.utilization.map(f64::to_bits), float(0.6));
+        assert_eq!(m.remaining_percent.map(f64::to_bits), float(0.7));
+        assert_eq!(m.base_remaining_percent.map(f64::to_bits), float(0.8));
+        assert_eq!(m.remaining_fraction.map(f64::to_bits), float(0.9));
+        assert_eq!(m.remaining_ms, Some(10));
+        assert_eq!(m.boost_permille, Some(11));
+        assert_eq!(m.starts_at, Some(at(12)));
+        assert_eq!(m.resets_at, Some(at(13)));
+        assert_eq!(m.window_seconds, Some(14));
+        assert_eq!(m.expires_at, vec![at(15), at(16)]);
+        assert_eq!(m.exponent, Some(17));
+        assert_eq!(m.currency.as_deref(), Some("EUR"));
+        assert_eq!(m.usd.map(f64::to_bits), float(18.5));
+        assert_eq!(m.status, Some(Status::Limited));
+        assert!(m.rolled_over);
+    }};
+}
+
+fn with_resource(resource: serde_json::Value) -> Result<Snapshot, ClientError> {
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 21,
+        "accounts": [{
+            "account": {"id": ID, "provider": "claude", "label": "x"},
+            "acquisition": "polled_api",
+            "freshness": "fresh",
+            "stale": false,
+            "fetched_at": 22,
+            "expires_at": 23,
+            "outcome": {"state": "ok"},
+            "usage": {"plan": "pro", "resources": {"r": resource}},
+        }],
+    });
+    decode_snapshot(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)
+}
+
+#[test]
+fn account_times_are_mapped_from_their_own_wire_fields() -> Result<(), ClientError> {
+    let snapshot = with_resource(measure_json("quota"))?;
+    assert_eq!(snapshot.generated_at, at(21));
+    let account = nth(&snapshot, 0)?;
+    assert_eq!(account.fetched_at, Some(at(22)));
+    assert_eq!(account.expires_at, Some(at(23)));
+    Ok(())
+}
+
+#[test]
+fn every_consumption_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientError> {
+    let snapshot = with_resource(measure_json("consumption"))?;
+    assert_distinct_measure!(measure!(reading(&snapshot, 0, "r")?, Consumption));
+    Ok(())
+}
+
+#[test]
+fn every_quota_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientError> {
+    let snapshot = with_resource(measure_json("quota"))?;
+    assert_distinct_measure!(measure!(reading(&snapshot, 0, "r")?, Quota));
+    Ok(())
+}
+
+#[test]
+fn every_balance_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientError> {
+    let snapshot = with_resource(measure_json("balance"))?;
+    assert_distinct_measure!(measure!(reading(&snapshot, 0, "r")?, Balance));
+    Ok(())
+}
+
+#[test]
+fn every_amount_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientError> {
+    let snapshot = with_resource(measure_json("amount"))?;
+    assert_distinct_measure!(measure!(reading(&snapshot, 0, "r")?, Amount));
+    Ok(())
+}
+
+#[test]
+fn every_offer_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientError> {
+    let snapshot = with_resource(serde_json::json!({
+        "kind": "offer", "unit": "u", "state": "open", "label": "L",
+        "detail": "D", "value": 7, "expires_at": 8,
+    }))?;
+    let Reading::Offer(offer) = reading(&snapshot, 0, "r")? else {
+        return Err(fail("r is not an offer"));
+    };
+    assert_eq!(offer.unit.as_deref(), Some("u"));
+    assert_eq!(offer.state.as_deref(), Some("open"));
+    assert_eq!(offer.label.as_deref(), Some("L"));
+    assert_eq!(offer.detail.as_deref(), Some("D"));
+    assert_eq!(bits(offer.value.as_ref()), float(7.0));
+    assert_eq!(offer.expires_at, vec![at(8)]);
+    Ok(())
+}
+
+#[test]
+fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result<(), ClientError> {
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [{
+            "account": {"id": ID, "provider": "claude", "label": "x"},
+            "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+            "outcome": {"state": "skipped", "reason": "rate_limit_hold", "retry_at": 31},
+        }],
+        "summary": {"total": 5, "refreshed": 4, "skipped": 3, "failed": 2, "hubs_failed": 1},
+        "spend_priority": [{
+            "rank": 6, "parallel_count": 7, "account_id": ID,
+            "route": "browser", "urgency": "active_soon", "kind": "reset_credit",
+            "provider": "P", "account": "A", "spendable": "S", "deadline": "D",
+            "deadline_at": 8, "run": "R", "recommendation": "C",
+            "required_pct_per_hour": 4.5, "pace_ratio": 6.25,
+            "steps": [{
+                "kind": "quota_window", "spendable": "s", "deadline": "d",
+                "deadline_at": 9, "recommendation": "c",
+            }],
+        }],
+        "providers": [{"id": "claude", "name": "Claude", "status": "connected", "account_count": 3}],
+    });
+    let snapshot =
+        decode_snapshot(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    let summary = snapshot.summary.ok_or_else(|| fail("no summary"))?;
+    assert_eq!(
+        (
+            summary.total,
+            summary.refreshed,
+            summary.skipped,
+            summary.failed,
+            summary.hubs_failed
+        ),
+        (5, 4, 3, 2, 1)
+    );
+    assert_eq!(
+        nth(&snapshot, 0)?.outcome,
+        Outcome::Skipped {
+            reason: SkipReason::RateLimitHold,
+            retry_at: Some(at(31))
+        }
+    );
+    let row = &snapshot.spend_priority[0];
+    assert_eq!(
+        (row.rank, row.parallel_count, row.deadline_at),
+        (6, 7, at(8))
+    );
+    assert_eq!(row.route, SpendRoute::Browser);
+    assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
+    assert_eq!(
+        (row.required_pct_per_hour, row.pace_ratio),
+        (Some(4.5), Some(6.25))
+    );
+    assert_eq!(row.steps[0].deadline_at, at(9));
+    assert_eq!(snapshot.providers[0].account_count, 3);
+    Ok(())
+}
