@@ -46,10 +46,16 @@ description = "Reject unused workspace dependencies"
 run = "cargo shear --deny-warnings"
 
 [tasks."check:repository-steps"]
-description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores; the last one needs the full history and the scan policy base, which ci/secrets-scan.ts prepares and passes as --secrets-base. A run is a CI run unless it passes --local"
-usage = 'flag "--local" help="Local run: read the policy base from SECRETS_POLICY_REF or origin/HEAD instead of the CI event"'
+description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores; the last one needs the full history and the policy base, which ci/secrets-scan.ts prepares from the fetched default branch and passes as --secrets-base"
 run = """
-base=$(bun --no-env-file ci/secrets-scan.ts prepare ${usage_local:+--local}) || exit 1
+base=$(bun --no-env-file ci/secrets-scan.ts prepare) || exit 1
+cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores --secrets-base "$base"
+"""
+
+[tasks."check:repository-steps:local"]
+description = "The local form of check:repository-steps: the policy base comes from SECRETS_POLICY_REF or origin/HEAD"
+run = """
+base=$(bun --no-env-file ci/secrets-scan.ts prepare --local) || exit 1
 cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores ${base:+--secrets-base "$base"}
 """
 
@@ -70,10 +76,14 @@ description = "Run the Bun tests of the CI scripts in ci/ (they need git, gitlea
 run = "bun --no-env-file test ci/"
 
 [tasks."check:secrets-scan"]
-description = "Scan the indexed tree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; a run is a CI run unless it passes --local, and a CI run reads the scan policy files from a trusted branch chosen by the event alone, with a shallow checkout deepened first because the ignore files key findings by commit id"
-usage = 'flag "--local" help="Local run: read the policy files from the working tree, or from SECRETS_POLICY_REF when it is set"'
+description = "Scan the indexed tree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; the policy files come from the fetched default branch, a shallow checkout is deepened first because the ignore files key findings by commit id"
 depends = ["test:ci-scripts"]
-run = "bun --no-env-file ci/secrets-scan.ts scan ${usage_local:+--local}"
+run = "bun --no-env-file ci/secrets-scan.ts scan"
+
+[tasks."check:secrets-scan:local"]
+description = "The local form of check:secrets-scan: the policy files come from the working tree, or from SECRETS_POLICY_REF when it is set"
+depends = ["test:ci-scripts"]
+run = "bun --no-env-file ci/secrets-scan.ts scan --local"
 
 [tasks."install:local"]
 description = "Install the workspace release binary to ~/.local/bin/jackin"

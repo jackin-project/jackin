@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { choosePolicyBase, filterHistoryIgnore } from "./secrets-scan.ts";
+import { baselineEntries, filterHistoryIgnore, gitEnvironment, keepHeadBaseline, scannerEnvironment } from "./secrets-scan.ts";
 
 const SCRIPT = join(import.meta.dir, "secrets-scan.ts");
 const scratch: string[] = [];
@@ -139,128 +139,192 @@ function fakeGithubToken(): string {
   return `ghp_${Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("")}`;
 }
 
-describe("choosePolicyBase", () => {
-  const event = (eventName: string | undefined, extra: Record<string, string | boolean> = {}) =>
-    choosePolicyBase({ eventName, baseRef: undefined, ref: undefined, eventPath: undefined, ...extra });
+const REFUSED = "the push base is not a strict ancestor of the default branch tip; refusing to scan";
 
-  test("a run without an event name throws instead of turning local", async () => {
-    await expect(event(undefined)).rejects.toThrow("GITHUB_EVENT_NAME");
-    await expect(event("")).rejects.toThrow("GITHUB_EVENT_NAME");
-  });
+interface BranchWorld {
+  world: Scratch;
+  mainSha: string;
+  featureSha: string;
+}
 
-  test("a pull_request reads its base branch and refuses a missing or hostile one", async () => {
-    expect(await event("pull_request", { baseRef: "main" })).toEqual({ kind: "branch", branch: "main" });
-    await expect(event("pull_request")).rejects.toThrow();
-    await expect(event("pull_request", { baseRef: "--upload-pack=x" })).rejects.toThrow();
-    await expect(event("pull_request", { baseRef: "a b" })).rejects.toThrow();
-  });
+async function branchWorld(originHead = false): Promise<BranchWorld> {
+  const world = await scratchClone(originHead);
+  const mainSha = await git(world.clone, "rev-parse", "HEAD");
+  await git(world.clone, "checkout", "-q", "-b", "feature");
+  await writeFile(join(world.clone, "feature.txt"), "feature\n");
+  const featureSha = await commitAll(world.clone, "feature work");
+  await git(world.clone, "push", "-q", "origin", "feature");
+  return { world, mainSha, featureSha };
+}
 
-  test("a merge_group is pinned to the queue base from the payload", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "secrets-scan-event-"));
-    scratch.push(dir);
-    const payload = join(dir, "event.json");
-    await writeFile(payload, JSON.stringify({ merge_group: { base_ref: "refs/heads/release/1.x" } }));
-    expect(await event("merge_group", { eventPath: payload })).toEqual({ kind: "branch", branch: "release/1.x" });
-    await writeFile(payload, JSON.stringify({ merge_group: {} }));
-    await expect(event("merge_group", { eventPath: payload })).rejects.toThrow();
-    await expect(event("merge_group")).rejects.toThrow();
-  });
+async function runWithoutMise(command: string[], cwd: string, env: Record<string, string> = {}) {
+  const clean = Object.fromEntries(Object.entries(cleanEnv(env)).filter(([name]) => !name.startsWith("MISE_")));
+  const child = Bun.spawn(command, { cwd, env: { ...clean, ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  return { code: await child.exited, out: out.trim(), err };
+}
 
-  test("a push without a ref throws", async () => {
-    await expect(event("push")).rejects.toThrow("GITHUB_REF");
-  });
-});
-
-describe("prepare", () => {
+describe("trustedBase through prepare", () => {
   async function prepare(world: Scratch, env: Record<string, string>, ...flags: string[]) {
     return run(["bun", "--no-env-file", SCRIPT, "prepare", ...flags], world.clone, env);
   }
 
-  test("every CI event prints its pinned base and only an explicit --local run prints none", async () => {
-    const world = await scratchClone(false);
-    const mainSha = await git(world.clone, "rev-parse", "HEAD");
-    await git(world.clone, "checkout", "-q", "-b", "release");
-    await writeFile(join(world.clone, "release.txt"), "release\n");
-    const releaseSha = await commitAll(world.clone, "release");
-    await git(world.clone, "push", "-q", "origin", "release");
-    await git(world.clone, "checkout", "-q", "-b", "feature", "main");
-    await writeFile(join(world.clone, "feature.txt"), "feature\n");
-    await commitAll(world.clone, "feature work");
-    const mergeGroup = await writePayload(world, { merge_group: { base_ref: "refs/heads/release" } }, "merge.json");
-    const repository = await writePayload(world, { repository: { default_branch: "main" } }, "repository.json");
+  test("every event but a push to the default branch gets the default branch tip, whatever the event names", async () => {
+    const { world, mainSha, featureSha } = await branchWorld();
+    const mergeGroup = await writePayload(world, { merge_group: { base_ref: "refs/heads/feature" } }, "merge.json");
+    const pushed = await writePayload(world, { before: featureSha }, "push.json");
 
     expect((await prepare(world, {}, "--local")).out).toBe("");
-    const pull = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release" });
-    expect(pull.out).toBe(releaseSha);
-    const queue = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: mergeGroup });
-    expect(queue.out).toBe(releaseSha);
-    for (const [eventName, ref] of [["workflow_dispatch", "refs/heads/feature"], ["schedule", "refs/heads/main"], ["push", "refs/heads/feature"]]) {
-      const other = await prepare(world, { ...CI, GITHUB_EVENT_NAME: eventName ?? "", GITHUB_REF: ref ?? "", GITHUB_EVENT_PATH: repository });
-      expect(other.out, `${eventName} ${other.err}`).toBe(mainSha);
+    const events: Record<string, string>[] = [
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "feature" },
+      { GITHUB_EVENT_NAME: "pull_request_target", GITHUB_BASE_REF: "feature" },
+      { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: mergeGroup },
+      { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feature" },
+      { GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main" },
+      { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/feature", GITHUB_EVENT_PATH: pushed },
+      { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1", GITHUB_EVENT_PATH: pushed },
+      { GITHUB_EVENT_NAME: "" },
+      {},
+    ];
+    for (const event of events) {
+      const result = await prepare(world, { ...CI, ...event });
+      expect(result.out, `${JSON.stringify(event)} ${result.err}`).toBe(mainSha);
+      expect(result.out).not.toBe(featureSha);
     }
-  }, 120_000);
+  }, 240_000);
 
-  test("a push to the default branch pins the policy and the gate base to the replaced tip, not to HEAD", async () => {
+  test("a push to the default branch takes `before` only as a strict ancestor of the fetched tip", async () => {
     const world = await scratchClone(false);
     const before = await git(world.clone, "rev-parse", "HEAD");
     await writeFile(join(world.clone, "pushed.txt"), "pushed\n");
-    const pushed = await commitAll(world.clone, "pushed");
+    const tip = await commitAll(world.clone, "pushed");
     await git(world.clone, "push", "-q", "origin", "main");
+    await git(world.clone, "checkout", "-q", "-b", "feature");
+    await writeFile(join(world.clone, "feature.txt"), "feature\n");
+    const feature = await commitAll(world.clone, "feature work");
     const env = { ...CI, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+    const withBefore = async (payload: unknown) =>
+      prepare(world, { ...env, GITHUB_EVENT_PATH: await writePayload(world, payload, "before.json") });
 
-    const payload = await writePayload(world, { before, repository: { default_branch: "main" } });
-    const result = await prepare(world, { ...env, GITHUB_EVENT_PATH: payload });
-    expect(result.out).toBe(before);
-    expect(result.out).not.toBe(pushed);
+    const good = await withBefore({ before });
+    expect(good.out, good.err).toBe(before);
 
-    for (const broken of [
-      { repository: { default_branch: "main" } },
-      { before: "0".repeat(40), repository: { default_branch: "main" } },
-      { before: "not-a-sha", repository: { default_branch: "main" } },
-    ]) {
-      const missing = await prepare(world, { ...env, GITHUB_EVENT_PATH: await writePayload(world, broken, "broken.json") });
-      expect(missing.code, JSON.stringify(broken)).toBe(1);
-      expect(missing.out).toBe("");
-    }
-  }, 120_000);
-
-  test("a run whose event name is missing fails closed, with the CI markers set, blanked or absent", async () => {
-    const world = await scratchClone();
-    const blank = { GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" };
-    for (const marker of [{}, blank, { GITHUB_ACTIONS: "true" }, { CI: "true" }]) {
-      const result = await prepare(world, marker);
-      expect(result.code, JSON.stringify(marker)).toBe(1);
-      expect(result.err).toContain("GITHUB_EVENT_NAME");
-      expect(result.out).toBe("");
-    }
-  }, 60_000);
-
-  test("an event whose base cannot be determined fails closed", async () => {
-    const world = await scratchClone(false);
-    expect((await prepare(world, { ...CI, GITHUB_EVENT_NAME: "pull_request" })).code).toBe(1);
-    expect((await prepare(world, { ...CI, GITHUB_EVENT_NAME: "merge_group" })).code).toBe(1);
-    expect((await prepare(world, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "missing" })).code).toBe(1);
-  }, 60_000);
-
-  test("an unreadable or malformed payload never lets the default branch be guessed", async () => {
-    const world = await scratchClone(false);
-    const env = { ...CI, GITHUB_EVENT_NAME: "schedule" };
-    const mainSha = await git(world.clone, "rev-parse", "HEAD");
-    const cases: Record<string, string | undefined> = {
-      "no payload path": undefined,
-      "missing file": join(world.dir, "absent.json"),
-      "malformed json": await writePayload(world, "{not json", "malformed.json"),
-      "no default branch": await writePayload(world, { repository: {} }, "empty.json"),
-      "hostile default branch": await writePayload(world, { repository: { default_branch: "--upload-pack=x" } }, "hostile.json"),
-    };
-    for (const [name, eventPath] of Object.entries(cases)) {
-      const result = await prepare(world, eventPath === undefined ? env : { ...env, GITHUB_EVENT_PATH: eventPath });
+    const refused: [string, unknown][] = [
+      ["the tip itself", { before: tip }],
+      ["a commit of the pull request", { before: feature }],
+      ["a commit nobody has", { before: "1".repeat(40) }],
+      ["a zero before", { before: "0".repeat(40) }],
+      ["a malformed before", { before: "not-a-sha" }],
+      ["no before", { repository: { default_branch: "main" } }],
+    ];
+    for (const [name, payload] of refused) {
+      const result = await withBefore(payload);
       expect(result.code, name).toBe(1);
       expect(result.out, name).toBe("");
+      expect(result.err, name).toContain(REFUSED);
     }
-    const valid = await writePayload(world, { repository: { default_branch: "main" } }, "valid.json");
-    expect((await prepare(world, { ...env, GITHUB_EVENT_PATH: valid })).out).toBe(mainSha);
+    for (const eventPath of [undefined, join(world.dir, "absent.json")]) {
+      const result = await prepare(world, eventPath === undefined ? env : { ...env, GITHUB_EVENT_PATH: eventPath });
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(REFUSED);
+    }
+    await writeFile(join(world.dir, "malformed.json"), "{not json");
+    expect((await prepare(world, { ...env, GITHUB_EVENT_PATH: join(world.dir, "malformed.json") })).err).toContain(REFUSED);
+  }, 240_000);
+
+  test("a spoofed ref cannot pull the base out of the default branch history", async () => {
+    const { world, mainSha, featureSha } = await branchWorld();
+    const crafted = await writePayload(world, { before: featureSha, pull_request: { head: { sha: featureSha } } }, "crafted.json");
+    const plain = await writePayload(world, { pull_request: { head: { sha: featureSha } } }, "plain.json");
+
+    for (const payload of [crafted, plain]) {
+      const spoofed = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: payload });
+      expect(spoofed.code, spoofed.err).toBe(1);
+      expect(spoofed.err).toContain(REFUSED);
+    }
+    const named = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: crafted });
+    expect(named.out).toBe(mainSha);
   }, 120_000);
+
+  test("git runs with an allowlisted environment, so GIT_* variables of the caller change nothing", async () => {
+    const { world, mainSha } = await branchWorld();
+    const hostile = {
+      ...CI,
+      GITHUB_EVENT_NAME: "pull_request",
+      GIT_DIR: join(world.dir, "nowhere"),
+      GIT_WORK_TREE: join(world.dir, "nowhere"),
+      GIT_INDEX_FILE: join(world.dir, "nowhere-index"),
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: join(world.dir, "hooks"),
+    };
+    const result = await prepare(world, hostile);
+    expect(result.out, result.err).toBe(mainSha);
+  }, 120_000);
+
+  test("the git environment keeps PATH, HOME, LANG and TMPDIR and nothing else", () => {
+    const source = { PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t", GIT_DIR: "/x", GITHUB_BASE_REF: "b", EXTRA: "1" };
+    expect(gitEnvironment(source)).toEqual({ PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t" });
+    expect(gitEnvironment(source, { GIT_INDEX_FILE: "/i" })).toEqual({ PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t", GIT_INDEX_FILE: "/i" });
+    expect(scannerEnvironment({ ...source, GITLEAKS_CONFIG: "c", KINGFISHER_X: "k", BETTERLEAKS_Y: "b" })).toEqual({
+      PATH: "/bin",
+      HOME: "/home/u",
+      LANG: "C",
+      TMPDIR: "/t",
+      GITHUB_BASE_REF: "b",
+      EXTRA: "1",
+    });
+  });
+});
+
+describe("trustedBase under a hostile mise [env]", () => {
+  async function miseWorld(world: Scratch, hostile: Record<string, string>): Promise<void> {
+    const block = Object.entries(hostile).map(([name, value]) => `${name} = ${JSON.stringify(value)}`);
+    const task = (mode: string) => JSON.stringify(`bun --no-env-file ${SCRIPT} ${mode}`);
+    await writeFile(
+      join(world.clone, "mise.toml"),
+      `[env]\n${block.join("\n")}\n\n[tasks.prepare]\nrun = ${task("prepare")}\n\n[tasks.scan]\nrun = ${task("scan")}\n`,
+    );
+  }
+
+  const mise = (world: Scratch, task: string) =>
+    runWithoutMise(["mise", "run", task], world.clone, { MISE_TRUSTED_CONFIG_PATHS: world.clone, MISE_YES: "1" });
+
+  test("GITHUB_BASE_REF set to the pull request branch still reads the default branch and fails the own-commit waiver", async () => {
+    const world = await scratchClone();
+    await git(world.clone, "push", "-q", "origin", "main");
+    await git(world.clone, "checkout", "-q", "-b", "feature");
+    await writeToken(world.clone);
+    const leaking = await commitAll(world.clone, "add a token");
+    await writeFile(join(world.clone, ".gitleaksignore"), `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
+    await writeFile(join(world.clone, ".betterleaksignore"), `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(world.clone, "waive it");
+    await git(world.clone, "push", "-q", "origin", "feature");
+    await miseWorld(world, { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "feature" });
+
+    const result = await mise(world, "scan");
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain("the tip of the default branch origin/main");
+    for (const leg of ["gitleaks git reported findings", "betterleaks git reported findings"]) {
+      expect(result.err).toContain(leg);
+    }
+  }, 240_000);
+
+  test("a crafted event path or a spoofed push ref is refused, not followed", async () => {
+    const { world, mainSha, featureSha } = await branchWorld();
+    const crafted = await writePayload(world, { before: featureSha }, "crafted.json");
+
+    await miseWorld(world, { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: crafted });
+    const refused = await mise(world, "prepare");
+    expect(refused.code, refused.err).toBe(1);
+    expect(refused.err).toContain(REFUSED);
+    expect(refused.out).not.toContain(featureSha);
+
+    await miseWorld(world, { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "feature", GITHUB_EVENT_PATH: crafted });
+    const pinned = await mise(world, "prepare");
+    expect(pinned.out).toContain(mainSha);
+    expect(pinned.out).not.toContain(featureSha);
+  }, 240_000);
 });
 
 describe("hook parity", () => {
@@ -283,7 +347,7 @@ describe("scan", () => {
     return run(["bun", "--no-env-file", SCRIPT, "scan", ...flags], world.clone, env);
   }
 
-  const PULL = { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+  const PULL = { ...CI, GITHUB_EVENT_NAME: "pull_request" };
 
   async function pushBase(world: Scratch): Promise<string> {
     await git(world.clone, "push", "-q", "origin", "main");
@@ -313,18 +377,18 @@ describe("scan", () => {
     expect(await readFile(sentinel, "utf8")).toBe("untouched\n");
   }, 120_000);
 
-  test("a base without .gitleaks-dir-ignore fails closed unless it is the default branch tip", async () => {
+  test("a local base without .gitleaks-dir-ignore fails closed unless it is the default branch tip", async () => {
     const world = await scratchClone();
-    await git(world.clone, "push", "-q", "origin", "main:release");
+    const first = await git(world.clone, "rev-parse", "HEAD");
     await writeFile(join(world.clone, "more.txt"), "more\n");
     await commitAll(world.clone, "more");
     await git(world.clone, "push", "-q", "origin", "main");
 
-    const stale = await scan(world, { ...PULL, GITHUB_BASE_REF: "release" });
+    const stale = await scan(world, { SECRETS_POLICY_REF: first }, "--local");
     expect(stale.code).toBe(1);
     expect(stale.err).toContain("refusing the bootstrap fallback");
 
-    const tip = await scan(world, PULL);
+    const tip = await scan(world, { SECRETS_POLICY_REF: "origin/main" }, "--local");
     expect(tip.err).toContain("bootstrap:");
     expect(tip.err).not.toContain("refusing the bootstrap fallback");
   }, 120_000);
@@ -354,7 +418,7 @@ describe("scan", () => {
   }, 120_000);
 
   test("a direct push to the default branch cannot silence its own commits with ignore entries it adds", async () => {
-    const world = await scratchClone(false);
+    const world = await scratchClone();
     const before = await git(world.clone, "rev-parse", "HEAD");
     await writeToken(world.clone);
     const leaking = await commitAll(world.clone, "add a token");
@@ -363,10 +427,11 @@ describe("scan", () => {
     await writeFile(join(world.clone, ".betterleaksignore"), entry);
     await commitAll(world.clone, "silence it");
     await git(world.clone, "push", "-q", "origin", "main");
-    const payload = await writePayload(world, { before, repository: { default_branch: "main" } });
+    const payload = await writePayload(world, { before });
     const push = { ...CI, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: payload };
 
     const control = await scan(world, { SECRETS_POLICY_REF: "HEAD" }, "--local");
+    expect(control.err).toContain("policy files:");
     expect(control.err).not.toContain("gitleaks git reported findings");
     expect(control.err).not.toContain("betterleaks git reported findings");
 
@@ -557,7 +622,7 @@ describe("scan", () => {
     for (const leg of HISTORY_LEGS) {
       expect(result.err).toContain(leg);
     }
-    expect(result.err).toContain("pull_request reads the policy from origin/main");
+    expect(result.err).toContain("the tip of the default branch origin/main");
     expect(result.err).not.toContain("SECRETS_POLICY_REF");
   }, 240_000);
 
@@ -574,29 +639,31 @@ describe("scan", () => {
     );
     const direct = (env: Record<string, string>) => run(["bun", SCRIPT, "scan"], world.clone, env);
 
-    const blanked = await direct({ GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" });
-    expect(blanked.code).toBe(1);
-    expect(blanked.err).toContain("GITHUB_EVENT_NAME");
-    expect(blanked.err).not.toContain("policy files:");
-
-    const loaded = await direct(PULL);
-    expect(loaded.code, loaded.err).toBe(1);
-    for (const leg of HISTORY_LEGS) {
-      expect(loaded.err).toContain(leg);
+    for (const env of [{ GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" }, PULL]) {
+      const result = await direct(env);
+      expect(result.code, result.err).toBe(1);
+      expect(result.err).toContain("the tip of the default branch origin/main");
+      for (const leg of HISTORY_LEGS) {
+        expect(result.err).toContain(leg);
+      }
+      expect(result.err).not.toContain("SECRETS_POLICY_REF");
+      expect(result.err).not.toContain("local run");
     }
-    expect(loaded.err).not.toContain("SECRETS_POLICY_REF");
   }, 240_000);
 
-  test("a run without --local and without an event throws instead of reading the working tree", async () => {
+  test("a run without --local and without an event reads the default branch tip, never the working tree", async () => {
     const world = await scratchClone();
+    const tip = await git(world.clone, "rev-parse", "HEAD");
+    await git(world.clone, "push", "-q", "origin", "main");
     for (const mode of ["scan", "prepare"]) {
       const result = await run(["bun", "--no-env-file", SCRIPT, mode], world.clone);
-      expect(result.code, mode).toBe(1);
-      expect(result.err, mode).toContain("GITHUB_EVENT_NAME");
-      expect(result.err, mode).not.toContain("policy files:");
-      expect(result.out, mode).toBe("");
+      expect(result.err, mode).not.toContain("local run");
+      expect(result.err, mode).toContain("the tip of the default branch origin/main");
+      if (mode === "prepare") {
+        expect(result.out).toBe(tip);
+      }
     }
-  }, 60_000);
+  }, 120_000);
 
   test("a head entry for a finding in the base history clears it and an entry for a commit of the pull request does not", async () => {
     const world = await scratchClone();
@@ -660,24 +727,283 @@ describe("filterHistoryIgnore", () => {
   });
 });
 
-describe("task parity", () => {
-  test("the scripts of ci/ carry no comments beyond the SPDX header", async () => {
-    for (const name of ["secrets-scan.ts", "secrets-scan.test.ts"]) {
-      const lines = (await readFile(join(import.meta.dir, name), "utf8")).split("\n");
-      const comments = lines.filter((line) => /^\s*(\/\/|\/\*|\*)/.test(line) && !line.includes("SPDX-"));
-      expect(comments, name).toEqual([]);
+describe("keepHeadBaseline", () => {
+  const entry = (indent: string, fingerprint: string) =>
+    [
+      `${indent}- path: a.ts`,
+      `${indent}  fingerprint: '${fingerprint}'`,
+      `${indent}  rule_id: betterleaks.github-pat`,
+      `${indent}  line: 1`,
+      `${indent}  first_seen_at: 2026-01-01T00:00:00.000000+00:00`,
+    ].join("\n");
+
+  test("blanks the whole block of a base entry the head dropped, at any indentation depth", () => {
+    for (const indent of ["", " ", "  ", "    ", "      ", "        "]) {
+      const base = ["version: 2", "repositories:", "- id: x", `${indent}findings:`, entry(indent, "111"), entry(indent, "222"), ""].join("\n");
+      const head = ["version: 2", "repositories:", "- id: x", `${indent}findings:`, entry(indent, "222"), ""].join("\n");
+      const kept = keepHeadBaseline(base, head);
+      expect(baselineEntries(kept).map(({ fingerprint }) => fingerprint), JSON.stringify(indent)).toEqual(["222"]);
+      expect(kept.split("\n").length).toBe(base.split("\n").length);
+      expect(kept).not.toContain("111");
+      expect(kept).not.toContain(`${indent}- path: a.ts\n${indent}  fingerprint: '111'`);
     }
   });
 
-  test("every Bun command of mise.toml skips the env file, and no task selects local mode itself", async () => {
-    const mise = await readFile(join(import.meta.dir, "..", "mise.toml"), "utf8");
-    const bunLines = mise.split("\n").filter((line) => /\bbun\b/.test(line) && /(ci\/|test )/.test(line) && !line.trimStart().startsWith("description"));
-    expect(bunLines.length).toBeGreaterThanOrEqual(3);
-    for (const line of bunLines) {
-      expect(line, line).toContain("bun --no-env-file");
+  test("never adds an entry the head alone holds", () => {
+    const base = ["findings:", entry("  ", "111"), ""].join("\n");
+    const head = ["findings:", entry("  ", "111"), entry("  ", "999"), ""].join("\n");
+    expect(baselineEntries(keepHeadBaseline(base, head)).map(({ fingerprint }) => fingerprint)).toEqual(["111"]);
+  });
+});
+
+interface CommentHit {
+  line: number;
+  text: string;
+}
+
+function tsComments(source: string): CommentHit[] {
+  const hits: CommentHit[] = [];
+  const n = source.length;
+  const lineAt = (index: number) => source.slice(0, index).split("\n").length;
+  const regexAfter = new Set("(,=:[!&|?{};+-*%<>~^".split(""));
+  const regexWords = new Set(["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await"]);
+  const templates: number[] = [];
+  let depth = 0;
+  let i = 0;
+  let prev = "";
+  let word = "";
+  const body = (from: number): void => {
+    let j = from;
+    while (j < n) {
+      const c = source[j];
+      if (c === "\\") {
+        j += 2;
+      } else if (c === "`") {
+        i = j + 1;
+        prev = "`";
+        return;
+      } else if (c === "$" && source[j + 1] === "{") {
+        templates.push(depth);
+        depth += 1;
+        i = j + 2;
+        prev = "{";
+        return;
+      } else {
+        j += 1;
+      }
     }
-    expect(mise.split("\n").filter((line) => line.includes("--local") && !/^(usage|description) = /.test(line.trim()) && !line.includes("usage_local"))).toEqual([]);
+    i = n;
+  };
+  while (i < n) {
+    const c = source[i] ?? "";
+    const d = source[i + 1];
+    if (/\s/.test(c)) {
+      i += 1;
+    } else if (c === "/" && d === "/") {
+      const end = source.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      hits.push({ line: lineAt(i), text: source.slice(i, stop) });
+      i = stop;
+    } else if (c === "/" && d === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end < 0 ? n : end + 2;
+      hits.push({ line: lineAt(i), text: source.slice(i, stop) });
+      i = stop;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n && source[j] !== c && source[j] !== "\n") {
+        j += source[j] === "\\" ? 2 : 1;
+      }
+      i = j + 1;
+      prev = c;
+      word = "";
+    } else if (c === "`") {
+      body(i + 1);
+      word = "";
+    } else if (c === "/" && (prev === "" || regexAfter.has(prev) || regexWords.has(word))) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < n && source[j] !== "\n") {
+        const ch = source[j];
+        if (ch === "\\") {
+          j += 2;
+          continue;
+        }
+        if (ch === "[") {
+          inClass = true;
+        } else if (ch === "]") {
+          inClass = false;
+        } else if (ch === "/" && !inClass) {
+          break;
+        }
+        j += 1;
+      }
+      j += 1;
+      while (j < n && /[a-z]/.test(source[j] ?? "")) {
+        j += 1;
+      }
+      i = j;
+      prev = "a";
+      word = "";
+    } else if (/[A-Za-z_$]/.test(c)) {
+      let j = i;
+      while (j < n && /[\w$]/.test(source[j] ?? "")) {
+        j += 1;
+      }
+      word = source.slice(i, j);
+      prev = "a";
+      i = j;
+    } else if (c === "}" && templates.length > 0 && templates[templates.length - 1] === depth - 1) {
+      templates.pop();
+      depth -= 1;
+      body(i + 1);
+      word = "";
+    } else {
+      if (c === "{") {
+        depth += 1;
+      } else if (c === "}") {
+        depth -= 1;
+      }
+      prev = /[0-9]/.test(c) ? "a" : c;
+      word = "";
+      i += 1;
+    }
+  }
+  return hits;
+}
+
+function shComments(source: string): CommentHit[] {
+  const hits: CommentHit[] = [];
+  const n = source.length;
+  const lineAt = (index: number) => source.slice(0, index).split("\n").length;
+  const double = (from: number): number => {
+    let i = from;
+    while (i < n) {
+      const c = source[i];
+      if (c === "\\") {
+        i += 2;
+      } else if (c === '"') {
+        return i + 1;
+      } else if (c === "$" && source[i + 1] === "(") {
+        i = walk(i + 2, true);
+      } else {
+        i += 1;
+      }
+    }
+    return n;
+  };
+  const walk = (from: number, nested: boolean): number => {
+    let i = from;
+    let prev = "\n";
+    let parens = 0;
+    while (i < n) {
+      const c = source[i] ?? "";
+      if (c === "\\") {
+        i += 2;
+        prev = "x";
+      } else if (c === "'") {
+        const end = source.indexOf("'", i + 1);
+        i = end < 0 ? n : end + 1;
+        prev = "x";
+      } else if (c === '"') {
+        i = double(i + 1);
+        prev = "x";
+      } else if (c === "#" && (/\s/.test(prev) || ";&|()".includes(prev))) {
+        const end = source.indexOf("\n", i);
+        const stop = end < 0 ? n : end;
+        hits.push({ line: lineAt(i), text: source.slice(i, stop) });
+        i = stop;
+      } else if (c === "$" && source[i + 1] === "(") {
+        i = walk(i + 2, true);
+        prev = "x";
+      } else if (c === "(") {
+        parens += 1;
+        prev = c;
+        i += 1;
+      } else if (c === ")") {
+        if (parens > 0) {
+          parens -= 1;
+        } else if (nested) {
+          return i + 1;
+        }
+        prev = c;
+        i += 1;
+      } else {
+        prev = c;
+        i += 1;
+      }
+    }
+    return n;
+  };
+  walk(0, false);
+  return hits;
+}
+
+function disallowedComments(name: string, source: string): CommentHit[] {
+  const hits = name.endsWith(".ts") ? tsComments(source) : name.endsWith(".sh") ? shComments(source) : null;
+  if (hits === null) {
+    throw new Error(`no comment scanner for ${name}; add one before adding the file to ci/`);
+  }
+  return hits.filter(({ line, text }) => !text.includes("SPDX-") && !(line === 1 && text.startsWith("#!")));
+}
+
+describe("comment scanner", () => {
+  const count = (name: string, source: string) => disallowedComments(name, source).length;
+
+  test("finds trailing, block and line comments of TypeScript and ignores lookalikes in literals", () => {
+    expect(count("a.ts", "const a = 1; // note")).toBe(1);
+    expect(count("a.ts", "x = a / b; // c")).toBe(1);
+    expect(count("a.ts", "/* one */ const a = 1;")).toBe(1);
+    expect(count("a.ts", "// SPDX-License-Identifier: Apache-2.0")).toBe(0);
+    expect(count("a.ts", 'const u = "http://x"; const v = \'// not\';')).toBe(0);
+    expect(count("a.ts", "const t = `//${1 + 1}//`;")).toBe(0);
+    expect(count("a.ts", "const t = `a${`b${\"//\"}`}c`; // real")).toBe(1);
+    expect(count("a.ts", "const r = /\\/\\//; const s = /[/]/g;")).toBe(0);
+    expect(count("a.ts", "const r = /x/; // trailing")).toBe(1);
+  });
+
+  test("finds shell comments after code and ignores # in quotes, $# and ${#x}", () => {
+    expect(count("a.sh", "#!/bin/sh\n# SPDX-License-Identifier: Apache-2.0\nset -eu\n")).toBe(0);
+    expect(count("a.sh", "echo hi # note")).toBe(1);
+    expect(count("a.sh", "echo \"a # b\" 'c # d' $# ${#x} \"$(echo '#')\"")).toBe(0);
+    expect(count("a.sh", "if true; then # note\n  :\nfi")).toBe(1);
+    expect(count("a.sh", "# leading\n:")).toBe(1);
+  });
+
+  test("covers every file of ci/ and none carries a comment beyond SPDX and the shebang", async () => {
+    const names = (await readdir(import.meta.dir)).filter((name) => !name.startsWith("."));
+    expect(names).toContain("secrets-scan.ts");
+    expect(names).toContain("native-libs.sh");
+    for (const name of names) {
+      const hits = disallowedComments(name, await readFile(join(import.meta.dir, name), "utf8"));
+      expect(hits, name).toEqual([]);
+    }
+  });
+});
+
+describe("task parity", () => {
+  test("every Bun command of mise.toml skips the env file, and only the :local tasks pass --local", async () => {
+    const mise = await readFile(join(import.meta.dir, "..", "mise.toml"), "utf8");
+    const sections = mise.split(/^(?=\[tasks\.")/m).filter((section) => section.startsWith("[tasks."));
+    const named = new Map(sections.map((section) => [/^\[tasks\."([^"]+)"\]/.exec(section)?.[1] ?? "", section]));
+    for (const name of ["check:secrets-scan", "check:secrets-scan:local", "check:repository-steps", "check:repository-steps:local", "test:ci-scripts"]) {
+      expect(named.has(name), name).toBe(true);
+    }
+    for (const [name, section] of named) {
+      const code = section.split("\n").filter((line) => !line.startsWith("description"));
+      const bun = code.filter((line) => /\bbun\b/.test(line));
+      for (const line of bun) {
+        expect(line, `${name}: ${line}`).toContain("bun --no-env-file");
+      }
+      const local = name.endsWith(":local");
+      const passes = code.some((line) => line.includes("--local"));
+      expect(passes, name).toBe(local && /secrets|repository/.test(name));
+      expect(code.some((line) => line.includes("usage_local") || line.startsWith("usage")), name).toBe(false);
+    }
+    expect(named.get("check:secrets-scan:local")).toContain("scan --local");
+    expect(named.get("check:repository-steps:local")).toContain("prepare --local");
     const workflows = await readFile(join(import.meta.dir, "..", ".github", "workflows", "ci.yml"), "utf8");
     expect(workflows).not.toContain("--local");
+    expect(workflows).toContain("check:secrets-scan");
   });
 });

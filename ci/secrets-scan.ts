@@ -32,13 +32,41 @@ interface Outcome {
   stderr: string;
 }
 
+const GIT_ENV_ALLOWLIST = ["PATH", "HOME", "LANG", "TMPDIR"] as const;
+
+const TOOL_ENV_PREFIX = /^(GIT_|GITLEAKS_|BETTERLEAKS_|KINGFISHER_)/;
+
+export function gitEnvironment(
+  source: Record<string, string | undefined>,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of GIT_ENV_ALLOWLIST) {
+    const value = source[name];
+    if (value !== undefined) {
+      env[name] = value;
+    }
+  }
+  return { ...env, ...extra };
+}
+
+export function scannerEnvironment(source: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && !TOOL_ENV_PREFIX.test(name)) {
+      env[name] = value;
+    }
+  }
+  return env;
+}
+
 async function exec(
   command: string[],
   options: { cwd?: string; inherit?: boolean; env?: Record<string, string> } = {},
 ): Promise<Outcome> {
   const child = Bun.spawn(command, {
     cwd: options.cwd,
-    env: { ...process.env, ...options.env },
+    env: options.env ?? scannerEnvironment(process.env),
     stdin: "ignore",
     stdout: options.inherit ? "inherit" : "pipe",
     stderr: options.inherit ? "inherit" : "pipe",
@@ -54,7 +82,7 @@ async function exec(
 }
 
 async function git(args: string[], cwd?: string, env?: Record<string, string>): Promise<Outcome> {
-  return exec(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env });
+  return exec(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env: gitEnvironment(process.env, env) });
 }
 
 async function mustGit(args: string[], cwd?: string, env?: Record<string, string>): Promise<string> {
@@ -69,17 +97,6 @@ function log(message: string): void {
   process.stderr.write(`secrets-scan: ${message}\n`);
 }
 
-export type PolicyBase =
-  | { kind: "before"; sha: string }
-  | { kind: "branch"; branch: string };
-
-interface Environment {
-  eventName: string | undefined;
-  baseRef: string | undefined;
-  ref: string | undefined;
-  eventPath: string | undefined;
-}
-
 function usableBranch(name: string, source: string): string {
   if (!BRANCH_NAME.test(name) || name.startsWith("-") || name.includes("..")) {
     throw new Error(`${source} is not a usable branch name: ${JSON.stringify(name)}`);
@@ -87,84 +104,73 @@ function usableBranch(name: string, source: string): string {
   return name;
 }
 
-async function eventPayload(path: string | undefined): Promise<unknown> {
-  if (path === undefined || path === "") {
-    throw new Error("GITHUB_EVENT_PATH is not set, so the event payload cannot be read");
-  }
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch (error) {
-    throw new Error(`the event payload ${path} is unreadable or malformed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-function stringField(payload: unknown, ...keys: string[]): string | null {
-  let value: unknown = payload;
-  for (const key of keys) {
-    if (typeof value !== "object" || value === null) {
-      return null;
-    }
-    value = (value as Record<string, unknown>)[key];
-  }
-  return typeof value === "string" && value !== "" ? value : null;
-}
-
-async function defaultBranch(payloadPath: string | undefined): Promise<string> {
-  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (head.code === 0 && head.stdout.trim().startsWith("origin/")) {
-    return usableBranch(head.stdout.trim().slice("origin/".length), "origin/HEAD");
-  }
-  const fromPayload = stringField(await eventPayload(payloadPath), "repository", "default_branch");
-  if (fromPayload === null) {
-    throw new Error("origin/HEAD is unset and the event payload has no repository.default_branch, so the default branch is unknown (git remote set-head origin --auto)");
-  }
-  return usableBranch(fromPayload, "repository.default_branch");
-}
-
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 
+const REFUSED_PUSH_BASE = "the push base is not a strict ancestor of the default branch tip; refusing to scan";
+
 async function pushedFrom(payloadPath: string | undefined): Promise<string> {
-  const before = stringField(await eventPayload(payloadPath), "before");
-  if (before === null || !COMMIT_ID.test(before) || /^0+$/.test(before)) {
-    throw new Error(`a push event payload has no usable "before" commit (${JSON.stringify(before)}), so the policy base is unknown`);
+  let before: unknown;
+  try {
+    before = (JSON.parse(await readFile(payloadPath ?? "", "utf8")) as { before?: unknown }).before;
+  } catch {
+    throw new Error(REFUSED_PUSH_BASE);
+  }
+  if (typeof before !== "string" || !COMMIT_ID.test(before) || /^0+$/.test(before)) {
+    throw new Error(REFUSED_PUSH_BASE);
   }
   return before;
 }
 
-export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
-  if (env.eventName === undefined || env.eventName === "") {
-    throw new Error("this is a CI run (the default mode) but GITHUB_EVENT_NAME is not set, so the policy base is unknown; pass --local for a local run");
-  }
-  switch (env.eventName) {
-    case "pull_request":
-    case "pull_request_target":
-      return { kind: "branch", branch: usableBranch(env.baseRef ?? "", "GITHUB_BASE_REF") };
-    case "merge_group": {
-      const baseRef = stringField(await eventPayload(env.eventPath), "merge_group", "base_ref");
-      if (baseRef === null) {
-        throw new Error("a merge_group event payload has no merge_group.base_ref");
-      }
-      return { kind: "branch", branch: usableBranch(baseRef.replace(/^refs\/heads\//, ""), "merge_group.base_ref") };
-    }
-    case "push": {
-      if (env.ref === undefined || env.ref === "") {
-        throw new Error("a push run has no GITHUB_REF, so it cannot tell a push to the default branch from another push");
-      }
-      const main = await defaultBranch(env.eventPath);
-      if (env.ref === `refs/heads/${main}`) {
-        return { kind: "before", sha: await pushedFrom(env.eventPath) };
-      }
-      return { kind: "branch", branch: main };
-    }
-    default:
-      return { kind: "branch", branch: await defaultBranch(env.eventPath) };
-  }
+async function isAncestor(commit: string, of: string): Promise<boolean> {
+  return (await git(["merge-base", "--is-ancestor", commit, of])).code === 0;
 }
 
 export interface PolicyRef {
   sha: string | null;
   description: string;
-  replacedTip: boolean;
+  bootstrapAllowed: boolean;
+}
+
+export interface PushEvent {
+  name: string | undefined;
+  ref: string | undefined;
+  payloadPath: string | undefined;
+}
+
+export async function trustedBase(event: PushEvent): Promise<PolicyRef> {
+  await mustGit(["remote", "set-head", "origin", "--auto"]);
+  const head = await mustGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (!head.startsWith("origin/")) {
+    throw new Error("origin/HEAD does not name a remote branch, so the default branch is unknown");
+  }
+  const branch = usableBranch(head.slice("origin/".length), "origin/HEAD");
+  const tracking = `refs/remotes/origin/${branch}`;
+  await mustGit(["fetch", "--no-tags", "origin", `+refs/heads/${branch}:${tracking}`]);
+  const tip = await resolveCommit(tracking);
+
+  let chosen: PolicyRef = {
+    sha: tip,
+    description: `the tip of the default branch origin/${branch}`,
+    bootstrapAllowed: true,
+  };
+  if (event.name === "push" && event.ref === `refs/heads/${branch}`) {
+    const before = await pushedFrom(event.payloadPath);
+    if ((await git(["cat-file", "-e", `${before}^{commit}`])).code !== 0) {
+      await git(["fetch", "--no-tags", "origin", before]);
+    }
+    if (before === tip || !(await isAncestor(before, tip))) {
+      throw new Error(REFUSED_PUSH_BASE);
+    }
+    chosen = {
+      sha: before,
+      description: `the commit the push to origin/${branch} replaced, an ancestor of the default branch tip`,
+      bootstrapAllowed: true,
+    };
+  }
+  if (chosen.sha !== tip && !(chosen.sha !== null && (await isAncestor(chosen.sha, tip)))) {
+    throw new Error("the policy base is neither the default branch tip nor an ancestor of it");
+  }
+  return chosen;
 }
 
 export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
@@ -175,37 +181,16 @@ export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
   if (local) {
     const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
     if (explicit !== "") {
-      return { sha: await resolveCommit(explicit), description: `local run, SECRETS_POLICY_REF=${explicit}`, replacedTip: false };
+      const sha = await resolveCommit(explicit);
+      return { sha, description: `local run, SECRETS_POLICY_REF=${explicit}`, bootstrapAllowed: await isDefaultBranchTip(sha) };
     }
-    return { sha: null, description: "local run, the working tree", replacedTip: false };
+    return { sha: null, description: "local run, the working tree", bootstrapAllowed: false };
   }
-  const chosen = await choosePolicyBase({
-    eventName: process.env.GITHUB_EVENT_NAME,
-    baseRef: process.env.GITHUB_BASE_REF,
+  return trustedBase({
+    name: process.env.GITHUB_EVENT_NAME,
     ref: process.env.GITHUB_REF,
-    eventPath: process.env.GITHUB_EVENT_PATH,
+    payloadPath: process.env.GITHUB_EVENT_PATH,
   });
-  switch (chosen.kind) {
-    case "before": {
-      if ((await git(["cat-file", "-e", `${chosen.sha}^{commit}`])).code !== 0) {
-        await git(["fetch", "--no-tags", "origin", chosen.sha]);
-      }
-      return {
-        sha: await resolveCommit(chosen.sha),
-        description: "push to the default branch reads the policy from the commit the push replaced",
-        replacedTip: true,
-      };
-    }
-    case "branch": {
-      const ref = `refs/remotes/origin/${chosen.branch}`;
-      await mustGit(["fetch", "--no-tags", "origin", `+refs/heads/${chosen.branch}:${ref}`]);
-      return {
-        sha: await resolveCommit(ref),
-        description: `${process.env.GITHUB_EVENT_NAME} reads the policy from origin/${chosen.branch}`,
-        replacedTip: false,
-      };
-    }
-  }
 }
 
 async function resolveCommit(ref: string): Promise<string> {
@@ -213,8 +198,11 @@ async function resolveCommit(ref: string): Promise<string> {
 }
 
 async function isDefaultBranchTip(sha: string): Promise<boolean> {
-  const branch = await defaultBranch(process.env.GITHUB_EVENT_PATH);
-  const tip = await git(["rev-parse", "--verify", "--end-of-options", `refs/remotes/origin/${branch}^{commit}`]);
+  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (head.code !== 0 || !head.stdout.trim().startsWith("origin/")) {
+    return false;
+  }
+  const tip = await git(["rev-parse", "--verify", "--end-of-options", `refs/remotes/${head.stdout.trim()}^{commit}`]);
   return tip.code === 0 && tip.stdout.trim() === sha;
 }
 
@@ -331,7 +319,7 @@ function keepHeadEntries(baseText: string, headText: string): string {
     .join("\n");
 }
 
-function keepHeadBaseline(baseText: string, headText: string): string {
+export function keepHeadBaseline(baseText: string, headText: string): string {
   const head = new Set(baselineEntries(headText).map(({ fingerprint }) => fingerprint));
   const lines = baseText.split("\n");
   for (const { fingerprint, indices } of baselineEntries(baseText)) {
@@ -361,7 +349,7 @@ async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
   if (sha === null || (await commitText(sha, ".gitleaks-dir-ignore")) !== null) {
     return { files, gitleaksDir: files[".gitleaks-dir-ignore"], betterleaksDir: files[".gitleaks-dir-ignore"], bootstrap: false };
   }
-  if (!ref.replacedTip && !(await isDefaultBranchTip(sha))) {
+  if (!ref.bootstrapAllowed) {
     throw new Error(
       `the policy base ${sha} has no .gitleaks-dir-ignore and is not the default branch tip; refusing the bootstrap fallback`,
     );
@@ -389,39 +377,47 @@ interface BaselineEntry {
   indices: number[];
 }
 
-function baselineEntries(text: string): BaselineEntry[] {
+const BASELINE_ITEM = /^(\s*)- (?:path|fingerprint|rule_id|line):/;
+const BASELINE_FIELD = /^\s*(?:- )?(path|fingerprint|rule_id):\s*['"]?([^'"]*?)['"]?\s*$/;
+
+export function baselineEntries(text: string): BaselineEntry[] {
+  const lines = text.split("\n");
   const found: BaselineEntry[] = [];
-  let current: { path: string; rule: string; start: number; fingerprint: string; indices: number[] } | null = null;
-  const flush = (): void => {
-    if (current !== null && current.fingerprint !== "") {
-      found.push({
-        line: current.start,
-        fingerprint: current.fingerprint,
-        label: `${current.path}:${current.rule}`,
-        indices: current.indices,
-      });
+  let index = 0;
+  while (index < lines.length) {
+    const item = BASELINE_ITEM.exec(lines[index] ?? "");
+    if (item === null) {
+      index += 1;
+      continue;
     }
-  };
-  text.split("\n").forEach((raw, index) => {
-    const path = /^ {2}- path: (.+)$/.exec(raw);
-    if (path !== null) {
-      flush();
-      current = { path: path[1] ?? "", rule: "", start: index + 1, fingerprint: "", indices: [index] };
-      return;
-    }
-    if (current !== null && /^ {4}\S/.test(raw)) {
-      current.indices.push(index);
-    }
-    const field = /^ {4}(fingerprint|rule_id): '?([^']*)'?$/.exec(raw);
-    if (current !== null && field !== null) {
-      if (field[1] === "fingerprint") {
-        current.fingerprint = field[2] ?? "";
-      } else {
-        current.rule = field[2] ?? "";
+    const depth = (item[1] ?? "").length;
+    const fields: Record<string, string> = {};
+    const indices: number[] = [];
+    let next = index;
+    for (; next < lines.length; next += 1) {
+      const raw = lines[next] ?? "";
+      if (next > index && raw.trim() !== "" && raw.length - raw.trimStart().length <= depth) {
+        break;
+      }
+      if (raw.trim() === "") {
+        continue;
+      }
+      indices.push(next);
+      const field = BASELINE_FIELD.exec(raw);
+      if (field !== null) {
+        fields[field[1] ?? ""] = field[2] ?? "";
       }
     }
-  });
-  flush();
+    if ((fields.fingerprint ?? "") !== "") {
+      found.push({
+        line: index + 1,
+        fingerprint: fields.fingerprint ?? "",
+        label: `${fields.path ?? ""}:${fields.rule_id ?? ""}`,
+        indices,
+      });
+    }
+    index = next;
+  }
   return found;
 }
 
