@@ -72,9 +72,10 @@ final class QuotaNotificationEvaluator {
     }
 
     func evaluateSpend(
-        _ spend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, concealsAccounts: Bool = false
+        _ allSpend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, concealsAccounts: Bool = false
     ) async {
-        guard !spend.isEmpty else { return }
+        guard !allSpend.isEmpty else { return }
+        let spend = concealsAccounts ? allSpend.concealingAccounts() : allSpend
         let eligible = spend.imminent(within: lead, now: now)
         guard spendPrimed else {
             spendPrimed = true
@@ -84,7 +85,7 @@ final class QuotaNotificationEvaluator {
         spendFired.formIntersection(spend.rows.map(\.window))
         guard isOn else { return }
         for row in eligible where !spendFired.contains(row.window) {
-            let subtitle = [row.providerName, concealsAccounts ? "" : row.accountLabel].filter { !$0.isEmpty }.joined(separator: " ")
+            let subtitle = [row.providerName, row.accountLabel].filter { !$0.isEmpty }.joined(separator: " ")
             let delivered = await post(
                 "spend.\(row.account.uuidString)", PaceMilestone.useItOrLoseIt.notificationTitle,
                 subtitle, "\(row.spendable) · \(row.deadline)"

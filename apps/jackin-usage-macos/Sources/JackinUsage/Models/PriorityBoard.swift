@@ -159,13 +159,17 @@ struct PriorityBoard {
 }
 
 extension WidgetDataStore {
-    var priorityCopyText: String { spendFirst.hidingAccounts().copyText }
+    func priorityCopyText(concealingAccounts: Bool) -> String {
+        (concealingAccounts ? spendFirst.concealingAccounts() : spendFirst).copyText
+    }
 
-    func priorityBoard(in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
+    func priorityBoard(
+        in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false, concealingAccounts: Bool = false
+    ) -> PriorityBoard {
         let accounts = accounts(in: groups)
         let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
         let health = members.compactMap { health(for: $0.id) }.map { hidingEmails ? $0.hidingMessage : $0 }
-        let spend = hidingEmails ? spendFirst.hidingAccounts() : spendFirst
+        let spend = concealingAccounts ? spendFirst.concealingAccounts() : hidingEmails ? spendFirst.hidingAccounts() : spendFirst
         return PriorityBoard.make(
             accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
             spendFirst: spend, health: health, now: now

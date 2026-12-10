@@ -23,6 +23,9 @@ private struct AccountNameConcealment: ViewModifier {
     @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     func body(content: Content) -> some View {
-        content.blur(radius: isNamed && concealsAccountNames ? 4 : 0)
+        let conceals = isNamed && concealsAccountNames
+        content
+            .blur(radius: conceals ? 4 : 0)
+            .accessibilityHidden(conceals)
     }
 }

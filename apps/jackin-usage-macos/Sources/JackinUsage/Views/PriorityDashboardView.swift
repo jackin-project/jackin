@@ -8,11 +8,12 @@ struct PriorityDashboardView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverState.self) private var popover
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             PriorityBoardList(
-                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date),
+                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date, concealingAccounts: concealsAccountNames),
                 now: context.date,
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
@@ -34,6 +35,7 @@ struct PriorityBoardList: View {
     var runner: (any TerminalActionRunning)?
     var onRefresh: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     @State private var expandedSpend: Set<String> = []
 
@@ -318,7 +320,7 @@ struct PriorityBoardList: View {
 
     private func accountSubtitle(_ provider: Provider) -> some View {
         Text(provider.accountName)
-            .accessibilityLabel(provider.fullName)
+            .accessibilityLabel(provider.accessibleName(concealing: concealsAccountNames))
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .accountNameStyle(of: provider)
@@ -390,7 +392,7 @@ struct PriorityBoardList: View {
                 .padding(.horizontal, 4)
                 .accessibilityElement()
                 .accessibilityLabel("Waiting for Usage")
-                .accessibilityValue(provider.fullName)
+                .accessibilityValue(provider.accessibleName(concealing: concealsAccountNames))
             }
         }
     }

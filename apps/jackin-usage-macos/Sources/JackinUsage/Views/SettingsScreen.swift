@@ -157,9 +157,17 @@ struct SettingsScreen: View {
         }
     }
 
+    static func notificationSettingsURL(bundleIdentifier: String?) -> URL? {
+        var components = URLComponents()
+        components.scheme = "x-apple.systempreferences"
+        components.path = "com.apple.Notifications-Settings.extension"
+        components.queryItems = [URLQueryItem(name: "id", value: bundleIdentifier ?? AppLog.subsystem)]
+        return components.url
+    }
+
     var notificationSettingsButton: some View {
         Button {
-            openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier!)")!)
+            if let url = Self.notificationSettingsURL(bundleIdentifier: Bundle.main.bundleIdentifier) { openURL(url) }
             (NSApp.keyWindow as? MenuBarPanel)?.onDismiss?()
         } label: {
             Text("Notifications are off for Jackin Usage in \(Text("System Settings").foregroundColor(.accentColor)).")
