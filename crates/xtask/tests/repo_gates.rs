@@ -660,33 +660,52 @@ let t = x / 2 // trailing
     }
 
     #[test]
-    fn swift_shebang_and_byte_order_mark_are_not_violations() -> TestResult {
+    fn swift_files_carry_no_shebang_and_a_byte_order_mark_is_stripped() -> TestResult {
+        let dir = "apps/jackin-usage-macos/Sources/JackinUsage";
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write(
-            SWIFT_PATH,
-            &format!("#!/usr/bin/env swift\n{HEADER}let a = 1\n"),
+            &format!("{dir}/Bare.swift"),
+            "#!/usr/bin/env swift\nlet a = 1\n",
         )?;
         fixture.write(
-            "apps/jackin-usage-macos/Sources/JackinUsage/Bom.swift",
+            &format!("{dir}/Noted.swift"),
+            "#!/usr/bin/env swift // note\nlet a = 1\n",
+        )?;
+        fixture.write(
+            &format!("{dir}/Bom.swift"),
             &format!("\u{feff}{HEADER}let a = 1 // after-bom\n"),
         )?;
         fixture.write(
-            "apps/jackin-usage-macos/Sources/JackinUsage/Late.swift",
+            &format!("{dir}/Late.swift"),
             &format!("{HEADER}#!/usr/bin/env swift\nlet a = 1\n"),
         )?;
         assert_eq!(
             run(&fixture)?,
             [
-                at(
-                    CiStep::Comments,
-                    "apps/jackin-usage-macos/Sources/JackinUsage/Bom.swift",
-                    3
-                ),
-                at(
-                    CiStep::Comments,
-                    "apps/jackin-usage-macos/Sources/JackinUsage/Late.swift",
-                    3
-                ),
+                at(CiStep::Comments, &format!("{dir}/Bare.swift"), 1),
+                at(CiStep::Comments, &format!("{dir}/Bom.swift"), 3),
+                at(CiStep::Comments, &format!("{dir}/Late.swift"), 3),
+                at(CiStep::Comments, &format!("{dir}/Noted.swift"), 1),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_extension_wins_over_the_dockerfile_name_and_ignores_case() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        for name in ["Dockerfile.swift", "a.SWIFT", "b.Swift"] {
+            fixture.write(
+                &format!("scripts/{name}"),
+                &format!("{HEADER}let a = 1 // hidden\n"),
+            )?;
+        }
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, "scripts/Dockerfile.swift", 3),
+                at(CiStep::Comments, "scripts/a.SWIFT", 3),
+                at(CiStep::Comments, "scripts/b.Swift", 3),
             ]
         );
         Ok(())
@@ -912,14 +931,14 @@ let t = x / 2 // trailing
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write(
             "scripts/tool.swift",
-            &format!("#!/usr/bin/env swift\n{HEADER}let a = 1 // hidden\n"),
+            &format!("{HEADER}let a = 1 // hidden\n"),
         )?;
         fixture.write("scripts/tool", "#!/usr/bin/env swift\nlet a = 1\n")?;
         assert_eq!(
             run(&fixture)?,
             [
                 at(CiStep::Comments, "scripts/tool", 1),
-                at(CiStep::Comments, "scripts/tool.swift", 4),
+                at(CiStep::Comments, "scripts/tool.swift", 3),
             ]
         );
         Ok(())
@@ -3205,6 +3224,25 @@ mod ci_run {
             assert_eq!(outcome.code, Some(1), "{needle}");
             assert!(outcome.stderr.contains(needle), "{}", outcome.stderr);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_utf8_unsupported_shebang_file_is_one_violation_and_pins_still_passes() -> TestResult {
+        let spy = Spy::new()?;
+        let fixture = green()?;
+        fixture.write_bytes("scripts/tool", b"#!/usr/bin/env python3\n\xff\xfe\n")?;
+        let comments = spy.run(&fixture, &["--only", "comments"], "")?;
+        assert_eq!(comments.code, Some(1), "{}", comments.stderr);
+        assert!(
+            comments
+                .stderr
+                .contains("scripts/tool:1: unsupported shebang: give the file a known extension"),
+            "{}",
+            comments.stderr
+        );
+        let pins = spy.run(&fixture, &["--only", "pins"], "")?;
+        assert_eq!(pins.code, Some(0), "{}", pins.stderr);
         Ok(())
     }
 

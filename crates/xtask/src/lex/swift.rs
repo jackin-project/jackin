@@ -47,9 +47,6 @@ impl Lexer {
         let mut state = State {
             stack: vec![Frame::Code { parens: 0 }],
         };
-        if self.cur.run_of('#') == 1 && self.cur.peek(1) == Some('!') {
-            self.skip_line();
-        }
         while self.cur.peek(0).is_some() {
             let proceed = match state.stack.last().copied() {
                 Some(Frame::Str {

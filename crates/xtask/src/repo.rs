@@ -40,6 +40,10 @@ pub enum FileKind {
 impl FileKind {
     fn of(path: &str) -> Option<Self> {
         let name = path.rsplit('/').next().unwrap_or(path);
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+        if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("swift")) {
+            return Some(Self::Swift);
+        }
         if is_dockerfile_name(name) {
             return Some(Self::Dockerfile);
         }
@@ -50,7 +54,6 @@ impl FileKind {
             "rs" => Some(Self::Rust),
             "toml" => Some(Self::Toml),
             "sh" => Some(Self::Shell),
-            "swift" => Some(Self::Swift),
             _ => None,
         }
     }
@@ -481,8 +484,12 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
                 None => continue,
             },
         };
-        let text = String::from_utf8(bytes)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let text = if kind == FileKind::UnsupportedShebang {
+            String::new()
+        } else {
+            String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        };
         files.push(RepoFile {
             path: PathBuf::from(path),
             kind,
