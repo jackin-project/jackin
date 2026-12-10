@@ -18,6 +18,7 @@ final class HideFromScreenShareSetting {
     }
 
     var isConcealing: Bool { isEnabled }
+    var concealment: AccountConcealment { isEnabled ? .accounts : .off }
 
     @ObservationIgnored private let defaults: UserDefaults
 

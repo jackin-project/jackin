@@ -81,6 +81,8 @@ final class AppContainer {
 
     private func refreshPass() async {
         await connection.refresh()
+        let concealment = hideFromScreenShare.concealment
+        let scrubber = self.scrubber(under: concealment)
         await syncAccounts()
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
@@ -88,16 +90,19 @@ final class AppContainer {
             data: dataStore.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout, conceals = hideFromScreenShare.isConcealing] id in
-                guard let provider = layout.provider(id: id) else { return id }
-                return conceals ? provider.displayName : provider.fullName
-            }
+            providerName: { [layout, concealment] id in layout.provider(id: id)?.accessibleName(under: concealment) ?? id },
+            scrubber: scrubber
         )
         await quotaNotifications.evaluateSpend(
             dataStore.spendFirst, lead: dataStore.spendLead,
             isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date(),
-            concealsAccounts: hideFromScreenShare.isConcealing
+            scrubber: scrubber
         )
+    }
+
+    /// Prose that may name an account reads through this: every label the app knows, under `concealment`.
+    func scrubber(under concealment: AccountConcealment) -> AccountScrubber {
+        concealment.scrubber(labels: accounts.compactMap(\.label))
     }
 
     func syncAccounts() async {

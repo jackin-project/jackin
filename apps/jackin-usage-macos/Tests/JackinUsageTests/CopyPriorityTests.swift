@@ -37,7 +37,7 @@ final class CopyPriorityTests: XCTestCase {
         )
         let plain = try XCTUnwrap(SpendFirstFixture.rows.first { !$0.accountLabel.contains("@") })
         let spend = SpendFirst([email, plain])
-        let hidden = spend.hidingAccounts()
+        let hidden = spend.concealing(AccountConcealment.emails.scrubber(labels: []))
 
         XCTAssertEqual(hidden.copyText, spend.copyText)
         let scrubbed = try XCTUnwrap(hidden.rows.first { $0.account == email.account })
@@ -62,8 +62,8 @@ final class CopyPriorityTests: XCTestCase {
                 run: "next", recommendation: "2. Move Work next"
             ),
         ])
-        XCTAssertEqual(store.priorityCopyText(concealingAccounts: false), "1. Burn robin@example.com weekly first\n2. Move Work next")
-        XCTAssertEqual(store.priorityCopyText(concealingAccounts: true), "1. Burn ••• weekly first\n2. Move ••• next")
+        XCTAssertEqual(store.priorityCopyText(concealment: .off), "1. Burn robin@example.com weekly first\n2. Move Work next")
+        XCTAssertEqual(store.priorityCopyText(concealment: .accounts), "1. Burn ••• weekly first\n2. Move ••• next")
     }
 
     func testPrivacyModeScrubsEveryAccountLabelNotOnlyEmails() throws {
@@ -73,12 +73,37 @@ final class CopyPriorityTests: XCTestCase {
             run: "now", recommendation: "Spend on person-5",
             steps: [.init(spendable: "person-5 credit", deadline: "soon", deadlineAt: SpendFirstFixture.generatedAt, recommendation: "Spend")]
         )
-        let concealed = try XCTUnwrap(SpendFirst([row]).concealingAccounts().rows.first)
+        let concealed = try XCTUnwrap(SpendFirst([row]).concealing(AccountConcealment.accounts.scrubber(labels: [])).rows.first)
         XCTAssertEqual(concealed.accountLabel, "")
         XCTAssertEqual(concealed.spendable, "200 USD · •••")
         XCTAssertEqual(concealed.recommendation, "Spend on •••")
         XCTAssertEqual(concealed.steps.map(\.spendable), ["••• credit"])
-        XCTAssertEqual(SpendFirst([row]).hidingAccounts().rows.first, row, "sharing keeps a label that is not an email")
+        XCTAssertEqual(SpendFirst([row]).concealing(AccountConcealment.emails.scrubber(labels: [])).rows.first, row, "sharing keeps a label that is not an email")
+    }
+
+    func testALabelIsHiddenAsAWordNeverAsPartOfAnotherWord() throws {
+        func row(_ minute: Double, _ label: String, _ spendable: String, _ recommendation: String) -> SpendFirstRow {
+            SpendFirstRow(
+                rank: 1, parallelCount: 1, account: UUID(), providerName: "Claude", accountLabel: label, spendable: spendable,
+                deadline: "soon", deadlineAt: SpendFirstFixture.generatedAt.addingTimeInterval(minute * 60), run: "now", recommendation: recommendation,
+                steps: [.init(spendable: spendable, deadline: "soon", deadlineAt: SpendFirstFixture.generatedAt, recommendation: recommendation)]
+            )
+        }
+        let spend = SpendFirst([
+            row(1, "work", "Weekly 10% used", "1. Burn WORK first; network and workload stay"),
+            row(2, "1", "Weekly 10% used · 1 left", "2. Move Time to 1 next"),
+            row(3, "me@x.com", "Time left for me@x.com", "3. Ask ME@X.COM; me is not an address"),
+        ])
+        let concealed = spend.concealing(AccountConcealment.accounts.scrubber(labels: []))
+        XCTAssertEqual(concealed.rows.map(\.accountLabel), ["", "", ""])
+        let mask = AccountConcealment.mask
+        XCTAssertEqual(concealed.copyText, [
+            "1. Burn \(mask) first; network and workload stay",
+            "2. Move Time to \(mask) next",
+            "3. Ask \(mask); \(mask) is not an address",
+        ].joined(separator: "\n"))
+        XCTAssertEqual(concealed.rows.map(\.spendable), ["Weekly 10% used", "Weekly 10% used · \(mask) left", "Time left for \(mask)"])
+        XCTAssertEqual(concealed.rows.flatMap(\.steps).map(\.spendable), concealed.rows.map(\.spendable))
     }
 
     func testThePriorityBoardScrubsSpendableValuesInPrivacyMode() {
@@ -86,7 +111,7 @@ final class CopyPriorityTests: XCTestCase {
         store.spendFirst = SpendFirst(SpendFirstFixture.rows)
         let plain = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt)
         XCTAssertTrue(plain.spendFirst.rows.contains { $0.accountLabel == "default" })
-        let concealed = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, concealingAccounts: true)
+        let concealed = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, concealment: .accounts)
         XCTAssertEqual(concealed.spendFirst.rows.count, 17)
         XCTAssertTrue(concealed.spendFirst.rows.allSatisfy { $0.accountLabel.isEmpty })
         for row in SpendFirstFixture.rows {
@@ -100,7 +125,7 @@ final class CopyPriorityTests: XCTestCase {
         let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults())
         store.spendFirst = SpendFirst(SpendFirstFixture.rows)
         XCTAssertEqual(store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt).spendFirst.rows.count, 17)
-        let shared = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, hidingEmails: true)
+        let shared = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, concealment: .emails)
         XCTAssertFalse(shared.spendFirst.rows.contains { $0.accountLabel.contains("@") })
         XCTAssertEqual(shared.summary, .listed)
     }

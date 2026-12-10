@@ -62,7 +62,7 @@ struct PopoverFooter: View {
     private var copyPriorityButton: some View {
         Button {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(dataStore.priorityCopyText(concealingAccounts: container.hideFromScreenShare.isConcealing), forType: .string)
+            NSPasteboard.general.setString(dataStore.priorityCopyText(concealment: container.hideFromScreenShare.concealment), forType: .string)
             popover.shareNotice.present()
         } label: {
             Image(systemName: "doc.on.doc")

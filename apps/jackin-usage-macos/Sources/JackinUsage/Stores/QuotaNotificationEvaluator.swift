@@ -24,7 +24,8 @@ final class QuotaNotificationEvaluator {
         data: (WidgetDescriptor) -> WidgetData,
         isOn: (PaceMilestone) -> Bool,
         now: Date,
-        providerName: @MainActor (String) -> String
+        providerName: @MainActor (String) -> String,
+        scrubber: AccountScrubber
     ) async {
         let metrics = descriptors.map { ($0, data($0)) }.filter { $0.1.isBounded }
         var nextState: [String: NotificationState] = [:]
@@ -48,7 +49,7 @@ final class QuotaNotificationEvaluator {
                     continue
                 }
                 let delivered = isOn(milestone)
-                    ? await deliver(milestone, data: data, providerID: descriptor.providerID, providerName: providerName)
+                    ? await deliver(milestone, data: data, providerID: descriptor.providerID, providerName: providerName, scrubber: scrubber)
                     : false
                 if delivered {
                     if milestone.isPace { paceDelivered = true }
@@ -72,10 +73,10 @@ final class QuotaNotificationEvaluator {
     }
 
     func evaluateSpend(
-        _ allSpend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, concealsAccounts: Bool = false
+        _ allSpend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, scrubber: AccountScrubber
     ) async {
         guard !allSpend.isEmpty else { return }
-        let spend = concealsAccounts ? allSpend.concealingAccounts() : allSpend
+        let spend = allSpend.concealing(scrubber)
         let eligible = spend.imminent(within: lead, now: now)
         guard spendPrimed else {
             spendPrimed = true
@@ -98,9 +99,12 @@ final class QuotaNotificationEvaluator {
         _ milestone: PaceMilestone,
         data: WidgetData,
         providerID: String,
-        providerName: @MainActor (String) -> String
+        providerName: @MainActor (String) -> String,
+        scrubber: AccountScrubber
     ) async -> Bool {
-        let subtitle = "\(providerName(providerID)) \(data.title)"
-        return await post("\(providerID).\(milestone.rawValue)", milestone.notificationTitle, subtitle, milestone.body(data.priorityLimits))
+        let subtitle = scrubber.scrub("\(providerName(providerID)) \(data.title)")
+        return await post(
+            "\(providerID).\(milestone.rawValue)", milestone.notificationTitle, subtitle, scrubber.scrub(milestone.body(data.priorityLimits))
+        )
     }
 }

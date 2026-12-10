@@ -121,11 +121,14 @@ final class AccountAttentionTests: XCTestCase {
         XCTAssertTrue(AccountHealth(providerID: id, outcome: .ok, isStale: true).dimsReadings)
     }
 
-    func testSharingReplacesTheFailureMessageButKeepsTheRecovery() throws {
-        let hidden = failed(.reconnect, message: "Sign in as robin@example.com.").hidingMessage
+    func testConcealingScrubsTheFailureMessageButKeepsTheRecovery() throws {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Work"])
+        let hidden = failed(.reconnect, message: "Sign in as robin@example.com for Work, not Network.").scrubbing(scrubber)
         let attention = try XCTUnwrap(make(hidden))
-        XCTAssertEqual(attention.lines(now: now), ["Current usage unavailable."])
+        XCTAssertEqual(attention.lines(now: now), ["Sign in as \(AccountConcealment.mask) for \(AccountConcealment.mask), not Network."])
         XCTAssertEqual(attention.action, .terminal(.reconnect(providerID: id)))
-        XCTAssertEqual(skipped(.pushFeedOnly).hidingMessage, skipped(.pushFeedOnly))
+        XCTAssertEqual(skipped(.pushFeedOnly).scrubbing(scrubber), skipped(.pushFeedOnly))
+        let off = failed(.reconnect, message: "Sign in as robin@example.com.")
+        XCTAssertEqual(off.scrubbing(.off), off)
     }
 }
