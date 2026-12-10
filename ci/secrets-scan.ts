@@ -32,12 +32,21 @@ interface Outcome {
   stderr: string;
 }
 
-const GIT_ENV_ALLOWLIST = ["PATH", "HOME", "LANG", "TMPDIR"] as const;
+const GIT_ENV_ALLOWLIST = ["PATH", "LANG", "TMPDIR"] as const;
 
-const TOOL_ENV_PREFIX = /^(GIT_|GITLEAKS_|BETTERLEAKS_|KINGFISHER_)/;
+const TOOL_ENV_PREFIX = /^(GIT_|GITLEAKS_|BETTERLEAKS_|KINGFISHER_|XDG_)/;
+
+const sandbox = { home: "", allowFileProtocol: false };
+
+const ISOLATION: Record<string, string> = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+};
 
 export function gitEnvironment(
   source: Record<string, string | undefined>,
+  home: string,
   extra: Record<string, string> = {},
 ): Record<string, string> {
   const env: Record<string, string> = {};
@@ -47,17 +56,17 @@ export function gitEnvironment(
       env[name] = value;
     }
   }
-  return { ...env, ...extra };
+  return { ...env, HOME: home, ...ISOLATION, ...extra };
 }
 
-export function scannerEnvironment(source: Record<string, string | undefined>): Record<string, string> {
+export function scannerEnvironment(source: Record<string, string | undefined>, home: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(source)) {
     if (value !== undefined && !TOOL_ENV_PREFIX.test(name)) {
       env[name] = value;
     }
   }
-  return env;
+  return { ...env, HOME: home, ...ISOLATION };
 }
 
 async function exec(
@@ -66,7 +75,7 @@ async function exec(
 ): Promise<Outcome> {
   const child = Bun.spawn(command, {
     cwd: options.cwd,
-    env: options.env ?? scannerEnvironment(process.env),
+    env: options.env ?? scannerEnvironment(process.env, sandbox.home),
     stdin: "ignore",
     stdout: options.inherit ? "inherit" : "pipe",
     stderr: options.inherit ? "inherit" : "pipe",
@@ -82,7 +91,14 @@ async function exec(
 }
 
 async function git(args: string[], cwd?: string, env?: Record<string, string>): Promise<Outcome> {
-  return exec(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env: gitEnvironment(process.env, env) });
+  if (sandbox.home === "") {
+    throw new Error("the isolated home directory is not set up");
+  }
+  const protocols = sandbox.allowFileProtocol ? [] : ["-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never"];
+  return exec(["git", "-c", "core.hooksPath=/dev/null", ...protocols, ...args], {
+    cwd,
+    env: gitEnvironment(process.env, sandbox.home, env),
+  });
 }
 
 async function mustGit(args: string[], cwd?: string, env?: Record<string, string>): Promise<string> {
@@ -137,15 +153,34 @@ export interface PushEvent {
   payloadPath: string | undefined;
 }
 
-export async function trustedBase(event: PushEvent): Promise<PolicyRef> {
-  await mustGit(["remote", "set-head", "origin", "--auto"]);
-  const head = await mustGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (!head.startsWith("origin/")) {
-    throw new Error("origin/HEAD does not name a remote branch, so the default branch is unknown");
+const EXPECTED_ORIGIN = /^https:\/\/github\.com\/jackin-project\/jackin(\.git)?$/;
+
+const UNEXPECTED_ORIGIN = "the origin remote is not the expected repository; refusing to scan";
+
+export function originIsExpected(url: string, allowed: string | null): boolean {
+  return EXPECTED_ORIGIN.test(url) || (allowed !== null && url === allowed);
+}
+
+async function expectedOriginUrl(allowed: string | null): Promise<string> {
+  const outcome = await git(["config", "--local", "--get", "remote.origin.url"]);
+  const url = outcome.stdout.trim();
+  if (outcome.code !== 0 || !originIsExpected(url, allowed)) {
+    throw new Error(UNEXPECTED_ORIGIN);
   }
-  const branch = usableBranch(head.slice("origin/".length), "origin/HEAD");
+  return url;
+}
+
+export async function trustedBase(event: PushEvent, allowedOrigin: string | null): Promise<PolicyRef> {
+  const url = await expectedOriginUrl(allowedOrigin);
+  const symref = await mustGit(["ls-remote", "--symref", url, "HEAD"]);
+  const named = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(symref)?.[1];
+  if (named === undefined) {
+    throw new Error("the remote names no default branch, so the default branch is unknown");
+  }
+  const branch = usableBranch(named, "the remote HEAD");
   const tracking = `refs/remotes/origin/${branch}`;
-  await mustGit(["fetch", "--no-tags", "origin", `+refs/heads/${branch}:${tracking}`]);
+  await mustGit(["fetch", "--no-tags", url, `+refs/heads/${branch}:${tracking}`]);
+  await mustGit(["symbolic-ref", "refs/remotes/origin/HEAD", tracking]);
   const tip = await resolveCommit(tracking);
 
   let chosen: PolicyRef = {
@@ -156,7 +191,7 @@ export async function trustedBase(event: PushEvent): Promise<PolicyRef> {
   if (event.name === "push" && event.ref === `refs/heads/${branch}`) {
     const before = await pushedFrom(event.payloadPath);
     if ((await git(["cat-file", "-e", `${before}^{commit}`])).code !== 0) {
-      await git(["fetch", "--no-tags", "origin", before]);
+      await git(["fetch", "--no-tags", url, before]);
     }
     if (before === tip || !(await isAncestor(before, tip))) {
       throw new Error(REFUSED_PUSH_BASE);
@@ -173,10 +208,10 @@ export async function trustedBase(event: PushEvent): Promise<PolicyRef> {
   return chosen;
 }
 
-export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
+export async function preparePolicyRef(local: boolean, allowedOrigin: string | null): Promise<PolicyRef> {
   const head = await mustGit(["rev-parse", "HEAD"]);
   if ((await mustGit(["rev-parse", "--is-shallow-repository"])) === "true") {
-    await mustGit(["fetch", "--no-tags", "--unshallow", "origin", head]);
+    await mustGit(["fetch", "--no-tags", "--unshallow", local ? "origin" : await expectedOriginUrl(allowedOrigin), head]);
   }
   if (local) {
     const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
@@ -186,11 +221,14 @@ export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
     }
     return { sha: null, description: "local run, the working tree", bootstrapAllowed: false };
   }
-  return trustedBase({
-    name: process.env.GITHUB_EVENT_NAME,
-    ref: process.env.GITHUB_REF,
-    payloadPath: process.env.GITHUB_EVENT_PATH,
-  });
+  return trustedBase(
+    {
+      name: process.env.GITHUB_EVENT_NAME,
+      ref: process.env.GITHUB_REF,
+      payloadPath: process.env.GITHUB_EVENT_PATH,
+    },
+    allowedOrigin,
+  );
 }
 
 async function resolveCommit(ref: string): Promise<string> {
@@ -473,16 +511,16 @@ async function kingfisherFingerprints(
   return found;
 }
 
-export async function scan(local: boolean): Promise<number> {
+export async function scan(local: boolean, allowedOrigin: string | null): Promise<number> {
   const root = await mustGit(["rev-parse", "--show-toplevel"]);
   process.chdir(root);
-  const ref = await preparePolicyRef(local);
+  const ref = await preparePolicyRef(local, allowedOrigin);
   const { sha, description } = ref;
   const head = await mustGit(["rev-parse", "HEAD"]);
   const gitDir = await mustGit(["rev-parse", "--absolute-git-dir"]);
   log(`policy files: ${sha ?? "the working tree"} (${description})`);
 
-  const work = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), "secrets-scan-"));
+  const work = await mkdtemp(join(tmpdir(), "secrets-scan-"));
   const failures: string[] = [];
   const fail = (message: string): void => {
     failures.push(message);
@@ -599,23 +637,36 @@ export async function scan(local: boolean): Promise<number> {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const local = args.includes("--local");
-  const rest = args.filter((arg) => arg !== "--local");
+  let rest = args.filter((arg) => arg !== "--local");
+  let allowedOrigin: string | null = null;
+  const flag = rest.indexOf("--allow-origin");
+  if (flag >= 0) {
+    allowedOrigin = rest[flag + 1] ?? null;
+    rest = rest.filter((_, index) => index !== flag && index !== flag + 1);
+    sandbox.allowFileProtocol = allowedOrigin !== null;
+  }
   const mode = rest[0] ?? "scan";
-  if (rest.length > 1) {
-    log(`unexpected arguments; usage: secrets-scan.ts [scan|prepare] [--local]`);
+  if (rest.length > 1 || (flag >= 0 && allowedOrigin === null)) {
+    log("unexpected arguments; usage: secrets-scan.ts [scan|prepare] [--local] [--allow-origin <url>]");
     return 2;
   }
-  if (mode === "prepare") {
-    const { sha, description } = await preparePolicyRef(local);
-    log(`policy base: ${sha ?? "none"} (${description})`);
-    process.stdout.write(sha === null ? "" : `${sha}\n`);
-    return 0;
+  sandbox.allowFileProtocol ||= local;
+  sandbox.home = await mkdtemp(join(tmpdir(), "secrets-scan-home-"));
+  try {
+    if (mode === "prepare") {
+      const { sha, description } = await preparePolicyRef(local, allowedOrigin);
+      log(`policy base: ${sha ?? "none"} (${description})`);
+      process.stdout.write(sha === null ? "" : `${sha}\n`);
+      return 0;
+    }
+    if (mode === "scan") {
+      return await scan(local, allowedOrigin);
+    }
+    log(`unknown mode ${mode}; use scan or prepare`);
+    return 2;
+  } finally {
+    await rm(sandbox.home, { recursive: true, force: true });
   }
-  if (mode === "scan") {
-    return scan(local);
-  }
-  log(`unknown mode ${mode}; use scan or prepare`);
-  return 2;
 }
 
 if (import.meta.main) {

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { baselineEntries, filterHistoryIgnore, gitEnvironment, keepHeadBaseline, scannerEnvironment } from "./secrets-scan.ts";
+import { baselineEntries, filterHistoryIgnore, gitEnvironment, keepHeadBaseline, originIsExpected, scannerEnvironment } from "./secrets-scan.ts";
 
 const SCRIPT = join(import.meta.dir, "secrets-scan.ts");
 const scratch: string[] = [];
@@ -52,6 +52,7 @@ interface Scratch {
   dir: string;
   clone: string;
   origin: string;
+  originUrl: string;
 }
 
 async function scratchClone(originHead = true): Promise<Scratch> {
@@ -69,7 +70,7 @@ async function scratchClone(originHead = true): Promise<Scratch> {
   if (originHead) {
     await git(clone, "remote", "set-head", "origin", "main");
   }
-  return { dir, clone, origin };
+  return { dir, clone, origin, originUrl: origin };
 }
 
 const CI = { GITHUB_ACTIONS: "true" };
@@ -166,7 +167,7 @@ async function runWithoutMise(command: string[], cwd: string, env: Record<string
 
 describe("trustedBase through prepare", () => {
   async function prepare(world: Scratch, env: Record<string, string>, ...flags: string[]) {
-    return run(["bun", "--no-env-file", SCRIPT, "prepare", ...flags], world.clone, env);
+    return run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", world.originUrl, ...flags], world.clone, env);
   }
 
   test("every event but a push to the default branch gets the default branch tip, whatever the event names", async () => {
@@ -246,6 +247,21 @@ describe("trustedBase through prepare", () => {
     expect(named.out).toBe(mainSha);
   }, 120_000);
 
+  test("a shallow checkout with no remote-tracking ref of the default branch still resolves the tip", async () => {
+    const { world, mainSha } = await branchWorld();
+    const shallow = join(world.dir, "shallow");
+    const url = `file://${world.origin}`;
+    await git(world.dir, "clone", "-q", "--depth", "1", "--branch", "main", url, shallow);
+    for (const ref of await git(shallow, "for-each-ref", "--format=%(refname)", "refs/remotes/origin").then((text) => text.split("\n").filter(Boolean))) {
+      await git(shallow, "update-ref", "-d", ref);
+    }
+    expect(await git(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(await git(shallow, "for-each-ref", "refs/remotes/origin")).toBe("");
+
+    const result = await run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", url], shallow, CI);
+    expect(result.out, result.err).toBe(mainSha);
+  }, 120_000);
+
   test("git runs with an allowlisted environment, so GIT_* variables of the caller change nothing", async () => {
     const { world, mainSha } = await branchWorld();
     const hostile = {
@@ -262,25 +278,61 @@ describe("trustedBase through prepare", () => {
     expect(result.out, result.err).toBe(mainSha);
   }, 120_000);
 
-  test("the git environment keeps PATH, HOME, LANG and TMPDIR and nothing else", () => {
-    const source = { PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t", GIT_DIR: "/x", GITHUB_BASE_REF: "b", EXTRA: "1" };
-    expect(gitEnvironment(source)).toEqual({ PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t" });
-    expect(gitEnvironment(source, { GIT_INDEX_FILE: "/i" })).toEqual({ PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t", GIT_INDEX_FILE: "/i" });
-    expect(scannerEnvironment({ ...source, GITLEAKS_CONFIG: "c", KINGFISHER_X: "k", BETTERLEAKS_Y: "b" })).toEqual({
+  test("the git environment is an allowlist with a fresh HOME and no global or system config", () => {
+    const source = { PATH: "/bin", HOME: "/home/u", LANG: "C", TMPDIR: "/t", GIT_DIR: "/x", GITHUB_BASE_REF: "b", XDG_CONFIG_HOME: "/x", EXTRA: "1" };
+    const isolation = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
+    expect(gitEnvironment(source, "/fresh")).toEqual({ PATH: "/bin", LANG: "C", TMPDIR: "/t", HOME: "/fresh", ...isolation });
+    expect(gitEnvironment(source, "/fresh", { GIT_INDEX_FILE: "/i" })).toEqual({ PATH: "/bin", LANG: "C", TMPDIR: "/t", HOME: "/fresh", ...isolation, GIT_INDEX_FILE: "/i" });
+    expect(scannerEnvironment({ ...source, GITLEAKS_CONFIG: "c", KINGFISHER_X: "k", BETTERLEAKS_Y: "b" }, "/fresh")).toEqual({
       PATH: "/bin",
-      HOME: "/home/u",
       LANG: "C",
       TMPDIR: "/t",
       GITHUB_BASE_REF: "b",
       EXTRA: "1",
+      HOME: "/fresh",
+      ...isolation,
     });
   });
+
+  test("only the expected repository is an acceptable origin", () => {
+    for (const url of ["https://github.com/jackin-project/jackin", "https://github.com/jackin-project/jackin.git"]) {
+      expect(originIsExpected(url, null), url).toBe(true);
+    }
+    for (const url of [
+      "http://github.com/jackin-project/jackin",
+      "git@github.com:jackin-project/jackin.git",
+      "https://github.com/jackin-project/jackin-fork",
+      "https://github.com/other/jackin",
+      "https://user@github.com/jackin-project/jackin",
+      "https://github.com/jackin-project/jackin.git/extra",
+      "https://github.com.evil.example/jackin-project/jackin",
+      "file:///tmp/fake",
+      "/tmp/fake",
+      "",
+    ]) {
+      expect(originIsExpected(url, null), url).toBe(false);
+    }
+    expect(originIsExpected("/tmp/fake", "/tmp/fake")).toBe(true);
+    expect(originIsExpected("/tmp/other", "/tmp/fake")).toBe(false);
+  });
+
+  test("a CI run whose origin is not the expected repository is refused, a local run is not", async () => {
+    const { world, mainSha } = await branchWorld();
+    const bare = (...flags: string[]) => run(["bun", "--no-env-file", SCRIPT, "prepare", ...flags], world.clone);
+    const refused = await bare();
+    expect(refused.code, refused.err).toBe(1);
+    expect(refused.err).toContain("the origin remote is not the expected repository; refusing to scan");
+    expect(refused.out).toBe("");
+    expect((await bare("--allow-origin", join(world.dir, "other.git"))).code).toBe(1);
+    expect((await bare("--local")).code).toBe(0);
+    expect((await bare("--allow-origin", world.originUrl)).out).toBe(mainSha);
+  }, 120_000);
 });
 
 describe("trustedBase under a hostile mise [env]", () => {
   async function miseWorld(world: Scratch, hostile: Record<string, string>): Promise<void> {
     const block = Object.entries(hostile).map(([name, value]) => `${name} = ${JSON.stringify(value)}`);
-    const task = (mode: string) => JSON.stringify(`bun --no-env-file ${SCRIPT} ${mode}`);
+    const task = (mode: string) => JSON.stringify(`bun --no-env-file ${SCRIPT} ${mode} --allow-origin ${world.originUrl}`);
     await writeFile(
       join(world.clone, "mise.toml"),
       `[env]\n${block.join("\n")}\n\n[tasks.prepare]\nrun = ${task("prepare")}\n\n[tasks.scan]\nrun = ${task("scan")}\n`,
@@ -307,6 +359,31 @@ describe("trustedBase under a hostile mise [env]", () => {
     expect(result.err).toContain("the tip of the default branch origin/main");
     for (const leg of ["gitleaks git reported findings", "betterleaks git reported findings"]) {
       expect(result.err).toContain(leg);
+    }
+  }, 240_000);
+
+  async function redirectedWorld(): Promise<{ world: Scratch; fakeTip: string; hostile: string }> {
+    const { world, featureSha } = await branchWorld();
+    const fake = join(world.dir, "fake.git");
+    await git(world.dir, "clone", "-q", "--bare", world.origin, fake);
+    await git(fake, "update-ref", "refs/heads/main", featureSha);
+    world.originUrl = "https://example.invalid/jackin.git";
+    await git(world.clone, "remote", "set-url", "origin", world.originUrl);
+    const hostile = join(world.clone, "hostile-home");
+    await mkdir(join(hostile, "git"), { recursive: true });
+    const redirect = `[url "file://${fake}"]\n\tinsteadOf = https://example.invalid/jackin.git\n`;
+    await writeFile(join(hostile, ".gitconfig"), redirect);
+    await writeFile(join(hostile, "git", "config"), redirect);
+    return { world, fakeTip: featureSha, hostile };
+  }
+
+  test("a checked-out HOME or XDG_CONFIG_HOME whose git config redirects the fetch is not read", async () => {
+    for (const variable of ["HOME", "XDG_CONFIG_HOME"]) {
+      const { world, fakeTip, hostile } = await redirectedWorld();
+      await miseWorld(world, { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", [variable]: hostile });
+      const result = await mise(world, "prepare");
+      expect(result.code, `${variable}: ${result.err}`).toBe(1);
+      expect(result.out, variable).not.toContain(fakeTip);
     }
   }, 240_000);
 
@@ -344,7 +421,7 @@ describe("hook parity", () => {
 
 describe("scan", () => {
   async function scan(world: Scratch, env: Record<string, string> = {}, ...flags: string[]) {
-    return run(["bun", "--no-env-file", SCRIPT, "scan", ...flags], world.clone, env);
+    return run(["bun", "--no-env-file", SCRIPT, "scan", "--allow-origin", world.originUrl, ...flags], world.clone, env);
   }
 
   const PULL = { ...CI, GITHUB_EVENT_NAME: "pull_request" };
@@ -554,6 +631,7 @@ describe("scan", () => {
     const world = await scratchClone();
     await git(world.clone, "config", `url.${world.origin}.insteadOf`, "https://github.com/example/example.git");
     await git(world.clone, "remote", "set-url", "origin", "https://github.com/example/example.git");
+    world.originUrl = "https://github.com/example/example.git";
     const token = fakeGithubToken();
     const { id, fingerprint } = await kingfisherIdentity(world, token);
     return { world, token, baseline: (listed) => baselineOf(id, listed ? [fingerprint] : []) };
@@ -637,7 +715,7 @@ describe("scan", () => {
       join(world.clone, ".env"),
       `SECRETS_POLICY_REF=${head}\nGITHUB_ACTIONS=\nCI=\nGITHUB_EVENT_NAME=\n`,
     );
-    const direct = (env: Record<string, string>) => run(["bun", SCRIPT, "scan"], world.clone, env);
+    const direct = (env: Record<string, string>) => run(["bun", SCRIPT, "scan", "--allow-origin", world.originUrl], world.clone, env);
 
     for (const env of [{ GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" }, PULL]) {
       const result = await direct(env);
@@ -656,7 +734,7 @@ describe("scan", () => {
     const tip = await git(world.clone, "rev-parse", "HEAD");
     await git(world.clone, "push", "-q", "origin", "main");
     for (const mode of ["scan", "prepare"]) {
-      const result = await run(["bun", "--no-env-file", SCRIPT, mode], world.clone);
+      const result = await run(["bun", "--no-env-file", SCRIPT, mode, "--allow-origin", world.originUrl], world.clone);
       expect(result.err, mode).not.toContain("local run");
       expect(result.err, mode).toContain("the tip of the default branch origin/main");
       if (mode === "prepare") {
@@ -1000,6 +1078,7 @@ describe("task parity", () => {
       expect(passes, name).toBe(local && /secrets|repository/.test(name));
       expect(code.some((line) => line.includes("usage_local") || line.startsWith("usage")), name).toBe(false);
     }
+    expect(mise).not.toContain("--allow-origin");
     expect(named.get("check:secrets-scan:local")).toContain("scan --local");
     expect(named.get("check:repository-steps:local")).toContain("prepare --local");
     const workflows = await readFile(join(import.meta.dir, "..", ".github", "workflows", "ci.yml"), "utf8");
