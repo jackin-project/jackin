@@ -18,4 +18,9 @@ final class LogRedactionTests: XCTestCase {
             "keychain read: service=Claude Code-credentials, account=[REDACTED] path=[PATH] home=[PATH]"
         )
     }
+
+    func testRedactLogMessageEmailAddresses() {
+        let msg = "refresh failed for robin.e+work@example.co.uk (backup: ops@example.com)"
+        XCTAssertEqual(LogRedaction.redactLogMessage(msg), "refresh failed for [EMAIL] (backup: [EMAIL])")
+    }
 }

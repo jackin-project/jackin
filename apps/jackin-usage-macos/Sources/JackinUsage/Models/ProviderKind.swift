@@ -1,5 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 import Foundation
 

@@ -1,5 +1,28 @@
 // swift-tools-version: 6.2
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
 import PackageDescription
+
+let ffiEnabled = Context.environment["JACKIN_USAGE_FFI"] != nil
+
+let ffiTargets: [Target] = ffiEnabled
+    ? [
+        .binaryTarget(
+            name: "JackinUsageFFIBinary",
+            path: "../../target/xcframework/JackinUsageFFI.xcframework"
+        ),
+        .target(
+            name: "JackinUsageBindings",
+            dependencies: ["JackinUsageFFIBinary"],
+            path: "Sources/JackinUsageBindings",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        )
+    ]
+    : []
+
+let ffiDependencies: [Target.Dependency] = ffiEnabled ? ["JackinUsageBindings"] : []
 
 let package = Package(
     name: "JackinUsage",
@@ -7,19 +30,25 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .library(name: "JackinUsage", targets: ["JackinUsage"])
+        .library(name: "JackinUsage", targets: ["JackinUsage"]),
+        .executable(name: "JackinUsageApp", targets: ["JackinUsageApp"])
     ],
     dependencies: [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "3.1.0")
     ],
-    targets: [
+    targets: ffiTargets + [
         .target(
             name: "JackinUsage",
-            dependencies: [
+            dependencies: ffiDependencies + [
                 .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")
             ],
             path: "Sources/JackinUsage",
-            exclude: ["Resources/Localizable.xcstrings"]
+            resources: [.copy("Resources")]
+        ),
+        .executableTarget(
+            name: "JackinUsageApp",
+            dependencies: ["JackinUsage"],
+            path: "Sources/JackinUsageApp"
         ),
         .testTarget(
             name: "JackinUsageTests",

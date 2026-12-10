@@ -59,13 +59,17 @@ struct SpendFirst: Equatable, Sendable {
     }
 
     func hidingAccounts() -> SpendFirst {
-        SpendFirst(rows.map(\.hidingAccount))
+        SpendFirst(rows.map { $0.scrubbingAccount(whenLabel: { $0.contains("@") }) })
+    }
+
+    func concealingAccounts() -> SpendFirst {
+        SpendFirst(rows.map { $0.scrubbingAccount(whenLabel: { _ in true }) })
     }
 }
 
 extension SpendFirstRow {
-    fileprivate var hidingAccount: SpendFirstRow {
-        guard accountLabel.contains("@") else { return self }
+    fileprivate func scrubbingAccount(whenLabel hides: (String) -> Bool) -> SpendFirstRow {
+        guard !accountLabel.isEmpty, hides(accountLabel) else { return self }
         let secrets = [accountLabel, String(accountLabel.prefix { $0 != "@" })].filter { !$0.isEmpty }
         func scrubbed(_ text: String) -> String {
             secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "•••") }

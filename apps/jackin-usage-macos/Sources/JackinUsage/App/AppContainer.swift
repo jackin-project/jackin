@@ -82,11 +82,15 @@ final class AppContainer {
             data: dataStore.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout] id in layout.provider(id: id)?.fullName ?? id }
+            providerName: { [layout, conceals = hideFromScreenShare.isConcealing] id in
+                guard let provider = layout.provider(id: id) else { return id }
+                return conceals ? provider.displayName : provider.fullName
+            }
         )
         await quotaNotifications.evaluateSpend(
             dataStore.spendFirst, lead: dataStore.spendLead,
-            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date()
+            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date(),
+            concealsAccounts: hideFromScreenShare.isConcealing
         )
     }
 

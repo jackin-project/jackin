@@ -71,8 +71,11 @@ final class QuotaNotificationEvaluator {
         notificationState = nextState
     }
 
-    func evaluateSpend(_ spend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date) async {
-        guard !spend.isEmpty else { return }
+    func evaluateSpend(
+        _ allSpend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, concealsAccounts: Bool = false
+    ) async {
+        guard !allSpend.isEmpty else { return }
+        let spend = concealsAccounts ? allSpend.concealingAccounts() : allSpend
         let eligible = spend.imminent(within: lead, now: now)
         guard spendPrimed else {
             spendPrimed = true

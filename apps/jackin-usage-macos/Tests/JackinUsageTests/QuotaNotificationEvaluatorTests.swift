@@ -147,10 +147,11 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
     private let spendAccount = UUID()
 
     private func spendRow(
-        rank: Int = 1, deadlineIn seconds: TimeInterval, account: UUID? = nil, label: String = "user6@example.com"
+        rank: Int = 1, deadlineIn seconds: TimeInterval, account: UUID? = nil, label: String = "user6@example.com",
+        spendable: String = "Weekly 45% used"
     ) -> SpendFirstRow {
         SpendFirstRow(
-            rank: rank, parallelCount: 1, account: account ?? spendAccount, providerName: "Claude", accountLabel: label, spendable: "Weekly 45% used",
+            rank: rank, parallelCount: 1, account: account ?? spendAccount, providerName: "Claude", accountLabel: label, spendable: spendable,
             deadline: "in 15h 28m · 23:59", deadlineAt: spendNow.addingTimeInterval(seconds), run: "now", recommendation: "1. Burn weekly first"
         )
     }
@@ -176,6 +177,27 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.first?.title, "Use It or Lose It")
         XCTAssertEqual(posts.first?.subtitle, "Claude user6@example.com")
         XCTAssertEqual(posts.first?.body, "Weekly 45% used · in 15h 28m · 23:59")
+    }
+
+    func testPrivacyModeKeepsEveryAccountLabelOutOfTheSpendNotification() async {
+        for (label, spendable, body) in [
+            ("user6@example.com", "200 USD · user6@example.com · user6", "200 USD · ••• · ••• · in 15h 28m · 23:59"),
+            ("Work", "200 USD · Work", "200 USD · ••• · in 15h 28m · 23:59"),
+        ] {
+            posts.removeAll()
+            let evaluator = QuotaNotificationEvaluator { [unowned self] idPrefix, title, subtitle, body in
+                self.posts.append((idPrefix, title, subtitle, body))
+                return true
+            }
+            let row = spendRow(deadlineIn: 90_000, label: label, spendable: spendable)
+            await evaluator.evaluateSpend(SpendFirst([row]), lead: spendLead, isOn: true, now: spendNow, concealsAccounts: true)
+            await evaluator.evaluateSpend(
+                SpendFirst([row]), lead: spendLead, isOn: true, now: row.deadlineAt.addingTimeInterval(-day), concealsAccounts: true
+            )
+            XCTAssertEqual(posts.count, 1, label)
+            XCTAssertEqual(posts.first?.subtitle, "Claude", label)
+            XCTAssertEqual(posts.first?.body, body, label)
+        }
     }
 
     func testTheSpendBoundaryIsInclusive() async {

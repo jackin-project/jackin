@@ -29,6 +29,10 @@ struct Provider: Identifiable, Hashable {
         return "\(displayName) · \(label)"
     }
 
+    func accessibleName(concealing: Bool) -> String {
+        concealing ? displayName : fullName
+    }
+
     var labelBesideName: String? {
         guard let accountLabel, !accountLabel.isEmpty,
               accountLabel.caseInsensitiveCompare(displayName) != .orderedSame else { return nil }
