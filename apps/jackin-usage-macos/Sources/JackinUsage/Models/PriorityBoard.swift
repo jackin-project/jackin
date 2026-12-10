@@ -169,7 +169,7 @@ extension ConcealedUsage {
     func priorityBoard(in groups: [ProviderMetrics], now: Date) -> PriorityBoard {
         let accounts = accounts(in: groups)
         return PriorityBoard.make(
-            accounts: concealment == .emails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
+            accounts: accounts.map { $0.concealingLabel(under: concealment, masksNames: isSharing) }, burningFast: burningFast,
             useItOrLoseIt: showsUseItOrLoseIt, now: now
         ) { account in
             if let message = problem(for: account.id) {

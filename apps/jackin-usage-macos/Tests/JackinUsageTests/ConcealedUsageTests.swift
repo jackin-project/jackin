@@ -47,4 +47,22 @@ final class ConcealedUsageTests: XCTestCase {
         XCTAssertTrue(concealed.contains { $0.contains(AccountConcealment.mask) })
         XCTAssertFalse(texts(store.concealed(under: .emails)).contains { $0.contains("alex@x.com") })
     }
+
+    func testASharedPriorityBoardMasksAccountLabelsWhileThePanelKeepsThemForItsBlur() async throws {
+        let provider = Provider(id: "claude@1", kind: .claude, accountLabel: "Alex Work")
+        let weekly = provider.percent("weekly", "Weekly")
+        let snapshot = ProviderSnapshot(provider: provider, plan: nil, lines: [.percent("Weekly", 95)], refreshedAt: now)
+        let runtime = StubRuntime(provider: provider, descriptors: [weekly], snapshot: snapshot)
+        let store = WidgetDataStore(
+            registry: .from([runtime]), providers: [runtime], defaults: isolatedDefaults(), now: { self.now }, concealment: { .accounts }
+        )
+        await store.refreshAll()
+        let groups = [ProviderMetrics(provider: provider, metrics: [weekly])]
+
+        func labels(_ usage: ConcealedUsage) -> [String?] {
+            usage.priorityBoard(in: groups, now: now).attention.map(\.provider.accountLabel)
+        }
+        XCTAssertEqual(labels(store.concealed), ["Alex Work"])
+        XCTAssertEqual(labels(store.concealedForSharing), [AccountConcealment.mask])
+    }
 }

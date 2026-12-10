@@ -215,8 +215,12 @@ final class WidgetDataStore {
 
     var concealed: ConcealedUsage { concealed(under: concealment) }
 
-    func concealed(under concealment: AccountConcealment) -> ConcealedUsage {
-        ConcealedUsage(scrubber: concealment.scrubber(labels: providersByID.values.compactMap { $0.provider.accountLabel }), store: self)
+    var concealedForSharing: ConcealedUsage { concealed(under: concealment.sharing, isSharing: true) }
+
+    func concealed(under concealment: AccountConcealment, isSharing: Bool = false) -> ConcealedUsage {
+        ConcealedUsage(
+            scrubber: concealment.scrubber(labels: providersByID.values.compactMap { $0.provider.accountLabel }), store: self, isSharing: isSharing
+        )
     }
 
     fileprivate func notice(for providerID: String) -> String? {
@@ -299,6 +303,7 @@ final class WidgetDataStore {
 struct ConcealedUsage {
     let scrubber: AccountScrubber
     fileprivate let store: WidgetDataStore
+    let isSharing: Bool
 
     var concealment: AccountConcealment { scrubber.concealment }
     var burningFast: BurningFast? { store.burningFast }

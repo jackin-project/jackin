@@ -49,7 +49,7 @@ struct PopoverFooter: View {
     }
 
     private var sharing: ConcealedUsage {
-        dataStore.concealed(under: dataStore.concealment.sharing)
+        dataStore.concealedForSharing
     }
 
     private var liveBoard: PriorityBoard {
