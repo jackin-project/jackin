@@ -6,13 +6,8 @@ use super::{Cursor, Lexed, Lexer, Tok, is_ident_continue, is_ident_start};
 const MAX_NESTING: usize = 64;
 
 pub(crate) fn lex_swift(text: &str) -> Lexed {
-    let text = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
     let mut lexer = Lexer {
-        cur: Cursor::new(&text),
+        cur: Cursor::new(text),
         out: Lexed::default(),
     };
     lexer.swift();
@@ -195,6 +190,9 @@ impl Lexer {
             self.cur.peek(hashes + 1) == Some('"') && self.cur.peek(hashes + 2) == Some('"');
         let quotes = if multiline { 3 } else { 1 };
         self.cur.skip(hashes + quotes);
+        if multiline && self.cur.peek(0).is_some_and(|c| c != '\n') {
+            self.uncertain(line);
+        }
         self.push(Tok::Other, line);
         self.open(
             state,

@@ -540,7 +540,8 @@ let `self` = `class` // c4
         Ok(())
     }
 
-    const BARE_SLASH: &str = "Swift: write regex literals as #/…/# and put spaces around /";
+    const BARE_SLASH: &str =
+        "Swift: put spaces around / (division) or write a regex literal as #/…/#";
 
     fn bare_slash_lines(fixture: &Fixture) -> Result<Vec<u32>, Box<dyn Error>> {
         Ok(check_messages(fixture)?
@@ -826,6 +827,147 @@ let t = x / 2 // trailing
             .into_iter()
             .map(|violation| (violation.line, violation.message))
             .collect())
+    }
+
+    #[test]
+    fn byte_order_mark_before_a_swift_shebang_is_still_classified_as_swift() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(
+            "scripts/bom-tool",
+            &format!("\u{feff}#!/usr/bin/env swift\n{HEADER}let a = 1 // hidden-bom\n"),
+        )?;
+        fixture.write(
+            "scripts/bom-crlf-tool",
+            &format!("\u{feff}#!/usr/bin/env swift\n{HEADER}let a = 1 // hidden-crlf\n")
+                .replace('\n', "\r\n"),
+        )?;
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, "scripts/bom-crlf-tool", 4),
+                at(CiStep::Comments, "scripts/bom-tool", 4),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shebang_wrappers_resolve_to_the_real_swift_interpreter() -> TestResult {
+        let shebangs = [
+            ("xcrun-env", "#!/usr/bin/env xcrun swift"),
+            ("xcrun-sdk", "#!/usr/bin/xcrun --sdk macosx swift"),
+            ("xcrun-run", "#!/usr/bin/xcrun -r swift"),
+            ("swift-sh", "#!/usr/bin/env swift-sh"),
+            ("env-assign", "#!/usr/bin/env -S MODE=check swift"),
+            ("env-ignore", "#!/usr/bin/env -i swift"),
+            ("env-unset", "#!/usr/bin/env -u NAME swift"),
+            ("env-unset-long", "#!/usr/bin/env --unset NAME swift"),
+            ("env-dashes", "#!/usr/bin/env -- A=b swift"),
+            (
+                "env-xcrun-assign",
+                "#!/usr/bin/env -S A=b xcrun --toolchain t swift -O",
+            ),
+        ];
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        for (name, shebang) in shebangs {
+            fixture.write(
+                &format!("scripts/{name}"),
+                &format!("{shebang}\nlet x = 1 // note\n"),
+            )?;
+        }
+        let mut expected: Vec<Found> = shebangs
+            .iter()
+            .map(|(name, _)| at(CiStep::Comments, &format!("scripts/{name}"), 2))
+            .collect();
+        expected.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn shell_interpreters_behind_wrappers_stay_shell() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        for (name, shebang) in [
+            ("bash", "#!/usr/bin/env -S bash -e"),
+            ("zsh", "#!/usr/bin/zsh"),
+            ("dash", "#!/usr/bin/env dash"),
+            ("ksh", "#!/usr/bin/env -i FOO=bar ksh"),
+        ] {
+            fixture.write(
+                &format!("scripts/{name}"),
+                &format!("{shebang}\n{HASH_HEADER}echo \"a // b\"\n"),
+            )?;
+        }
+        assert_eq!(run(&fixture)?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_or_unparsable_shebang_interpreters_fail_closed() -> TestResult {
+        for (shebang, interpreter) in [
+            ("#!/usr/bin/env bun", "bun"),
+            ("#!/usr/bin/env -S node --flag", "node"),
+            ("#!/usr/bin/python3", "python3"),
+            ("#!/usr/bin/env xcrun clang", "clang"),
+            ("#!/usr/bin/env -S", "/usr/bin/env -S"),
+            ("#!", ""),
+        ] {
+            let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+            fixture.write("scripts/tool", &format!("{shebang}\nlet x = 1 // note\n"))?;
+            let error = fixture
+                .repo()
+                .err()
+                .ok_or_else(|| format!("{shebang:?} must not open"))?
+                .to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "unknown shebang interpreter {interpreter} in scripts/tool: add it to the map in repo.rs"
+                ),
+                "{shebang:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swift_multiline_string_opener_must_end_its_line() -> TestResult {
+        let body = [
+            "let a = \"\"\" // hidden-tq",
+            "x",
+            "\"\"\"",
+            "let b = \"\"\"   ",
+            "y",
+            "\"\"\"",
+            "let c = #\"\"\" // hidden-raw",
+            "z",
+            "\"\"\"#",
+            "let d = #\"\"\"\t",
+            "w",
+            "\"\"\"#",
+            "let e = \"\"\"",
+            "ok // inside",
+            "\"\"\"",
+            "",
+        ]
+        .join("\n");
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let messages = check_messages(&fixture)?;
+        let found: Vec<Option<u32>> = messages.iter().map(|(line, _)| *line).collect();
+        let expected: Vec<Option<u32>> = ["let a", "let b", "let c", "let d"]
+            .iter()
+            .map(|tag| Some(line_of(&source, tag)))
+            .collect();
+        assert_eq!(found, expected);
+        assert!(
+            messages
+                .iter()
+                .all(|(_, text)| text.contains("cannot lex Swift with certainty")),
+            "{messages:?}"
+        );
+        Ok(())
     }
 
     #[test]

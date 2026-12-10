@@ -55,11 +55,12 @@ impl Check for CommentsCheck {
 const UNCERTAIN_MESSAGE: &str =
     "cannot lex Swift with certainty; rewrite the line so no comment can hide on it (D17)";
 
-const BARE_SLASH_MESSAGE: &str = "Swift: write regex literals as #/…/# and put spaces around /";
+const BARE_SLASH_MESSAGE: &str =
+    "Swift: put spaces around / (division) or write a regex literal as #/…/#";
 
 const COPYRIGHT_HOLDERS: [&str; 2] = ["Alexey Zhokhov", "Robin Ebers"];
 
-const LICENSE_TAG: &str = "SPDX-License-Identifier:";
+const LICENSE_TAG: &str = concat!("SPDX-License", "-Identifier:");
 const COPYRIGHT_TAG: &str = "SPDX-FileCopyrightText:";
 
 struct Found {
