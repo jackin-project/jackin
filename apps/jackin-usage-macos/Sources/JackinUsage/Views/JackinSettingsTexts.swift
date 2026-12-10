@@ -18,34 +18,66 @@ struct UserIdentity: Equatable, Sendable {
 enum HomeDirectoryMask {
     private static let usersFolder = Array("users".unicodeScalars)
     private static let delimiters = Set("\"'`()<>[]{},;:=|\\".unicodeScalars)
+    private static let maskScalars = Array(AccountConcealment.mask.unicodeScalars)
+    private static let inputLimit = AccountScrubber.maxLength * 2
 
     static func masked(_ text: String, home: String) -> String {
-        let scalars = Array(text.unicodeScalars)
+        let all = text.unicodeScalars
+        let scalars = Array(all.prefix(inputLimit))
         let homeParts = home.split(separator: "/").map { Array($0.unicodeScalars) }
-        var output = String.UnicodeScalarView()
+        let homeDepth = homeParts.first.flatMap { $0.count == usersFolder.count && matches($0, at: 0, usersFolder) ? homeParts.count - 1 : nil }
+        var output: [Unicode.Scalar] = []
+        output.reserveCapacity(scalars.count)
+        var depth: Int?
         var index = 0
         while index < scalars.count {
             guard scalars[index] == "/" else {
                 output.append(scalars[index])
+                depth = nil
                 index += 1
                 continue
             }
             let start = runEnd(scalars, from: index)
             if !homeParts.isEmpty, !followsWord(scalars, before: index), let end = matchEnd(scalars, from: start, parts: homeParts) {
                 output.append("~")
+                depth = homeDepth
                 index = end
             } else if let folder = folderMatch(scalars, from: start) {
                 output.append("/")
                 output.append(contentsOf: scalars[folder.name])
                 output.append("/")
-                output.append(contentsOf: AccountConcealment.mask.unicodeScalars)
+                output.append(contentsOf: maskScalars)
+                depth = 1
                 index = folder.end
+            } else if let current = depth, let end = segmentEnd(scalars, from: start) {
+                output.append(contentsOf: scalars[index..<start])
+                let segment = scalars[start..<end]
+                let isParent = segment.count == 2 && segment.allSatisfy { $0 == "." }
+                let isCurrent = segment.count == 1 && segment.first == "."
+                let masksName = current == 0 && !isParent && !isCurrent
+                if isParent {
+                    depth = current > 0 ? current - 1 : nil
+                } else if !isCurrent {
+                    depth = masksName ? 1 : current + 1
+                }
+                output.append(contentsOf: masksName ? maskScalars[...] : segment)
+                index = end
             } else {
                 output.append(contentsOf: scalars[index..<start])
+                depth = nil
                 index = start
             }
         }
-        return String(output)
+        if all.count > inputLimit { output.append(contentsOf: ScrubbedText.ellipsis.unicodeScalars) }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: output)
+        return String(view)
+    }
+
+    private static func segmentEnd(_ scalars: [Unicode.Scalar], from start: Int) -> Int? {
+        var end = start
+        while end < scalars.count, !endsName(scalars, at: end) { end += 1 }
+        return end > start ? end : nil
     }
 
     private static func runEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int {
@@ -102,7 +134,7 @@ enum HomeDirectoryMask {
     private static func endsName(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
         guard index < scalars.count else { return true }
         let scalar = scalars[index]
-        return scalar == "/" || scalar.properties.isWhitespace || delimiters.contains(scalar) || ScrubbedText.isFormat(scalar)
+        return scalar == "/" || scalar.properties.isWhitespace || delimiters.contains(scalar)
     }
 }
 

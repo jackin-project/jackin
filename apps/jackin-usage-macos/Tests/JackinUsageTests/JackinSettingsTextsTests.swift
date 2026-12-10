@@ -54,8 +54,19 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("/users/ALICE.q/x", "/users/\(mask)/x"),
             ("/USERS/BOB/x", "~/x"),
             ("/Users/bobby", "/Users/\(mask)"),
-            ("/Users/bob\u{200B}x", "~\u{200B}x"),
-            ("/Users/alice\u{200B}x", "/Users/\(mask)\u{200B}x"),
+            ("/Users/bob\u{200B}x", "/Users/\(mask)"),
+            ("/Users/alice\u{200B}x", "/Users/\(mask)"),
+            ("/Users/al\u{200B}ice/x", "/Users/\(mask)/x"),
+            ("/Users/ali\u{AD}ce/x", "/Users/\(mask)/x"),
+            ("/Users/bob/../alice/x", "~/../\(mask)/x"),
+            ("/Users/bob/x/../../alice/y", "~/x/../../\(mask)/y"),
+            ("/Users/bob/./../alice/./x", "~/./../\(mask)/./x"),
+            ("/Users/bob/../alice/../carol/x", "~/../\(mask)/../\(mask)/x"),
+            ("/Users/alice/../carol/x", "/Users/\(mask)/../\(mask)/x"),
+            ("/Users/bob/../../etc/alice", "~/../../etc/alice"),
+            ("/Users/bob/x/../y", "~/x/../y"),
+            ("/Users/bob/../Users/alice/x", "~/../Users/\(mask)/x"),
+            ("/Users/bob/../alice and /Users/carol", "~/../\(mask) and /Users/\(mask)"),
             ("x\u{0301}/Users/bob/x", "x\u{0301}/Users/\(mask)/x"),
             ("\u{0301}/Users/bob/x", "\u{0301}~/x"),
             (" \u{0301}/Users/bob/x", " \u{0301}~/x"),
@@ -65,6 +76,24 @@ final class JackinSettingsTextsTests: XCTestCase {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
         }
         XCTAssertEqual(HomeDirectoryMask.masked("/var//root/./bin and /var/root", home: "/var/root"), "~/./bin and ~")
+    }
+
+    func testAMillionAdversarialScalarsAreCappedAndEveryUserNameInTheKeptPartIsMasked() {
+        let unit = "/Users/alice/x "
+        let inputs = [
+            String(repeating: unit, count: 1_000_000 / unit.unicodeScalars.count),
+            String(repeating: "/Users/", count: 150_000),
+            String(repeating: "/Users/alice ", count: 80_000),
+            String(repeating: "/Users/x ", count: 120_000),
+            String(repeating: "/\u{0301}", count: 500_000),
+        ]
+        for input in inputs {
+            let masked = HomeDirectoryMask.masked("/Users/bob/../alice " + input, home: home)
+            XCTAssertTrue(masked.hasPrefix("~/../\(mask) "))
+            XCTAssertFalse(masked.contains("alice"))
+            XCTAssertTrue(masked.hasSuffix(ScrubbedText.ellipsis))
+            XCTAssertEqual(texts(.accounts).failure(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
+        }
     }
 
     func testTheUserNameIsMaskedInAnyFormWhilePrivacyModeIsOn() {
