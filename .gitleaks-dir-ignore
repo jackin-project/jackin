@@ -1,8 +1,8 @@
 # gitleaks and betterleaks `dir` baseline: reviewed false positives in the indexed tree.
-# `dir` findings have no commit id, so their fingerprints are `file:rule:line` and cannot be keyed by commit.
-# Only the `dir` scans read this file (--gitleaks-ignore-path in `mise run check:secrets-scan` and the hk `gitleaks` step).
-# The `git` scans read `.gitleaksignore` and `.betterleaksignore`, which hold commit-keyed fingerprints only, so
-# an entry here cannot silence a finding in a new commit. Owner review is required (.github/CODEOWNERS).
+# A `dir` finding has no commit id, so its fingerprint is `<file>:<rule>:<line>`, and an entry silences only the `dir` scans at exactly that file, rule and line.
+# The history scans ignore this file and still report the same text in every commit that holds it; they read `.gitleaksignore` and `.betterleaksignore`.
+# Pull request runs read this file from the base ref, never from the pull request. The `secret-ignores` step of `xtask ci` rejects any other line shape,
+# and `mise run check:secrets-scan` rejects an entry that matches no current `dir` finding. Owner review is required (.github/CODEOWNERS).
 # A possibly real credential is never listed here.
 
 # Reason: prose in the A14 decision log; the match is the evidence file name A14-t02-live-fixed.md that follows the word "auth" in the same cell; no credential.

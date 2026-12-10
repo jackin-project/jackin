@@ -96,6 +96,8 @@ static SCREEN: ScreenCheck = ScreenCheck::production();
 
 static DEMO_GATE: DemoGateCheck = DemoGateCheck::production();
 
+static SECRET_IGNORES: SecretIgnoresCheck = SecretIgnoresCheck::production();
+
 impl CiStep {
     pub const ALL: [CiStep; 16] = [
         CiStep::Fmt,
@@ -151,7 +153,7 @@ impl CiStep {
             CiStep::Baseline => Action::Check(&BaselineCheck),
             CiStep::Screen => Action::Check(&SCREEN),
             CiStep::DemoGate => Action::Check(&DEMO_GATE),
-            CiStep::SecretIgnores => Action::Check(&SecretIgnoresCheck),
+            CiStep::SecretIgnores => Action::Check(&SECRET_IGNORES),
             CiStep::Reuse => Action::Tools(vec![ToolCall::named("reuse", &["lint"])]),
             CiStep::Docs => Action::Tools(vec![
                 ToolCall::named("bun", &["install", "--frozen-lockfile"]).in_dir("docs"),
