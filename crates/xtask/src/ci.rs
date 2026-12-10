@@ -239,6 +239,8 @@ pub enum CiError {
     Metadata(String),
     #[error("git ls-files failed: {}", plain(.0))]
     ListFiles(String),
+    #[error("{}: not valid UTF-8: the gate cannot read it", plain(.path))]
+    NotUtf8 { path: String },
     #[error(transparent)]
     Io(#[from] io::Error),
 }

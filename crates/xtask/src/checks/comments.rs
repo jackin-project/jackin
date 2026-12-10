@@ -21,15 +21,6 @@ impl Check for CommentsCheck {
             if file.is_third_party_source() || file.is_generated() {
                 continue;
             }
-            if file.is_undecodable() {
-                violations.push(Violation::at_line(
-                    self.step(),
-                    file.path(),
-                    1,
-                    UNDECODABLE_MESSAGE,
-                ));
-                continue;
-            }
             if file.kind() == FileKind::UnsupportedShebang {
                 violations.push(Violation::at_line(
                     self.step(),
@@ -78,8 +69,6 @@ const UNCERTAIN_MESSAGE: &str =
     "cannot lex Swift with certainty; rewrite the line so no comment can hide on it (D17)";
 
 const SWIFT_SHEBANG_MESSAGE: &str = "Swift files carry no shebang: delete line 1";
-
-const UNDECODABLE_MESSAGE: &str = "not valid UTF-8: the gate cannot read it";
 
 const BARE_SLASH_MESSAGE: &str =
     "Swift: put spaces around / (division) or write a regex literal as #/…/#";

@@ -70,7 +70,7 @@ fn is_dockerfile_name(name: &str) -> bool {
 pub struct RepoFile {
     path: PathBuf,
     kind: FileKind,
-    text: Option<String>,
+    text: String,
 }
 
 impl RepoFile {
@@ -86,12 +86,7 @@ impl RepoFile {
 
     #[must_use]
     pub fn text(&self) -> &str {
-        self.text.as_deref().unwrap_or_default()
-    }
-
-    #[must_use]
-    pub fn is_undecodable(&self) -> bool {
-        self.text.is_none()
+        &self.text
     }
 
     #[must_use]
@@ -489,11 +484,9 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
                 None => continue,
             },
         };
-        let text = if kind == FileKind::UnsupportedShebang {
-            Some(String::new())
-        } else {
-            String::from_utf8(bytes).ok()
-        };
+        let text = String::from_utf8(bytes).map_err(|_| CiError::NotUtf8 {
+            path: path.to_owned(),
+        })?;
         files.push(RepoFile {
             path: PathBuf::from(path),
             kind,
@@ -533,7 +526,7 @@ mod tests {
             .map(|(path, text)| RepoFile {
                 path: PathBuf::from(path),
                 kind: FileKind::Rust,
-                text: Some(text.to_owned()),
+                text: text.to_owned(),
             })
             .collect(),
             members: Vec::new(),

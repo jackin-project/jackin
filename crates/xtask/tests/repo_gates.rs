@@ -3244,42 +3244,29 @@ mod ci_run {
     }
 
     #[test]
-    fn a_non_utf8_unsupported_shebang_file_is_one_violation_and_pins_still_passes() -> TestResult {
+    fn a_non_utf8_classified_file_fails_the_run_naming_the_file() -> TestResult {
         let spy = Spy::new()?;
-        let fixture = green()?;
-        fixture.write_bytes("scripts/tool", b"#!/usr/bin/env python3\n\xff\xfe\n")?;
-        let comments = spy.run(&fixture, &["--only", "comments"], "")?;
-        assert_eq!(comments.code, Some(1), "{}", comments.stderr);
-        assert!(
-            comments
-                .stderr
-                .contains("scripts/tool:1: unsupported shebang: give the file a known extension"),
-            "{}",
-            comments.stderr
-        );
-        let pins = spy.run(&fixture, &["--only", "pins"], "")?;
-        assert_eq!(pins.code, Some(0), "{}", pins.stderr);
-        Ok(())
-    }
-
-    #[test]
-    fn a_non_utf8_file_of_any_kind_is_one_comments_violation_and_pins_still_passes() -> TestResult {
-        let spy = Spy::new()?;
-        for name in ["blob.SWIFT", "x.rs", "x.sh", "x.toml", "Dockerfile.x"] {
-            let fixture = green()?;
-            fixture.write_bytes(&format!("scripts/{name}"), b"\xff\xfe\n")?;
-            let comments = spy.run(&fixture, &["--only", "comments"], "")?;
-            assert_eq!(comments.code, Some(1), "{name}: {}", comments.stderr);
-            let expected = format!("scripts/{name}:1: not valid UTF-8: the gate cannot read it");
-            assert!(comments.stderr.contains(&expected), "{}", comments.stderr);
-            assert_eq!(
-                comments.stderr.matches(name).count(),
-                1,
-                "{}",
-                comments.stderr
-            );
-            let pins = spy.run(&fixture, &["--only", "pins"], "")?;
-            assert_eq!(pins.code, Some(0), "{name}: {}", pins.stderr);
+        let cases: [(&str, &[u8]); 6] = [
+            ("blob.SWIFT", b"\xff\xfe\n"),
+            ("x.rs", b"\xff\xfe\n"),
+            ("x.sh", b"\xff\xfe\n"),
+            ("x.toml", b"\xff\xfe\n"),
+            ("Dockerfile.x", b"\xff\xfe\n"),
+            ("tool", b"#!/usr/bin/env python3\n\xff\xfe\n"),
+        ];
+        for (name, bytes) in cases {
+            for step in ["comments", "layers"] {
+                let fixture = green()?;
+                fixture.write_bytes(&format!("scripts/{name}"), bytes)?;
+                let outcome = spy.run(&fixture, &["--only", step], "")?;
+                assert_ne!(outcome.code, Some(0), "{name} {step}: {}", outcome.stderr);
+                let expected = format!("scripts/{name}: not valid UTF-8: the gate cannot read it");
+                assert!(
+                    outcome.stderr.contains(&expected),
+                    "{name} {step}: {}",
+                    outcome.stderr
+                );
+            }
         }
         Ok(())
     }
