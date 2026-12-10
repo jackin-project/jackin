@@ -353,7 +353,8 @@ fn details_fixture_decodes_every_account() -> Result<(), ClientError> {
 }
 
 #[test]
-fn reset_grants_are_numbered_in_order_and_accounts_keep_their_detail_lines() -> Result<(), ClientError> {
+fn reset_grants_are_numbered_in_order_and_accounts_keep_their_detail_lines()
+-> Result<(), ClientError> {
     let details = decode_details(DETAILS)?;
     let mut checked = 0;
     for account in &details {
