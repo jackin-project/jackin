@@ -87,6 +87,19 @@ string_enum!(SpendKind {
     QuotaWindow => "quota_window",
 });
 
+string_enum!(SpendRoute {
+    RunningClient => "running_client",
+    ApiKey => "api_key",
+    Browser => "browser",
+});
+
+string_enum!(UrgencyTier {
+    UrgentNow => "urgent_now",
+    ActiveSoon => "active_soon",
+    Low => "low",
+    OtherClient => "other_client",
+});
+
 string_enum!(CatalogStatus {
     Connected => "connected",
     NotConnected => "not_connected",
@@ -253,11 +266,13 @@ pub struct SpendStep {
     pub recommendation: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpendPriority {
     pub rank: u32,
     pub parallel_count: u32,
     pub account: AccountId,
+    pub route: SpendRoute,
+    pub urgency: UrgencyTier,
     pub kind: SpendKind,
     pub provider_name: String,
     pub account_label: String,
@@ -266,6 +281,8 @@ pub struct SpendPriority {
     pub deadline_at: UnixSeconds,
     pub run: String,
     pub recommendation: String,
+    pub required_pct_per_hour: Option<f64>,
+    pub pace_ratio: Option<f64>,
     pub steps: Vec<SpendStep>,
 }
 

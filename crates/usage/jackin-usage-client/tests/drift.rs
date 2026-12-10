@@ -6,15 +6,19 @@ use std::collections::BTreeSet;
 use jackin_usage::accounts::{FailureKind as ExportFailureKind, UsageProvider};
 use jackin_usage::export::{
     AccountExport, AccountRefExport, EXPORT_SCHEMA, OutcomeExport, RefreshSummaryExport,
-    SpendPriorityExport, SpendPriorityStepExport, UsageExportReport,
+    SpendPriorityExport, UsageExportReport,
 };
 use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
 };
-use jackin_usage::view::{SpendKind as ExportSpendKind, SpendRoute, UrgencyTier};
+use jackin_usage::view::{
+    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, Tone,
+    UrgencyTier,
+};
 use jackin_usage_client::{
     Acquisition, ClientError, FailureKind, Freshness, Outcome, ProviderId, Recovery,
-    SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind, decode_snapshot,
+    SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind,
+    SpendRoute as ClientSpendRoute, UrgencyTier as ClientUrgencyTier, decode_snapshot,
 };
 use uuid::Uuid;
 
@@ -303,34 +307,100 @@ fn skip_reasons_decode_to_known_variants() -> Result<(), ClientError> {
     Ok(())
 }
 
-#[test]
-fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<(), ClientError> {
-    let mut source = report(vec![plain(UsageProvider::Claude)]);
-    let account_id = Uuid::from_u128(7);
-    source.spend_priority = vec![SpendPriorityExport {
+fn timestamp_by_inference<T: serde::de::DeserializeOwned>(secs: i64) -> Result<T, ClientError> {
+    serde_json::from_value(serde_json::Value::from(secs)).map_err(|e| ClientError::Internal {
+        detail: e.to_string(),
+    })
+}
+
+fn priority_row(
+    route: SpendRoute,
+    urgency: UrgencyTier,
+    required_pct_per_hour: Option<f64>,
+    pace_ratio: Option<f64>,
+) -> Result<SpendPriorityExport, ClientError> {
+    Ok(SpendPriorityRow {
         rank: 3,
         parallel_count: 2,
-        account_id,
-        route: SpendRoute::RunningClient,
-        urgency: UrgencyTier::UrgentNow,
+        account_id: Uuid::from_u128(7),
+        route,
+        urgency,
         kind: ExportSpendKind::ResetCredit,
         provider: "Claude".into(),
         account: "drift".into(),
         spendable: "1 reset".into(),
         deadline: "soon".into(),
-        deadline_at: 5_000,
+        deadline_at: timestamp_by_inference(5_000)?,
         run: "now".into(),
         recommendation: "go".into(),
-        required_pct_per_hour: Some(1.5),
-        pace_ratio: Some(2.0),
-        steps: vec![SpendPriorityStepExport {
-            kind: ExportSpendKind::ExpiringBalance,
-            spendable: "10 USD".into(),
-            deadline: "later".into(),
-            deadline_at: 6_000,
-            recommendation: "spend".into(),
-        }],
-    }];
+        recommendation_tone: Tone::Plain,
+        required_pct_per_hour,
+        pace_ratio,
+        steps: vec![
+            SpendPriorityStep {
+                kind: ExportSpendKind::ResetCredit,
+                spendable: "1 reset".into(),
+                deadline: "soon".into(),
+                deadline_at: timestamp_by_inference(5_000)?,
+                recommendation: "go".into(),
+            },
+            SpendPriorityStep {
+                kind: ExportSpendKind::ExpiringBalance,
+                spendable: "10 USD".into(),
+                deadline: "later".into(),
+                deadline_at: timestamp_by_inference(6_000)?,
+                recommendation: "spend".into(),
+            },
+        ],
+    }
+    .into())
+}
+
+#[test]
+fn spend_priority_routes_and_urgencies_decode_to_known_variants() -> Result<(), ClientError> {
+    let routes = [
+        (SpendRoute::RunningClient, ClientSpendRoute::RunningClient),
+        (SpendRoute::ApiKey, ClientSpendRoute::ApiKey),
+        (SpendRoute::Browser, ClientSpendRoute::Browser),
+    ];
+    let urgencies = [
+        (UrgencyTier::UrgentNow, ClientUrgencyTier::UrgentNow),
+        (UrgencyTier::ActiveSoon, ClientUrgencyTier::ActiveSoon),
+        (UrgencyTier::Low, ClientUrgencyTier::Low),
+        (UrgencyTier::OtherClient, ClientUrgencyTier::OtherClient),
+    ];
+    for (route, expected_route) in &routes {
+        for (urgency, expected_urgency) in &urgencies {
+            let mut source = report(vec![plain(UsageProvider::Claude)]);
+            source.spend_priority = vec![priority_row(*route, *urgency, None, None)?];
+            let row = decode(&source)?.spend_priority.remove(0);
+            assert_eq!(&row.route, expected_route);
+            assert_eq!(&row.urgency, expected_urgency);
+            assert_eq!((row.required_pct_per_hour, row.pace_ratio), (None, None));
+        }
+    }
+    match SpendRoute::Browser {
+        SpendRoute::RunningClient | SpendRoute::ApiKey | SpendRoute::Browser => {}
+    }
+    match UrgencyTier::Low {
+        UrgencyTier::UrgentNow
+        | UrgencyTier::ActiveSoon
+        | UrgencyTier::Low
+        | UrgencyTier::OtherClient => {}
+    }
+    Ok(())
+}
+
+#[test]
+fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<(), ClientError> {
+    let mut source = report(vec![plain(UsageProvider::Claude)]);
+    let account_id = Uuid::from_u128(7);
+    source.spend_priority = vec![priority_row(
+        SpendRoute::RunningClient,
+        UrgencyTier::UrgentNow,
+        Some(3.333),
+        Some(5.678),
+    )?];
     source.summary = Some(RefreshSummaryExport {
         total: 5,
         refreshed: 2,
@@ -344,11 +414,15 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
     assert_eq!((row.rank, row.parallel_count), (3, 2));
     assert_eq!(row.account.as_uuid(), account_id);
     assert_eq!(row.kind, SpendKind::ResetCredit);
+    assert_eq!(row.route, ClientSpendRoute::RunningClient);
+    assert_eq!(row.urgency, ClientUrgencyTier::UrgentNow);
+    assert_eq!(row.required_pct_per_hour, Some(3.33));
+    assert_eq!(row.pace_ratio, Some(5.68));
     assert_eq!(row.provider_name, "Claude");
     assert_eq!(row.account_label, "drift");
     assert_eq!(row.deadline_at.get(), 5_000);
-    assert_eq!(row.steps[0].kind, SpendKind::ExpiringBalance);
-    assert_eq!(row.steps[0].deadline_at.get(), 6_000);
+    assert_eq!(row.steps[1].kind, SpendKind::ExpiringBalance);
+    assert_eq!(row.steps[1].deadline_at.get(), 6_000);
     let summary = snapshot.summary.ok_or_else(|| ClientError::Internal {
         detail: "summary lost".into(),
     })?;

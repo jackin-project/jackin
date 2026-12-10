@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use jackin_usage_client::{
     Account, Acquisition, CatalogStatus, ClientError, FailureKind, Freshness, Outcome, Reading,
-    Recovery, SkipReason, Snapshot, SpendKind, Status, decode_details, decode_snapshot,
+    Recovery, SkipReason, Snapshot, SpendKind, SpendRoute, Status, UrgencyTier, decode_details,
+    decode_snapshot,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -264,6 +265,14 @@ fn evolved_document_degrades_to_unknown_values_instead_of_failing() -> Result<()
     assert_eq!(
         snapshot.spend_priority[0].kind,
         SpendKind::Unknown("teleport".into())
+    );
+    assert_eq!(
+        snapshot.spend_priority[0].route,
+        SpendRoute::Unknown("relay".into())
+    );
+    assert_eq!(
+        snapshot.spend_priority[0].urgency,
+        UrgencyTier::Unknown("paused".into())
     );
     assert_eq!(
         snapshot.spend_priority[0].steps[0].kind,

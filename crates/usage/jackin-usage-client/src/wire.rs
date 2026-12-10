@@ -222,6 +222,8 @@ pub(crate) struct Spend {
     pub(crate) rank: u32,
     pub(crate) parallel_count: u32,
     pub(crate) account_id: Uuid,
+    pub(crate) route: String,
+    pub(crate) urgency: String,
     pub(crate) kind: String,
     pub(crate) provider: String,
     pub(crate) account: String,
@@ -230,6 +232,8 @@ pub(crate) struct Spend {
     pub(crate) deadline_at: i64,
     pub(crate) run: String,
     pub(crate) recommendation: String,
+    pub(crate) required_pct_per_hour: Option<f64>,
+    pub(crate) pace_ratio: Option<f64>,
     #[serde(default)]
     pub(crate) steps: Vec<Step>,
 }

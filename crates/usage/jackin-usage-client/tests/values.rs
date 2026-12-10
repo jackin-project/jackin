@@ -3,7 +3,7 @@
 
 use jackin_usage_client::{
     Account, ClientError, FailureKind, Number, Outcome, Reading, Recovery, SkipReason, Snapshot,
-    SpendKind, Status, UnixSeconds, decode_details, decode_snapshot,
+    SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details, decode_snapshot,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -156,6 +156,10 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
         .ok_or_else(|| fail("no spend priority"))?;
     assert_eq!((first.rank, first.parallel_count), (1, 1));
     assert_eq!(first.kind, SpendKind::QuotaWindow);
+    assert_eq!(first.route, SpendRoute::RunningClient);
+    assert_eq!(first.urgency, UrgencyTier::UrgentNow);
+    assert_eq!(first.required_pct_per_hour, Some(3.37));
+    assert_eq!(first.pace_ratio, Some(5.66));
     assert_eq!(first.provider_name, "Claude");
     assert_eq!(first.account_label, "user6@example.com");
     assert_eq!(first.spendable, "Weekly 53% used");
@@ -179,7 +183,23 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
         .ok_or_else(|| fail("no second row"))?;
     assert_eq!((second.rank, second.parallel_count), (2, 2));
     assert_eq!(second.kind, SpendKind::ResetCredit);
+    assert_eq!(second.route, SpendRoute::RunningClient);
+    assert_eq!(second.urgency, UrgencyTier::Low);
+    assert_eq!(second.required_pct_per_hour, Some(0.05));
+    assert_eq!(second.pace_ratio, Some(0.09));
     assert_eq!(second.run, "parallel (2)");
+
+    let balance = snapshot
+        .spend_priority
+        .iter()
+        .find(|row| row.kind == SpendKind::ExpiringBalance)
+        .ok_or_else(|| fail("no expiring balance row"))?;
+    assert_eq!(balance.route, SpendRoute::ApiKey);
+    assert_eq!(balance.urgency, UrgencyTier::OtherClient);
+    assert_eq!(
+        (balance.required_pct_per_hour, balance.pace_ratio),
+        (None, None)
+    );
     assert_eq!(second.deadline_at, at(1_796_940_000));
     Ok(())
 }
@@ -483,9 +503,11 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
         }],
         "summary": {"total": 5, "refreshed": 4, "skipped": 3, "failed": 2, "hubs_failed": 1},
         "spend_priority": [{
-            "rank": 6, "parallel_count": 7, "account_id": ID, "kind": "reset_credit",
+            "rank": 6, "parallel_count": 7, "account_id": ID,
+            "route": "browser", "urgency": "active_soon", "kind": "reset_credit",
             "provider": "P", "account": "A", "spendable": "S", "deadline": "D",
             "deadline_at": 8, "run": "R", "recommendation": "C",
+            "required_pct_per_hour": 4.5, "pace_ratio": 6.25,
             "steps": [{
                 "kind": "quota_window", "spendable": "s", "deadline": "d",
                 "deadline_at": 9, "recommendation": "c",
@@ -517,6 +539,12 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
     assert_eq!(
         (row.rank, row.parallel_count, row.deadline_at),
         (6, 7, at(8))
+    );
+    assert_eq!(row.route, SpendRoute::Browser);
+    assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
+    assert_eq!(
+        (row.required_pct_per_hour, row.pace_ratio),
+        (Some(4.5), Some(6.25))
     );
     assert_eq!(row.steps[0].deadline_at, at(9));
     assert_eq!(snapshot.providers[0].account_count, 3);
