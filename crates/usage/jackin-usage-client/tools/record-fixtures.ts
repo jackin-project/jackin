@@ -58,7 +58,8 @@ Reading the sources: src/wire.rs and src/model.rs are read default-deny. Every l
 struct or enum body must be a blank line, a comment, an attribute, a field, a variant, the
 rest of a multi-line type or the closing brace, and every struct or enum header must parse;
 anything else fails the load, naming file:line. Every numeric field, Num included, needs a
-domain entry in this tool.
+domain entry in this tool; a Num value is read in the amount domain whatever its entry says, so
+the entry records that the field holds a quantity, reviewed on purpose.
 
 Extra fields: fields this tool knows that wire.rs does not declare keep their own kind:
 oldest_reset_at and period_start are timestamps (the caps above), auto_renew and
@@ -251,9 +252,6 @@ const NUMBER_WRAPPERS: Readonly<Record<string, Primitive>> = {
 
 const PLAIN_TYPES: ReadonlySet<string> = new Set(["String", "bool", "Uuid"]);
 
-// A numeric field (a primitive, Num or OneOrMany, bare or inside Option, Vec or a map) must have
-// an entry here, or loading fails. Every Num value is read in the amount domain whatever the
-// entry says: its entry records that the field holds a quantity, reviewed on purpose.
 const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   used: "amount",
   limit: "amount",
@@ -743,11 +741,9 @@ function readItems(source: string, file: string): Items {
     }
     if (current.kind === "struct" || current.variant) {
       declare(current, text, attrs, line);
-    } else if (MACRO_REPEAT.test(text) || UNIT_VARIANT.test(text)) {
-      // a unit variant or a macro repetition of variants holds no field
     } else if (OPEN_VARIANT.test(text)) {
       current.variant = true;
-    } else {
+    } else if (!MACRO_REPEAT.test(text) && !UNIT_VARIANT.test(text)) {
       const tuple = TUPLE_VARIANT.exec(text);
       const inline = INLINE_VARIANT.exec(text);
       if (tuple?.[1] !== undefined && TYPE_TEXT.test(tuple[1])) {
@@ -932,6 +928,8 @@ function decimalPlaces(text: string): number {
 }
 
 function withinCap(text: string, domain: Domain): boolean {
+  const exponent = /[eE][-+]?(\d+)$/.exec(text)?.[1];
+  if (exponent !== undefined && exponent.length > 3) return false;
   return (
     significantDigits(text) <= domain.digits &&
     (domain.decimals === undefined || decimalPlaces(text) <= domain.decimals)
@@ -1221,6 +1219,8 @@ export class Sanitizer {
       rewrite(doc, rules, {
         text: (text) => {
           this.taken.add(text);
+          const suffix = resourceBase(text).uuid;
+          if (suffix !== undefined) this.taken.add(suffix.toLowerCase());
           return text;
         },
         scalar: (value) => value,
@@ -1260,6 +1260,14 @@ export class Sanitizer {
     return this.placeholder("text", raw, (n) => `text-${n}`);
   }
 
+  private numericString(raw: string): string | undefined {
+    const text = raw.trim();
+    if (!NUMERIC.test(text)) return undefined;
+    const rounded = roundToCap(Number(text), DOMAINS.amount);
+    this.rewritten += 1;
+    return String(inDomain(rounded, DOMAINS.amount) ? rounded : DOMAINS.amount.min);
+  }
+
   private replace(role: Role, raw: string): string {
     const normal = normalize(raw);
     switch (role.tag) {
@@ -1277,7 +1285,7 @@ export class Sanitizer {
           : `Reset ${reset.n} · ${reset.kind} · ${this.text(reset.rest)}`;
       }
       case "num":
-        return this.text(raw);
+        return this.numericString(raw) ?? this.text(raw);
       case "key": {
         const { base, uuid } = resourceBase(normal);
         return role.kind === "resource" && uuid !== undefined && this.rules.resources.has(base)

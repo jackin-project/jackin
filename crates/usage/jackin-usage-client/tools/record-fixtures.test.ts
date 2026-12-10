@@ -985,7 +985,7 @@ test("F-C: a numeric string keeps at most 12 significant digits", async () => {
   }
   await rm(join(fixtures, "leaky.json"));
   const { reading } = await recordedCredits({ used: "371449635398431", limit: twelve });
-  expect(reading.used).toMatch(SHAPE.text);
+  expect(reading.used).toBe("0");
   expect(reading.limit).toBe(twelve);
 });
 
@@ -1550,4 +1550,38 @@ test("R2-6: duplicate keys in raw jackin output are refused, and HELP states the
   expect(await readdir(fixtures)).not.toContain("snapshot.json");
   const { stdout } = await run(["--help"]);
   expect(stdout).toContain("interrupted");
+});
+
+test("R4-1: a numeric string over the cap is rounded, not replaced by a text placeholder", async () => {
+  const resources = {
+    session: { kind: "quota", used: "0.0045000000000000005", limit: "123456789012345678" },
+  };
+  const { code, snapshot } = await recordAllowing(labelled("default", { resources }));
+  expect(code).toBe(0);
+  const reading = Object.values(snapshot.accounts[0].usage.resources)[0] as Record<string, string>;
+  expect(Number(reading.used)).toBe(0.0045);
+  expect(reading.limit).toBe("0");
+});
+
+test("R4-2: a raw numeric literal with an unbounded exponent is a violation", async () => {
+  const literal = '{"schema": 3, "generated_at": 1796871752, "summary": {"total": 0e-99999999999999}}\n';
+  await writeFile(join(fixtures, "leaky.json"), literal);
+  const refused = await run(["--check"]);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("leaky.json");
+  await writeFile(join(fixtures, "leaky.json"), literal.replace("0e-99999999999999", "0e-9"));
+  expect(await run(["--check"])).toMatchObject({ code: 0 });
+});
+
+test("R4-3: a placeholder uuid already in the input is never issued again", async () => {
+  const issued = "00000000-0000-4000-8000-000000000004";
+  const resources = {
+    [`prepaidCredits/${issued}`]: { kind: "amount" },
+    "prepaidCredits/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee": { kind: "amount" },
+  };
+  const { code, stderr, snapshot } = await recordAllowing(labelled("default", { resources }));
+  expect([code, stderr]).toEqual([0, ""]);
+  const keys = Object.keys(snapshot.accounts[0].usage.resources);
+  expect(keys).toHaveLength(2);
+  expect(keys).toContain(`prepaidCredits/${issued}`);
 });
