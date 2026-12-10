@@ -12,10 +12,10 @@ struct DashboardFamily: Identifiable {
     var isUnified: Bool { accounts.contains { !$0.members.isEmpty } }
     var accountIDs: [String] { accounts.flatMap(\.accountIDs) }
 
-    var hidingEmails: DashboardFamily {
+    func concealingLabels(under concealment: AccountConcealment, masksNames: Bool) -> DashboardFamily {
         DashboardFamily(
-            id: id, provider: provider.hidingEmail,
-            accounts: accounts.map(\.hidingEmail)
+            id: id, provider: provider.concealingLabel(under: concealment, masksNames: masksNames),
+            accounts: accounts.map { $0.concealingLabel(under: concealment, masksNames: masksNames) }
         )
     }
 }
@@ -29,8 +29,11 @@ struct DashboardAccount: Identifiable {
     var id: String { provider.id }
     var name: String { provider.accountName }
     var accountIDs: [String] { members.isEmpty ? [id] : members.map(\.id) }
-    var hidingEmail: DashboardAccount {
-        DashboardAccount(provider: provider.hidingEmail, lines: lines, waitingMetricIDs: waitingMetricIDs, members: members.map(\.hidingEmail))
+    func concealingLabel(under concealment: AccountConcealment, masksNames: Bool) -> DashboardAccount {
+        DashboardAccount(
+            provider: provider.concealingLabel(under: concealment, masksNames: masksNames), lines: lines, waitingMetricIDs: waitingMetricIDs,
+            members: members.map { $0.concealingLabel(under: concealment, masksNames: masksNames) }
+        )
     }
 }
 
@@ -95,8 +98,18 @@ extension Provider {
         accountLabel?.contains("@") ?? false
     }
 
-    var hidingEmail: Provider {
-        guard isNamedByEmail else { return self }
-        var copy = self; copy.accountLabel = nil; return copy
+    func concealingLabel(under concealment: AccountConcealment, masksNames: Bool) -> Provider {
+        var copy = self
+        switch concealment {
+        case .off:
+            return self
+        case .emails:
+            guard isNamedByEmail else { return self }
+            copy.accountLabel = nil
+        case .accounts:
+            guard masksNames, labelBesideName != nil else { return self }
+            copy.accountLabel = AccountConcealment.mask
+        }
+        return copy
     }
 }

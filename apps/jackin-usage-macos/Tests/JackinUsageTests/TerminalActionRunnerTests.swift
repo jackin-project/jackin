@@ -106,6 +106,15 @@ final class TerminalActionRunnerTests: XCTestCase {
         XCTAssertEqual(opened, [url])
     }
 
+    func testARenameLabelNeverReachesTheLogOnceItIsSubmitted() async throws {
+        let label = "Quillfeather\(UUID().uuidString.prefix(8))"
+        XCTAssertEqual(AppLog.redacted("rename failed for \(label)."), "rename failed for \(label).")
+
+        try await runner().run(.rename(providerID: cardID, label: label))
+
+        XCTAssertEqual(AppLog.redacted("rename failed for \(label)."), "rename failed for \(AccountConcealment.mask).")
+    }
+
     func testTheScriptRemovesItselfAndRunsJackinWithTheRedeemedGrantNumber() async throws {
         let log = root.appending(path: "args.txt")
         let tool = root.appending(path: "tool.sh")

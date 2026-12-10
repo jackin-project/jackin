@@ -206,7 +206,7 @@ struct WidgetGroupedListView: View {
 
     @discardableResult
     private func shareScreenshot(_ accountIDs: [String]) -> Bool {
-        let sharing = dataStore.concealed(under: dataStore.concealment.sharing)
+        let sharing = dataStore.concealedForSharing
         guard let live = liveFamilies(in: sharing).first(where: { $0.accounts.contains { accountIDs.contains($0.id) } }) else { return false }
         let accounts = live.accounts.filter { accountIDs.contains($0.id) }
         let family = DashboardFamily(id: live.id, provider: accounts[0].provider, accounts: accounts)

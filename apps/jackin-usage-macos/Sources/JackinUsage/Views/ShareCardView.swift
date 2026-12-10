@@ -15,7 +15,7 @@ struct ShareCardView: View {
 
     var body: some View {
         ShareCardFrame(appearance: appearance, concealment: concealment) {
-            DashboardProviderSection(family: concealment == .emails ? family.hidingEmails : family) { account in
+            DashboardProviderSection(family: family.concealingLabels(under: concealment, masksNames: true)) { account in
                 DashboardAccountRows(account: account, plan: plans[account.id], hasSiblingAccounts: family.accounts.count > 1)
             }
         }

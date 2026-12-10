@@ -103,6 +103,7 @@ final class TerminalActionRunner: TerminalActionRunning {
     }
 
     private func makeScript(for action: TerminalAction) throws(TerminalActionFailure) -> TerminalScript {
+        if case .rename(_, let label) = action { AppLog.conceal(labels: [label]) }
         let scriptRequest = try request(for: action)
         switch connection() {
         case .success(let connection): return try scripts.script(for: scriptRequest, using: connection)

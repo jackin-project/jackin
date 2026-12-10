@@ -93,4 +93,46 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual([AccountConcealment.off, .emails, .accounts].map(\.blursNames), [false, false, true])
         XCTAssertEqual([AccountConcealment.off, .emails, .accounts].map(\.sharing), [.emails, .emails, .accounts])
     }
+
+    func testInvisibleFormatCharactersCannotSplitALabelOrAnAddress() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Alex Work"])
+        XCTAssertEqual(scrubber.scrub("for Al\u{200B}ex\u{200D} Wo\u{2060}rk now"), "for \(mask) now")
+        XCTAssertEqual(scrubber.scrub("for A\u{00AD}LEX\u{FEFF} WORK."), "for \(mask).")
+        XCTAssertEqual(scrubber.scrub("mail jo\u{200B}hn@exa\u{200C}mple.com now"), "mail \(mask) now")
+    }
+
+    func testFullwidthAndCompatibilityFormsOfAnAddressAreHidden() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: [])
+        XCTAssertEqual(scrubber.scrub("mail john＠example.com now"), "mail \(mask) now")
+        XCTAssertEqual(scrubber.scrub("mail john﹫example.com now"), "mail \(mask) now")
+        XCTAssertEqual(scrubber.scrub("mail ｊｏｈｎ＠ｅｘａｍｐｌｅ．ｃｏｍ now"), "mail \(mask) now")
+        XCTAssertEqual("john＠example.com".replacingEmailAddresses(with: "[EMAIL]"), "[EMAIL]")
+        XCTAssertEqual(scrubber.scrub("keep ＠ alone"), "keep ＠ alone")
+    }
+
+    func testALabelInAScriptWithoutWordSpacesMatchesInsideRunningText() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["山田太郎", "やまだ", "タロウ", "สมชาย", "Taro"])
+        XCTAssertEqual(scrubber.scrub("社長山田太郎さんの残量"), "社長\(mask)さんの残量")
+        XCTAssertEqual(scrubber.scrub("やまだです"), "\(mask)です")
+        XCTAssertEqual(scrubber.scrub("メールﾀﾛｳです"), "メール\(mask)です")
+        XCTAssertEqual(scrubber.scrub("บัญชีสมชายหมด"), "บัญชี\(mask)หมด")
+        XCTAssertEqual(scrubber.scrub("Tarot cards"), "Tarot cards", "a spaced script still matches whole words only")
+    }
+
+    func testALabelLongerThanTwoHundredFiftySixScalarsIsMatchedByItsFirstTwoHundredFiftySix() {
+        let label = String(repeating: "a", count: 300)
+        let scrubber = AccountConcealment.accounts.scrubber(labels: [label])
+        XCTAssertEqual(LabelMatcher.maxLabelLength, 256)
+        XCTAssertEqual(scrubber.scrub("id \(label) end"), "id \(mask)\(String(repeating: "a", count: 44)) end")
+        XCTAssertEqual(scrubber.scrub("id \(String(repeating: "a", count: 255)) end"), "id \(String(repeating: "a", count: 255)) end")
+    }
+
+    func testScanningATextWithEveryCompatibilityFormStaysFast() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["山田太郎", "Alex"])
+        let text = String(repeating: "＠ａ\u{200B}ﬁ山", count: 4_000)
+        let start = Date()
+        let scrubbed = scrubber.scrub(text)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertFalse(scrubbed.contains("＠"))
+    }
 }
