@@ -20,35 +20,22 @@ pub const DIR_IGNORE_FILE: &str = ".gitleaks-dir-ignore";
 
 pub const GITLEAKS_CONFIG_FILE: &str = ".gitleaks.toml";
 
-pub const POLICY_REF_ENV: &str = "SECRETS_POLICY_REF";
-
-const DEFAULT_BASE: &str = "origin/main";
-
 const COMMIT_ID_LEN: usize = 40;
 
 const CONFIG_KEYS: [&str; 5] = ["title", "description", "minVersion", "extend", "allowlists"];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 enum Base {
-    #[default]
-    Environment,
     DefaultBranch,
     Explicit(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SecretIgnoresCheck {
     base: Base,
 }
 
 impl SecretIgnoresCheck {
-    #[must_use]
-    pub const fn production() -> Self {
-        Self {
-            base: Base::Environment,
-        }
-    }
-
     #[must_use]
     pub const fn default_branch() -> Self {
         Self {
@@ -63,13 +50,9 @@ impl SecretIgnoresCheck {
         }
     }
 
-    fn base(&self, root: &Path) -> String {
+    fn base(&self, root: &Path) -> Result<String, String> {
         match &self.base {
-            Base::Explicit(base) => base.clone(),
-            Base::Environment => std::env::var(POLICY_REF_ENV)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| default_base(root)),
+            Base::Explicit(base) => Ok(base.clone()),
             Base::DefaultBranch => default_base(root),
         }
     }
@@ -96,7 +79,10 @@ impl Check for SecretIgnoresCheck {
     }
 }
 
-fn default_base(root: &Path) -> String {
+const UNSET_DEFAULT_BRANCH: &str =
+    "origin/HEAD is unset, so the default branch is unknown (git remote set-head origin --auto)";
+
+fn default_base(root: &Path) -> Result<String, String> {
     let output = capture(
         without_git_env(&mut Command::new("git"))
             .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -106,17 +92,20 @@ fn default_base(root: &Path) -> String {
         Ok(output) if output.status.success() => {
             let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if name.starts_with("origin/") && !name.starts_with('-') {
-                return name;
+                Ok(name)
+            } else {
+                Err(format!(
+                    "origin/HEAD points at {name:?}, which is not a usable default branch (git remote set-head origin --auto)"
+                ))
             }
-            DEFAULT_BASE.to_owned()
         }
-        _ => DEFAULT_BASE.to_owned(),
+        _ => Err(UNSET_DEFAULT_BRANCH.to_owned()),
     }
 }
 
 struct Policy<'a> {
     root: &'a Path,
-    base: String,
+    base: Result<String, String>,
     history: Option<Result<String, String>>,
     violations: Vec<Violation>,
 }
@@ -179,14 +168,14 @@ impl Policy<'_> {
 
     fn resolve_base(&self) -> Result<String, String> {
         if self.git(&["rev-parse", "--is-shallow-repository"])? == "true" {
-            return Err("the checkout is shallow, so commit ancestry cannot be checked; deepen it with `bun ci/secrets-scan.ts prepare`".to_owned());
+            return Err("the checkout is shallow, so commit ancestry cannot be checked; deepen it with `bun --no-env-file ci/secrets-scan.ts prepare`".to_owned());
         }
-        let spec = format!("{}^{{commit}}", self.base);
+        let base = self.base.clone()?;
+        let spec = format!("{base}^{{commit}}");
         self.git(&["rev-parse", "--verify", "--end-of-options", &spec])
             .map_err(|_| {
                 format!(
-                    "cannot resolve the policy base {}; fetch it (`git fetch origin`) or set {POLICY_REF_ENV} to a commit that exists",
-                    self.base
+                    "cannot resolve the policy base {base}; fetch it (`git fetch origin`) or pass --secrets-base a commit that exists"
                 )
             })
     }
@@ -218,8 +207,7 @@ impl Policy<'_> {
             });
             if !*known {
                 let message = format!(
-                    "the commit is absent from the repository or is not an ancestor of the policy base {}; list a finding only once its commit is in the base history, so a branch cannot silence its own commits",
-                    self.base
+                    "the commit is absent from the repository or is not an ancestor of the policy base {base}; list a finding only once its commit is in the base history, so a branch cannot silence its own commits"
                 );
                 self.at_line(name, index, &message);
             }

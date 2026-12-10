@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { choosePolicyBase } from "./secrets-scan.ts";
+import { choosePolicyBase, filterHistoryIgnore } from "./secrets-scan.ts";
 
 const SCRIPT = join(import.meta.dir, "secrets-scan.ts");
 const scratch: string[] = [];
@@ -100,14 +100,9 @@ function fakeGithubToken(): string {
 
 describe("choosePolicyBase", () => {
   const event = (eventName: string | undefined, extra: Record<string, string | boolean> = {}) =>
-    choosePolicyBase({ ci: true, eventName, baseRef: undefined, ref: undefined, eventPath: undefined, ...extra });
+    choosePolicyBase({ eventName, baseRef: undefined, ref: undefined, eventPath: undefined, ...extra });
 
-  test("a run with no CI marker is local and reads the working tree", async () => {
-    const local = { ci: false, eventName: undefined, baseRef: undefined, ref: undefined, eventPath: undefined };
-    expect(await choosePolicyBase(local)).toEqual({ kind: "local" });
-  });
-
-  test("a CI run without an event name throws instead of turning local", async () => {
+  test("a run without an event name throws instead of turning local", async () => {
     await expect(event(undefined)).rejects.toThrow("GITHUB_EVENT_NAME");
     await expect(event("")).rejects.toThrow("GITHUB_EVENT_NAME");
   });
@@ -136,11 +131,11 @@ describe("choosePolicyBase", () => {
 });
 
 describe("prepare", () => {
-  async function prepare(world: Scratch, env: Record<string, string>) {
-    return run(["bun", SCRIPT, "prepare"], world.clone, env);
+  async function prepare(world: Scratch, env: Record<string, string>, ...flags: string[]) {
+    return run(["bun", "--no-env-file", SCRIPT, "prepare", ...flags], world.clone, env);
   }
 
-  test("every CI event prints its pinned base and a local run prints none", async () => {
+  test("every CI event prints its pinned base and only an explicit --local run prints none", async () => {
     const world = await scratchClone(false);
     const mainSha = await git(world.clone, "rev-parse", "HEAD");
     await git(world.clone, "checkout", "-q", "-b", "release");
@@ -153,7 +148,7 @@ describe("prepare", () => {
     const mergeGroup = await writePayload(world, { merge_group: { base_ref: "refs/heads/release" } }, "merge.json");
     const repository = await writePayload(world, { repository: { default_branch: "main" } }, "repository.json");
 
-    expect((await prepare(world, {})).out).toBe("");
+    expect((await prepare(world, {}, "--local")).out).toBe("");
     const pull = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release" });
     expect(pull.out).toBe(releaseSha);
     const queue = await prepare(world, { ...CI, GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: mergeGroup });
@@ -188,9 +183,10 @@ describe("prepare", () => {
     }
   }, 120_000);
 
-  test("a CI run whose event name is missing fails closed under GITHUB_ACTIONS and under CI", async () => {
+  test("a run whose event name is missing fails closed, with the CI markers set, blanked or absent", async () => {
     const world = await scratchClone();
-    for (const marker of [{ GITHUB_ACTIONS: "true" }, { CI: "true" }]) {
+    const blank = { GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" };
+    for (const marker of [{}, blank, { GITHUB_ACTIONS: "true" }, { CI: "true" }]) {
       const result = await prepare(world, marker);
       expect(result.code, JSON.stringify(marker)).toBe(1);
       expect(result.err).toContain("GITHUB_EVENT_NAME");
@@ -242,22 +238,35 @@ describe("hook parity", () => {
 });
 
 describe("scan", () => {
-  async function scan(world: Scratch, env: Record<string, string> = {}) {
-    return run(["bun", SCRIPT], world.clone, env);
+  async function scan(world: Scratch, env: Record<string, string> = {}, ...flags: string[]) {
+    return run(["bun", "--no-env-file", SCRIPT, "scan", ...flags], world.clone, env);
   }
+
+  const PULL = { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+
+  async function pushBase(world: Scratch): Promise<string> {
+    await git(world.clone, "push", "-q", "origin", "main");
+    return git(world.clone, "rev-parse", "HEAD");
+  }
+
+  async function writeIgnores(clone: string, text: string): Promise<void> {
+    await writeFile(join(clone, ".gitleaksignore"), text);
+    await writeFile(join(clone, ".betterleaksignore"), text);
+  }
+
+  const HISTORY_LEGS = ["gitleaks git reported findings", "betterleaks git reported findings"];
 
   test("a symlinked policy path is refused and never written through", async () => {
     const world = await scratchClone();
-    const base = await git(world.clone, "rev-parse", "HEAD");
     const sentinel = join(world.dir, "sentinel.txt");
     await writeFile(sentinel, "untouched\n");
     await symlink(sentinel, join(world.clone, ".kingfisher-baseline.yml"));
     await commitAll(world.clone, "symlinked policy");
 
-    const pinned = await scan(world, { SECRETS_POLICY_REF: base });
-    expect(pinned.code).toBe(1);
-    expect(pinned.err).toContain("symlink");
-    const local = await scan(world);
+    const pull = await scan(world, PULL);
+    expect(pull.code).toBe(1);
+    expect(pull.err).toContain("symlink");
+    const local = await scan(world, {}, "--local");
     expect(local.code).toBe(1);
     expect(local.err).toContain("symlink");
     expect(await readFile(sentinel, "utf8")).toBe("untouched\n");
@@ -265,16 +274,16 @@ describe("scan", () => {
 
   test("a base without .gitleaks-dir-ignore fails closed unless it is the default branch tip", async () => {
     const world = await scratchClone();
-    const first = await git(world.clone, "rev-parse", "HEAD");
+    await git(world.clone, "push", "-q", "origin", "main:release");
     await writeFile(join(world.clone, "more.txt"), "more\n");
     await commitAll(world.clone, "more");
     await git(world.clone, "push", "-q", "origin", "main");
 
-    const stale = await scan(world, { SECRETS_POLICY_REF: first });
+    const stale = await scan(world, { ...PULL, GITHUB_BASE_REF: "release" });
     expect(stale.code).toBe(1);
     expect(stale.err).toContain("refusing the bootstrap fallback");
 
-    const tip = await scan(world, { SECRETS_POLICY_REF: "origin/main" });
+    const tip = await scan(world, PULL);
     expect(tip.err).toContain("bootstrap:");
     expect(tip.err).not.toContain("refusing the bootstrap fallback");
   }, 120_000);
@@ -297,7 +306,7 @@ describe("scan", () => {
     await writeFile(file, "clean\n");
     await git(world.clone, "commit", "-q", "-am", "drop the token");
 
-    const result = await scan(world);
+    const result = await scan(world, {}, "--local");
     expect(result.code).toBe(1);
     expect(result.err).toContain("gitleaks git reported findings");
     expect(result.err).toContain("betterleaks git reported findings");
@@ -316,7 +325,7 @@ describe("scan", () => {
     const payload = await writePayload(world, { before, repository: { default_branch: "main" } });
     const push = { ...CI, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: payload };
 
-    const control = await scan(world, { ...push, SECRETS_POLICY_REF: "HEAD" });
+    const control = await scan(world, { SECRETS_POLICY_REF: "HEAD" }, "--local");
     expect(control.err).not.toContain("gitleaks git reported findings");
     expect(control.err).not.toContain("betterleaks git reported findings");
 
@@ -344,12 +353,13 @@ describe("scan", () => {
     ].join("\n");
     await writeFile(join(world.clone, ".gitleaks-dir-ignore"), "# note\nghost.ts:github-pat:1\n");
     await writeFile(join(world.clone, ".kingfisher-baseline.yml"), baseline);
-    const base = await commitAll(world.clone, "base policy with entries that match nothing");
+    await commitAll(world.clone, "base policy with entries that match nothing");
+    await pushBase(world);
     await rm(join(world.clone, ".gitleaks-dir-ignore"));
     await rm(join(world.clone, ".kingfisher-baseline.yml"));
     await commitAll(world.clone, "the head hides them");
 
-    const result = await scan(world, { SECRETS_POLICY_REF: base });
+    const result = await scan(world, PULL);
     expect(result.code).toBe(1);
     expect(result.err).toContain(".gitleaks-dir-ignore:2 matches no current dir finding");
     expect(result.err).toContain(".kingfisher-baseline.yml:6 (ghost.ts:betterleaks.github-pat) matches no current finding");
@@ -359,13 +369,147 @@ describe("scan", () => {
     const world = await scratchClone();
     await writeFile(join(world.clone, ".betterleaksignore"), `${TOKEN_FILE}:github-pat:1\n`);
     await commitAll(world.clone, "a betterleaks-only ignore line on the default branch");
-    await git(world.clone, "push", "-q", "origin", "main");
+    await pushBase(world);
     await writeToken(world.clone);
     await commitAll(world.clone, "add a token");
 
-    const result = await scan(world, { SECRETS_POLICY_REF: "origin/main" });
+    const result = await scan(world, PULL);
     expect(result.err).toContain("bootstrap:");
     expect(result.err).toContain("gitleaks dir reported findings");
     expect(result.err).not.toContain("betterleaks dir reported findings");
   }, 180_000);
+
+  test("SECRETS_POLICY_REF cannot make a pull request waive its own token in a CI run", async () => {
+    const world = await scratchClone();
+    await pushBase(world);
+    await writeToken(world.clone);
+    const leaking = await commitAll(world.clone, "add a token");
+    await writeIgnores(world.clone, `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
+    const head = await commitAll(world.clone, "waive it");
+
+    const control = await scan(world, { SECRETS_POLICY_REF: head }, "--local");
+    for (const leg of HISTORY_LEGS) {
+      expect(control.err, "the local control must show the waiver works").not.toContain(leg);
+    }
+
+    const result = await scan(world, { ...PULL, SECRETS_POLICY_REF: head });
+    expect(result.code, result.err).toBe(1);
+    for (const leg of HISTORY_LEGS) {
+      expect(result.err).toContain(leg);
+    }
+    expect(result.err).toContain("pull_request reads the policy from origin/main");
+    expect(result.err).not.toContain("SECRETS_POLICY_REF");
+  }, 240_000);
+
+  test("a root .env or blanked CI variables never turn a run local or choose the base", async () => {
+    const world = await scratchClone();
+    await pushBase(world);
+    await writeToken(world.clone);
+    const leaking = await commitAll(world.clone, "add a token");
+    await writeIgnores(world.clone, `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
+    const head = await commitAll(world.clone, "waive it");
+    await writeFile(
+      join(world.clone, ".env"),
+      `SECRETS_POLICY_REF=${head}\nGITHUB_ACTIONS=\nCI=\nGITHUB_EVENT_NAME=\n`,
+    );
+    const direct = (env: Record<string, string>) => run(["bun", SCRIPT, "scan"], world.clone, env);
+
+    const blanked = await direct({ GITHUB_ACTIONS: "", CI: "", GITHUB_EVENT_NAME: "" });
+    expect(blanked.code).toBe(1);
+    expect(blanked.err).toContain("GITHUB_EVENT_NAME");
+    expect(blanked.err).not.toContain("policy files:");
+
+    const loaded = await direct(PULL);
+    expect(loaded.code, loaded.err).toBe(1);
+    for (const leg of HISTORY_LEGS) {
+      expect(loaded.err).toContain(leg);
+    }
+    expect(loaded.err).not.toContain("SECRETS_POLICY_REF");
+  }, 240_000);
+
+  test("a run without --local and without an event throws instead of reading the working tree", async () => {
+    const world = await scratchClone();
+    for (const mode of ["scan", "prepare"]) {
+      const result = await run(["bun", "--no-env-file", SCRIPT, mode], world.clone);
+      expect(result.code, mode).toBe(1);
+      expect(result.err, mode).toContain("GITHUB_EVENT_NAME");
+      expect(result.err, mode).not.toContain("policy files:");
+      expect(result.out, mode).toBe("");
+    }
+  }, 60_000);
+
+  test("a head entry for a finding in the base history clears it and an entry for a commit of the pull request does not", async () => {
+    const world = await scratchClone();
+    await writeToken(world.clone);
+    const historical = await commitAll(world.clone, "add a token that a later commit removes");
+    await rm(join(world.clone, TOKEN_FILE));
+    await commitAll(world.clone, "remove it");
+    await pushBase(world);
+
+    const bare = await scan(world, PULL);
+    for (const leg of HISTORY_LEGS) {
+      expect(bare.err, "the finding is in the base history and nothing waives it").toContain(leg);
+    }
+
+    await writeIgnores(world.clone, `${historical}:${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(world.clone, "waive the base history finding");
+    const waived = await scan(world, PULL);
+    expect(waived.err).toContain("applied 1 head entries whose commit is in the base history");
+    for (const leg of HISTORY_LEGS) {
+      expect(waived.err).not.toContain(leg);
+    }
+
+    await writeToken(world.clone);
+    const own = await commitAll(world.clone, "the pull request adds its own token");
+    await writeIgnores(world.clone, `${historical}:${TOKEN_FILE}:github-pat:1\n${own}:${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(world.clone, "waive that too");
+    const refused = await scan(world, PULL);
+    expect(refused.err).toContain("ignored 1 whose commit is not");
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("gitleaks git reported findings");
+    expect(refused.err).toContain("betterleaks git reported findings");
+  }, 360_000);
+
+  test("a bare base ignore line is dropped, so the history finding it hid is reported", async () => {
+    const world = await scratchClone();
+    await writeToken(world.clone);
+    await commitAll(world.clone, "add a token");
+    await writeIgnores(world.clone, `${TOKEN_FILE}:github-pat:1\n`);
+    await writeFile(join(world.clone, ".gitleaks-dir-ignore"), "# none\n");
+    await commitAll(world.clone, "a bare path-only line on the default branch");
+    await pushBase(world);
+
+    const result = await scan(world, PULL);
+    expect(result.err).toContain(".gitleaksignore: dropped 1 base and 1 head lines");
+    expect(result.err).toContain(".betterleaksignore: dropped 1 base and 1 head lines");
+    expect(result.code).toBe(1);
+    for (const leg of HISTORY_LEGS) {
+      expect(result.err).toContain(leg);
+    }
+  }, 240_000);
+});
+
+describe("filterHistoryIgnore", () => {
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+
+  test("keeps comments and commit-keyed lines and counts the rest without echoing them", () => {
+    const result = filterHistoryIgnore(
+      [`# note`, "", `${commit}:src/a.ts:github-pat:12`, "a.ts:github-pat:1", `${commit}:a.ts:rule:0`, `${commit.toUpperCase()}:a.ts:rule:1`, `${commit}:a.ts:rule:1:extra`].join("\n"),
+    );
+    expect(result).toEqual({ comments: ["# note"], keyed: [`${commit}:src/a.ts:github-pat:12`], dropped: 4 });
+  });
+});
+
+describe("task parity", () => {
+  test("every Bun command of mise.toml skips the env file, and no task selects local mode itself", async () => {
+    const mise = await readFile(join(import.meta.dir, "..", "mise.toml"), "utf8");
+    const bunLines = mise.split("\n").filter((line) => /\bbun\b/.test(line) && /(ci\/|test )/.test(line) && !line.trimStart().startsWith("description"));
+    expect(bunLines.length).toBeGreaterThanOrEqual(3);
+    for (const line of bunLines) {
+      expect(line, line).toContain("bun --no-env-file");
+    }
+    expect(mise.split("\n").filter((line) => line.includes("--local") && !/^(usage|description) = /.test(line.trim()) && !line.includes("usage_local"))).toEqual([]);
+    const workflows = await readFile(join(import.meta.dir, "..", ".github", "workflows", "ci.yml"), "utf8");
+    expect(workflows).not.toContain("--local");
+  });
 });

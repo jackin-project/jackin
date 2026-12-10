@@ -46,11 +46,11 @@ description = "Reject unused workspace dependencies"
 run = "cargo shear --deny-warnings"
 
 [tasks."check:repository-steps"]
-description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores; the last one needs the full history and the scan policy base, which ci/secrets-scan.ts prepares"
+description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores; the last one needs the full history and the scan policy base, which ci/secrets-scan.ts prepares and passes as --secrets-base. A run is a CI run unless it passes --local"
+usage = 'flag "--local" help="Local run: read the policy base from SECRETS_POLICY_REF or origin/HEAD instead of the CI event"'
 run = """
-SECRETS_POLICY_REF=$(bun ci/secrets-scan.ts prepare) || exit 1
-export SECRETS_POLICY_REF
-cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores
+base=$(bun --no-env-file ci/secrets-scan.ts prepare ${usage_local:+--local}) || exit 1
+cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores ${base:+--secrets-base "$base"}
 """
 
 [tasks."check:zizmor"]
@@ -67,12 +67,13 @@ run = "mbx +1.100.1 xtask ci --no-docs"
 
 [tasks."test:ci-scripts"]
 description = "Run the Bun tests of the CI scripts in ci/ (they need git, gitleaks, betterleaks and Kingfisher)"
-run = "bun test ci/"
+run = "bun --no-env-file test ci/"
 
 [tasks."check:secrets-scan"]
-description = "Scan the indexed tree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; every CI event reads the scan policy files from a trusted branch, and a shallow checkout is deepened first because the ignore files key findings by commit id"
+description = "Scan the indexed tree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; a run is a CI run unless it passes --local, and a CI run reads the scan policy files from a trusted branch chosen by the event alone, with a shallow checkout deepened first because the ignore files key findings by commit id"
+usage = 'flag "--local" help="Local run: read the policy files from the working tree, or from SECRETS_POLICY_REF when it is set"'
 depends = ["test:ci-scripts"]
-run = "bun ci/secrets-scan.ts"
+run = "bun --no-env-file ci/secrets-scan.ts scan ${usage_local:+--local}"
 
 [tasks."install:local"]
 description = "Install the workspace release binary to ~/.local/bin/jackin"

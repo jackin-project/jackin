@@ -319,6 +319,26 @@ fn an_unparsable_gitleaks_config_fails() -> TestResult {
     Ok(())
 }
 
+fn set_default_branch(workspace: &Workspace, branch: &str, commit: &str) -> TestResult {
+    git(
+        workspace,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            commit,
+        ],
+    )?;
+    git(
+        workspace,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            &format!("refs/remotes/origin/{branch}"),
+        ],
+    )?;
+    Ok(())
+}
+
 fn run_default(workspace: &Workspace) -> Result<Vec<Violation>, Box<dyn Error>> {
     Ok(SecretIgnoresCheck::default_branch().run(&workspace.repo()?))
 }
@@ -326,10 +346,7 @@ fn run_default(workspace: &Workspace) -> Result<Vec<Violation>, Box<dyn Error>> 
 #[test]
 fn an_unpinned_run_measures_against_origin_main_and_rejects_a_branch_commit() -> TestResult {
     let (workspace, base) = committed()?;
-    git(
-        &workspace,
-        &["update-ref", "refs/remotes/origin/main", &base],
-    )?;
+    set_default_branch(&workspace, "main", &base)?;
     workspace.write("src/lib.txt", "branch work\n")?;
     let branch = commit(&workspace, "branch work")?;
     workspace.write(
@@ -343,18 +360,7 @@ fn an_unpinned_run_measures_against_origin_main_and_rejects_a_branch_commit() ->
 #[test]
 fn an_unpinned_run_follows_the_remote_default_branch() -> TestResult {
     let (workspace, base) = committed()?;
-    git(
-        &workspace,
-        &["update-ref", "refs/remotes/origin/trunk", &base],
-    )?;
-    git(
-        &workspace,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/trunk",
-        ],
-    )?;
+    set_default_branch(&workspace, "trunk", &base)?;
     workspace.write("src/lib.txt", "branch work\n")?;
     let branch = commit(&workspace, "branch work")?;
     workspace.write(".gitleaksignore", &format!("{branch}:a.ts:github-pat:1\n"))?;
@@ -363,12 +369,20 @@ fn an_unpinned_run_follows_the_remote_default_branch() -> TestResult {
 }
 
 #[test]
-fn an_unpinned_run_without_a_remote_default_branch_fails_instead_of_using_head() -> TestResult {
+fn an_unpinned_run_without_a_remote_default_branch_fails_instead_of_guessing_origin_main()
+-> TestResult {
     let (workspace, id) = committed()?;
+    git(&workspace, &["update-ref", "refs/remotes/origin/main", &id])?;
     workspace.write(".gitleaksignore", &format!("{id}:a.ts:github-pat:1\n"))?;
     let violations = run_default(&workspace)?;
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].path, None);
-    assert!(violations[0].message.contains("origin/main"));
+    assert!(
+        violations[0]
+            .message
+            .contains("origin/HEAD is unset, so the default branch is unknown"),
+        "{}",
+        violations[0].message
+    );
     Ok(())
 }

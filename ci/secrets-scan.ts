@@ -71,11 +71,9 @@ function log(message: string): void {
 
 export type PolicyBase =
   | { kind: "before"; sha: string }
-  | { kind: "branch"; branch: string }
-  | { kind: "local" };
+  | { kind: "branch"; branch: string };
 
 interface Environment {
-  ci: boolean;
   eventName: string | undefined;
   baseRef: string | undefined;
   ref: string | undefined;
@@ -138,20 +136,19 @@ async function pushedFrom(payloadPath: string | undefined): Promise<string> {
 }
 
 /**
- * Chooses where the scan policy and the ignore-gate base come from. Every CI event reads them from
- * a ref that the commits under scan do not control: pull_request from its base branch, merge_group
- * from the queue's base, a push to the default branch from the commit it replaced (the payload
- * `before`), and every other event (workflow_dispatch, schedule, a push to another branch) from the
- * default branch. CI is GITHUB_ACTIONS, CI or a GITHUB_EVENT_NAME; there a missing event name, an
- * unreadable payload or an undeterminable base throws, so the scan fails closed. Only a run with
- * none of those is local and reads the working tree.
+ * Chooses where the scan policy and the ignore-gate base come from in a CI run, which is the
+ * default mode. Every event reads them from a ref that the commits under scan do not control:
+ * pull_request from its base branch, merge_group from the queue's base, a push to the default branch
+ * from the commit it replaced (the payload `before`), and every other event (workflow_dispatch,
+ * schedule, a push to another branch) from the default branch. Nothing here reads an environment
+ * variable that a checked-out file can set except the event data the runner provides: a missing
+ * event name, an unreadable payload or an undeterminable base throws, so the scan fails closed.
+ * The `before` commit is trusted because only a writer of the default branch can set it; a force
+ * push by such a writer is already outside what this scan can defend.
  */
 export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
-  if (!env.ci) {
-    return { kind: "local" };
-  }
   if (env.eventName === undefined || env.eventName === "") {
-    throw new Error("this is a CI run (GITHUB_ACTIONS or CI is set) but GITHUB_EVENT_NAME is not, so the policy base is unknown");
+    throw new Error("this is a CI run (the default mode) but GITHUB_EVENT_NAME is not set, so the policy base is unknown; pass --local for a local run");
   }
   switch (env.eventName) {
     case "pull_request":
@@ -186,30 +183,32 @@ export interface PolicyRef {
   replacedTip: boolean;
 }
 
-function inCi(): boolean {
-  const set = (name: string): boolean => (process.env[name] ?? "") !== "";
-  return set("GITHUB_ACTIONS") || set("CI") || set("GITHUB_EVENT_NAME");
-}
-
-export async function preparePolicyRef(): Promise<PolicyRef> {
+/**
+ * CI is the default. A local run is an explicit `--local` argument, never inferred from the
+ * environment: `GITHUB_ACTIONS`, `CI` and `GITHUB_EVENT_NAME` can be blanked by a mise `[env]`
+ * entry or a root `.env` file, and `SECRETS_POLICY_REF` can be set by the same files, so none of
+ * them may select where the policy comes from in a CI run. Only a local run reads
+ * `SECRETS_POLICY_REF`.
+ */
+export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
   const head = await mustGit(["rev-parse", "HEAD"]);
   if ((await mustGit(["rev-parse", "--is-shallow-repository"])) === "true") {
     await mustGit(["fetch", "--no-tags", "--unshallow", "origin", head]);
   }
-  const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
-  if (explicit !== "") {
-    return { sha: await resolveCommit(explicit), description: `SECRETS_POLICY_REF=${explicit}`, replacedTip: false };
+  if (local) {
+    const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
+    if (explicit !== "") {
+      return { sha: await resolveCommit(explicit), description: `local run, SECRETS_POLICY_REF=${explicit}`, replacedTip: false };
+    }
+    return { sha: null, description: "local run, the working tree", replacedTip: false };
   }
   const chosen = await choosePolicyBase({
-    ci: inCi(),
     eventName: process.env.GITHUB_EVENT_NAME,
     baseRef: process.env.GITHUB_BASE_REF,
     ref: process.env.GITHUB_REF,
     eventPath: process.env.GITHUB_EVENT_PATH,
   });
   switch (chosen.kind) {
-    case "local":
-      return { sha: null, description: "local run, the working tree", replacedTip: false };
     case "before": {
       if ((await git(["cat-file", "-e", `${chosen.sha}^{commit}`])).code !== 0) {
         await git(["fetch", "--no-tags", "origin", chosen.sha]);
@@ -254,7 +253,7 @@ async function refuseSymlink(path: string): Promise<void> {
   }
 }
 
-async function baseText(sha: string, file: string): Promise<string | null> {
+async function commitText(sha: string, file: string): Promise<string | null> {
   const outcome = await git(["show", `${sha}:${file}`]);
   return outcome.code === 0 ? outcome.stdout : null;
 }
@@ -278,16 +277,100 @@ interface AppliedPolicy {
 }
 
 async function sourceText(file: PolicyFile, ref: PolicyRef): Promise<string | null> {
-  return ref.sha === null ? workingText(file) : baseText(ref.sha, file);
+  return ref.sha === null ? workingText(file) : commitText(ref.sha, file);
+}
+
+const COMMIT_KEYED = /^[0-9a-f]{40}:[^:\s]+:[a-z0-9-]+:[1-9][0-9]*$/;
+
+/** The history ignore files; only these two take commit-keyed lines and only they are filtered. */
+const HISTORY_IGNORES = [".gitleaksignore", ".betterleaksignore"] as const;
+
+/**
+ * Keeps comments and `<40-hex commit>:<file>:<rule>:<line>` lines and drops every other line. A bare
+ * `<file>:<rule>:<line>` line would silence the same rule at the same line in every commit of a
+ * history scan, so the scan never applies one, whichever file or ref it comes from. Dropping a line
+ * only makes the scan stricter. Returns the commit-keyed entries apart so a caller can check them.
+ */
+export function filterHistoryIgnore(text: string): { comments: string[]; keyed: string[]; dropped: number } {
+  const comments: string[] = [];
+  const keyed: string[] = [];
+  let dropped = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "") {
+      continue;
+    }
+    if (line.startsWith("#")) {
+      comments.push(line);
+    } else if (COMMIT_KEYED.test(line)) {
+      keyed.push(line);
+    } else {
+      dropped += 1;
+    }
+  }
+  return { comments, keyed, dropped };
+}
+
+async function inBaseHistory(commit: string, base: string): Promise<boolean> {
+  if ((await git(["cat-file", "-e", `${commit}^{commit}`])).code !== 0) {
+    return false;
+  }
+  return (await git(["merge-base", "--is-ancestor", commit, base])).code === 0;
+}
+
+/**
+ * The history ignore text the git scans apply: the base file, plus the commit-keyed entries of the
+ * head commit's file whose commit is an ancestor of the base. A finding that already sits in the base
+ * history can then be waived by a pull request, while a commit of the pull request itself is never an
+ * ancestor of its base, so the pull request cannot waive its own findings. The ancestry is checked
+ * here, not taken from the `secret-ignores` step. Only these two files take head entries: the dir
+ * and Kingfisher waivers carry no commit id to check, so they stay base-only.
+ */
+async function historyIgnore(file: PolicyFile, baseSide: string, ref: PolicyRef): Promise<string> {
+  const base = filterHistoryIgnore(baseSide);
+  const lines = [...base.comments, ...base.keyed];
+  let headDropped = 0;
+  let applied = 0;
+  let refused = 0;
+  if (ref.sha !== null) {
+    const head = filterHistoryIgnore((await commitText("HEAD", file)) ?? "");
+    headDropped = head.dropped;
+    const ancestry = new Map<string, boolean>();
+    for (const entry of head.keyed) {
+      const commit = entry.slice(0, 40);
+      let known = ancestry.get(commit);
+      if (known === undefined) {
+        known = await inBaseHistory(commit, ref.sha);
+        ancestry.set(commit, known);
+      }
+      if (known) {
+        lines.push(entry);
+        applied += 1;
+      } else {
+        refused += 1;
+      }
+    }
+  }
+  if (base.dropped > 0 || headDropped > 0) {
+    log(`${file}: dropped ${base.dropped} base and ${headDropped} head lines that are not <commit>:<file>:<rule>:<line> entries`);
+  }
+  if (applied > 0 || refused > 0) {
+    log(`${file}: applied ${applied} head entries whose commit is in the base history; ignored ${refused} whose commit is not`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
-  const files = {} as Record<PolicyFile, string>;
+  const raw = {} as Record<PolicyFile, string>;
   for (const file of POLICY_FILES) {
-    files[file] = (await sourceText(file, ref)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
+    raw[file] = (await sourceText(file, ref)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
+  }
+  const files = { ...raw };
+  for (const file of HISTORY_IGNORES) {
+    files[file] = await historyIgnore(file, raw[file], ref);
   }
   const { sha } = ref;
-  if (sha === null || (await baseText(sha, ".gitleaks-dir-ignore")) !== null) {
+  if (sha === null || (await commitText(sha, ".gitleaks-dir-ignore")) !== null) {
     return { files, gitleaksDir: files[".gitleaks-dir-ignore"], betterleaksDir: files[".gitleaks-dir-ignore"], bootstrap: false };
   }
   if (!ref.replacedTip && !(await isDefaultBranchTip(sha))) {
@@ -296,8 +379,8 @@ async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
     );
   }
   log("bootstrap: the default branch has no .gitleaks-dir-ignore yet; the gitleaks dir scan uses its .gitleaksignore and the betterleaks dir scan uses its .gitleaksignore and .betterleaksignore, which served them before the split");
-  const gitleaksDir = files[".gitleaksignore"];
-  return { files, gitleaksDir, betterleaksDir: `${gitleaksDir}\n${files[".betterleaksignore"]}`, bootstrap: true };
+  const gitleaksDir = raw[".gitleaksignore"];
+  return { files, gitleaksDir, betterleaksDir: `${gitleaksDir}\n${raw[".betterleaksignore"]}`, bootstrap: true };
 }
 
 function entries(text: string): { line: number; entry: string }[] {
@@ -401,10 +484,10 @@ async function kingfisherFingerprints(
   return found;
 }
 
-export async function scan(): Promise<number> {
+export async function scan(local: boolean): Promise<number> {
   const root = await mustGit(["rev-parse", "--show-toplevel"]);
   process.chdir(root);
-  const ref = await preparePolicyRef();
+  const ref = await preparePolicyRef(local);
   const { sha, description } = ref;
   const head = await mustGit(["rev-parse", "HEAD"]);
   const gitDir = await mustGit(["rev-parse", "--absolute-git-dir"]);
@@ -525,15 +608,22 @@ export async function scan(): Promise<number> {
 }
 
 async function main(): Promise<number> {
-  const mode = process.argv[2] ?? "scan";
+  const args = process.argv.slice(2);
+  const local = args.includes("--local");
+  const rest = args.filter((arg) => arg !== "--local");
+  const mode = rest[0] ?? "scan";
+  if (rest.length > 1) {
+    log(`unexpected arguments; usage: secrets-scan.ts [scan|prepare] [--local]`);
+    return 2;
+  }
   if (mode === "prepare") {
-    const { sha, description } = await preparePolicyRef();
+    const { sha, description } = await preparePolicyRef(local);
     log(`policy base: ${sha ?? "none"} (${description})`);
     process.stdout.write(sha === null ? "" : `${sha}\n`);
     return 0;
   }
   if (mode === "scan") {
-    return scan();
+    return scan(local);
   }
   log(`unknown mode ${mode}; use scan or prepare`);
   return 2;
