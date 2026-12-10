@@ -41,10 +41,14 @@ struct AccountScrubber: Equatable, Sendable {
 
     func scrub(_ text: String) -> String {
         guard concealment != .off else { return text }
-        let scalars = ScrubbedText.capped(text)
+        return ScrubbedText.capped(masked(Array(text.unicodeScalars)))
+    }
+
+    func masked(_ scalars: [Unicode.Scalar]) -> [Unicode.Scalar] {
+        guard concealment != .off else { return scalars }
         let folded = FoldedText(scalars)
         let ranges = EmailScanner.ranges(in: folded) + LabelMatcher(secrets).ranges(in: folded)
-        return ScrubbedText.masking(scalars, ranges, with: AccountConcealment.mask, truncated: scalars.count < text.unicodeScalars.count)
+        return ScrubbedText.masking(scalars, ranges, with: AccountConcealment.mask)
     }
 
     private var secrets: [String] {
@@ -56,31 +60,34 @@ struct AccountScrubber: Equatable, Sendable {
 
 extension String {
     func replacingEmailAddresses(with replacement: String) -> String {
-        let scalars = ScrubbedText.capped(self)
-        let ranges = EmailScanner.ranges(in: FoldedText(scalars))
-        guard !ranges.isEmpty || scalars.count < unicodeScalars.count else { return self }
-        return ScrubbedText.masking(scalars, ranges, with: replacement, truncated: scalars.count < unicodeScalars.count)
+        let scalars = Array(unicodeScalars)
+        return ScrubbedText.capped(ScrubbedText.masking(scalars, EmailScanner.ranges(in: FoldedText(scalars)), with: replacement))
     }
 }
 
 enum ScrubbedText {
     static let ellipsis = "…"
 
-    static func capped(_ text: String) -> [Unicode.Scalar] {
-        Array(text.unicodeScalars.prefix(AccountScrubber.maxLength))
+    static func capped(_ scalars: [Unicode.Scalar]) -> String {
+        var output = String.UnicodeScalarView()
+        output.append(contentsOf: scalars.prefix(AccountScrubber.maxLength))
+        if scalars.count > AccountScrubber.maxLength { output.append(contentsOf: ellipsis.unicodeScalars) }
+        return String(output)
     }
 
-    static func masking(_ scalars: [Unicode.Scalar], _ ranges: [Range<Int>], with mask: String, truncated: Bool) -> String {
-        var output = String.UnicodeScalarView()
+    static func masking(_ scalars: [Unicode.Scalar], _ ranges: [Range<Int>], with mask: String) -> [Unicode.Scalar] {
+        guard !ranges.isEmpty else { return scalars }
+        let replacement = Array(mask.unicodeScalars)
+        var output: [Unicode.Scalar] = []
+        output.reserveCapacity(scalars.count)
         var cursor = 0
         for range in merged(ranges) {
             output.append(contentsOf: scalars[cursor..<range.lowerBound])
-            output.append(contentsOf: mask.unicodeScalars)
+            output.append(contentsOf: replacement)
             cursor = range.upperBound
         }
         output.append(contentsOf: scalars[cursor...])
-        if truncated { output.append(contentsOf: ellipsis.unicodeScalars) }
-        return String(output)
+        return output
     }
 
     private static func merged(_ ranges: [Range<Int>]) -> [Range<Int>] {
@@ -154,12 +161,40 @@ enum EmailScanner {
 }
 
 struct LabelMatcher {
-    static let maxLabelLength = 256
-
     private struct Needle {
         let scalars: [Unicode.Scalar]
-        let anchorsStart: Bool
-        let anchorsEnd: Bool
+        let fallback: [Int]
+        let anchorsBoundaries: Bool
+        let isListNumber: Bool
+
+        init(_ scalars: [Unicode.Scalar]) {
+            self.scalars = scalars
+            var fallback = [Int](repeating: 0, count: scalars.count)
+            var matched = 0
+            for index in scalars.indices.dropFirst() {
+                while matched > 0, scalars[index] != scalars[matched] { matched = fallback[matched - 1] }
+                if scalars[index] == scalars[matched] { matched += 1 }
+                fallback[index] = matched
+            }
+            self.fallback = fallback
+            let spaceless = scalars.contains(where: LabelMatcher.isSpaceless) && scalars.allSatisfy { LabelMatcher.isSpaceless($0) || !ScrubbedText.isWord($0) }
+            anchorsBoundaries = !spaceless
+            isListNumber = scalars.count <= 3 && scalars.allSatisfy { ("0"..."9").contains($0) }
+        }
+
+        func matchEnds(in text: [Unicode.Scalar]) -> [Int] {
+            var ends: [Int] = []
+            var matched = 0
+            for (index, scalar) in text.enumerated() {
+                while matched > 0, scalar != scalars[matched] { matched = fallback[matched - 1] }
+                if scalar == scalars[matched] { matched += 1 }
+                if matched == scalars.count {
+                    ends.append(index + 1)
+                    matched = fallback[matched - 1]
+                }
+            }
+            return ends
+        }
     }
 
     private let needles: [Needle]
@@ -167,29 +202,21 @@ struct LabelMatcher {
     init(_ labels: [String]) {
         var seen = Set<[Unicode.Scalar]>()
         needles = labels.compactMap { label in
-            let source = label.unicodeScalars
-            var folded = FoldedText(Array(source.prefix(Self.maxLabelLength))).scalars
+            var folded = FoldedText(Array(label.unicodeScalars)).scalars
             while folded.first == " " { folded.removeFirst() }
             while folded.last == " " { folded.removeLast() }
             guard !folded.isEmpty, seen.insert(folded).inserted else { return nil }
-            let spaceless = folded.contains(where: Self.isSpaceless) && folded.allSatisfy { Self.isSpaceless($0) || !ScrubbedText.isWord($0) }
-            let truncated = source.dropFirst(Self.maxLabelLength).first != nil
-            return Needle(scalars: folded, anchorsStart: !spaceless, anchorsEnd: !spaceless && !truncated)
+            return Needle(folded)
         }
     }
 
     func ranges(in text: FoldedText) -> [Range<Int>] {
-        guard !needles.isEmpty else { return [] }
-        let folded = text.scalars
         var result: [Range<Int>] = []
-        for needle in needles where needle.scalars.count <= folded.count {
-            let label = needle.scalars
-            let isListNumber = label.count <= 3 && label.allSatisfy { ("0"..."9").contains($0) }
-            for start in 0...(folded.count - label.count) where folded[start] == label[0] && (!needle.anchorsStart || startsToken(folded, at: start)) {
-                let end = start + label.count
-                guard folded[start..<end].elementsEqual(label), !needle.anchorsEnd || endsToken(folded, at: end) else { continue }
-                let range = text.originalRange(start..<end)
-                if isListNumber, Self.isListMarker(range, in: text.original) { continue }
+        for needle in needles {
+            for end in needle.matchEnds(in: text.scalars) {
+                let range = text.originalRange((end - needle.scalars.count)..<end)
+                guard !needle.anchorsBoundaries || (startsToken(text.original, at: range.lowerBound) && endsToken(text.original, at: range.upperBound)) else { continue }
+                if needle.isListNumber, Self.isListMarker(range, in: text.original) { continue }
                 result.append(range)
             }
         }
@@ -206,12 +233,16 @@ struct LabelMatcher {
         spacelessScripts.contains { $0.contains(scalar.value) }
     }
 
-    private func startsToken(_ folded: [Unicode.Scalar], at index: Int) -> Bool {
-        index == 0 || !ScrubbedText.isWord(folded[index - 1]) || !ScrubbedText.isWord(folded[index])
+    private static func joins(_ before: Unicode.Scalar, _ after: Unicode.Scalar) -> Bool {
+        ScrubbedText.isWord(before) && ScrubbedText.isWord(after) && isSpaceless(before) == isSpaceless(after)
     }
 
-    private func endsToken(_ folded: [Unicode.Scalar], at index: Int) -> Bool {
-        index == folded.count || !ScrubbedText.isWord(folded[index]) || !ScrubbedText.isWord(folded[index - 1])
+    private func startsToken(_ original: [Unicode.Scalar], at index: Int) -> Bool {
+        index == 0 || !Self.joins(original[index - 1], original[index])
+    }
+
+    private func endsToken(_ original: [Unicode.Scalar], at index: Int) -> Bool {
+        index == original.count || !Self.joins(original[index - 1], original[index])
     }
 
     private static func isListMarker(_ range: Range<Int>, in original: [Unicode.Scalar]) -> Bool {

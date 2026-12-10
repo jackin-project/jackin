@@ -60,9 +60,41 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage("a \(token) b \(token)"), "a [REDACTED] b [REDACTED]")
     }
 
-    func testAMessageLongerThanTheCapIsCutBeforeAnyPatternRuns() {
+    private func capped(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.prefix(AccountScrubber.maxLength))) + ScrubbedText.ellipsis
+    }
+
+    func testASecretBeyondTheCapIsRedactedBeforeTheCutAndNeverReachesTheOutput() {
         let secret = "sk-" + String(repeating: "k", count: 20)
         let message = String(repeating: " ", count: AccountScrubber.maxLength) + secret
         XCTAssertEqual(LogRedaction.redactLogMessage(message), String(repeating: " ", count: AccountScrubber.maxLength) + ScrubbedText.ellipsis)
+    }
+
+    func testATokenStraddlingTheCapIsHiddenWhole() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        let cases: [(secret: String, masked: String)] = [
+            (jwt, "[REDACTED]"),
+            ("sk-" + String(repeating: "k", count: 40), "[REDACTED]"),
+            ("robin.e+work@example.co.uk", "[EMAIL]"),
+            ("/Users/robin/.claude/credentials.json", "[PATH]"),
+            ("account=robin-work-account-name", "account=[REDACTED]"),
+        ]
+        for (secret, masked) in cases {
+            for offset in [secret.unicodeScalars.count - 1, secret.unicodeScalars.count / 2, 3] {
+                let padding = String(repeating: " ", count: AccountScrubber.maxLength - offset)
+                let tail = " " + String(repeating: "x", count: 100)
+                let result = LogRedaction.redactLogMessage(padding + secret + tail)
+                XCTAssertEqual(result, capped(padding + masked + tail), "\(masked) at -\(offset)")
+            }
+        }
+    }
+
+    func testAMillionAdversarialScalarsAreRedactedInLinearTime() {
+        let inputs = [String(repeating: "eyJa.b ", count: 150_000), String(repeating: "a@", count: 500_000)]
+        let start = Date()
+        for input in inputs {
+            XCTAssertLessThanOrEqual(LogRedaction.redactLogMessage(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30)
     }
 }
