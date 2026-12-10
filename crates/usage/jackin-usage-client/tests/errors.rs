@@ -164,11 +164,43 @@ fn well_formed_readings_decode() {
 }
 
 #[test]
-fn a_reset_without_an_expiry_is_an_invalid_document() {
+fn a_reset_without_an_expiry_decodes_with_no_expiry() -> Result<(), ClientError> {
     let document = format!(
         r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"codex","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"full","remaining":1,"usable":true}}]}}}}]}}"#
     );
-    assert!(invalid(decode_details(document.as_bytes())));
+    let details = decode_details(document.as_bytes())?;
+    let grants = &details
+        .first()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "no account decoded".into(),
+        })?
+        .resets;
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].expires_at, None);
+    assert_eq!(grants[0].kind, "full");
+    assert_eq!(grants[0].remaining, 1);
+    assert!(grants[0].usable);
+    Ok(())
+}
+
+#[test]
+fn a_reset_without_an_expiry_does_not_hide_the_other_resets() -> Result<(), ClientError> {
+    let document = format!(
+        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"claude","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"weekly","remaining":2,"usable":true}},{{"kind":"full","remaining":1,"usable":false,"expiresAt":99}}]}}}}]}}"#
+    );
+    let details = decode_details(document.as_bytes())?;
+    let expiries: Vec<_> = details
+        .iter()
+        .flat_map(|d| &d.resets)
+        .map(|g| {
+            (
+                g.number,
+                g.expires_at.map(jackin_usage_client::UnixSeconds::get),
+            )
+        })
+        .collect();
+    assert_eq!(expiries, vec![(1, None), (2, Some(99))]);
+    Ok(())
 }
 
 #[test]
@@ -184,4 +216,91 @@ fn error_messages_escape_terminal_controls_from_outside_text() {
         after: std::time::Duration::from_millis(1500),
     };
     assert_eq!(timeout.to_string(), "jackin did not finish within 1.500s");
+}
+
+#[test]
+fn error_messages_escape_bidi_and_other_format_controls() {
+    for (c, escaped) in [
+        ('\u{061c}', "\\u{61c}"),
+        ('\u{200e}', "\\u{200e}"),
+        ('\u{200f}', "\\u{200f}"),
+        ('\u{202a}', "\\u{202a}"),
+        ('\u{202b}', "\\u{202b}"),
+        ('\u{202c}', "\\u{202c}"),
+        ('\u{202d}', "\\u{202d}"),
+        ('\u{202e}', "\\u{202e}"),
+        ('\u{2066}', "\\u{2066}"),
+        ('\u{2067}', "\\u{2067}"),
+        ('\u{2068}', "\\u{2068}"),
+        ('\u{2069}', "\\u{2069}"),
+        ('\u{feff}', "\\u{feff}"),
+    ] {
+        let message = ClientError::Failed {
+            code: 1,
+            stderr: format!("abc{c}def"),
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            format!("jackin failed with exit code 1: abc{escaped}def")
+        );
+    }
+    let path = ClientError::NotExecutable {
+        path: "/bin/x\u{202e}gpj".into(),
+        reason: "r\u{2066}".into(),
+    }
+    .to_string();
+    assert!(
+        !path.contains('\u{202e}') && !path.contains('\u{2066}'),
+        "{path}"
+    );
+}
+
+#[test]
+fn unknown_reading_kinds_are_tolerated_whatever_their_field_types() {
+    for reading in [
+        r#"{"kind":"history","status":3}"#,
+        r#"{"kind":"history","used":{"nested":[1,2]},"expires_at":"soon","rolled_over":"yes"}"#,
+        r#"{"kind":"history","utilization":"high","exponent":"two","resets_at":null}"#,
+        r#"{"kind":"history","unit":7,"label":[],"currency":false}"#,
+    ] {
+        let decoded = decode_snapshot(with_reading(reading).as_bytes());
+        let kind = decoded
+            .ok()
+            .and_then(|s| s.accounts.into_iter().next())
+            .and_then(|a| a.usage)
+            .and_then(|u| u.resources.into_iter().next())
+            .map(|r| r.reading);
+        assert_eq!(
+            kind,
+            Some(jackin_usage_client::Reading::Unknown {
+                kind: "history".into()
+            }),
+            "{reading}"
+        );
+    }
+}
+
+#[test]
+fn a_reading_without_a_string_kind_is_still_invalid() {
+    for reading in [r#"{"status":3}"#, r#"{"kind":5}"#, "[]", r#""quota""#] {
+        assert!(
+            invalid(decode_snapshot(with_reading(reading).as_bytes())),
+            "{reading}"
+        );
+    }
+}
+
+#[test]
+fn known_kinds_keep_strict_field_types() {
+    for reading in [
+        r#"{"kind":"consumption","status":3}"#,
+        r#"{"kind":"offer","label":4}"#,
+        r#"{"kind":"amount","exponent":"2"}"#,
+    ] {
+        assert!(
+            invalid(decode_snapshot(with_reading(reading).as_bytes())),
+            "{reading}"
+        );
+    }
 }
