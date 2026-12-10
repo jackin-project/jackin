@@ -189,6 +189,9 @@ final class AccountConcealmentTests: XCTestCase {
         let scrubber = AccountConcealment.accounts.scrubber(labels: ["山田太郎", "Alex"])
         let text = String(repeating: "＠ａ\u{200B}ﬁ山", count: 4_000)
         let scrubbed = scrubber.scrub(text)
-        XCTAssertFalse(scrubbed.contains("＠"))
+        XCTAssertFalse(scrubbed.contains("ａ"))
+        XCTAssertFalse(scrubbed.contains("ﬁ"))
+        XCTAssertFalse(scrubbed.contains("山"))
+        XCTAssertFalse(scrubbed.contains("a"))
     }
 }
