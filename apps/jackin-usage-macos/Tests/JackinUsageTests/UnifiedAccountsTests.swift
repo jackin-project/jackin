@@ -250,7 +250,7 @@ final class UnifiedAccountsTests: QuietWindowTestCase {
                 let id = "claude@\(index + 1)"
                 dataStore.snapshots[id] = ProviderSnapshot(providerID: id, displayName: "Claude", plan: plan, lines: [])
             }
-            return dataStore.plan(of: unified)
+            return dataStore.concealed.plan(of: unified)
         }
         XCTAssertEqual(plans(Array(repeating: "Team 5x", count: 5)), "Team 5x")
         XCTAssertEqual(plans(["Ultra", "Team 5x", "Team 5x", "Team 5x", "Team 5x"]), "Multiple")

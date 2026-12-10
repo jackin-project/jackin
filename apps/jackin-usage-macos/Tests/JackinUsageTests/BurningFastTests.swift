@@ -81,7 +81,7 @@ final class BurningFastTests: XCTestCase {
                 refreshedAt: clock.now
             )
         }
-        func listed() -> [PriorityItem] { store.priorityBoard(in: [group], now: clock.now).attention }
+        func listed() -> [PriorityItem] { store.concealed.priorityBoard(in: [group], now: clock.now).attention }
 
         XCTAssertTrue(store.showsBurningFast)
         read()

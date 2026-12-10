@@ -30,6 +30,14 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage("no address @ here"), "no address @ here")
     }
 
+    func testAccountLabelsNeverReachTheLogInAnyForm() {
+        AppLog.conceal(labels: ["Quinta", "Ledger  Team "])
+        XCTAssertEqual(
+            AppLog.redacted("refresh failed for QUINTA (quinta-prod), ledger team"),
+            "refresh failed for \(AccountConcealment.mask) (\(AccountConcealment.mask)-prod), \(AccountConcealment.mask)"
+        )
+    }
+
     func testRedactLogMessageVolumesAndLibraryPaths() {
         XCTAssertEqual(
             LogRedaction.redactLogMessage("read /Volumes/Backup/robin/.claude and /Library/Keychains/login.keychain-db failed"),

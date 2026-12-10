@@ -41,6 +41,15 @@ final class AccountDetailsStoreTests: XCTestCase {
         AccountDetailsStore(source: StubDetails(handler: handler), now: { [asOf] in asOf })
     }
 
+    private func usage(_ concealment: AccountConcealment, labels: [String] = []) -> ConcealedUsage {
+        let runtimes = labels.enumerated().map { index, label in
+            StubRuntime(provider: Provider(id: "claude@\(index)", kind: .claude, accountLabel: label), descriptors: []) { _ in
+                .failure(RefreshFailure(message: "", logMessage: ""))
+            }
+        }
+        return WidgetDataStore(registry: .from(runtimes), providers: runtimes, defaults: isolatedDefaults()).concealed(under: concealment)
+    }
+
     func testLoadedHistoryAndPeriodSpendReachTheRowsTheAccountPageRenders() async throws {
         let codex = Provider(id: "codex@00000002", kind: .codex)
         let openrouter = Provider(id: "openrouter@00000014", kind: .openrouter)
@@ -74,7 +83,7 @@ final class AccountDetailsStoreTests: XCTestCase {
     func testDetailsWithoutHistoryRenderNoRows() async {
         let store = makeStore { input($0, lines: ["Plan · Pro"]) }
         await store.load(account)
-        XCTAssertEqual(store.details(for: account)?.lines, ["Plan · Pro"])
+        XCTAssertEqual(store.lines(for: account, in: usage(.off)), ["Plan · Pro"])
         XCTAssertEqual(store.historyRows(for: account, provider: Provider(id: "codex@00000002", kind: .codex)).count, 0)
     }
 
@@ -91,31 +100,32 @@ final class AccountDetailsStoreTests: XCTestCase {
         await store.load(account)
         await store.load(fresh)
 
-        XCTAssertEqual(store.details(for: account)?.lines, ["loaded"], "a loaded account keeps its details")
-        XCTAssertNil(store.phases[fresh], "an account that never loaded goes back to no phase, not failed")
+        XCTAssertEqual(store.lines(for: account, in: usage(.off)), ["loaded"], "a loaded account keeps its details")
+        XCTAssertNil(store.status(for: fresh), "an account that never loaded goes back to no phase, not failed")
     }
 
     func testAnOrdinaryFailureStillShowsTheMessage() async {
         struct Boom: LocalizedError { var errorDescription: String? { "boom" } }
         let store = makeStore { _ in throw Boom() }
         await store.load(account)
-        XCTAssertEqual(store.phases[account], .failed("boom"))
+        XCTAssertEqual(store.status(for: account), .failed)
+        XCTAssertEqual(store.failure(for: account, in: usage(.off)), "boom")
     }
 
     func testPrivacyModeScrubsLabelsAndAddressesOutOfTheFailureAndTheDetailLines() async {
         struct Leaky: LocalizedError { var errorDescription: String? { "jackin could not read Müller@x.com (Work) in the network" } }
         let failing = makeStore { _ in throw Leaky() }
         await failing.load(account)
-        let privacy = AccountConcealment.accounts.scrubber(labels: ["work"])
-        XCTAssertEqual(failing.failure(for: account, scrubber: privacy), "jackin could not read \(AccountConcealment.mask) (\(AccountConcealment.mask)) in the network")
-        XCTAssertEqual(failing.failure(for: account, scrubber: .off), "jackin could not read Müller@x.com (Work) in the network")
-        XCTAssertNil(failing.failure(for: UUID(), scrubber: privacy), "an account with no failed load has no error text")
+        let privacy = usage(.accounts, labels: ["work"])
+        XCTAssertEqual(failing.failure(for: account, in: privacy), "jackin could not read \(AccountConcealment.mask) (\(AccountConcealment.mask)) in the network")
+        XCTAssertEqual(failing.failure(for: account, in: usage(.off)), "jackin could not read Müller@x.com (Work) in the network")
+        XCTAssertNil(failing.failure(for: UUID(), in: privacy), "an account with no failed load has no error text")
 
         let loaded = makeStore { id in input(id, lines: ["Signed in as me@x.com", "Work plan"]) }
         await loaded.load(account)
-        XCTAssertNil(loaded.failure(for: account, scrubber: privacy))
-        XCTAssertEqual(loaded.lines(for: account, scrubber: privacy), ["Signed in as \(AccountConcealment.mask)", "\(AccountConcealment.mask) plan"])
-        XCTAssertEqual(loaded.lines(for: account, scrubber: .off), ["Signed in as me@x.com", "Work plan"])
+        XCTAssertNil(loaded.failure(for: account, in: privacy))
+        XCTAssertEqual(loaded.lines(for: account, in: privacy), ["Signed in as \(AccountConcealment.mask)", "\(AccountConcealment.mask) plan"])
+        XCTAssertEqual(loaded.lines(for: account, in: usage(.off)), ["Signed in as me@x.com", "Work plan"])
     }
 
     func testALoadThatFinishesAfterPruneDoesNotReinsertTheAccount() async {
@@ -131,14 +141,13 @@ final class AccountDetailsStoreTests: XCTestCase {
             if waiting == 0 { try? await Task.sleep(for: .milliseconds(10)) }
         }
         XCTAssertEqual(waiting, 1, "the load is suspended in the source")
-        XCTAssertEqual(store.phases[account], .loading)
+        XCTAssertEqual(store.status(for: account), .loading)
 
         store.prune(keeping: [])
         await gate.open()
         await task.value
 
-        XCTAssertNil(store.phases[account])
-        XCTAssertTrue(store.phases.isEmpty)
+        XCTAssertNil(store.status(for: account))
     }
 
     func testAnInvalidatedAccountReloadsOnceTheNextTimeStaleAccountsAreReloaded() async {
@@ -153,7 +162,7 @@ final class AccountDetailsStoreTests: XCTestCase {
 
         store.invalidate(account)
         await store.reloadStale()
-        XCTAssertEqual(store.details(for: account)?.lines, ["call 2"])
+        XCTAssertEqual(store.lines(for: account, in: usage(.off)), ["call 2"])
         await store.reloadStale()
         XCTAssertEqual(calls.value, 2, "the reload clears the stale mark")
     }
@@ -169,7 +178,7 @@ final class AccountDetailsStoreTests: XCTestCase {
         store.prune(keeping: [])
         await store.reloadStale()
         XCTAssertEqual(calls.value, 1)
-        XCTAssertTrue(store.phases.isEmpty)
+        XCTAssertNil(store.status(for: account))
     }
 
     func testStartingATerminalActionMarksThatAccountStaleInTheContainer() async {

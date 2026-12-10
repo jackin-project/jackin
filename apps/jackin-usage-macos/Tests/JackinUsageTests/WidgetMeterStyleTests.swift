@@ -17,13 +17,13 @@ final class WidgetMeterStyleTests: XCTestCase {
         for item in cases {
             let (store, descriptor) = await makeStore(format: item.format, used: item.used, limit: item.limit)
 
-            let remaining = store.data(for: descriptor)
+            let remaining = store.concealed.data(for: descriptor)
             XCTAssertEqual(remaining.valueText, item.remaining, item.name)
             XCTAssertEqual(barValue(remaining.dashboardRow()), item.remaining, item.name)
             XCTAssertEqual(remaining.fraction, 1 - item.used / item.limit, accuracy: 0.0001, item.name)
 
             store.meterStyle = .used
-            let used = store.data(for: descriptor)
+            let used = store.concealed.data(for: descriptor)
             XCTAssertEqual(used.valueText, item.consumed, item.name)
             XCTAssertEqual(barValue(used.dashboardRow()), item.consumed, item.name)
             XCTAssertEqual(used.fraction, item.used / item.limit, accuracy: 0.0001, item.name)
@@ -41,7 +41,7 @@ final class WidgetMeterStyleTests: XCTestCase {
                 (.used, usedText)
             ] {
                 store.meterStyle = mode
-                let data = store.data(for: descriptor)
+                let data = store.concealed.data(for: descriptor)
                 XCTAssertEqual(data.used, clamped, suite)
                 XCTAssertEqual(data.valueText, value, suite)
                 XCTAssertEqual(data.dashboardRow().mark, .bar(fill: mode == .remaining ? 1 - clamped / 100 : clamped / 100, severity: clamped == 100 ? .critical : .normal, value: value, reset: nil, isUsedUp: clamped == 100), suite)

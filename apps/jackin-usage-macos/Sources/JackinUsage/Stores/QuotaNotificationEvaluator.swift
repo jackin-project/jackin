@@ -9,11 +9,11 @@ final class QuotaNotificationEvaluator {
     private var notificationState: [String: NotificationState] = [:]
     private var spendPrimed = false
     private var spendFired: Set<SpendWindow> = []
-    private let post: @MainActor (String, String, String, String) async -> Bool
+    private let post: @MainActor (String, @MainActor () -> NotificationText?) async -> Bool
 
     init(
-        post: @escaping @MainActor (String, String, String, String) async -> Bool = { idPrefix, title, subtitle, body in
-            await AppNotifications.shared.post(idPrefix: idPrefix, title: title, subtitle: subtitle, body: body)
+        post: @escaping @MainActor (String, @MainActor () -> NotificationText?) async -> Bool = { idPrefix, compose in
+            await AppNotifications.shared.post(idPrefix: idPrefix, compose: compose)
         }
     ) {
         self.post = post
@@ -24,8 +24,7 @@ final class QuotaNotificationEvaluator {
         data: (WidgetDescriptor) -> WidgetData,
         isOn: (PaceMilestone) -> Bool,
         now: Date,
-        providerName: @MainActor (String) -> String,
-        scrubber: AccountScrubber
+        subtitle: @MainActor (WidgetDescriptor) -> String
     ) async {
         let metrics = descriptors.map { ($0, data($0)) }.filter { $0.1.isBounded }
         var nextState: [String: NotificationState] = [:]
@@ -49,7 +48,7 @@ final class QuotaNotificationEvaluator {
                     continue
                 }
                 let delivered = isOn(milestone)
-                    ? await deliver(milestone, data: data, providerID: descriptor.providerID, providerName: providerName, scrubber: scrubber)
+                    ? await deliver(milestone, data: data, descriptor: descriptor, subtitle: subtitle)
                     : false
                 if delivered {
                     if milestone.isPace { paceDelivered = true }
@@ -72,11 +71,9 @@ final class QuotaNotificationEvaluator {
         notificationState = nextState
     }
 
-    func evaluateSpend(
-        _ allSpend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date, scrubber: AccountScrubber
-    ) async {
-        guard !allSpend.isEmpty else { return }
-        let spend = allSpend.concealing(scrubber)
+    func evaluateSpend(_ current: @MainActor () -> SpendFirst, lead: TimeInterval, isOn: Bool, now: Date) async {
+        let spend = current()
+        guard !spend.isEmpty else { return }
         let eligible = spend.imminent(within: lead, now: now)
         guard spendPrimed else {
             spendPrimed = true
@@ -85,26 +82,34 @@ final class QuotaNotificationEvaluator {
         }
         spendFired.formIntersection(spend.rows.map(\.window))
         guard isOn else { return }
-        for row in eligible where !spendFired.contains(row.window) {
-            let subtitle = [row.providerName, row.accountLabel].filter { !$0.isEmpty }.joined(separator: " ")
-            let delivered = await post(
-                "spend.\(row.account.uuidString)", PaceMilestone.useItOrLoseIt.notificationTitle,
-                subtitle, "\(row.spendable) · \(row.deadline)"
-            )
-            if delivered { spendFired.insert(row.window) }
+        for window in eligible.map(\.window) where !spendFired.contains(window) {
+            let delivered = await post("spend.\(window.account.uuidString)") {
+                current().rows.first { $0.window == window }.map { row in
+                    NotificationText(
+                        title: PaceMilestone.useItOrLoseIt.notificationTitle,
+                        subtitle: [row.providerName, row.accountLabel].filter { !$0.isEmpty }.joined(separator: " "),
+                        body: "\(row.spendable) · \(row.deadline)"
+                    )
+                }
+            }
+            if delivered { spendFired.insert(window) }
         }
     }
 
     private func deliver(
         _ milestone: PaceMilestone,
         data: WidgetData,
-        providerID: String,
-        providerName: @MainActor (String) -> String,
-        scrubber: AccountScrubber
+        descriptor: WidgetDescriptor,
+        subtitle: @MainActor (WidgetDescriptor) -> String
     ) async -> Bool {
-        let subtitle = scrubber.scrub("\(providerName(providerID)) \(data.title)")
-        return await post(
-            "\(providerID).\(milestone.rawValue)", milestone.notificationTitle, subtitle, scrubber.scrub(milestone.body(data.priorityLimits))
-        )
+        await post("\(descriptor.providerID).\(milestone.rawValue)") {
+            NotificationText(title: milestone.notificationTitle, subtitle: subtitle(descriptor), body: milestone.body(data.priorityLimits))
+        }
     }
+}
+
+struct NotificationText: Equatable, Sendable {
+    let title: String
+    let subtitle: String
+    let body: String
 }

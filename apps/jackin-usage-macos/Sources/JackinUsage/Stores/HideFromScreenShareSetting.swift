@@ -14,6 +14,7 @@ final class HideFromScreenShareSetting {
         didSet {
             guard isEnabled != oldValue else { return }
             defaults.set(isEnabled, forKey: Self.key)
+            if isEnabled { onConceal() }
         }
     }
 
@@ -21,9 +22,11 @@ final class HideFromScreenShareSetting {
     var concealment: AccountConcealment { isEnabled ? .accounts : .off }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let onConceal: @MainActor () -> Void
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, onConceal: @escaping @MainActor () -> Void = {}) {
         self.defaults = defaults
+        self.onConceal = onConceal
         isEnabled = defaults.bool(forKey: Self.key)
     }
 }

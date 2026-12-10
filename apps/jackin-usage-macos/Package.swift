@@ -5,8 +5,6 @@
 import Foundation
 import PackageDescription
 
-// The environment variable asks for the FFI targets; they load only when what they point at exists, so the variable alone
-// never stops the package from resolving.
 let ffiArtifacts = ["Sources/JackinUsageBindings", "../../target/xcframework/JackinUsageFFI.xcframework"]
 let ffiEnabled = Context.environment["JACKIN_USAGE_FFI"] != nil
     && ffiArtifacts.allSatisfy { FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/\($0)") }

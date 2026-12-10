@@ -7,10 +7,11 @@ struct AccountActionsCard: View {
     let providerID: String
     let runner: any TerminalActionRunning
     @Binding var failure: String?
-    let scrubber: AccountScrubber
+    @Environment(WidgetDataStore.self) private var dataStore
 
     @State private var isRenaming = false
     @State private var label = ""
+    @State private var submittedLabel = ""
     @State private var confirmsRemoval = false
 
     var body: some View {
@@ -27,7 +28,7 @@ struct AccountActionsCard: View {
             }
             .cardSurface()
             if let failure {
-                Text(scrubber.scrub(failure))
+                Text(dataStore.concealed.actionFailure(failure, naming: [label, submittedLabel]))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.notice)
                     .padding(.horizontal, 4)
@@ -59,6 +60,7 @@ struct AccountActionsCard: View {
 
     private func submitRename() {
         guard !trimmedLabel.isEmpty else { return }
+        submittedLabel = trimmedLabel
         start(.rename(providerID: providerID, label: trimmedLabel))
         isRenaming = false
     }
