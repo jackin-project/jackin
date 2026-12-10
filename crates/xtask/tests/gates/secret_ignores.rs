@@ -318,3 +318,57 @@ fn an_unparsable_gitleaks_config_fails() -> TestResult {
     assert_eq!(run(&workspace, &base)?.len(), 1);
     Ok(())
 }
+
+fn run_default(workspace: &Workspace) -> Result<Vec<Violation>, Box<dyn Error>> {
+    Ok(SecretIgnoresCheck::default_branch().run(&workspace.repo()?))
+}
+
+#[test]
+fn an_unpinned_run_measures_against_origin_main_and_rejects_a_branch_commit() -> TestResult {
+    let (workspace, base) = committed()?;
+    git(
+        &workspace,
+        &["update-ref", "refs/remotes/origin/main", &base],
+    )?;
+    workspace.write("src/lib.txt", "branch work\n")?;
+    let branch = commit(&workspace, "branch work")?;
+    workspace.write(
+        ".gitleaksignore",
+        &format!("{base}:a.ts:github-pat:1\n{branch}:a.ts:github-pat:1\n"),
+    )?;
+    assert_eq!(lines_found(&run_default(&workspace)?), [2]);
+    Ok(())
+}
+
+#[test]
+fn an_unpinned_run_follows_the_remote_default_branch() -> TestResult {
+    let (workspace, base) = committed()?;
+    git(
+        &workspace,
+        &["update-ref", "refs/remotes/origin/trunk", &base],
+    )?;
+    git(
+        &workspace,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    )?;
+    workspace.write("src/lib.txt", "branch work\n")?;
+    let branch = commit(&workspace, "branch work")?;
+    workspace.write(".gitleaksignore", &format!("{branch}:a.ts:github-pat:1\n"))?;
+    assert_eq!(lines_found(&run_default(&workspace)?), [1]);
+    Ok(())
+}
+
+#[test]
+fn an_unpinned_run_without_a_remote_default_branch_fails_instead_of_using_head() -> TestResult {
+    let (workspace, id) = committed()?;
+    workspace.write(".gitleaksignore", &format!("{id}:a.ts:github-pat:1\n"))?;
+    let violations = run_default(&workspace)?;
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].path, None);
+    assert!(violations[0].message.contains("origin/main"));
+    Ok(())
+}

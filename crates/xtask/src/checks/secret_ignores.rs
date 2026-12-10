@@ -22,37 +22,56 @@ pub const GITLEAKS_CONFIG_FILE: &str = ".gitleaks.toml";
 
 pub const POLICY_REF_ENV: &str = "SECRETS_POLICY_REF";
 
+const DEFAULT_BASE: &str = "origin/main";
+
 const COMMIT_ID_LEN: usize = 40;
 
 const CONFIG_KEYS: [&str; 5] = ["title", "description", "minVersion", "extend", "allowlists"];
 
 #[derive(Clone, Debug, Default)]
+enum Base {
+    #[default]
+    Environment,
+    DefaultBranch,
+    Explicit(String),
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct SecretIgnoresCheck {
-    base: Option<String>,
+    base: Base,
 }
 
 impl SecretIgnoresCheck {
     #[must_use]
     pub const fn production() -> Self {
-        Self { base: None }
+        Self {
+            base: Base::Environment,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_branch() -> Self {
+        Self {
+            base: Base::DefaultBranch,
+        }
     }
 
     #[must_use]
     pub fn against(base: impl Into<String>) -> Self {
         Self {
-            base: Some(base.into()),
+            base: Base::Explicit(base.into()),
         }
     }
 
-    fn base(&self) -> String {
-        self.base
-            .clone()
-            .or_else(|| {
-                std::env::var(POLICY_REF_ENV)
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            })
-            .unwrap_or_else(|| "HEAD".to_owned())
+    fn base(&self, root: &Path) -> String {
+        match &self.base {
+            Base::Explicit(base) => base.clone(),
+            Base::Environment => std::env::var(POLICY_REF_ENV)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| default_base(root)),
+            Base::DefaultBranch => default_base(root),
+        }
     }
 }
 
@@ -64,7 +83,7 @@ impl Check for SecretIgnoresCheck {
     fn run(&self, repo: &Repo) -> Vec<Violation> {
         let mut policy = Policy {
             root: repo.root(),
-            base: self.base(),
+            base: self.base(repo.root()),
             history: None,
             violations: Vec::new(),
         };
@@ -74,6 +93,24 @@ impl Check for SecretIgnoresCheck {
         policy.dir_ignore_file();
         policy.config_file();
         sorted(policy.violations)
+    }
+}
+
+fn default_base(root: &Path) -> String {
+    let output = capture(
+        without_git_env(&mut Command::new("git"))
+            .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .current_dir(root),
+    );
+    match output {
+        Ok(output) if output.status.success() => {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if name.starts_with("origin/") && !name.starts_with('-') {
+                return name;
+            }
+            DEFAULT_BASE.to_owned()
+        }
+        _ => DEFAULT_BASE.to_owned(),
     }
 }
 
@@ -148,7 +185,7 @@ impl Policy<'_> {
         self.git(&["rev-parse", "--verify", "--end-of-options", &spec])
             .map_err(|_| {
                 format!(
-                    "cannot resolve the policy base {}; set {POLICY_REF_ENV} to a commit that exists",
+                    "cannot resolve the policy base {}; fetch it (`git fetch origin`) or set {POLICY_REF_ENV} to a commit that exists",
                     self.base
                 )
             })

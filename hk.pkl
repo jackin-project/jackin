@@ -53,7 +53,7 @@ hooks {
   }
   ["pre-push"] {
     steps {
-      ["betterleaks-history"] { check = "betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"HEAD --not --remotes\"" }
+      ["betterleaks-history"] { check = "betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m HEAD --not --remotes\"" }
       ["xtask-ci"] { check = "mise run ci:fast" }
     }
   }
