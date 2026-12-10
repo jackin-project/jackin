@@ -29,4 +29,16 @@ final class HideFromScreenShareSettingTests: XCTestCase {
         setting.isEnabled = false
         XCTAssertEqual(defaults.object(forKey: "hideUsageWhileScreenSharing") as? Bool, false)
     }
+
+    func testTurningPrivacyModeOnWithdrawsWhatWasAlreadyShown() {
+        var withdrawals = 0
+        let setting = HideFromScreenShareSetting(defaults: isolatedDefaults()) { withdrawals += 1 }
+        setting.isEnabled = true
+        setting.isEnabled = true
+        XCTAssertEqual(withdrawals, 1)
+        setting.isEnabled = false
+        XCTAssertEqual(withdrawals, 1, "turning it off shows nothing new to withdraw")
+        setting.isEnabled = true
+        XCTAssertEqual(withdrawals, 2)
+    }
 }

@@ -24,7 +24,7 @@ struct MenuBarContent: Equatable {
     }
 }
 
-extension WidgetDataStore {
+extension ConcealedUsage {
     func menuBarFamilies(using layout: LayoutStore) -> [DashboardFamily] {
         let selected = Set(layout.state.menuBarSelections.values.joined())
         return families(in: layout.displayGroups, keeping: selected)

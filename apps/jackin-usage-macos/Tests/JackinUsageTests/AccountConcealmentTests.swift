@@ -25,13 +25,53 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual(scrubber.scrub("robin.e is signed out"), "\(mask) is signed out")
     }
 
-    func testTokenBoundariesCoverLettersDigitsAndTheJoiningPunctuation() {
-        let scrubber = AccountConcealment.accounts.scrubber(labels: ["work"])
-        for text in ["work_2", "my-work", "work+tag", "a.work", "work.com", "Arbeit-work-ß", "WORKS", "ünwork"] {
+    func testPunctuationInsideAWordIsATokenBoundary() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Alex"])
+        XCTAssertEqual(scrubber.scrub("deploy alex-prod now"), "deploy \(mask)-prod now")
+        XCTAssertEqual(scrubber.scrub("alex.smith, alex_2, alex+tag"), "\(mask).smith, \(mask)_2, \(mask)+tag")
+        for text in ["Alexander", "ALEXA", "malex", "alex2", "Älexa"] {
             XCTAssertEqual(scrubber.scrub(text), text, text)
         }
-        XCTAssertEqual(scrubber.scrub("(work)"), "(\(mask))")
-        XCTAssertEqual(scrubber.scrub("\"work\", work: work; work"), "\"\(mask)\", \(mask): \(mask); \(mask)")
+        XCTAssertEqual(scrubber.scrub("(alex)"), "(\(mask))")
+        XCTAssertEqual(scrubber.scrub("\"alex\", alex: alex; alex's"), "\"\(mask)\", \(mask): \(mask); \(mask)'s")
+    }
+
+    func testLabelsMatchAfterWidthCaseDiacriticAndWhitespaceFolding() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Alex", "Work  Account", "Müller ", "  Team\tOne"])
+        XCTAssertEqual(scrubber.scrub("signed in as ＡＬＥＸ"), "signed in as \(mask)")
+        XCTAssertEqual(scrubber.scrub("Work Account expired; work\n  account too"), "\(mask) expired; \(mask) too")
+        XCTAssertEqual(scrubber.scrub("muller, MÜLLER, Mu\u{308}ller"), "\(mask), \(mask), \(mask)")
+        XCTAssertEqual(scrubber.scrub("team one is out"), "\(mask) is out")
+    }
+
+    func testOnlyAShortNumberAtALineStartBeforeAFullStopReadsAsAListMarker() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["12345", "7"])
+        XCTAssertEqual(scrubber.scrub("12345. Burn weekly first"), "\(mask). Burn weekly first")
+        XCTAssertEqual(scrubber.scrub("7. Burn weekly first\nthen 7. resets"), "7. Burn weekly first\nthen \(mask). resets")
+        XCTAssertEqual(scrubber.scrub("7.5 left"), "\(mask).5 left")
+    }
+
+    func testEmailAddressesWithEveryLocalPartCharacterAreHidden() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: [])
+        XCTAssertEqual(scrubber.scrub("mail o'brien@x.com today"), "mail \(mask) today")
+        XCTAssertEqual(scrubber.scrub("to jane!doe@x.com, {ops}@corp"), "to \(mask), \(mask)")
+        XCTAssertEqual(scrubber.scrub("<a#b$c%d&e*f=g?h^i`j|k~l@host-1.example>"), "<\(mask)>")
+        XCTAssertEqual(LogRedaction.redactLogMessage("refresh for o'brien@x.com"), "refresh for [EMAIL]")
+    }
+
+    func testScanningLongTextStaysLinearAndCapsItsLength() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["alex", "work account"])
+        let plain = String(repeating: "a", count: 20_000)
+        let ats = String(repeating: "a@", count: 10_000)
+        let start = Date()
+        let scrubbedPlain = scrubber.scrub(plain)
+        let scrubbedAts = scrubber.scrub(ats)
+        let loggedAts = ats.replacingEmailAddresses(with: "[EMAIL]")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(scrubbedPlain.unicodeScalars.count, AccountScrubber.maxLength + 1)
+        XCTAssertTrue(scrubbedPlain.hasSuffix(ScrubbedText.ellipsis))
+        XCTAssertFalse(scrubbedAts.contains("a@a"))
+        XCTAssertFalse(loggedAts.contains("a@a"))
     }
 
     func testPrivacyModeHidesAnyEmailAddressIncludingUnicodeAndDotlessOnes() {

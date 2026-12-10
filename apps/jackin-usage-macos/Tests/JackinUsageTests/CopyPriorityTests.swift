@@ -62,8 +62,8 @@ final class CopyPriorityTests: XCTestCase {
                 run: "next", recommendation: "2. Move Work next"
             ),
         ])
-        XCTAssertEqual(store.priorityCopyText(concealment: .off), "1. Burn robin@example.com weekly first\n2. Move Work next")
-        XCTAssertEqual(store.priorityCopyText(concealment: .accounts), "1. Burn ••• weekly first\n2. Move ••• next")
+        XCTAssertEqual(store.concealed(under: .off).priorityCopyText, "1. Burn robin@example.com weekly first\n2. Move Work next")
+        XCTAssertEqual(store.concealed(under: .accounts).priorityCopyText, "1. Burn ••• weekly first\n2. Move ••• next")
     }
 
     func testPrivacyModeScrubsEveryAccountLabelNotOnlyEmails() throws {
@@ -109,9 +109,9 @@ final class CopyPriorityTests: XCTestCase {
     func testThePriorityBoardScrubsSpendableValuesInPrivacyMode() {
         let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults())
         store.spendFirst = SpendFirst(SpendFirstFixture.rows)
-        let plain = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt)
+        let plain = store.concealed.priorityBoard(in: [], now: SpendFirstFixture.generatedAt)
         XCTAssertTrue(plain.spendFirst.rows.contains { $0.accountLabel == "default" })
-        let concealed = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, concealment: .accounts)
+        let concealed = store.concealed(under: .accounts).priorityBoard(in: [], now: SpendFirstFixture.generatedAt)
         XCTAssertEqual(concealed.spendFirst.rows.count, 17)
         XCTAssertTrue(concealed.spendFirst.rows.allSatisfy { $0.accountLabel.isEmpty })
         for row in SpendFirstFixture.rows {
@@ -124,8 +124,8 @@ final class CopyPriorityTests: XCTestCase {
     func testTheStoreAlwaysFeedsThePriorityBoardAndHidesEmailsOnRequest() {
         let store = WidgetDataStore.forTesting([], defaults: isolatedDefaults())
         store.spendFirst = SpendFirst(SpendFirstFixture.rows)
-        XCTAssertEqual(store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt).spendFirst.rows.count, 17)
-        let shared = store.priorityBoard(in: [], now: SpendFirstFixture.generatedAt, concealment: .emails)
+        XCTAssertEqual(store.concealed.priorityBoard(in: [], now: SpendFirstFixture.generatedAt).spendFirst.rows.count, 17)
+        let shared = store.concealed(under: .emails).priorityBoard(in: [], now: SpendFirstFixture.generatedAt)
         XCTAssertFalse(shared.spendFirst.rows.contains { $0.accountLabel.contains("@") })
         XCTAssertEqual(shared.summary, .listed)
     }

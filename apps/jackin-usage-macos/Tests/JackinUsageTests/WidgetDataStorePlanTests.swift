@@ -19,12 +19,12 @@ final class WidgetDataStorePlanTests: XCTestCase {
         let id = provider.id
 
         await store.refreshAll()
-        XCTAssertEqual(store.plan(for: id), "SuperGrok Business")
-        XCTAssertEqual(store.notice(for: id), "Team accounts have no personal quota.")
+        XCTAssertEqual(store.concealed.plan(for: id), "SuperGrok Business")
+        XCTAssertEqual(store.concealed.notice(for: id), "Team accounts have no personal quota.")
 
         await store.refreshAll(force: true)
-        XCTAssertEqual(store.notice(for: id), "The provider request failed (HTTP 500).",
+        XCTAssertEqual(store.concealed.notice(for: id), "The provider request failed (HTTP 500).",
                        "a failed refresh shows its error, not the last snapshot's notice")
-        XCTAssertEqual(store.plan(for: id), "SuperGrok Business")
+        XCTAssertEqual(store.concealed.plan(for: id), "SuperGrok Business")
     }
 }

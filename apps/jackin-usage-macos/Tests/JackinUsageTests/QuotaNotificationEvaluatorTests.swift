@@ -15,8 +15,11 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
     private var posts: [(idPrefix: String, title: String, subtitle: String, body: String)] = []
     private var delivers = true
     private var on = Set(PaceMilestone.allCases)
-    private lazy var evaluator = QuotaNotificationEvaluator { [unowned self] idPrefix, title, subtitle, body in
-        self.posts.append((idPrefix, title, subtitle, body))
+    private var beforeCompose: () -> Void = {}
+    private lazy var evaluator = QuotaNotificationEvaluator { [unowned self] idPrefix, compose in
+        self.beforeCompose()
+        guard let text = compose() else { return false }
+        self.posts.append((idPrefix, text.title, text.subtitle, text.body))
         return self.delivers
     }
 
@@ -34,13 +37,21 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
     private func evaluate(
         _ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil, scrubber: AccountScrubber = .off
     ) async {
+        await evaluate(readings, at: now) { scrubber }
+    }
+
+    private func evaluate(
+        _ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil, scrubbing current: () -> AccountScrubber
+    ) async {
         await evaluator.evaluate(
             readings.map { WidgetDescriptor(provider: $0.provider, key: $0.data.title, metricLabel: $0.data.title, sample: $0.data) },
             data: \.sample,
             isOn: on.contains,
             now: now ?? start,
-            providerName: { id in readings.first { $0.provider.id == id }?.provider.fullName ?? id },
-            scrubber: scrubber
+            subtitle: { descriptor in
+                let name = readings.first { $0.provider.id == descriptor.providerID }?.provider.fullName ?? descriptor.providerID
+                return current().scrub("\(name) \(descriptor.sample.title)")
+            }
         )
     }
 
@@ -66,6 +77,18 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         await evaluate([(provider, session(used: 40))], scrubber: scrubber)
         await evaluate([(provider, session(used: 75))], scrubber: scrubber)
         XCTAssertEqual(posts.map(\.subtitle), ["Claude · \(AccountConcealment.mask) Session"])
+    }
+
+    func testEachNotificationReadsPrivacyModeWhenItIsPostedNotWhenThePassStarted() async {
+        let providers = [("claude@aaaa", "Personal"), ("claude@bbbb", "Work")].map {
+            Provider(id: $0.0, kind: .claude, accountLabel: $0.1)
+        }
+        var concealment = AccountConcealment.off
+        await evaluate(providers.map { ($0, session(used: 40)) }) { concealment.scrubber(labels: ["Personal", "Work"]) }
+        beforeCompose = { concealment = .accounts }
+        await evaluate(providers.map { ($0, session(used: 75)) }) { concealment.scrubber(labels: ["Personal", "Work"]) }
+
+        XCTAssertEqual(posts.map(\.subtitle), ["Claude · \(AccountConcealment.mask) Session", "Claude · \(AccountConcealment.mask) Session"])
     }
 
     func testUnderThirtyPercentFiresOnce() async {
@@ -136,7 +159,7 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         store.meterStyle = .used
         for _ in readings {
             await store.refreshAll(force: true)
-            await evaluate(store.data(for: descriptor))
+            await evaluate(store.concealed.data(for: descriptor))
         }
         XCTAssertTrue(
             posts.contains { $0.idPrefix == "test.underTenPercent" },
@@ -168,7 +191,7 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
     }
 
     private func spend(_ rows: SpendFirstRow..., at now: Date? = nil, isOn: Bool = true, lead: TimeInterval? = nil) async {
-        await evaluator.evaluateSpend(SpendFirst(rows), lead: lead ?? spendLead, isOn: isOn, now: now ?? spendNow, scrubber: .off)
+        await evaluator.evaluateSpend({ SpendFirst(rows) }, lead: lead ?? spendLead, isOn: isOn, now: now ?? spendNow)
     }
 
     func testASpendEntryAlreadyInsideTheWindowIsSilentAtLaunch() async {
@@ -201,15 +224,16 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
             ("Work", "failed for müller@x.com", "failed for ••• · \(tail)"),
         ] {
             posts.removeAll()
-            let evaluator = QuotaNotificationEvaluator { [unowned self] idPrefix, title, subtitle, body in
-                self.posts.append((idPrefix, title, subtitle, body))
+            let evaluator = QuotaNotificationEvaluator { [unowned self] idPrefix, compose in
+                guard let text = compose() else { return false }
+                self.posts.append((idPrefix, text.title, text.subtitle, text.body))
                 return true
             }
             let row = spendRow(deadlineIn: 90_000, label: label, spendable: spendable)
             let scrubber = AccountConcealment.accounts.scrubber(labels: [label])
-            await evaluator.evaluateSpend(SpendFirst([row]), lead: spendLead, isOn: true, now: spendNow, scrubber: scrubber)
+            await evaluator.evaluateSpend({ SpendFirst([row]).concealing(scrubber) }, lead: spendLead, isOn: true, now: spendNow)
             await evaluator.evaluateSpend(
-                SpendFirst([row]), lead: spendLead, isOn: true, now: row.deadlineAt.addingTimeInterval(-day), scrubber: scrubber
+                { SpendFirst([row]).concealing(scrubber) }, lead: spendLead, isOn: true, now: row.deadlineAt.addingTimeInterval(-day)
             )
             XCTAssertEqual(posts.count, 1, label)
             XCTAssertEqual(posts.first?.subtitle, "Claude", label)
@@ -290,8 +314,19 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.count, 1)
     }
 
+    func testASpendAlertReadsPrivacyModeWhenItIsPostedNotWhenThePassStarted() async {
+        let row = spendRow(deadlineIn: 90_000, label: "Work", spendable: "200 USD · Work")
+        var concealment = AccountConcealment.off
+        func current() -> SpendFirst { SpendFirst([row]).concealing(concealment.scrubber(labels: [])) }
+        await evaluator.evaluateSpend(current, lead: spendLead, isOn: true, now: spendNow)
+        beforeCompose = { concealment = .accounts }
+        await evaluator.evaluateSpend(current, lead: spendLead, isOn: true, now: row.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.map(\.subtitle), ["Claude"])
+        XCTAssertEqual(posts.map(\.body), ["200 USD · \(AccountConcealment.mask) · in 15h 28m · 23:59"])
+    }
+
     func testAnEmptyFirstPassDoesNotConsumeTheLaunchBaseline() async {
-        await evaluator.evaluateSpend(.empty, lead: spendLead, isOn: true, now: spendNow, scrubber: .off)
+        await evaluator.evaluateSpend({ .empty }, lead: spendLead, isOn: true, now: spendNow)
         await spend(spendRow(deadlineIn: 3600))
         await spend(spendRow(deadlineIn: 3600))
         XCTAssertTrue(posts.isEmpty, "the first entries seen prime silently")

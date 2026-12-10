@@ -38,14 +38,14 @@ final class PriorityLimitsTests: XCTestCase {
         await store.refreshAll(force: true)
         let groups = [ProviderMetrics(provider: provider, metrics: [descriptor])]
         func runningOut() -> [String] {
-            PriorityBoard.make(accounts: store.accounts(in: groups), now: Date()).attention.map(\.id)
+            PriorityBoard.make(accounts: store.concealed.accounts(in: groups), now: Date()).attention.map(\.id)
         }
-        XCTAssertEqual(store.data(for: descriptor).severity, .normal)
+        XCTAssertEqual(store.concealed.data(for: descriptor).severity, .normal)
         XCTAssertEqual(runningOut(), [])
 
         store.priorityLimits.warning = 45
 
-        XCTAssertEqual(store.data(for: descriptor).severity, .warning)
+        XCTAssertEqual(store.concealed.data(for: descriptor).severity, .warning)
         XCTAssertEqual(runningOut(), [descriptor.id])
         XCTAssertEqual(WidgetDataStore.forTesting([], defaults: defaults).priorityLimits.warning, 45, "the choice is saved")
     }

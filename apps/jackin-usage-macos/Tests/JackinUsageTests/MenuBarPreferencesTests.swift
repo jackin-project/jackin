@@ -28,10 +28,10 @@ final class MenuBarPreferencesTests: XCTestCase {
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 10)])
         data.snapshots["codex"] = ProviderSnapshot(provider: MockData.codex, plan: nil, lines: [.percent("Session", 80), .percent("Weekly", 90)])
         data.snapshots["grok"] = ProviderSnapshot(provider: MockData.grok, plan: nil, lines: [.percent("Usage", 95)])
-        let cards = data.accounts(in: layout.displayGroups)
+        let cards = data.concealed.accounts(in: layout.displayGroups)
         layout.setMenuBar(["codex.weekly"], shown: true, in: cards)
         let choices = layout.state.menuBarSelections
-        func ids() -> [String] { data.menuBarItems(using: layout).map(\.id) }
+        func ids() -> [String] { data.concealed.menuBarItems(using: layout).map(\.id) }
 
         layout.menuBarLimit = .upToOne
         XCTAssertEqual(ids(), ["claude.session"])
@@ -51,19 +51,19 @@ final class MenuBarPreferencesTests: XCTestCase {
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 70), .percent("Weekly", 96)])
         data.snapshots["codex"] = ProviderSnapshot(provider: MockData.codex, plan: nil, lines: [.percent("Session", 10)])
-        XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: true, in: data.accounts(in: initial.displayGroups)))
-        XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: false, in: data.accounts(in: initial.displayGroups)))
+        XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: true, in: data.concealed.accounts(in: initial.displayGroups)))
+        XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: false, in: data.concealed.accounts(in: initial.displayGroups)))
         let layout = LayoutStore(registry: .mock, defaults: defaults)
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
         layout.menuBarPriorityOnly = true
         let restored = LayoutStore(registry: .mock, defaults: defaults)
         XCTAssertTrue(restored.menuBarPriorityOnly)
-        XCTAssertEqual(data.menuBarItems(using: restored).map(\.id), ["claude.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: restored).map(\.id), ["claude.session"])
         data.priorityLimits.warning = 25
-        XCTAssertTrue(data.menuBarItems(using: restored).isEmpty)
-        XCTAssertEqual(data.priorityBoard(in: layout.displayGroups, now: Date()).attention.map(\.id), ["claude.weekly"])
+        XCTAssertTrue(data.concealed.menuBarItems(using: restored).isEmpty)
+        XCTAssertEqual(data.concealed.priorityBoard(in: layout.displayGroups, now: Date()).attention.map(\.id), ["claude.weekly"])
         XCTAssertTrue(layout.undo())
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
     }
 
     func testPriorityOnlyKeepsDashboardOrderAcrossSpentAndRunningOutReadings() {
@@ -72,11 +72,11 @@ final class MenuBarPreferencesTests: XCTestCase {
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 100), .percent("Weekly", 80)])
         data.snapshots["codex"] = ProviderSnapshot(provider: MockData.codex, plan: nil, lines: [.percent("Session", 91)])
-        layout.setMenuBar(["claude.weekly"], shown: true, in: data.accounts(in: layout.displayGroups))
+        layout.setMenuBar(["claude.weekly"], shown: true, in: data.concealed.accounts(in: layout.displayGroups))
         layout.menuBarPriorityOnly = true
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "claude.weekly", "codex.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.session", "claude.weekly", "codex.session"])
         data.priorityLimits.warning = 15
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
     }
 
     func testHidingAReadingKeepsItsMenuBarChoiceForUndoAndUnhide() {
@@ -84,19 +84,19 @@ final class MenuBarPreferencesTests: XCTestCase {
         let layout = LayoutStore(registry: .mock, defaults: defaults)
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 20), .percent("Weekly", 25)])
-        let cards = data.accounts(in: layout.displayGroups)
+        let cards = data.concealed.accounts(in: layout.displayGroups)
         layout.setMenuBar(["claude.weekly"], shown: true, in: cards)
         layout.setMenuBar(["claude.session"], shown: false, in: cards)
         layout.setMetric("claude.weekly", shown: false)
         XCTAssertFalse(layout.setMenuBar(["claude.weekly"], shown: true, in: cards))
-        XCTAssertTrue(data.menuBarItems(using: layout).isEmpty)
+        XCTAssertTrue(data.concealed.menuBarItems(using: layout).isEmpty)
         XCTAssertTrue(layout.undo())
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.weekly"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.weekly"])
         layout.setMetric("claude.weekly", shown: false)
         let restored = LayoutStore(registry: .mock, defaults: defaults)
-        XCTAssertTrue(data.menuBarItems(using: restored).isEmpty)
+        XCTAssertTrue(data.concealed.menuBarItems(using: restored).isEmpty)
         restored.setMetric("claude.weekly", shown: true)
-        XCTAssertEqual(data.menuBarItems(using: restored).map(\.id), ["claude.weekly"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: restored).map(\.id), ["claude.weekly"])
     }
 
     func testMissingChoiceKeepsADashAndCanStillBeUnchecked() throws {
@@ -104,14 +104,14 @@ final class MenuBarPreferencesTests: XCTestCase {
         let layout = LayoutStore(registry: .mock, defaults: defaults)
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 20), .percent("Weekly", 25)])
-        layout.setMenuBar(["claude.weekly"], shown: true, in: data.accounts(in: layout.displayGroups))
+        layout.setMenuBar(["claude.weekly"], shown: true, in: data.concealed.accounts(in: layout.displayGroups))
         data.snapshots["claude"] = nil
-        let accounts = data.menuBarFamilies(using: layout).flatMap(\.accounts)
+        let accounts = data.concealed.menuBarFamilies(using: layout).flatMap(\.accounts)
         let line = try XCTUnwrap(accounts.flatMap(\.lines).first { $0.id == "claude.weekly" })
         XCTAssertFalse(line.data.hasData)
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.value), ["—", "—"])
-        XCTAssertFalse(data.accounts(in: layout.displayGroups).flatMap(\.lines).contains { $0.id == line.id })
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.value), ["—", "—"])
+        XCTAssertFalse(data.concealed.accounts(in: layout.displayGroups).flatMap(\.lines).contains { $0.id == line.id })
         XCTAssertTrue(layout.setMenuBar(line.metricIDs, shown: false, in: accounts))
-        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session"])
+        XCTAssertEqual(data.concealed.menuBarItems(using: layout).map(\.id), ["claude.session"])
     }
 }

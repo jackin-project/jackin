@@ -3,21 +3,15 @@
 
 import Foundation
 
-/// How much of an account's identity leaves the app. One value decides every surface: the board, the copied
-/// text, notifications and error messages all scrub through `scrubber(labels:)`.
 enum AccountConcealment: Equatable, Sendable {
     case off
-    /// A shared card: email-named accounts and any email address are hidden; custom names stay.
     case emails
-    /// Privacy Mode: every account label and any email address is hidden.
     case accounts
 
     static let mask = "•••"
 
-    /// Privacy Mode blurs the labels it draws; a shared card is already drawn without them.
     var blursNames: Bool { self == .accounts }
 
-    /// What a card made now shows: never more than what is on screen.
     var sharing: AccountConcealment { self == .off ? .emails : self }
 
     func scrubber(labels: [String]) -> AccountScrubber {
@@ -25,88 +19,223 @@ enum AccountConcealment: Equatable, Sendable {
     }
 }
 
-/// Replaces account labels, the local part of email labels and (when concealing) email addresses in prose.
-/// A label matches only as a whole token, ignoring case: `work` leaves "network" alone and `1` leaves "10%" alone.
 struct AccountScrubber: Equatable, Sendable {
+    static let off = AccountScrubber(concealment: .off, labels: [])
+    static let maxLength = 16_384
+
     let concealment: AccountConcealment
     let labels: [String]
-
-    static let off = AccountScrubber(concealment: .off, labels: [])
 
     func adding(_ more: [String]) -> AccountScrubber {
         AccountScrubber(concealment: concealment, labels: labels + more)
     }
 
-    /// True when `label` is one this scrubber hides.
     func hides(_ label: String) -> Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         switch concealment {
-        case .off: false
-        case .emails: label.contains("@")
-        case .accounts: !label.isEmpty
+        case .off: return false
+        case .emails: return trimmed.contains("@")
+        case .accounts: return !trimmed.isEmpty
         }
     }
 
     func scrub(_ text: String) -> String {
         guard concealment != .off else { return text }
-        let mask = AccountConcealment.mask
-        var result = text.replacingEmailAddresses(with: mask)
-        for secret in secrets { result = Self.replacing(secret, in: result, with: mask) }
-        return result
+        let scalars = ScrubbedText.capped(text)
+        let ranges = EmailScanner.ranges(in: scalars) + LabelMatcher(secrets).ranges(in: scalars)
+        return ScrubbedText.masking(scalars, ranges, with: AccountConcealment.mask, truncated: scalars.count < text.unicodeScalars.count)
     }
 
     private var secrets: [String] {
-        let all = labels.filter(hides).flatMap { label in
+        labels.filter(hides).flatMap { label in
             [label, label.contains("@") ? String(label.prefix { $0 != "@" }) : ""]
         }
-        return Set(all.filter { !$0.isEmpty }).sorted { ($0.count, $0) > ($1.count, $1) }
-    }
-
-    private static func replacing(_ secret: String, in text: String, with mask: String) -> String {
-        var out = ""
-        var cursor = text.startIndex
-        while let hit = text.range(of: secret, options: .caseInsensitive, range: cursor..<text.endIndex) {
-            if isWholeToken(hit, in: text), !isListMarker(hit, in: text) {
-                out += text[cursor..<hit.lowerBound]
-                out += mask
-                cursor = hit.upperBound
-            } else {
-                let next = text.index(after: hit.lowerBound)
-                out += text[cursor..<next]
-                cursor = next
-            }
-        }
-        return out + text[cursor...]
-    }
-
-    /// A number opening a line and followed by ". " numbers a list ("1. Burn weekly first"); it is not an account called `1`.
-    private static func isListMarker(_ range: Range<String.Index>, in text: String) -> Bool {
-        guard text[range].allSatisfy(\.isNumber), text[range.upperBound...].hasPrefix(". ") else { return false }
-        return range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)].isNewline
-    }
-
-    /// A token runs through letters, digits and `_ + -`, and through a `.` that sits between two of them, so a
-    /// sentence's closing full stop does not shield a label.
-    private static func isWholeToken(_ range: Range<String.Index>, in text: String) -> Bool {
-        func joins(_ character: Character) -> Bool { character.isLetter || character.isNumber || "_+-".contains(character) }
-        func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber }
-        if range.lowerBound > text.startIndex {
-            let before = text.index(before: range.lowerBound)
-            if joins(text[before]) { return false }
-            if text[before] == ".", before > text.startIndex, isWord(text[text.index(before: before)]) { return false }
-        }
-        if range.upperBound < text.endIndex {
-            let after = text[range.upperBound]
-            if joins(after) { return false }
-            let following = text.index(after: range.upperBound)
-            if after == ".", following < text.endIndex, isWord(text[following]) { return false }
-        }
-        return true
     }
 }
 
 extension String {
-    /// Every email-shaped token, Unicode-aware and dotless-domain friendly (`müller@x.com`, `user@localhost`).
     func replacingEmailAddresses(with replacement: String) -> String {
-        replacing(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/, with: replacement)
+        let scalars = ScrubbedText.capped(self)
+        let ranges = EmailScanner.ranges(in: scalars)
+        guard !ranges.isEmpty || scalars.count < unicodeScalars.count else { return self }
+        return ScrubbedText.masking(scalars, ranges, with: replacement, truncated: scalars.count < unicodeScalars.count)
+    }
+}
+
+enum ScrubbedText {
+    static let ellipsis = "…"
+
+    static func capped(_ text: String) -> [Unicode.Scalar] {
+        Array(text.unicodeScalars.prefix(AccountScrubber.maxLength))
+    }
+
+    static func masking(_ scalars: [Unicode.Scalar], _ ranges: [Range<Int>], with mask: String, truncated: Bool) -> String {
+        var output = String.UnicodeScalarView()
+        var cursor = 0
+        for range in merged(ranges) {
+            output.append(contentsOf: scalars[cursor..<range.lowerBound])
+            output.append(contentsOf: mask.unicodeScalars)
+            cursor = range.upperBound
+        }
+        output.append(contentsOf: scalars[cursor...])
+        if truncated { output.append(contentsOf: ellipsis.unicodeScalars) }
+        return String(output)
+    }
+
+    private static func merged(_ ranges: [Range<Int>]) -> [Range<Int>] {
+        var result: [Range<Int>] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) where !range.isEmpty {
+            if let last = result.last, range.lowerBound <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+
+    static func isMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: true
+        default: false
+        }
+    }
+
+    static func isWord(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.isASCII {
+            return ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+        }
+        return isMark(scalar) || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+    }
+}
+
+enum EmailScanner {
+    private static let atext = Set("!#$%&'*+/=?^_`{|}~.-".unicodeScalars)
+
+    static func ranges(in scalars: [Unicode.Scalar]) -> [Range<Int>] {
+        guard scalars.contains("@") else { return [] }
+        var result: [Range<Int>] = []
+        var floor = 0
+        var index = 0
+        while index < scalars.count {
+            guard scalars[index] == "@" else {
+                index += 1
+                continue
+            }
+            var start = index
+            while start > floor, isLocal(scalars[start - 1]) { start -= 1 }
+            var end = index + 1
+            while end < scalars.count, isDomain(scalars[end]) { end += 1 }
+            while end > index + 1, !ScrubbedText.isWord(scalars[end - 1]) { end -= 1 }
+            if start < index, end > index + 1, ScrubbedText.isWord(scalars[index + 1]) {
+                result.append(start..<end)
+                floor = end
+                index = end
+            } else {
+                index += 1
+            }
+        }
+        return result
+    }
+
+    private static func isLocal(_ scalar: Unicode.Scalar) -> Bool {
+        ScrubbedText.isWord(scalar) || atext.contains(scalar)
+    }
+
+    private static func isDomain(_ scalar: Unicode.Scalar) -> Bool {
+        ScrubbedText.isWord(scalar) || scalar == "." || scalar == "-"
+    }
+}
+
+struct LabelMatcher {
+    private let labels: [[Unicode.Scalar]]
+
+    init(_ labels: [String]) {
+        var seen = Set<[Unicode.Scalar]>()
+        self.labels = labels.compactMap { label in
+            var folded = FoldedText(Array(label.unicodeScalars)).scalars
+            while folded.first == " " { folded.removeFirst() }
+            while folded.last == " " { folded.removeLast() }
+            guard !folded.isEmpty, seen.insert(folded).inserted else { return nil }
+            return folded
+        }
+    }
+
+    func ranges(in original: [Unicode.Scalar]) -> [Range<Int>] {
+        guard !labels.isEmpty else { return [] }
+        let text = FoldedText(original)
+        let folded = text.scalars
+        var result: [Range<Int>] = []
+        for label in labels where label.count <= folded.count {
+            let isListNumber = label.count <= 3 && label.allSatisfy { ("0"..."9").contains($0) }
+            for start in 0...(folded.count - label.count) where folded[start] == label[0] && startsToken(folded, at: start) {
+                let end = start + label.count
+                guard folded[start..<end].elementsEqual(label), endsToken(folded, at: end) else { continue }
+                let range = text.originalRange(start..<end, of: original.count)
+                if isListNumber, Self.isListMarker(range, in: original) { continue }
+                result.append(range)
+            }
+        }
+        return result
+    }
+
+    private func startsToken(_ folded: [Unicode.Scalar], at index: Int) -> Bool {
+        index == 0 || !ScrubbedText.isWord(folded[index - 1]) || !ScrubbedText.isWord(folded[index])
+    }
+
+    private func endsToken(_ folded: [Unicode.Scalar], at index: Int) -> Bool {
+        index == folded.count || !ScrubbedText.isWord(folded[index]) || !ScrubbedText.isWord(folded[index - 1])
+    }
+
+    private static func isListMarker(_ range: Range<Int>, in original: [Unicode.Scalar]) -> Bool {
+        let atLineStart = range.lowerBound == 0 || CharacterSet.newlines.contains(original[range.lowerBound - 1])
+        let next = range.upperBound
+        return atLineStart && next + 1 < original.count && original[next] == "." && original[next + 1] == " "
+    }
+}
+
+struct FoldedText {
+    private(set) var scalars: [Unicode.Scalar] = []
+    private var origins: [Int] = []
+
+    init(_ original: [Unicode.Scalar]) {
+        scalars.reserveCapacity(original.count)
+        origins.reserveCapacity(original.count)
+        var cache: [Unicode.Scalar: [Unicode.Scalar]] = [:]
+        for (index, scalar) in original.enumerated() {
+            if scalar.isASCII, !scalar.properties.isWhitespace {
+                scalars.append(("A"..."Z").contains(scalar) ? Unicode.Scalar(UInt8(truncatingIfNeeded: scalar.value + 32)) : scalar)
+                origins.append(index)
+                continue
+            }
+            let folded: [Unicode.Scalar]
+            if let cached = cache[scalar] {
+                folded = cached
+            } else {
+                folded = Self.fold(scalar)
+                cache[scalar] = folded
+            }
+            for piece in folded {
+                if piece == " ", scalars.last == " " { continue }
+                scalars.append(piece)
+                origins.append(index)
+            }
+        }
+    }
+
+    func originalRange(_ range: Range<Int>, of originalCount: Int) -> Range<Int> {
+        let start = origins[range.lowerBound]
+        let end = range.upperBound < origins.count ? origins[range.upperBound] : originalCount
+        return start..<max(end, start + 1)
+    }
+
+    private static func fold(_ scalar: Unicode.Scalar) -> [Unicode.Scalar] {
+        if scalar.properties.isWhitespace { return [" "] }
+        let folded = String(scalar).precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return folded.unicodeScalars.compactMap { piece -> Unicode.Scalar? in
+            if ScrubbedText.isMark(piece) { return nil }
+            return piece.properties.isWhitespace ? " " : piece
+        }
     }
 }

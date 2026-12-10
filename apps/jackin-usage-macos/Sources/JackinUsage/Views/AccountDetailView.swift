@@ -14,7 +14,7 @@ struct AccountDetailView: View {
     var body: some View {
         if layout.provider(id: providerID) != nil {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
-                if let problem = dataStore.problem(for: providerID) {
+                if let problem = dataStore.concealed.problem(for: providerID) {
                     ProblemCard(message: problem)
                 }
                 metricsCard

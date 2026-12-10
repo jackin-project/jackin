@@ -4,7 +4,7 @@
 
 import Foundation
 
-extension WidgetDataStore {
+extension ConcealedUsage {
     func plan(of account: DashboardAccount) -> String? {
         let plans = Set(account.accountIDs.compactMap(plan(for:)))
         return plans.count > 1 ? String(localized: "Multiple") : plans.first

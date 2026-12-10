@@ -70,7 +70,7 @@ struct SpendFirst: Equatable, Sendable {
 extension SpendFirstRow {
     fileprivate func concealing(_ scrubber: AccountScrubber) -> SpendFirstRow {
         SpendFirstRow(
-            rank: rank, parallelCount: parallelCount, account: account, providerName: providerName,
+            rank: rank, parallelCount: parallelCount, account: account, providerName: scrubber.scrub(providerName),
             accountLabel: scrubber.hides(accountLabel) ? "" : accountLabel,
             spendable: scrubber.scrub(spendable), deadline: scrubber.scrub(deadline), deadlineAt: deadlineAt,
             run: scrubber.scrub(run), recommendation: scrubber.scrub(recommendation),
