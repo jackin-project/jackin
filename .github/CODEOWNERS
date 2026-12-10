@@ -3,3 +3,10 @@
 /.betterleaksignore @donbeave
 /.kingfisher-baseline.yml @donbeave
 /.gitleaks.toml @donbeave
+/mise.toml @donbeave
+/hk.pkl @donbeave
+/.velnor/ @donbeave
+/.github/workflows/ @donbeave
+/.github/CODEOWNERS @donbeave
+/crates/xtask/ @donbeave
+/ci/ @donbeave
