@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "usage details",
     "usage host",
     "usage local",
+    "usage plan",
     "usage share",
     "usage proxy",
     "usage providers",

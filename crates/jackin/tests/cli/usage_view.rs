@@ -379,6 +379,67 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
     Ok((budget, usage))
 }
 
+fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
+    serde_json::json!([
+        {
+            "rank": 1,
+            "account_id": budget,
+            "provider": "OpenAI API",
+            "account": "budget",
+            "route": "running_client",
+            "urgency": "urgent_now",
+            "current_action": "Redeem reset #1 before Wed 04:37",
+            "phases": [
+                {
+                    "kind": "redeem_reset",
+                    "starts_at": USAGE_VIEW_NOW,
+                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                    "reset_number": 1,
+                    "summary": "Redeem reset #1 before Wed 04:37"
+                },
+                {
+                    "kind": "redeem_reset",
+                    "starts_at": USAGE_VIEW_NOW,
+                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                    "reset_number": 1,
+                    "summary": "Redeem reset #1 before Wed 04:37"
+                }
+            ]
+        },
+        {
+            "rank": 2,
+            "account_id": usage,
+            "provider": "OpenAI API",
+            "account": "work",
+            "route": "running_client",
+            "urgency": "urgent_now",
+            "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
+            "phases": [{
+                "kind": "burn",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + 3 * HOUR,
+                "target_pct_per_hour": 3.33,
+                "summary": "Burn weekly at ~3.3%/h until Wed 01:37"
+            }]
+        },
+        {
+            "rank": 3,
+            "account_id": budget,
+            "provider": "OpenAI API",
+            "account": "budget",
+            "route": "api_key",
+            "urgency": "other_client",
+            "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
+            "phases": [{
+                "kind": "spend_balance",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + HOUR,
+                "summary": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37"
+            }]
+        }
+    ])
+}
+
 #[tokio::test]
 async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() -> TestResult {
     use std::time::Duration;
@@ -418,6 +479,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
                 "recommendation": "Use or lose; drain today"
             }
         ]);
+        let expected_plan = expected_seed_plan(budget, usage);
         let commands = [
             &["usage", "--json"][..],
             &["usage", "snapshot", "--json"][..],
@@ -427,6 +489,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             ran.ok()?;
             let parsed: Value = serde_json::from_str(&ran.stdout)?;
             assert_eq!(parsed["spend_priority"], expected, "{args:?}");
+            assert_eq!(parsed["spend_plan"], expected_plan, "{args:?}");
         }
 
         let account = usage.to_string();
@@ -440,6 +503,9 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         single["parallel_count"] = json!(1);
         single["run"] = json!("now");
         assert_eq!(parsed["spend_priority"], json!([single]));
+        let mut single_plan = expected_plan[1].clone();
+        single_plan["rank"] = json!(1);
+        assert_eq!(parsed["spend_plan"], json!([single_plan]));
 
         let ran = cli
             .run(&["usage", "details", "--json", "--account", &account])
@@ -447,6 +513,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         ran.ok()?;
         let parsed: Value = serde_json::from_str(&ran.stdout)?;
         assert!(parsed.get("spend_priority").is_none());
+        assert!(parsed.get("spend_plan").is_none());
 
         world.clock.advance(Duration::from_hours(7));
         for args in commands {
@@ -455,8 +522,432 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             let parsed: Value = serde_json::from_str(&ran.stdout)?;
             assert_eq!(parsed["accounts"].as_array().map(Vec::len), Some(2));
             assert!(parsed.get("spend_priority").is_none(), "{args:?}");
+            assert!(parsed.get("spend_plan").is_none(), "{args:?}");
         }
         Ok(())
     })
     .await
+}
+
+fn db_path(cli: &Harness) -> Result<std::path::PathBuf, Failure> {
+    Ok(cli
+        .config_path
+        .as_path()
+        .parent()
+        .ok_or("config directory")?
+        .join(DATABASE_PATH))
+}
+
+fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
+    use jackin_core::{CriticalWrite, SecretBytes};
+    use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
+    use serde_json::json;
+
+    let mut db =
+        AccountRegistry::with_vault(&db_path(cli)?, jackin_testkit::MemoryVault::shared())?;
+    let codex = db.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::ChatGpt,
+        "codex",
+        &CandidateIdentity::OAuth(Some("acct-codex".to_owned())),
+        &SecretBytes::new(Vec::new()),
+        (
+            USAGE_VIEW_NOW - 60,
+            &json!({
+                "resources": {
+                    "weekly": {
+                        "kind": "quota",
+                        "unit": "percent",
+                        "used": 100.0,
+                        "limit": 100.0,
+                        "resetsAt": USAGE_VIEW_NOW + 24 * HOUR,
+                        "window_seconds": 604_800
+                    }
+                },
+                "resets": [{
+                    "kind": "full",
+                    "usable": true,
+                    "remaining": 1,
+                    "expiresAt": USAGE_VIEW_NOW + 5 * 24 * HOUR
+                }]
+            }),
+        ),
+    )?;
+    let claude = db.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::Claude,
+        "claude-work",
+        &CandidateIdentity::OAuth(Some("acct-claude".to_owned())),
+        &SecretBytes::new(Vec::new()),
+        (
+            USAGE_VIEW_NOW - 60,
+            &json!({
+                "resources": {
+                    "weekly": {
+                        "kind": "quota",
+                        "unit": "percent",
+                        "used": 40.0,
+                        "limit": 100.0,
+                        "resetsAt": USAGE_VIEW_NOW + 12 * HOUR,
+                        "window_seconds": 604_800
+                    }
+                }
+            }),
+        ),
+    )?;
+    let openai =
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "openai-prepaid", "org-p")?;
+    db.put_snapshot(
+        openai,
+        db.version(openai)?,
+        USAGE_VIEW_NOW - 60,
+        &json!({
+            "resources": {
+                "prepaid": {
+                    "kind": "balance",
+                    "label": "Prepaid",
+                    "unit": "USD",
+                    "available": 150.0,
+                    "expiresAt": USAGE_VIEW_NOW + 2 * HOUR
+                }
+            }
+        }),
+    )?;
+    Ok((codex, claude, openai))
+}
+
+async fn check_missing_and_unfetched_plan(cli: &Harness) -> Result<(), Failure> {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    let path = db_path(cli)?;
+    assert!(!path.exists());
+    let missing = cli.run(&["usage", "plan"]).await?;
+    assert_eq!(missing.exit, ExitClass::NoUsageSnapshot);
+    assert!(!path.exists());
+
+    let missing_json = cli.run(&["usage", "plan", "--json"]).await?;
+    assert_eq!(missing_json.exit, ExitClass::NoUsageSnapshot);
+    assert_eq!(missing_json.value()?["spend_plan"], json!([]));
+    assert!(!path.exists());
+
+    let missing_filtered = cli
+        .run(&["usage", "plan", "--provider", "openai-platform"])
+        .await?;
+    super::support::failed(&missing_filtered, ExitClass::Usage, &["no matching"])?;
+    assert!(!path.exists());
+
+    let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
+    db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "never-read", "org-none")?;
+    drop(db);
+
+    let unfetched = cli.run(&["usage", "plan"]).await?;
+    assert_eq!(unfetched.exit, ExitClass::NoUsageSnapshot);
+    assert!(unfetched.stdout.is_empty());
+
+    let unfetched_json = cli.run(&["usage", "plan", "--json"]).await?;
+    assert_eq!(unfetched_json.exit, ExitClass::NoUsageSnapshot);
+    assert_eq!(unfetched_json.value()?["spend_plan"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_snapshots()
+-> TestResult {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    guard(async {
+        let missing_world = World::builder().build()?;
+        pin_usage_view_clock(&missing_world.clock);
+        let missing_cli = Harness::new(&missing_world);
+        check_missing_and_unfetched_plan(&missing_cli).await?;
+
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let (codex, claude, _openai) = seed_plan_fleet(&cli)?;
+
+        let plain = cli.run(&["usage", "plan"]).await?;
+        plain.ok()?;
+        assert!(!plain.stdout.contains('\u{1b}'));
+        assert!(plain.stderr.is_empty());
+        assert!(plain.stdout.contains("Spend when"));
+        assert!(plain.stdout.contains("Running clients (2)"));
+        assert!(plain.stdout.contains("Other clients (1)"));
+        assert!(plain.stdout.contains("Now: "));
+        assert!(plain.stdout.contains("Wait until"));
+        assert!(plain.stdout.contains("[API key]"));
+
+        let plan_json = cli.run(&["usage", "plan", "--json"]).await?;
+        plan_json.ok()?;
+        let pre_json = cli.run(&["usage", "--json", "plan"]).await?;
+        pre_json.ok()?;
+        assert_eq!(plan_json.stdout, pre_json.stdout);
+        let parsed = plan_json.value()?;
+        assert_eq!(parsed["schema"], json!(jackin_usage::export::EXPORT_SCHEMA));
+        assert_eq!(parsed["generated_at"], json!(USAGE_VIEW_NOW));
+        let entries = parsed["spend_plan"].as_array().ok_or("spend_plan array")?;
+        assert_eq!(entries.len(), 3);
+        let codex_id = codex.to_string();
+        let codex_entry = entries
+            .iter()
+            .find(|entry| entry["account_id"] == codex_id)
+            .ok_or("missing codex plan")?;
+        let phases = codex_entry["phases"].as_array().ok_or("codex phases")?;
+        assert_eq!(phases.len(), 4);
+        assert_eq!(
+            phases
+                .iter()
+                .map(|phase| phase["kind"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["wait", "burn", "redeem_reset", "burn"]
+        );
+        assert!(phases[3].get("ends_at").is_none());
+        assert!(phases[3].get("target_pct_per_hour").is_none());
+        assert!(phases[3].get("reset_number").is_none());
+
+        let overview_json = cli.run(&["usage", "--json"]).await?.value()?;
+        assert_eq!(overview_json["spend_plan"], parsed["spend_plan"]);
+        assert!(
+            overview_json["spend_plan"]
+                .as_array()
+                .ok_or("overview spend_plan")?
+                .iter()
+                .flat_map(|entry| entry["phases"].as_array().into_iter().flatten())
+                .any(|phase| phase["kind"] == "spend_balance")
+        );
+
+        let by_provider = cli
+            .run(&["usage", "plan", "--provider", "openai-platform", "--json"])
+            .await?;
+        by_provider.ok()?;
+        let provider_plans = by_provider.value()?;
+        let provider_arr = provider_plans["spend_plan"]
+            .as_array()
+            .ok_or("provider spend_plan")?;
+        assert_eq!(provider_arr.len(), 1);
+        assert_eq!(provider_arr[0]["account"], json!("openai-prepaid"));
+
+        let by_provider_text = cli
+            .run(&["usage", "plan", "--provider", "openai-platform"])
+            .await?;
+        by_provider_text.ok()?;
+        assert!(by_provider_text.stdout.contains("openai-prepaid"));
+        assert!(!by_provider_text.stdout.contains("Claude"));
+
+        let by_account = cli
+            .run(&["usage", "plan", "--account", &claude.to_string(), "--json"])
+            .await?;
+        by_account.ok()?;
+        let account_arr = by_account.value()?["spend_plan"]
+            .as_array()
+            .cloned()
+            .ok_or("account spend_plan")?;
+        assert_eq!(account_arr.len(), 1);
+        assert_eq!(account_arr[0]["account"], json!("claude-work"));
+
+        for args in [
+            &["usage", "plan", "--provider", "bogus"][..],
+            &["usage", "plan", "--provider", "kimi"][..],
+            &[
+                "usage",
+                "plan",
+                "--account",
+                "00000000-0000-0000-0000-000000000000",
+            ][..],
+        ] {
+            let bad = cli.run(args).await?;
+            assert_eq!(bad.exit, ExitClass::Usage, "{args:?}");
+            assert!(bad.stdout.is_empty(), "{args:?}: {}", bad.stdout);
+        }
+
+        world.clock.advance(Duration::from_hours(6 * 24));
+        let expired_text = cli.run(&["usage", "plan"]).await?;
+        expired_text.ok()?;
+        assert_eq!(
+            expired_text.stdout,
+            "No spendable windows or expiring balances.\n"
+        );
+        let expired_json = cli.run(&["usage", "plan", "--json"]).await?;
+        expired_json.ok()?;
+        assert_eq!(expired_json.value()?["spend_plan"], json!([]));
+        Ok(())
+    })
+    .await
+}
+
+fn serve_zai_support_routes(server: &jackin_testkit::UsageServer) {
+    use jackin_core::Provider;
+    use jackin_testkit::{Method, Route};
+
+    for (route, body) in [
+        ("/api/biz/subscription/list", r#"{"data":[]}"#),
+        (
+            "/api/biz/customer-package-reset/list?targetType=PERSONAL",
+            r#"{"data":{}}"#,
+        ),
+    ] {
+        server.serve(Provider::Zai, Method::Get, route, Route::json(200, body));
+    }
+}
+
+#[tokio::test]
+async fn usage_refresh_json_populates_spend_plan_and_omits_failed_accounts() -> TestResult {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use jackin_core::{CriticalWrite, Provider, Secret};
+    use jackin_testkit::{Method, Route, UsageServer};
+    use jackin_usage::accounts::{CandidateIdentity, CredentialVault, UsageProvider};
+    use jackin_usage::connected::KeyConnection;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let server = UsageServer::start().await?;
+        let vault: Arc<dyn CredentialVault> = Arc::new(jackin_testkit::MemoryVault::default());
+        let mut cli = Harness::new(&world);
+        cli.usage_endpoints = server.endpoints();
+        cli.usage_vault = Arc::clone(&vault);
+
+        let mut db = AccountRegistry::with_vault(&db_path(&cli)?, vault)?;
+        let zai_key = Secret::new("zai-secret".into());
+        let zai = db.add(
+            &CriticalWrite::begin(),
+            UsageProvider::Zai,
+            "zai-work",
+            &CandidateIdentity::api_key(&zai_key),
+            &KeyConnection::Zai.encode(&zai_key)?,
+        )?;
+        let openai = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            "openai-skip",
+            "org-skip",
+        )?;
+        db.put_snapshot(
+            openai,
+            db.version(openai)?,
+            USAGE_VIEW_NOW - 60,
+            &json!({
+                "resources": {
+                    "prepaid": {
+                        "kind": "balance",
+                        "label": "Prepaid",
+                        "unit": "USD",
+                        "available": 100.0,
+                        "expiresAt": USAGE_VIEW_NOW + 4 * HOUR
+                    }
+                }
+            }),
+        )?;
+        drop(db);
+
+        let reset_ms = (USAGE_VIEW_NOW + 6 * HOUR) * 1_000;
+        server.serve(
+            Provider::Zai,
+            Method::Get,
+            "/api/monitor/usage/quota/limit",
+            Route::json(
+                200,
+                &json!({
+                    "success": true,
+                    "code": 200,
+                    "data": {
+                        "limits": [{
+                            "type": "TOKENS_LIMIT",
+                            "unit": 6,
+                            "number": 1,
+                            "percentage": 12,
+                            "nextResetTime": reset_ms
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .requires_header("authorization", "Bearer zai-secret"),
+        );
+        serve_zai_support_routes(&server);
+
+        let first = cli.run(&["usage", "refresh", "--json"]).await?;
+        first.ok()?;
+        let first_json = first.value()?;
+        let first_ids: Vec<&str> = first_json["spend_plan"]
+            .as_array()
+            .ok_or("first spend_plan")?
+            .iter()
+            .filter_map(|entry| entry["account_id"].as_str())
+            .collect();
+        let zai_str = zai.to_string();
+        let openai_str = openai.to_string();
+        assert!(first_ids.contains(&zai_str.as_str()), "{first_json}");
+        assert!(first_ids.contains(&openai_str.as_str()), "{first_json}");
+
+        world.clock.advance(Duration::from_secs(3_600));
+        server.replace(
+            Provider::Zai,
+            Method::Get,
+            "/api/monitor/usage/quota/limit",
+            Route::json(500, r#"{"error":"upstream failed"}"#),
+        );
+
+        let second = cli.run(&["usage", "refresh", "--json"]).await?;
+        assert_eq!(second.exit, ExitClass::Failure);
+        let second_json = second.value()?;
+        let second_ids: Vec<&str> = second_json["spend_plan"]
+            .as_array()
+            .ok_or("second spend_plan")?
+            .iter()
+            .filter_map(|entry| entry["account_id"].as_str())
+            .collect();
+        assert!(!second_ids.contains(&zai_str.as_str()), "{second_json}");
+        assert!(second_ids.contains(&openai_str.as_str()), "{second_json}");
+
+        check_single_failing_zai(&zai_key).await
+    })
+    .await
+}
+
+async fn check_single_failing_zai(zai_key: &jackin_core::Secret) -> Result<(), Failure> {
+    use std::sync::Arc;
+
+    use jackin_core::{CriticalWrite, Provider};
+    use jackin_testkit::{Method, Route, UsageServer};
+    use jackin_usage::accounts::{CandidateIdentity, CredentialVault, UsageProvider};
+    use jackin_usage::connected::KeyConnection;
+
+    let only_world = World::builder().build()?;
+    pin_usage_view_clock(&only_world.clock);
+    let only_server = UsageServer::start().await?;
+    let only_vault: Arc<dyn CredentialVault> = Arc::new(jackin_testkit::MemoryVault::default());
+    let mut only_cli = Harness::new(&only_world);
+    only_cli.usage_endpoints = only_server.endpoints();
+    only_cli.usage_vault = Arc::clone(&only_vault);
+    let mut only_db = AccountRegistry::with_vault(&db_path(&only_cli)?, only_vault)?;
+    only_db.add(
+        &CriticalWrite::begin(),
+        UsageProvider::Zai,
+        "zai-fail",
+        &CandidateIdentity::api_key(zai_key),
+        &KeyConnection::Zai.encode(zai_key)?,
+    )?;
+    drop(only_db);
+    only_server.serve(
+        Provider::Zai,
+        Method::Get,
+        "/api/monitor/usage/quota/limit",
+        Route::json(500, r#"{"error":"upstream failed"}"#),
+    );
+    serve_zai_support_routes(&only_server);
+
+    let single_fail = only_cli.run(&["usage", "refresh", "--json"]).await?;
+    assert_eq!(single_fail.exit, ExitClass::Failure);
+    let single_fail_json = single_fail.value()?;
+    assert!(
+        single_fail_json.get("spend_plan").is_none(),
+        "{single_fail_json}"
+    );
+    Ok(())
 }
