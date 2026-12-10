@@ -95,6 +95,7 @@ final class TerminalActionRunner: TerminalActionRunning {
     }
 
     private func makeScript(for action: TerminalAction) throws(TerminalActionFailure) -> TerminalScript {
+        if case .rename(_, let label) = action { AppLog.conceal(labels: [label]) }
         try scripts.script(for: try request(for: action))
     }
 
