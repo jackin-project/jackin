@@ -144,17 +144,41 @@ final class SettingsTests: XCTestCase {
         for path in notExecutable {
             XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: path)), .binaryNotExecutable, path)
         }
+        let group = try executable("group", mode: 0o775)
+        let world = try executable("world", mode: 0o757)
+        let inShared = try executable("jackin", in: shared)
+        let inOpen = try executable("jackin", in: open)
         let replaceable = [
-            try executable("group", mode: 0o775), try executable("world", mode: 0o757),
-            try executable("jackin", in: shared), try executable("jackin", in: open),
+            (group, group), (world, world), (inShared, shared), (inOpen, open), (try link("shared-link", to: inShared), shared),
         ]
-        for url in replaceable + [try link("shared-link", to: replaceable[2])] {
-            XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: url.path)), .binaryWritableByOthers, url.path)
+        for (binary, offending) in replaceable {
+            let rejected = failure(JackinConnectionSettings(binaryPath: binary.path))
+            XCTAssertEqual(rejected, .binaryNotTrusted(at: offending.path), binary.path)
+            XCTAssertTrue(rejected?.message.contains(offending.path) == true, "the message names \(offending.path)")
         }
 
         let linked = try link("link", to: runnable)
         let valid = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: "  \(linked.path)\n")).get()
         XCTAssertEqual(valid.binaryPath, runnable.path, "jackin runs the file that was checked, not the link")
+    }
+
+    func testAFileAndFolderOnlyAnAdminGroupCanWriteAreTrustedButOtherGroupsAreNot() throws {
+        let adminOwned = try directory("admin", mode: 0o775)
+        let adminBinary = try executable("jackin", mode: 0o775, in: adminOwned)
+        for url in [adminOwned, adminBinary] {
+            guard chown(url.path, uid_t.max, 80) == 0 else { throw XCTSkip("this user is not in the admin group") }
+        }
+        XCTAssertEqual(try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: adminBinary.path)).get().binaryPath, adminBinary.path)
+
+        let staffGroup = try directory("staff", mode: 0o775)
+        let staffBinary = try executable("jackin", mode: 0o775, in: staffGroup)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffBinary.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staffBinary.path)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
+    }
+
+    func testABinaryAndFolderRootOwnsAreTrusted() throws {
+        XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh"), "/bin/sh")
     }
 
     func testTheConfigDirectoryMustBeAnExistingFolderAndReachesJackinResolved() throws {
@@ -201,7 +225,7 @@ final class SettingsTests: XCTestCase {
         for (settings, expected) in [
             (JackinConnectionSettings(binaryPath: "jackin"), JackinConnectionFailure.binaryNotExecutable),
             (JackinConnectionSettings(binaryPath: "/opt/../bin/jackin"), JackinConnectionFailure.binaryNotExecutable),
-            (JackinConnectionSettings(binaryPath: replaceable), JackinConnectionFailure.binaryWritableByOthers),
+            (JackinConnectionSettings(binaryPath: replaceable), JackinConnectionFailure.binaryNotTrusted(at: replaceable)),
             (JackinConnectionSettings(configDirectory: "config"), JackinConnectionFailure.configNotADirectory),
             (JackinConnectionSettings(configDirectory: "/tmp/xdg/.."), JackinConnectionFailure.configNotADirectory),
             (JackinConnectionSettings(configDirectory: folder.appendingPathComponent("missing").path), JackinConnectionFailure.configNotADirectory),

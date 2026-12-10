@@ -21,9 +21,11 @@ struct JackinConnectionFailure: Error, LocalizedError, Equatable, Sendable {
     static let binaryNotExecutable = JackinConnectionFailure(
         message: String(localized: "The jackin binary must be an absolute path to an executable file.")
     )
-    static let binaryWritableByOthers = JackinConnectionFailure(
-        message: String(localized: "The jackin binary and its folder must not be writable by other users.")
-    )
+    static func binaryNotTrusted(at path: String) -> JackinConnectionFailure {
+        JackinConnectionFailure(
+            message: String(localized: "\(path) must be owned by you or root and must not be writable by other users.")
+        )
+    }
     static let configNotADirectory = JackinConnectionFailure(
         message: String(localized: "The config directory must be an absolute path to an existing folder, without “..”.")
     )
@@ -59,8 +61,8 @@ struct ValidatedJackinConnection: Equatable, Sendable {
               (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               FileManager.default.isExecutableFile(atPath: url.path)
         else { throw .binaryNotExecutable }
-        guard !isWritableByOthers(url), !isWritableByOthers(url.deletingLastPathComponent()) else {
-            throw .binaryWritableByOthers
+        if let untrusted = [url, url.deletingLastPathComponent()].first(where: { !isTrusted($0) }) {
+            throw .binaryNotTrusted(at: untrusted.path)
         }
         return url.path
     }
@@ -78,10 +80,12 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         return URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
     }
 
-    private static func isWritableByOthers(_ url: URL) -> Bool {
+    private static let trustedGroups: Set<gid_t> = [0, 80]
+
+    private static func isTrusted(_ url: URL) -> Bool {
         var info = stat()
-        guard stat(url.path, &info) == 0 else { return true }
-        return info.st_mode & mode_t(0o022) != 0
+        guard stat(url.path, &info) == 0, info.st_uid == getuid() || info.st_uid == 0, info.st_mode & S_IWOTH == 0 else { return false }
+        return info.st_mode & S_IWGRP == 0 || trustedGroups.contains(info.st_gid)
     }
 }
 
