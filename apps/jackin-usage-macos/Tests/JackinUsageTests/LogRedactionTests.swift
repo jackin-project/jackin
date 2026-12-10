@@ -45,7 +45,7 @@ final class LogRedactionTests: XCTestCase {
         )
     }
 
-    func testAHugeRepeatedTokenPrefixIsCappedAndRedactedInLinearTime() {
+    func testAHugeRepeatedTokenPrefixIsCappedAtMaxLength() {
         let message = String(repeating: "eyJ", count: 7_000)
         let redacted = LogRedaction.redactLogMessage(message)
         XCTAssertEqual(redacted.unicodeScalars.count, AccountScrubber.maxLength + 1)
@@ -87,10 +87,15 @@ final class LogRedactionTests: XCTestCase {
         }
     }
 
-    func testAMillionAdversarialScalarsAreRedactedInLinearTime() {
+    func testAMillionAdversarialScalarsAreCappedAtMaxLengthAndTheSecretNearTheStartIsRedacted() {
+        let secret = "sk-" + String(repeating: "k", count: 20)
         let inputs = [String(repeating: "eyJa.b ", count: 150_000), String(repeating: "a@", count: 500_000)]
         for input in inputs {
-            XCTAssertLessThanOrEqual(LogRedaction.redactLogMessage(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
+            let redacted = LogRedaction.redactLogMessage("\(secret) \(input)")
+            XCTAssertEqual(redacted.unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertTrue(redacted.hasSuffix(ScrubbedText.ellipsis))
+            XCTAssertFalse(redacted.contains("sk-"))
+            XCTAssertFalse(redacted.contains(String(repeating: "k", count: 20)))
         }
     }
 }
