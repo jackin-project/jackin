@@ -109,6 +109,15 @@ enum ScrubbedText {
         }
     }
 
+    static func nearestScalar(in original: [Unicode.Scalar], from index: Int, step: Int) -> Unicode.Scalar? {
+        var index = index
+        while original.indices.contains(index) {
+            if !isMark(original[index]) { return original[index] }
+            index += step
+        }
+        return nil
+    }
+
     static func isFormat(_ scalar: Unicode.Scalar) -> Bool {
         scalar.properties.generalCategory == .format
     }
@@ -237,18 +246,9 @@ struct LabelMatcher {
         ScrubbedText.isWord(before) && ScrubbedText.isWord(after) && isSpaceless(before) == isSpaceless(after)
     }
 
-    private static func nearestScalar(in original: [Unicode.Scalar], from index: Int, step: Int) -> Unicode.Scalar? {
-        var index = index
-        while original.indices.contains(index) {
-            if !ScrubbedText.isMark(original[index]) { return original[index] }
-            index += step
-        }
-        return nil
-    }
-
     private func isTokenEdge(_ original: [Unicode.Scalar], at index: Int) -> Bool {
-        guard let before = Self.nearestScalar(in: original, from: index - 1, step: -1),
-              let after = Self.nearestScalar(in: original, from: index, step: 1) else { return true }
+        guard let before = ScrubbedText.nearestScalar(in: original, from: index - 1, step: -1),
+              let after = ScrubbedText.nearestScalar(in: original, from: index, step: 1) else { return true }
         return !Self.joins(before, after)
     }
 
