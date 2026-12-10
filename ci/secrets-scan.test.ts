@@ -88,8 +88,49 @@ async function commitAll(clone: string, message: string): Promise<string> {
 
 const TOKEN_FILE = "a.ts";
 
-async function writeToken(clone: string): Promise<void> {
-  await writeFile(join(clone, TOKEN_FILE), `export const token = "${fakeGithubToken()}";\n`);
+async function writeToken(clone: string, token = fakeGithubToken()): Promise<void> {
+  await writeFile(join(clone, TOKEN_FILE), `export const token = "${token}";\n`);
+}
+
+async function kingfisherIdentity(world: Scratch, token: string): Promise<{ id: string; fingerprint: string }> {
+  const output = await mkdtemp(join(tmpdir(), "secrets-scan-report-"));
+  scratch.push(output);
+  const baseline = join(output, "baseline.yml");
+  await writeToken(world.clone, token);
+  const result = await run(
+    [
+      "kingfisher", "scan", ".", "--git-history", "none", "--confidence", "low", "--no-validate", "--redact",
+      "--no-update-check", "--no-ignore", "--baseline-file", baseline, "--manage-baseline",
+    ],
+    world.clone,
+  );
+  await rm(join(world.clone, TOKEN_FILE), { force: true });
+  const text = await readFile(baseline, "utf8").catch(() => "");
+  const id = /^- id: (.+)$/m.exec(text)?.[1];
+  const fingerprint = /^ {4}fingerprint: '?([^'\n]+)'?$/m.exec(text)?.[1];
+  if (id === undefined || fingerprint === undefined) {
+    throw new Error(`kingfisher wrote no baseline entry for the fake token (exit ${result.code})`);
+  }
+  return { id, fingerprint };
+}
+
+function baselineOf(id: string, fingerprints: string[]): string {
+  return [
+    "version: 2",
+    "fingerprint_algorithm: kingfisher-v1",
+    "repositories:",
+    `- id: ${id}`,
+    "  findings:",
+    ...fingerprints.flatMap((fingerprint) => [
+      `  - path: ${TOKEN_FILE}`,
+      `    fingerprint: '${fingerprint}'`,
+      "    rule_id: betterleaks.github-pat",
+      "    line: 1",
+      "    first_seen_at: 2026-01-01T00:00:00.000000+00:00",
+      "    last_updated_at: 2026-01-01T00:00:00.000000+00:00",
+    ]),
+    "",
+  ].join("\n");
 }
 
 function fakeGithubToken(): string {
@@ -369,8 +410,6 @@ describe("scan", () => {
     await commitAll(world.clone, "the head removes them");
 
     const removed = await scan(world, PULL);
-    expect(removed.err).toContain("checking .gitleaks-dir-ignore");
-    expect(removed.err).toContain("checking .kingfisher-baseline.yml");
     expect(removed.err).not.toContain("matches no current");
   }, 240_000);
 
@@ -387,6 +426,118 @@ describe("scan", () => {
     expect(result.err).toContain("gitleaks dir reported findings");
     expect(result.err).not.toContain("betterleaks dir reported findings");
   }, 180_000);
+
+  const DIR_LEGS = ["gitleaks dir reported findings", "betterleaks dir reported findings"];
+  const DIR_IGNORE = ".gitleaks-dir-ignore";
+  const BASELINE = ".kingfisher-baseline.yml";
+  const KINGFISHER_DIR = "kingfisher dir reported findings";
+
+  test("a head cannot silence a dir finding by removing a stale base line or by adding its own line", async () => {
+    const stale = await scratchClone();
+    await writeFile(join(stale.clone, DIR_IGNORE), `# note\n${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(stale.clone, "a stale base line");
+    await pushBase(stale);
+    await writeFile(join(stale.clone, DIR_IGNORE), "# note\n");
+    await writeToken(stale.clone);
+    await commitAll(stale.clone, "remove the line and add a token at its file, rule and line");
+    const removed = await scan(stale, PULL);
+    for (const leg of DIR_LEGS) {
+      expect(removed.err, "the base line must not be applied once the head removed it").toContain(leg);
+    }
+    expect(removed.err).not.toContain("matches no current");
+
+    const own = await scratchClone();
+    await writeFile(join(own.clone, DIR_IGNORE), "# none\n");
+    await commitAll(own.clone, "an empty base policy");
+    await pushBase(own);
+    await writeFile(join(own.clone, DIR_IGNORE), `# none\n${TOKEN_FILE}:github-pat:1\n`);
+    await writeToken(own.clone);
+    await commitAll(own.clone, "add a token and a line for it");
+    const added = await scan(own, PULL);
+    for (const leg of DIR_LEGS) {
+      expect(added.err, "a head line must not be applied").toContain(leg);
+    }
+  }, 360_000);
+
+  test("a head that removes a dir finding and its base line passes the dir scans without a stale report", async () => {
+    const world = await scratchClone();
+    await writeToken(world.clone);
+    await writeFile(join(world.clone, DIR_IGNORE), `${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(world.clone, "a waived dir finding on the base");
+    await pushBase(world);
+    await rm(join(world.clone, TOKEN_FILE));
+    await writeFile(join(world.clone, DIR_IGNORE), "");
+    await commitAll(world.clone, "remove the match and its line");
+    const result = await scan(world, PULL);
+    for (const leg of DIR_LEGS) {
+      expect(result.err).not.toContain(leg);
+    }
+    expect(result.err).not.toContain("matches no current");
+
+    const kept = await scratchClone();
+    await writeToken(kept.clone);
+    await writeFile(join(kept.clone, DIR_IGNORE), `${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(kept.clone, "a waived dir finding on the base");
+    await pushBase(kept);
+    await rm(join(kept.clone, TOKEN_FILE));
+    await commitAll(kept.clone, "remove only the match");
+    const stale = await scan(kept, PULL);
+    expect(stale.err).toContain(".gitleaks-dir-ignore:1 matches no current dir finding");
+  }, 360_000);
+
+  async function baselineWorld(): Promise<{ world: Scratch; token: string; baseline: (listed: boolean) => string }> {
+    const world = await scratchClone();
+    await git(world.clone, "config", `url.${world.origin}.insteadOf`, "https://github.com/example/example.git");
+    await git(world.clone, "remote", "set-url", "origin", "https://github.com/example/example.git");
+    const token = fakeGithubToken();
+    const { id, fingerprint } = await kingfisherIdentity(world, token);
+    return { world, token, baseline: (listed) => baselineOf(id, listed ? [fingerprint] : []) };
+  }
+
+  test("a head cannot silence a Kingfisher finding by removing a stale base entry or by adding its own entry", async () => {
+    const control = await baselineWorld();
+    await writeFile(join(control.world.clone, BASELINE), control.baseline(true));
+    await commitAll(control.world.clone, "a base entry");
+    await pushBase(control.world);
+    await writeToken(control.world.clone, control.token);
+    await commitAll(control.world.clone, "add the token it covers");
+    expect((await scan(control.world, PULL)).err, "the control: a kept base entry silences the finding").not.toContain(KINGFISHER_DIR);
+
+    const stale = await baselineWorld();
+    await writeFile(join(stale.world.clone, BASELINE), stale.baseline(true));
+    await commitAll(stale.world.clone, "a stale base entry");
+    await pushBase(stale.world);
+    await writeFile(join(stale.world.clone, BASELINE), stale.baseline(false));
+    await writeToken(stale.world.clone, stale.token);
+    await commitAll(stale.world.clone, "remove the entry and add the token it covers");
+    const removed = await scan(stale.world, PULL);
+    expect(removed.err, "the base entry must not be applied once the head removed it").toContain(KINGFISHER_DIR);
+    expect(removed.err).not.toContain("matches no current");
+
+    const own = await baselineWorld();
+    await writeFile(join(own.world.clone, BASELINE), own.baseline(false));
+    await commitAll(own.world.clone, "an empty base baseline");
+    await pushBase(own.world);
+    await writeFile(join(own.world.clone, BASELINE), own.baseline(true));
+    await writeToken(own.world.clone, own.token);
+    await commitAll(own.world.clone, "add a token and an entry for it");
+    const added = await scan(own.world, PULL);
+    expect(added.err, "a head entry must not be applied").toContain(KINGFISHER_DIR);
+  }, 480_000);
+
+  test("a head that removes a Kingfisher finding and its base entry passes the dir scan without a stale report", async () => {
+    const { world, token, baseline } = await baselineWorld();
+    await writeToken(world.clone, token);
+    await writeFile(join(world.clone, BASELINE), baseline(true));
+    await commitAll(world.clone, "a baselined finding on the base");
+    await pushBase(world);
+    await rm(join(world.clone, TOKEN_FILE));
+    await writeFile(join(world.clone, BASELINE), baseline(false));
+    await commitAll(world.clone, "remove the match and its entry");
+    const result = await scan(world, PULL);
+    expect(result.err).not.toContain(KINGFISHER_DIR);
+    expect(result.err).not.toContain("matches no current");
+  }, 240_000);
 
   test("SECRETS_POLICY_REF cannot make a pull request waive its own token in a CI run", async () => {
     const world = await scratchClone();

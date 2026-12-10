@@ -320,12 +320,40 @@ async function historyIgnore(file: PolicyFile, baseSide: string, ref: PolicyRef)
   return `${lines.join("\n")}\n`;
 }
 
+function keepHeadEntries(baseText: string, headText: string): string {
+  const head = new Set(entries(headText).map(({ entry }) => entry));
+  return baseText
+    .split("\n")
+    .map((raw) => {
+      const entry = raw.trim();
+      return entry === "" || entry.startsWith("#") || head.has(entry) ? raw : "";
+    })
+    .join("\n");
+}
+
+function keepHeadBaseline(baseText: string, headText: string): string {
+  const head = new Set(baselineEntries(headText).map(({ fingerprint }) => fingerprint));
+  const lines = baseText.split("\n");
+  for (const { fingerprint, indices } of baselineEntries(baseText)) {
+    if (!head.has(fingerprint)) {
+      for (const index of indices) {
+        lines[index] = "";
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
 async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
   const raw = {} as Record<PolicyFile, string>;
   for (const file of POLICY_FILES) {
     raw[file] = (await sourceText(file, ref)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
   }
   const files = { ...raw };
+  if (ref.sha !== null) {
+    files[".gitleaks-dir-ignore"] = keepHeadEntries(raw[".gitleaks-dir-ignore"], (await commitText("HEAD", ".gitleaks-dir-ignore")) ?? "");
+    files[".kingfisher-baseline.yml"] = keepHeadBaseline(raw[".kingfisher-baseline.yml"], (await commitText("HEAD", ".kingfisher-baseline.yml")) ?? "");
+  }
   for (const file of HISTORY_IGNORES) {
     files[file] = await historyIgnore(file, raw[file], ref);
   }
@@ -358,17 +386,19 @@ interface BaselineEntry {
   line: number;
   fingerprint: string;
   label: string;
+  indices: number[];
 }
 
 function baselineEntries(text: string): BaselineEntry[] {
   const found: BaselineEntry[] = [];
-  let current: { path: string; rule: string; start: number; fingerprint: string } | null = null;
+  let current: { path: string; rule: string; start: number; fingerprint: string; indices: number[] } | null = null;
   const flush = (): void => {
     if (current !== null && current.fingerprint !== "") {
       found.push({
         line: current.start,
         fingerprint: current.fingerprint,
         label: `${current.path}:${current.rule}`,
+        indices: current.indices,
       });
     }
   };
@@ -376,8 +406,11 @@ function baselineEntries(text: string): BaselineEntry[] {
     const path = /^ {2}- path: (.+)$/.exec(raw);
     if (path !== null) {
       flush();
-      current = { path: path[1] ?? "", rule: "", start: index + 1, fingerprint: "" };
+      current = { path: path[1] ?? "", rule: "", start: index + 1, fingerprint: "", indices: [index] };
       return;
+    }
+    if (current !== null && /^ {4}\S/.test(raw)) {
+      current.indices.push(index);
     }
     const field = /^ {4}(fingerprint|rule_id): '?([^']*)'?$/.exec(raw);
     if (current !== null && field !== null) {
@@ -532,10 +565,6 @@ export async function scan(local: boolean): Promise<number> {
       }
     }
 
-    const keptByHead = async (file: PolicyFile, keys: (text: string) => string[]): Promise<Set<string> | null> =>
-      sha === null ? null : new Set(keys((await commitText("HEAD", file)) ?? ""));
-    const headDirEntries = await keptByHead(".gitleaks-dir-ignore", (text) => entries(text).map(({ entry }) => entry));
-    const headBaseline = await keptByHead(".kingfisher-baseline.yml", (text) => baselineEntries(text).map(({ fingerprint }) => fingerprint));
     const dirEntries = applied.bootstrap ? [] : entries(applied.files[".gitleaks-dir-ignore"]);
     if (dirEntries.length > 0) {
       log("checking .gitleaks-dir-ignore against the current dir findings");
@@ -543,7 +572,7 @@ export async function scan(local: boolean): Promise<number> {
         ...(await leakFingerprints("gitleaks", tree, gitleaksConfig, empty, join(work, "gitleaks-dir.json"))),
         ...(await leakFingerprints("betterleaks", tree, gitleaksConfig, empty, join(work, "betterleaks-dir.json"))),
       ]);
-      for (const { line } of dirEntries.filter(({ entry }) => !found.has(entry) && (headDirEntries === null || headDirEntries.has(entry)))) {
+      for (const { line } of dirEntries.filter(({ entry }) => !found.has(entry))) {
         fail(`.gitleaks-dir-ignore:${line} matches no current dir finding; remove the entry`);
       }
     }
@@ -556,7 +585,7 @@ export async function scan(local: boolean): Promise<number> {
         ...(await kingfisherFingerprints(root, ["--git-history", "full", "--branch", head], join(work, "kingfisher-history.json"))),
       ]);
       for (const { line, fingerprint, label } of baseline) {
-        if (!found.has(fingerprint) && (headBaseline === null || headBaseline.has(fingerprint))) {
+        if (!found.has(fingerprint)) {
           fail(`.kingfisher-baseline.yml:${line} (${label}) matches no current finding; remove the entry`);
         }
       }
