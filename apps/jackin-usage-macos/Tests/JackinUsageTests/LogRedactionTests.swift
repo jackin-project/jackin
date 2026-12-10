@@ -23,4 +23,17 @@ final class LogRedactionTests: XCTestCase {
         let msg = "refresh failed for robin.e+work@example.co.uk (backup: ops@example.com)"
         XCTAssertEqual(LogRedaction.redactLogMessage(msg), "refresh failed for [EMAIL] (backup: [EMAIL])")
     }
+
+    func testRedactLogMessageUnicodeAndDotlessEmailAddresses() {
+        XCTAssertEqual(LogRedaction.redactLogMessage("refresh failed for müller@x.com"), "refresh failed for [EMAIL]")
+        XCTAssertEqual(LogRedaction.redactLogMessage("mail user@localhost."), "mail [EMAIL].")
+        XCTAssertEqual(LogRedaction.redactLogMessage("no address @ here"), "no address @ here")
+    }
+
+    func testRedactLogMessageVolumesAndLibraryPaths() {
+        XCTAssertEqual(
+            LogRedaction.redactLogMessage("read /Volumes/Backup/robin/.claude and /Library/Keychains/login.keychain-db failed"),
+            "read [PATH] and [PATH] failed"
+        )
+    }
 }

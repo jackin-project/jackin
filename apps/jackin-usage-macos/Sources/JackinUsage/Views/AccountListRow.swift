@@ -8,10 +8,10 @@ struct AccountListRow<Grip: View>: View {
     let provider: Provider
     @ViewBuilder var grip: Grip
     var onOpen: () -> Void = {}
-    @Environment(\.concealsAccountNames) private var concealsAccountNames
+    @Environment(\.accountConcealment) private var accountConcealment
 
     var body: some View {
-        AccountsPageRow(icon: provider.icon, openLabel: "Open \(provider.accessibleName(concealing: concealsAccountNames))", onOpen: onOpen) {
+        AccountsPageRow(icon: provider.icon, openLabel: "Open \(provider.accessibleName(under: accountConcealment))", onOpen: onOpen) {
             grip
         } title: {
             Text(provider.displayName)

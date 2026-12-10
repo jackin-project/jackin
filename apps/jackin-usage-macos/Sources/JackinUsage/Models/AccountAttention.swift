@@ -59,10 +59,10 @@ struct AccountHealth: Equatable, Sendable {
         return isStale
     }
 
-    var hidingMessage: AccountHealth {
-        guard case .failed(_, let recovery, let retryAt) = outcome else { return self }
+    func scrubbing(_ scrubber: AccountScrubber) -> AccountHealth {
+        guard case .failed(let message, let recovery, let retryAt) = outcome else { return self }
         var copy = self
-        copy.outcome = .failed(message: String(localized: "Current usage unavailable."), recovery: recovery, retryAt: retryAt)
+        copy.outcome = .failed(message: scrubber.scrub(message), recovery: recovery, retryAt: retryAt)
         return copy
     }
 }

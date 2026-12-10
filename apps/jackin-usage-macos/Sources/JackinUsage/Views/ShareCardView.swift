@@ -8,14 +8,14 @@ struct ShareCardView: View {
     let family: DashboardFamily
     var plans: [String: String] = [:]
     let appearance: ColorScheme
-    var blursAccountNames = false
+    var concealment = AccountConcealment.emails
 
     static let width: CGFloat = 360
     static let inset: CGFloat = 16
 
     var body: some View {
-        ShareCardFrame(appearance: appearance, blursAccountNames: blursAccountNames) {
-            DashboardProviderSection(family: blursAccountNames ? family : family.hidingEmails) { account in
+        ShareCardFrame(appearance: appearance, concealment: concealment) {
+            DashboardProviderSection(family: concealment == .emails ? family.hidingEmails : family) { account in
                 DashboardAccountRows(account: account, plan: plans[account.id], hasSiblingAccounts: family.accounts.count > 1)
             }
         }
@@ -43,7 +43,7 @@ struct UsageBreakdownShareCard: View {
 
 private struct ShareCardFrame<Content: View>: View {
     let appearance: ColorScheme
-    var blursAccountNames = false
+    var concealment = AccountConcealment.emails
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -55,7 +55,7 @@ private struct ShareCardFrame<Content: View>: View {
         .frame(width: ShareCardView.width, alignment: .topLeading)
         .background(Theme.panelBody)
         .environment(\.drawsLevelsAsShapes, true)
-        .environment(\.concealsAccountNames, blursAccountNames)
+        .environment(\.accountConcealment, concealment)
         .environment(\.colorScheme, appearance)
     }
 

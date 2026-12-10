@@ -21,7 +21,7 @@ final class NotificationSettingsTests: QuietWindowTestCase {
         let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
         send(.leftMouseDown, atWindowPoint: point, window)
         send(.leftMouseUp, atWindowPoint: point, window)
-        let expected = try XCTUnwrap(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier!)"))
+        let expected = try XCTUnwrap(SettingsScreen.notificationSettingsURL(bundleIdentifier: Bundle.main.bundleIdentifier))
         XCTAssertEqual(opened, [expected])
     }
 
