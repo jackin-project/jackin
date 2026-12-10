@@ -121,6 +121,11 @@
               "manifest": "crates/jackin-testkit/Cargo.toml"
             },
             {
+              "name": "jackin-usage-client",
+              "kind": "dev",
+              "manifest": "crates/usage/jackin-usage-client/Cargo.toml"
+            },
+            {
               "name": "serde_json",
               "kind": "dev",
               "manifest": null
@@ -3055,6 +3060,15 @@
           "manifest": "crates/usage/jackin-usage-client/Cargo.toml",
           "dependencies": [
             {
+              "name": "rustix",
+              "kind": "normal",
+              "manifest": null,
+              "features": [
+                "fs",
+                "process"
+              ]
+            },
+            {
               "name": "serde",
               "kind": "normal",
               "manifest": null,
@@ -3073,6 +3087,24 @@
               "manifest": null
             },
             {
+              "name": "tokio",
+              "kind": "normal",
+              "manifest": null,
+              "features": [
+                "sync",
+                "io-util",
+                "macros",
+                "process",
+                "rt-multi-thread",
+                "time"
+              ]
+            },
+            {
+              "name": "tokio-util",
+              "kind": "normal",
+              "manifest": null
+            },
+            {
               "name": "uuid",
               "kind": "normal",
               "manifest": null,
@@ -3085,6 +3117,11 @@
               "name": "jackin-usage",
               "kind": "dev",
               "manifest": "crates/usage/jackin-usage/Cargo.toml"
+            },
+            {
+              "name": "tempfile",
+              "kind": "dev",
+              "manifest": null
             }
           ],
           "targets": [
@@ -3126,6 +3163,16 @@
               "tests": true,
               "doctest": false,
               "source": "crates/usage/jackin-usage-client/tests/errors.rs",
+              "requires_features": false
+            },
+            {
+              "name": "runner",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/runner/main.rs",
               "requires_features": false
             },
             {
@@ -3351,15 +3398,15 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "922828d9208e331155617414b9e812d6ce01385781fc261a29de3aaf14b423f8",
+    "Cargo.toml": "8f1e598e115f950409071e0e32cbf0bfc4fb18f77b1cf9a2cafea89708dbbaa4",
     "crates/jackin-core/Cargo.toml": "516b78e3ed7a0e89eb54df331cba98080adf41d49ba9e7d1c7237193e40a3da4",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
     "crates/jackin-session/Cargo.toml": "2783ffb32252ef139168a7e7809ba27e6513215af117001804295545663130cc",
     "crates/jackin-testkit/Cargo.toml": "fd7d46b8ffdecdf0a729ac518cf1626c6b6d7ceab948ba7844958db574feaf07",
     "crates/jackin-tui/Cargo.toml": "6f540ae8df1d9b2c85dbafc7e1eceaf0327f9c575b6657df78a0aa4187e0342f",
-    "crates/jackin/Cargo.toml": "711ccf74f0971e332c4532d2b75e510f5371cfdf97e9d70f602be0971b6ab664",
-    "crates/usage/jackin-usage-client/Cargo.toml": "6026d1913c381d1628b7ac33d1c3574b3d57ac96d2464dcb7abf661ad8c9a377",
+    "crates/jackin/Cargo.toml": "23d46c16f5a6e79b8ca6a79e76b822cb8636608e1b7860cb35d86a71944e76ad",
+    "crates/usage/jackin-usage-client/Cargo.toml": "b82b1ac440cd1d6fa8c77ad74443ee80b3a1d666a9308430e2a65b6a56717bda",
     "crates/usage/jackin-usage-provider-claude/Cargo.toml": "8a585594e1c95c6301ad39e7173cac73f6695253fbea3d13316dcb0af570dbd7",
     "crates/usage/jackin-usage-provider-codex/Cargo.toml": "84e88b1fc2d817a7c30f5c9b387035b2792c91845f6367fdfd8a0400912d9549",
     "crates/usage/jackin-usage-provider-core/Cargo.toml": "4b52f7f9fac25356cafbcf5f9d8adc6e427935c8fc7663db3961288ea942868b",

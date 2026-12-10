@@ -12,13 +12,17 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
+tokio-util = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
 jackin-usage = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
