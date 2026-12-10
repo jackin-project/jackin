@@ -35,11 +35,13 @@ async function run(
   return { code: await child.exited, out: out.trim(), err };
 }
 
+const GIT_IDENTITY = [
+  "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+  "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always",
+];
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const result = await run(
-    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", ...args],
-    cwd,
-  );
+  const result = await run([...GIT_IDENTITY, ...args], cwd);
   if (result.code !== 0) {
     throw new Error(`git ${args.join(" ")}: ${result.err}`);
   }
@@ -201,8 +203,8 @@ describe("scan", () => {
     await git(world.clone, "checkout", "-q", "main");
     await writeFile(file, "main\n");
     await git(world.clone, "commit", "-q", "-am", "main");
-    const merge = await run(["git", "merge", "--no-commit", "--no-ff", "side"], world.clone);
-    expect(merge.code).toBe(1);
+    const merge = await run([...GIT_IDENTITY, "merge", "--no-commit", "--no-ff", "side"], world.clone);
+    expect(merge.code, merge.err).toBe(1);
     await writeFile(file, `token = "${fakeGithubToken()}"\n`);
     await git(world.clone, "add", "--all");
     await git(world.clone, "commit", "-q", "-m", "merge side");
