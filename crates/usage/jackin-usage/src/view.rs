@@ -12,6 +12,7 @@ pub mod priority;
 pub mod render;
 pub mod report;
 pub mod resets;
+pub mod schedule;
 pub mod text;
 
 pub use accounts::{ACCOUNTS_TABLE_MIN_WIDTH, accounts_lines};
@@ -29,3 +30,6 @@ pub use priority::{
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;
+pub use schedule::{
+    AccountSpendPlan, ScheduleActionKind, SchedulePhase, spend_plan, spend_plan_lines,
+};

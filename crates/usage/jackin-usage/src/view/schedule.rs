@@ -1,0 +1,701 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use jackin_core::Timestamp;
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::model::UsageView;
+use super::priority::{
+    Candidate, DAY, SpendKind, SpendRoute, Step, StepPace, UrgencyTier, candidate_metrics,
+    deadline_date, round2, seconds_left, spend_priority_candidates,
+};
+use super::render::{self, Ctx, Line, Span, Tone};
+use super::text::{self, Part};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleActionKind {
+    Wait,
+    Burn,
+    RedeemReset,
+    SpendBalance,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SchedulePhase {
+    pub kind: ScheduleActionKind,
+    pub starts_at: Timestamp,
+    pub ends_at: Option<Timestamp>,
+    pub target_pct_per_hour: Option<f64>,
+    pub reset_number: Option<usize>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountSpendPlan {
+    pub rank: usize,
+    pub account_id: Uuid,
+    pub provider: String,
+    pub account: String,
+    pub route: SpendRoute,
+    pub urgency: UrgencyTier,
+    pub current_action: String,
+    pub phases: Vec<SchedulePhase>,
+}
+
+pub fn spend_plan(view: &UsageView) -> Vec<AccountSpendPlan> {
+    spend_priority_candidates(view)
+        .into_iter()
+        .map(|candidate| account_plan(view, &candidate))
+        .collect()
+}
+
+pub fn spend_plan_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    let plans = spend_plan(view);
+    if plans.is_empty() {
+        return Vec::new();
+    }
+    let columns = ctx.columns();
+    let (running, other): (Vec<_>, Vec<_>) = plans
+        .into_iter()
+        .partition(|plan| plan.route == SpendRoute::RunningClient);
+    let mut lines = vec![Line::of(vec![Span::strong("Spend when")])];
+    if !running.is_empty() {
+        lines.push(Line::blank());
+        lines.push(Line::of(vec![Span::strong(format!(
+            "Running clients ({})",
+            running.len()
+        ))]));
+        for (index, plan) in running.iter().enumerate() {
+            if index > 0 {
+                lines.push(Line::blank());
+            }
+            lines.extend(plan_lines(plan, columns));
+        }
+    }
+    if !other.is_empty() {
+        lines.push(Line::blank());
+        lines.push(Line::of(vec![Span::strong(format!(
+            "Other clients ({})",
+            other.len()
+        ))]));
+        for (index, plan) in other.iter().enumerate() {
+            if index > 0 {
+                lines.push(Line::blank());
+            }
+            lines.extend(plan_lines(plan, columns));
+        }
+    }
+    lines
+}
+
+fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
+    let route = candidate.row.route;
+    let steps = &candidate.steps;
+    let mut consumed = vec![false; steps.len()];
+    let mut phases = Vec::new();
+    let mut best_active: Option<((UrgencyTier, Timestamp, i64), String)> = None;
+    let mut wait_fallback: Option<((bool, i64, UrgencyTier), String)> = None;
+
+    for index in 0..steps.len() {
+        if consumed[index] {
+            continue;
+        }
+        let step = &steps[index];
+        let unit_start = phases.len();
+        let action = emit_step_unit(view, steps, &mut consumed, index, route, &mut phases);
+        let unit_urgency = candidate_metrics(view, step, route).0;
+        let first_active = phases[unit_start..]
+            .iter()
+            .filter(|phase| {
+                phase.starts_at <= view.now && !matches!(phase.kind, ScheduleActionKind::Wait)
+            })
+            .min_by_key(|phase| (phase.starts_at, phase.ends_at.map_or(i64::MAX, |t| t.0)));
+        if let Some(active_phase) = first_active {
+            let key = (
+                unit_urgency,
+                active_phase.starts_at,
+                active_phase.ends_at.map_or(i64::MAX, |t| t.0),
+            );
+            if best_active
+                .as_ref()
+                .is_none_or(|(best_key, _)| key < *best_key)
+            {
+                best_active = Some((key, action));
+            }
+        } else {
+            let has_wait = phases[unit_start..]
+                .iter()
+                .any(|phase| matches!(phase.kind, ScheduleActionKind::Wait));
+            let wait_ends_at = phases[unit_start..]
+                .iter()
+                .filter_map(|phase| match phase.kind {
+                    ScheduleActionKind::Wait => phase.ends_at.map(|t| t.0),
+                    ScheduleActionKind::Burn
+                    | ScheduleActionKind::RedeemReset
+                    | ScheduleActionKind::SpendBalance => Some(phase.starts_at.0),
+                })
+                .min()
+                .unwrap_or(i64::MAX);
+            let wait_key = (!has_wait, wait_ends_at, unit_urgency);
+            if wait_fallback
+                .as_ref()
+                .is_none_or(|(best_key, _)| wait_key < *best_key)
+            {
+                wait_fallback = Some((wait_key, action));
+            }
+        }
+    }
+
+    let mut ordered: Vec<(usize, SchedulePhase)> = phases.into_iter().enumerate().collect();
+    ordered.sort_by_key(|(causal_idx, phase)| {
+        (
+            phase.starts_at,
+            matches!(phase.kind, ScheduleActionKind::Wait),
+            phase.ends_at.map_or(i64::MAX, |t| t.0),
+            *causal_idx,
+        )
+    });
+    let phases = ordered.into_iter().map(|(_, phase)| phase).collect();
+
+    let mut current_action = best_active
+        .map(|(_, action)| action)
+        .or_else(|| wait_fallback.map(|(_, action)| action))
+        .unwrap_or_default();
+    if candidate.failed {
+        current_action.push_str(" (stale)");
+    }
+
+    AccountSpendPlan {
+        rank: candidate.row.rank,
+        account_id: candidate.row.account_id,
+        provider: candidate.row.provider.clone(),
+        account: candidate.row.account.clone(),
+        route,
+        urgency: candidate.row.urgency,
+        current_action,
+        phases,
+    }
+}
+
+fn emit_step_unit(
+    view: &UsageView,
+    steps: &[Step],
+    consumed: &mut [bool],
+    index: usize,
+    route: SpendRoute,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let step = &steps[index];
+    match &step.pace {
+        StepPace::CappedBranch1 {
+            name,
+            resets_at,
+            reset_expires_at,
+            ..
+        } if step.kind == SpendKind::QuotaWindow => {
+            let partner = find_partner(steps, consumed, index + 1, |other| {
+                other.kind == SpendKind::ResetCredit
+                    && other.deadline_at == *reset_expires_at
+                    && matches!(
+                        &other.pace,
+                        StepPace::CappedBranch1 {
+                            name: n,
+                            resets_at: r,
+                            reset_expires_at: e,
+                            ..
+                        } if n == name && r == resets_at && e == reset_expires_at
+                    )
+            });
+            let reset_number = partner.and_then(|j| {
+                consumed[j] = true;
+                steps[j].reset_number
+            });
+            emit_capped_branch1(
+                view,
+                step,
+                route,
+                name,
+                *resets_at,
+                *reset_expires_at,
+                reset_number,
+                phases,
+            )
+        }
+        StepPace::CappedBranch2 {
+            name,
+            burn_start,
+            reset_expires_at,
+            resets_at,
+            ..
+        } => emit_capped_branch2(
+            view,
+            steps,
+            consumed,
+            index,
+            route,
+            name,
+            *burn_start,
+            *reset_expires_at,
+            *resets_at,
+            phases,
+        ),
+        StepPace::ActiveQuota {
+            name,
+            resets_at,
+            collision,
+            ..
+        } => emit_active_quota(
+            view, steps, consumed, index, route, name, *resets_at, *collision, phases,
+        ),
+        StepPace::ResetCredit | StepPace::BufferReset { .. } | StepPace::CappedBranch1 { .. } => {
+            let starts_at = match &step.pace {
+                StepPace::CappedBranch1 { resets_at, .. } => (*resets_at).max(view.now),
+                StepPace::BufferReset { starts_at } => {
+                    starts_at.map_or(view.now, |ts| ts.max(view.now))
+                }
+                _ => view.now,
+            };
+            let action = reset_action(view, step.deadline_at, step.reset_number);
+            phases.push(SchedulePhase {
+                kind: ScheduleActionKind::RedeemReset,
+                starts_at,
+                ends_at: Some(step.deadline_at),
+                target_pct_per_hour: None,
+                reset_number: step.reset_number,
+                summary: action.clone(),
+            });
+            action
+        }
+        StepPace::ExpiringBalance => {
+            let date = deadline_date(view, step.deadline_at);
+            let action = balance_action(route, &step.plain_label, &date);
+            phases.push(SchedulePhase {
+                kind: ScheduleActionKind::SpendBalance,
+                starts_at: view.now,
+                ends_at: Some(step.deadline_at),
+                target_pct_per_hour: None,
+                reset_number: None,
+                summary: action.clone(),
+            });
+            action
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "capped branch 1 phase emitter")]
+fn emit_capped_branch1(
+    view: &UsageView,
+    step: &Step,
+    route: SpendRoute,
+    name: &str,
+    resets_at: Timestamp,
+    reset_expires_at: Timestamp,
+    reset_number: Option<usize>,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let rate = candidate_metrics(view, step, route).1;
+    let rate_text = format_rate(rate);
+    let clock = deadline_date(view, resets_at);
+    let date = deadline_date(view, reset_expires_at);
+    let reset_tag = reset_label(reset_number);
+
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Wait,
+        starts_at: view.now,
+        ends_at: Some(resets_at),
+        target_pct_per_hour: None,
+        reset_number: None,
+        summary: format!("Wait until {clock} for {name} reset"),
+    });
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Burn,
+        starts_at: resets_at,
+        ends_at: Some(reset_expires_at),
+        target_pct_per_hour: rate.map(round2),
+        reset_number: None,
+        summary: format!("Burn {name} to cap at {rate_text} before {date}"),
+    });
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::RedeemReset,
+        starts_at: resets_at,
+        ends_at: Some(reset_expires_at),
+        target_pct_per_hour: None,
+        reset_number,
+        summary: format!("Redeem {reset_tag} at cap before {date}"),
+    });
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Burn,
+        starts_at: resets_at,
+        ends_at: None,
+        target_pct_per_hour: None,
+        reset_number: None,
+        summary: format!("Burn fresh {name} window"),
+    });
+
+    format!(
+        "Wait until {clock} for {name} reset, then burn at {rate_text} & redeem {reset_tag} before {date}"
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "capped branch 2 phase emitter")]
+fn emit_capped_branch2(
+    view: &UsageView,
+    steps: &[Step],
+    consumed: &mut [bool],
+    index: usize,
+    route: SpendRoute,
+    name: &str,
+    burn_start: Timestamp,
+    reset_expires_at: Timestamp,
+    resets_at: Timestamp,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let step = &steps[index];
+    let same_pool = |other: &Step| {
+        matches!(
+            &other.pace,
+            StepPace::CappedBranch2 {
+                name: n,
+                burn_start: b,
+                reset_expires_at: e,
+                resets_at: r,
+                ..
+            } if n == name && *b == burn_start && *e == reset_expires_at && *r == resets_at
+        )
+    };
+
+    if step.kind == SpendKind::QuotaWindow
+        && step.deadline_at == burn_start
+        && burn_start > view.now
+    {
+        let claim_idx = find_partner(steps, consumed, index + 1, |other| {
+            other.kind == SpendKind::ResetCredit
+                && other.deadline_at == reset_expires_at
+                && same_pool(other)
+        });
+        let quota_idx = find_partner(steps, consumed, index + 1, |other| {
+            other.kind == SpendKind::QuotaWindow
+                && other.deadline_at == resets_at
+                && same_pool(other)
+        });
+        let reset_number = claim_idx.and_then(|j| {
+            consumed[j] = true;
+            steps[j].reset_number
+        });
+        if let Some(k) = quota_idx {
+            consumed[k] = true;
+        }
+        let rate = candidate_metrics(view, step, route).1;
+        let rate_text = format_rate(rate);
+        let wait_clock = deadline_date(view, burn_start);
+        let date = deadline_date(view, reset_expires_at);
+        let burn_end = resets_at.max(reset_expires_at);
+        let until = deadline_date(view, burn_end);
+        let reset_tag = reset_label(reset_number);
+
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Wait,
+            starts_at: view.now,
+            ends_at: Some(burn_start),
+            target_pct_per_hour: None,
+            reset_number: None,
+            summary: format!("Wait until {wait_clock} for reset"),
+        });
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at: burn_start,
+            ends_at: Some(reset_expires_at),
+            target_pct_per_hour: None,
+            reset_number,
+            summary: format!("Redeem {reset_tag} before {date}"),
+        });
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: burn_start,
+            ends_at: Some(burn_end),
+            target_pct_per_hour: rate.map(round2),
+            reset_number: None,
+            summary: format!("Burn {name} at {rate_text} until {until}"),
+        });
+
+        return format!(
+            "Wait until {wait_clock} for reset, then redeem {reset_tag} before {date} & burn {name} at {rate_text}"
+        );
+    }
+
+    if step.kind == SpendKind::ResetCredit
+        && step.deadline_at == reset_expires_at
+        && let Some(k) = find_partner(steps, consumed, index + 1, |other| {
+            other.kind == SpendKind::QuotaWindow
+                && other.deadline_at == resets_at
+                && same_pool(other)
+        })
+    {
+        consumed[k] = true;
+        let rate = candidate_metrics(view, step, route).1;
+        let rate_text = format_rate(rate);
+        let date = deadline_date(view, reset_expires_at);
+        let burn_end = resets_at.max(reset_expires_at);
+        let until = deadline_date(view, burn_end);
+        let reset_tag = reset_label(step.reset_number);
+
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at: burn_start,
+            ends_at: Some(reset_expires_at),
+            target_pct_per_hour: None,
+            reset_number: step.reset_number,
+            summary: format!("Redeem {reset_tag} before {date}"),
+        });
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: burn_start,
+            ends_at: Some(burn_end),
+            target_pct_per_hour: rate.map(round2),
+            reset_number: None,
+            summary: format!("Burn {name} at {rate_text} until {until}"),
+        });
+
+        return format!(
+            "Redeem {reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
+        );
+    }
+
+    let action = reset_action(view, step.deadline_at, step.reset_number);
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::RedeemReset,
+        starts_at: burn_start.max(view.now),
+        ends_at: Some(step.deadline_at),
+        target_pct_per_hour: None,
+        reset_number: step.reset_number,
+        summary: action.clone(),
+    });
+    action
+}
+
+#[expect(clippy::too_many_arguments, reason = "active quota phase emitter")]
+fn emit_active_quota(
+    view: &UsageView,
+    steps: &[Step],
+    consumed: &mut [bool],
+    index: usize,
+    route: SpendRoute,
+    name: &str,
+    resets_at: Timestamp,
+    collision: Option<Timestamp>,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let step = &steps[index];
+    let same_pool = |other: &Step| {
+        matches!(
+            &other.pace,
+            StepPace::ActiveQuota {
+                name: n,
+                resets_at: r,
+                collision: c,
+                ..
+            } if n == name && *r == resets_at && *c == collision
+        )
+    };
+
+    if step.kind == SpendKind::ResetCredit {
+        if let Some(j) = find_partner(steps, consumed, index + 1, |other| {
+            other.kind == SpendKind::QuotaWindow && same_pool(other)
+        }) {
+            consumed[j] = true;
+            let clear_at = step.deadline_at;
+            let date = deadline_date(view, clear_at);
+            let until = deadline_date(view, resets_at);
+            let req = candidate_metrics(view, step, route).1;
+            let rate_text = format_rate(req);
+            let reset_tag = reset_label(step.reset_number);
+
+            phases.push(SchedulePhase {
+                kind: ScheduleActionKind::RedeemReset,
+                starts_at: view.now,
+                ends_at: Some(clear_at),
+                target_pct_per_hour: None,
+                reset_number: step.reset_number,
+                summary: format!("Redeem {reset_tag} before {date}"),
+            });
+            phases.push(SchedulePhase {
+                kind: ScheduleActionKind::Burn,
+                starts_at: view.now,
+                ends_at: Some(resets_at),
+                target_pct_per_hour: req.map(round2),
+                reset_number: None,
+                summary: format!("Burn {name} at {rate_text} until {until}"),
+            });
+
+            return format!(
+                "Redeem {reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
+            );
+        }
+
+        let action = reset_action(view, step.deadline_at, step.reset_number);
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at: view.now,
+            ends_at: Some(step.deadline_at),
+            target_pct_per_hour: None,
+            reset_number: step.reset_number,
+            summary: action.clone(),
+        });
+        return action;
+    }
+
+    let req = candidate_metrics(view, step, route).1;
+    let rate_text = format_rate(req);
+
+    if collision.is_some()
+        && let Some(j) = find_partner(steps, consumed, index + 1, |other| {
+            other.kind == SpendKind::ResetCredit && same_pool(other)
+        })
+    {
+        consumed[j] = true;
+        let reset_step = &steps[j];
+        let reset_expires_at = reset_step.deadline_at;
+        let effective = resets_at.min(reset_expires_at);
+        let clock = deadline_date(view, effective);
+        let reset_date = deadline_date(view, reset_expires_at);
+        let reset_tag = reset_label(reset_step.reset_number);
+
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: view.now,
+            ends_at: Some(effective),
+            target_pct_per_hour: req.map(round2),
+            reset_number: None,
+            summary: format!("Burn {name} to cap at {rate_text} before {clock}"),
+        });
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at: view.now,
+            ends_at: Some(reset_expires_at),
+            target_pct_per_hour: None,
+            reset_number: reset_step.reset_number,
+            summary: format!("Redeem {reset_tag} before {reset_date}"),
+        });
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Burn,
+            starts_at: view.now,
+            ends_at: Some(resets_at.max(reset_expires_at)),
+            target_pct_per_hour: None,
+            reset_number: None,
+            summary: format!("Burn fresh {name} window"),
+        });
+
+        return format!(
+            "Burn {name} to cap at {rate_text} before {clock}, redeem {reset_tag}, then burn"
+        );
+    }
+
+    let until = deadline_date(view, resets_at);
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Burn,
+        starts_at: view.now,
+        ends_at: Some(resets_at),
+        target_pct_per_hour: req.map(round2),
+        reset_number: None,
+        summary: format!("Burn {name} at {rate_text} until {until}"),
+    });
+    format!("Burn {name} now at {rate_text} until {until}")
+}
+
+fn find_partner(
+    steps: &[Step],
+    consumed: &[bool],
+    start: usize,
+    predicate: impl Fn(&Step) -> bool,
+) -> Option<usize> {
+    (start..steps.len()).find(|&idx| !consumed[idx] && predicate(&steps[idx]))
+}
+
+fn format_rate(rate: Option<f64>) -> String {
+    rate.map_or_else(
+        || "steady pace".to_owned(),
+        |value| format!("~{value:.1}%/h"),
+    )
+}
+
+fn reset_label(reset_number: Option<usize>) -> String {
+    reset_number.map_or_else(|| "reset".to_owned(), |n| format!("reset #{n}"))
+}
+
+fn reset_action(view: &UsageView, expires_at: Timestamp, reset_number: Option<usize>) -> String {
+    let date = deadline_date(view, expires_at);
+    let tag = reset_label(reset_number);
+    if seconds_left(view, expires_at) > 3 * DAY {
+        format!("Hold {tag} until cap; redeem before {date}")
+    } else {
+        format!("Redeem {tag} before {date}")
+    }
+}
+
+fn balance_action(route: SpendRoute, label: &str, date: &str) -> String {
+    match route {
+        SpendRoute::RunningClient => format!("Spend {label} before {date}"),
+        SpendRoute::ApiKey => format!("Route API key traffic to spend {label} before {date}"),
+        SpendRoute::Browser => format!("Route browser usage to spend {label} before {date}"),
+    }
+}
+
+fn route_suffix(route: SpendRoute) -> &'static str {
+    match route {
+        SpendRoute::RunningClient => "",
+        SpendRoute::ApiKey => "  [API key]",
+        SpendRoute::Browser => "  [Browser]",
+    }
+}
+
+fn plan_lines(plan: &AccountSpendPlan, columns: usize) -> Vec<Line> {
+    let rank = format!("  #{}  ", plan.rank);
+    let suffix = route_suffix(plan.route);
+    let fixed = text::width(&rank) + text::width(suffix);
+    let identity = format!("{} · {}", plan.provider, plan.account);
+    let identity = if fixed + text::width(&identity) <= columns {
+        identity
+    } else {
+        let provider_w = text::width(&plan.provider);
+        let sep_w = text::width(" · ");
+        let avail = columns.saturating_sub(fixed);
+        if provider_w + sep_w < avail {
+            format!(
+                "{} · {}",
+                plan.provider,
+                text::truncate(&plan.account, avail - provider_w - sep_w)
+            )
+        } else {
+            text::truncate(&identity, avail)
+        }
+    };
+    let mut head = vec![Span::strong(rank), Span::plain(identity)];
+    if !suffix.is_empty() {
+        head.push(Span::dim(suffix));
+    }
+    let mut lines = vec![Line::of(render::truncate_spans(head, columns))];
+    let now_tone = match plan.urgency {
+        UrgencyTier::UrgentNow => Tone::Crit,
+        UrgencyTier::ActiveSoon => Tone::Warn,
+        UrgencyTier::Low | UrgencyTier::OtherClient => Tone::Strong,
+    };
+    lines.extend(text::wrap(
+        vec![Span::plain("      "), Span::new("Now: ", now_tone)],
+        11,
+        &[Part::new(&plan.current_action, Tone::Plain)],
+        columns,
+    ));
+    for (index, phase) in plan.phases.iter().enumerate() {
+        let number = format!("{}. ", index + 1);
+        let indent = 6 + text::width(&number);
+        lines.extend(text::wrap(
+            vec![Span::plain("      "), Span::dim(number)],
+            indent,
+            &[Part::new(&phase.summary, Tone::Plain)],
+            columns,
+        ));
+    }
+    lines
+}
