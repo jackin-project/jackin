@@ -23,8 +23,20 @@ fn invisible(c: char) -> bool {
                 )))
 }
 
+fn combining(c: char) -> bool {
+    matches!(c, '\u{034f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+        || matches!(
+            get_general_category(c),
+            GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+        )
+}
+
+fn has_base(c: char) -> bool {
+    !(c.is_whitespace() || invisible(c) || c == ZERO_WIDTH_JOINER || combining(c))
+}
+
 fn blank(text: &str) -> bool {
-    text.chars().all(|c| c.is_whitespace() || invisible(c))
+    !text.chars().any(has_base)
 }
 
 pub(crate) fn shown(text: &str) -> Option<String> {

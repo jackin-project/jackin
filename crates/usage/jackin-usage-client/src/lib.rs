@@ -16,7 +16,7 @@ pub use error::ClientError;
 pub use label::Label;
 pub use locate::{
     Check, ClientConfig, Environment, Install, InstallSource, LoginEnv, ProbeFailure, check,
-    locate, locate_in,
+    locate, locate_in, locate_in_at,
 };
 pub use model::*;
 pub use run::{RefreshScope, read_details, read_overview, refresh};

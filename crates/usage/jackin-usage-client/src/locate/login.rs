@@ -12,11 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::{BINARY, Environment, LoginEnv, ProbeFailure};
 use crate::ClientError;
-use crate::run::{Binary, Spec, Survivors, run};
+use crate::run::{Binary, Output, Spec, Survivors, run};
 
-const TIMEOUT: Duration = Duration::from_secs(2);
-const GRACE: Duration = Duration::from_secs(1);
-const TIMEOUT_MEMORY: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(3);
+const FAILURE_MEMORY: Duration = Duration::from_secs(60);
+const UNSUPPORTED_SHELLS: [&str; 2] = ["csh", "tcsh"];
 const JACKIN_PREFIX: &str = "jackin_path=";
 const MARKER: &str = "jackin_probe=end";
 const SCRIPT: &str = "echo \"jackin_path=$(command -v jackin)\"; echo \"xdg_config=$XDG_CONFIG_HOME\"; echo \"xdg_cache=$XDG_CACHE_HOME\"; echo jackin_probe=end";
@@ -41,15 +41,15 @@ enum Slot {
     #[default]
     Empty,
     Probed(Probe),
-    TimedOut(Instant),
+    Failed(Instant, ProbeFailure),
 }
 
 fn remembered(slot: &Slot, now: Instant) -> Option<Probe> {
     match slot {
         Slot::Empty => None,
         Slot::Probed(probe) => Some(probe.clone()),
-        Slot::TimedOut(at) => (now.saturating_duration_since(*at) < TIMEOUT_MEMORY)
-            .then(|| Probe::unavailable(ProbeFailure::Timeout)),
+        Slot::Failed(at, reason) => (now.saturating_duration_since(*at) < FAILURE_MEMORY)
+            .then(|| Probe::unavailable(*reason)),
     }
 }
 
@@ -94,17 +94,36 @@ fn parse(stdout: &str) -> Option<Probe> {
     })
 }
 
+fn classify(output: &Output) -> Probe {
+    if output.status.success() {
+        parse(&String::from_utf8_lossy(&output.stdout))
+            .unwrap_or_else(|| Probe::unavailable(ProbeFailure::NoMarker))
+    } else {
+        Probe::unavailable(ProbeFailure::NonZeroExit)
+    }
+}
+
+fn probed(output: &Output) -> bool {
+    matches!(classify(output).login, LoginEnv::Probed { .. })
+}
+
+fn unsupported(shell: &Path) -> bool {
+    shell
+        .file_name()
+        .is_some_and(|name| UNSUPPORTED_SHELLS.iter().any(|csh| name == *csh))
+}
+
 async fn probe_shell(shell: &Path, cancel: &CancellationToken) -> Result<Probe, ClientError> {
+    if unsupported(shell) {
+        return Ok(Probe::unavailable(ProbeFailure::UnsupportedShell));
+    }
     let Ok(binary) = Binary::check(shell) else {
         return Ok(Probe::unavailable(ProbeFailure::SpawnFailed));
     };
     let mut spec = Spec::new(binary, vec!["-lc".to_owned(), SCRIPT.to_owned()], TIMEOUT);
-    spec.grace = GRACE;
-    spec.survivors = Survivors::Spare;
+    spec.survivors = Survivors::SpareIf(probed);
     match run(&spec, cancel).await {
-        Ok(output) if !output.status.success() => Ok(Probe::unavailable(ProbeFailure::NonZeroExit)),
-        Ok(output) => Ok(parse(&String::from_utf8_lossy(&output.stdout))
-            .unwrap_or_else(|| Probe::unavailable(ProbeFailure::NoMarker))),
+        Ok(output) => Ok(classify(&output)),
         Err(ClientError::Cancelled) => Err(ClientError::Cancelled),
         Err(ClientError::Timeout { .. }) => Ok(Probe::unavailable(ProbeFailure::Timeout)),
         Err(ClientError::NotInstalled { .. } | ClientError::NotExecutable { .. }) => {
@@ -115,13 +134,6 @@ async fn probe_shell(shell: &Path, cancel: &CancellationToken) -> Result<Probe, 
 }
 
 pub(super) async fn probe(
-    environment: &Environment,
-    cancel: &CancellationToken,
-) -> Result<Probe, ClientError> {
-    probe_at(environment, cancel, Instant::now()).await
-}
-
-async fn probe_at(
     environment: &Environment,
     cancel: &CancellationToken,
     now: Instant,
@@ -140,8 +152,8 @@ async fn probe_at(
     *slot = match &probe.login {
         LoginEnv::Probed { .. } => Slot::Probed(probe.clone()),
         LoginEnv::Unavailable {
-            reason: ProbeFailure::Timeout,
-        } => Slot::TimedOut(now),
+            reason: reason @ (ProbeFailure::Timeout | ProbeFailure::UnsupportedShell),
+        } => Slot::Failed(now, *reason),
         LoginEnv::Unavailable { .. } => Slot::Empty,
     };
     Ok(probe)

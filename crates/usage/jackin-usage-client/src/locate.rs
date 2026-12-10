@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::path::{Path, PathBuf};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::run::{Binary, PROBE_TIMEOUT, Spec, Unusable, overlay, read_overview, run, sanitise};
@@ -66,6 +67,7 @@ pub enum ProbeFailure {
     NonZeroExit,
     NoMarker,
     SpawnFailed,
+    UnsupportedShell,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,9 +334,10 @@ async fn enrich(
     environment: &Environment,
     config: &ClientConfig,
     cancel: &CancellationToken,
+    now: Instant,
 ) -> Result<Install, ClientError> {
     let login = if config.needs_login_xdg() {
-        login::probe(environment, cancel).await?.login
+        login::probe(environment, cancel, now).await?.login
     } else {
         LoginEnv::NOTHING
     };
@@ -346,10 +349,21 @@ pub async fn locate_in(
     config: &ClientConfig,
     cancel: &CancellationToken,
 ) -> Result<Install, ClientError> {
+    locate_in_at(environment, config, cancel, Instant::now()).await
+}
+
+/// `locate_in` with the clock injected, so a test can age the remembered login probe failures.
+#[doc(hidden)]
+pub async fn locate_in_at(
+    environment: &Environment,
+    config: &ClientConfig,
+    cancel: &CancellationToken,
+    now: Instant,
+) -> Result<Install, ClientError> {
     config.validate()?;
     if let Some(path) = &config.binary_override {
         return match attempt(path, InstallSource::Override, config, cancel).await {
-            Attempt::Found(candidate) => enrich(candidate, environment, config, cancel).await,
+            Attempt::Found(candidate) => enrich(candidate, environment, config, cancel, now).await,
             Attempt::Failed(error) | Attempt::Inaccessible(error) => Err(error),
             Attempt::Missing => Err(ClientError::OverrideMissing { path: path.clone() }),
         };
@@ -367,11 +381,11 @@ pub async fn locate_in(
     for (dirs, source) in sources {
         for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
             if let Some(candidate) = search.try_path(dir.join(BINARY), source).await? {
-                return enrich(candidate, environment, config, cancel).await;
+                return enrich(candidate, environment, config, cancel, now).await;
             }
         }
     }
-    let Probe { login, jackin } = login::probe(environment, cancel).await?;
+    let Probe { login, jackin } = login::probe(environment, cancel, now).await?;
     if let Some(path) = jackin
         && let Some(candidate) = search.try_path(path, InstallSource::LoginShell).await?
     {

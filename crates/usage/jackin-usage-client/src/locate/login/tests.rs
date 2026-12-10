@@ -8,8 +8,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{MARKER, Probe, TIMEOUT_MEMORY, parse, probe_at};
-use crate::locate::{Environment, LoginEnv, ProbeFailure};
+use super::{MARKER, parse, probe};
+use crate::locate::{Environment, LoginEnv};
 
 fn stub_shell(dir: &Path, body: &str) -> Environment {
     let path = dir.join("login-shell");
@@ -30,38 +30,12 @@ fn runs(dir: &Path) -> usize {
 }
 
 #[tokio::test]
-async fn a_timeout_is_remembered_for_the_window_and_forgotten_after_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let environment = stub_shell(dir.path(), "sleep 30");
-    let cancel = CancellationToken::new();
-    let start = Instant::now();
-    let timed_out = Probe::unavailable(ProbeFailure::Timeout);
-    assert_eq!(
-        probe_at(&environment, &cancel, start).await.expect("probe"),
-        timed_out
-    );
-    assert_eq!(runs(dir.path()), 1);
-    let inside = start + TIMEOUT_MEMORY - Duration::from_millis(1);
-    assert_eq!(
-        probe_at(&environment, &cancel, inside)
-            .await
-            .expect("probe"),
-        timed_out
-    );
-    assert_eq!(runs(dir.path()), 1);
-    probe_at(&environment, &cancel, start + TIMEOUT_MEMORY)
-        .await
-        .expect("probe");
-    assert_eq!(runs(dir.path()), 2);
-}
-
-#[tokio::test]
 async fn a_success_is_remembered_for_good_and_a_failure_is_not() {
     let dir = tempfile::tempdir().expect("tempdir");
     let environment = stub_shell(dir.path(), "echo 'xdg_config=/c'\necho jackin_probe=end");
     let cancel = CancellationToken::new();
     let start = Instant::now();
-    let first = probe_at(&environment, &cancel, start).await.expect("probe");
+    let first = probe(&environment, &cancel, start).await.expect("probe");
     assert_eq!(
         first.login,
         LoginEnv::Probed {
@@ -71,7 +45,7 @@ async fn a_success_is_remembered_for_good_and_a_failure_is_not() {
     );
     let much_later = start + Duration::from_hours(24);
     assert_eq!(
-        probe_at(&environment, &cancel, much_later)
+        probe(&environment, &cancel, much_later)
             .await
             .expect("probe"),
         first
@@ -80,7 +54,7 @@ async fn a_success_is_remembered_for_good_and_a_failure_is_not() {
     let failing = tempfile::tempdir().expect("tempdir");
     let environment = stub_shell(failing.path(), "exit 1");
     for _ in 0..2 {
-        probe_at(&environment, &cancel, start).await.expect("probe");
+        probe(&environment, &cancel, start).await.expect("probe");
     }
     assert_eq!(runs(failing.path()), 2);
 }

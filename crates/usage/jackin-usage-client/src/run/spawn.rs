@@ -17,8 +17,10 @@ const OTHERS_WRITE: u32 = 0o002;
 const STICKY: u32 = 0o1000;
 const EXECUTE: u32 = 0o111;
 const ROOT: u32 = 0;
+const WHEEL: u32 = 0;
+const ADMIN: u32 = 80;
 const SYMLINK_LIMIT: usize = 40;
-const KEPT_VARIABLES: [&str; 14] = [
+const KEPT_VARIABLES: [&str; 22] = [
     "HOME",
     "PATH",
     "TMPDIR",
@@ -33,6 +35,14 @@ const KEPT_VARIABLES: [&str; 14] = [
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
     "OMP_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +78,7 @@ pub(crate) enum Kind {
 pub(crate) struct Entry {
     pub(crate) kind: Kind,
     pub(crate) uid: u32,
+    pub(crate) gid: u32,
     pub(crate) mode: u32,
 }
 
@@ -86,8 +97,10 @@ pub(crate) fn distrust(entry: Entry, euid: u32) -> Option<&'static str> {
         Kind::Directory if entry.mode & OTHERS_WRITE != 0 && !sticky => {
             Some("is writable by anyone")
         }
-        Kind::Directory if entry.mode & GROUP_WRITE != 0 && !sticky && entry.uid != euid => {
-            Some("is writable by a group and not owned by this user")
+        Kind::Directory
+            if entry.mode & GROUP_WRITE != 0 && !sticky && !matches!(entry.gid, ADMIN | WHEEL) =>
+        {
+            Some("is writable by a group other than admin or wheel")
         }
         Kind::File | Kind::Directory => None,
     }
@@ -122,6 +135,7 @@ fn stat(of: &Path, binary: &Path) -> Result<Entry, Unusable> {
     Ok(Entry {
         kind,
         uid: metadata.uid(),
+        gid: metadata.gid(),
         mode: metadata.mode(),
     })
 }
@@ -232,6 +246,15 @@ pub(crate) fn spawn(
     args: &[String],
     env: &[(&'static str, OsString)],
 ) -> Result<Child, ClientError> {
+    spawn_inheriting(binary, args, env, std::env::vars_os())
+}
+
+fn spawn_inheriting(
+    binary: &Binary,
+    args: &[String],
+    env: &[(&'static str, OsString)],
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<Child, ClientError> {
     let binary = binary.recheck()?;
     let mut command = Command::new(binary.path());
     command
@@ -242,7 +265,7 @@ pub(crate) fn spawn(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    for (key, value) in std::env::vars_os().filter(|(key, _)| kept(key)) {
+    for (key, value) in inherited.into_iter().filter(|(key, _)| kept(key)) {
         command.env(key, value);
     }
     command.env("NO_COLOR", "1");

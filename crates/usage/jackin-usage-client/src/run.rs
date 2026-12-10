@@ -32,10 +32,10 @@ const POLL: Duration = Duration::from_millis(10);
 pub(crate) const DRAIN: Duration = Duration::from_millis(250);
 const CHUNK: usize = 8 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Survivors {
     Sweep,
-    Spare,
+    SpareIf(fn(&Output) -> bool),
 }
 
 #[derive(Clone, Debug)]
@@ -244,7 +244,10 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
     };
     match stop {
         Stop::Finished(Ok(output)) => {
-            group.spared = spec.survivors == Survivors::Spare;
+            group.spared = match spec.survivors {
+                Survivors::Sweep => false,
+                Survivors::SpareIf(spare) => spare(&output),
+            };
             Ok(output)
         }
         Stop::Finished(Err(fault)) => {

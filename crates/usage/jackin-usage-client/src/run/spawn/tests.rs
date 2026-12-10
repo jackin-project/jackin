@@ -1,24 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{Entry, Kind, distrust};
+use std::ffi::OsString;
+
+use super::{Binary, Entry, Kind, distrust, spawn_inheriting};
 
 const ME: u32 = 501;
 const OTHER: u32 = 502;
 const ROOT: u32 = 0;
+const STAFF: u32 = 20;
+const ADMIN: u32 = 80;
+const WHEEL: u32 = 0;
 
 fn file(uid: u32, mode: u32) -> Entry {
     Entry {
         kind: Kind::File,
         uid,
+        gid: STAFF,
         mode,
     }
 }
 
 fn directory(uid: u32, mode: u32) -> Entry {
+    directory_of(uid, STAFF, mode)
+}
+
+fn directory_of(uid: u32, gid: u32, mode: u32) -> Entry {
     Entry {
         kind: Kind::Directory,
         uid,
+        gid,
         mode,
     }
 }
@@ -72,13 +83,23 @@ fn a_directory_owned_by_another_account_is_never_trusted_even_when_sticky() {
 }
 
 #[test]
-fn a_group_writable_directory_is_trusted_only_when_this_user_owns_it_or_it_is_sticky() {
-    assert_eq!(distrust(directory(ME, 0o775), ME), None);
-    assert_eq!(distrust(directory(ROOT, 0o1775), ME), None);
-    assert_eq!(
-        distrust(directory(ROOT, 0o775), ME),
-        Some("is writable by a group and not owned by this user")
-    );
+fn a_group_writable_directory_is_trusted_only_for_the_admin_or_wheel_group_or_when_sticky() {
+    let refused = Some("is writable by a group other than admin or wheel");
+    for uid in [ME, ROOT] {
+        assert_eq!(
+            distrust(directory_of(uid, STAFF, 0o775), ME),
+            refused,
+            "{uid}"
+        );
+        assert_eq!(distrust(directory_of(uid, ADMIN, 0o775), ME), None, "{uid}");
+        assert_eq!(distrust(directory_of(uid, WHEEL, 0o775), ME), None, "{uid}");
+        assert_eq!(
+            distrust(directory_of(uid, STAFF, 0o1775), ME),
+            None,
+            "{uid}"
+        );
+    }
+    assert_eq!(distrust(directory_of(ME, 1000, 0o770), ME), refused);
 }
 
 #[test]
@@ -112,6 +133,7 @@ fn a_symlink_needs_only_a_trusted_owner() {
     let link = |uid| Entry {
         kind: Kind::Symlink,
         uid,
+        gid: STAFF,
         mode: 0o777,
     };
     assert_eq!(distrust(link(ME), ME), None);
@@ -120,4 +142,36 @@ fn a_symlink_needs_only_a_trusted_owner() {
         distrust(link(OTHER), ME),
         Some("is owned by another account")
     );
+}
+
+#[tokio::test]
+async fn proxy_variables_of_the_caller_reach_the_child_and_other_variables_do_not() {
+    let proxies = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ];
+    let inherited = proxies
+        .iter()
+        .map(|key| (OsString::from(key), OsString::from(format!("v-{key}"))))
+        .chain([(
+            OsString::from("JACKIN_SECRET_TOKEN"),
+            OsString::from("leak"),
+        )]);
+    let program = Binary::check(std::path::Path::new("/usr/bin/env")).expect("env is trusted");
+    let child = spawn_inheriting(&program, &[], &[], inherited).expect("spawn");
+    let output = child.wait_with_output().await.expect("output");
+    let text = String::from_utf8_lossy(&output.stdout);
+    for key in proxies {
+        assert!(
+            text.lines().any(|line| line == format!("{key}=v-{key}")),
+            "{key}"
+        );
+    }
+    assert!(!text.contains("JACKIN_SECRET_TOKEN"));
 }

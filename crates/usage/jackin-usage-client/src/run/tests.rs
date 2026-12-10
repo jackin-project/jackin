@@ -10,8 +10,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Binary, SNAPSHOT_TIMEOUT, STDERR_CAP, Spec, Survivors, Unusable, run, spec};
-use crate::locate::{ClientConfig, Install, LoginEnv, ProbeFailure};
+use super::{Binary, STDERR_CAP, Spec, Survivors, Unusable, run};
+use crate::locate::{ClientConfig, Install, LoginEnv};
 use crate::{ClientError, read_overview};
 
 const SHORT: Duration = Duration::from_secs(3);
@@ -167,7 +167,7 @@ async fn a_chatty_background_job_cannot_keep_a_finished_run_open() {
         pid_in(dir.path(), "beat"),
         pid_in(dir.path(), "job")
     );
-    for survivors in [Survivors::Sweep, Survivors::Spare] {
+    for survivors in [Survivors::Sweep, Survivors::SpareIf(|_| true)] {
         let mut spec = sh(&body, BOUND, Duration::from_millis(200));
         spec.survivors = survivors;
         let output = timeout(BOUND + BOUND, run(&spec, &CancellationToken::new()))
@@ -177,7 +177,7 @@ async fn a_chatty_background_job_cannot_keep_a_finished_run_open() {
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("marker"));
         let job = recorded_pid(dir.path(), "job").await;
-        if survivors == Survivors::Sweep {
+        if matches!(survivors, Survivors::Sweep) {
             assert!(gone(job).await, "a swept run left its job");
         } else {
             assert!(
@@ -380,7 +380,7 @@ async fn a_spared_run_returns_the_output_and_leaves_a_job_that_holds_stdout() {
         pid_in(dir.path(), "job")
     );
     let mut spec = sh(&body, BOUND, Duration::from_secs(5));
-    spec.survivors = Survivors::Spare;
+    spec.survivors = Survivors::SpareIf(|_| true);
     let output = run(&spec, &CancellationToken::new()).await.expect("output");
     assert_eq!(output.stdout, b"out\n");
     let job = recorded_pid(dir.path(), "job").await;
@@ -406,7 +406,7 @@ async fn a_spared_run_that_times_out_sweeps_the_whole_group() {
         Duration::from_millis(400),
         Duration::from_millis(200),
     );
-    spec.survivors = Survivors::Spare;
+    spec.survivors = Survivors::SpareIf(|_| true);
     let result = timeout(BOUND, run(&spec, &CancellationToken::new()))
         .await
         .expect("bounded");
@@ -425,7 +425,7 @@ async fn dropping_a_spared_run_in_flight_kills_the_whole_group() {
     );
     let runner = tokio::spawn(async move {
         let mut spec = sh(&body, Duration::from_secs(60), Duration::from_secs(5));
-        spec.survivors = Survivors::Spare;
+        spec.survivors = Survivors::SpareIf(|_| true);
         run(&spec, &CancellationToken::new()).await
     });
     let pid = recorded_pid(dir.path(), "pid").await;
@@ -458,7 +458,13 @@ async fn a_spawn_needs_an_absolute_executable_that_nobody_else_can_write() {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     Binary::check(&program).expect("a private directory is trusted");
     std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o775)).expect("chmod");
-    Binary::check(&program).expect("a group-writable directory is trusted, as Homebrew's is");
+    assert!(
+        matches!(
+            Binary::check(&program),
+            Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+        ),
+        "a group-writable directory of a group other than admin or wheel is refused"
+    );
     std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o1777)).expect("chmod");
     Binary::check(&program).expect("a sticky world-writable directory is trusted");
     for mode in [0o777, 0o757] {
@@ -506,11 +512,13 @@ fn an_ancestor_anyone_can_write_refuses_the_binary_however_far_up_it_is() {
 }
 
 #[test]
-fn a_group_writable_ancestor_owned_by_this_user_is_trusted_as_homebrews_is() {
+fn a_group_writable_ancestor_of_another_group_is_refused_even_when_this_user_owns_it() {
     let root = tempfile::tempdir().expect("tempdir");
     let tool = tool_in(&root.path().join("a/b"));
     chmod(&root.path().join("a"), 0o775);
-    Binary::check(&tool).expect("an ancestor owned by the user is trusted");
+    assert!(refused(Binary::check(&tool)));
+    chmod(&root.path().join("a"), 0o1775);
+    Binary::check(&tool).expect("a sticky ancestor is trusted");
     chmod(&root.path().join("a"), 0o755);
 }
 
@@ -623,7 +631,7 @@ async fn every_run_sees_only_the_allowlisted_environment() {
     }
 }
 
-const ALLOWED: [&str; 15] = [
+const ALLOWED: [&str; 23] = [
     "HOME",
     "PATH",
     "TMPDIR",
@@ -638,103 +646,16 @@ const ALLOWED: [&str; 15] = [
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
     "OMP_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
     "NO_COLOR",
 ];
-
-fn installed(login: LoginEnv) -> Install {
-    Install::fixture("/usr/local/bin/jackin", login)
-}
-
-fn xdg(spec: &Spec) -> Vec<(&'static str, String)> {
-    spec.env
-        .iter()
-        .map(|(key, value)| (*key, value.to_string_lossy().into_owned()))
-        .collect()
-}
-
-#[test]
-fn the_login_environment_of_the_install_is_passed_to_the_child() {
-    let login = LoginEnv::Probed {
-        xdg_config: Some("/login/config".into()),
-        xdg_cache: Some("/login/cache".into()),
-    };
-    let built = spec(
-        &installed(login),
-        &ClientConfig::default(),
-        Vec::new(),
-        SNAPSHOT_TIMEOUT,
-    );
-    assert_eq!(
-        xdg(&built),
-        vec![
-            ("XDG_CONFIG_HOME", "/login/config".to_owned()),
-            ("XDG_CACHE_HOME", "/login/cache".to_owned()),
-        ]
-    );
-}
-
-#[test]
-fn explicit_config_beats_the_login_environment_per_variable() {
-    let login = LoginEnv::Probed {
-        xdg_config: Some("/login/config".into()),
-        xdg_cache: Some("/login/cache".into()),
-    };
-    let config = ClientConfig {
-        binary_override: None,
-        xdg_config_home: Some("/explicit".into()),
-        xdg_cache_home: None,
-    };
-    let built = spec(&installed(login), &config, Vec::new(), SNAPSHOT_TIMEOUT);
-    assert_eq!(
-        xdg(&built),
-        vec![
-            ("XDG_CONFIG_HOME", "/explicit".to_owned()),
-            ("XDG_CACHE_HOME", "/login/cache".to_owned()),
-        ]
-    );
-}
-
-#[test]
-fn no_xdg_source_means_no_xdg_variable() {
-    for login in [
-        LoginEnv::Probed {
-            xdg_config: None,
-            xdg_cache: None,
-        },
-        LoginEnv::Unavailable {
-            reason: ProbeFailure::Timeout,
-        },
-    ] {
-        let built = spec(
-            &installed(login),
-            &ClientConfig::default(),
-            Vec::new(),
-            SNAPSHOT_TIMEOUT,
-        );
-        assert!(built.env.is_empty());
-    }
-}
-
-#[test]
-fn an_unavailable_login_probe_still_lets_explicit_config_through() {
-    let config = ClientConfig {
-        binary_override: None,
-        xdg_config_home: Some("/explicit".into()),
-        xdg_cache_home: None,
-    };
-    let built = spec(
-        &installed(LoginEnv::Unavailable {
-            reason: ProbeFailure::NonZeroExit,
-        }),
-        &config,
-        Vec::new(),
-        SNAPSHOT_TIMEOUT,
-    );
-    assert_eq!(
-        xdg(&built),
-        vec![("XDG_CONFIG_HOME", "/explicit".to_owned())]
-    );
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn output_written_before_the_drain_deadline_is_kept_when_the_reader_was_starved() {

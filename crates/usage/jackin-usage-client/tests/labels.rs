@@ -57,6 +57,12 @@ fn a_decoded_label_that_renders_blank_is_unnamed_and_a_blank_offer_label_is_abse
         "\u{115f}\u{1160}\u{ffa0}",
         "\u{200b}",
         " \u{00a0}\u{2003} ",
+        "\u{200d}",
+        "\u{fe0f}",
+        "\u{034f}",
+        "\u{180b}",
+        "\u{e0100}",
+        " \u{200d}\u{fe0f}\u{034f} ",
     ] {
         let snapshot = decoded(blank, blank, blank)?;
         assert_eq!(snapshot.accounts[0].label, UNNAMED, "{blank:?}");
@@ -108,6 +114,12 @@ fn typed_and_decoded_labels_agree_on_what_is_hidden() -> Result<(), ClientError>
         "\u{2800}",
         " \u{00a0} ",
         "\u{200b}",
+        "\u{200d}",
+        "\u{fe0f}",
+        "\u{034f}",
+        "\u{180b}",
+        "\u{e0100}",
+        " \u{200d}\u{fe0f}\u{034f} ",
     ] {
         assert!(Label::parse(blank).is_err(), "{blank:?}");
     }

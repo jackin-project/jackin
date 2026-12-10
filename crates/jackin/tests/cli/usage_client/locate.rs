@@ -9,7 +9,7 @@ use jackin_usage_client::{
     RefreshScope, TerminalAction, locate_in, read_details, read_overview, refresh, terminal_script,
 };
 
-use super::{copy_jackin, jackin, link_jackin, link_to, subdir};
+use super::{copy_jackin, link_jackin, link_to, sandboxed, subdir};
 
 fn environment(known: &[&Path], path: &[&Path]) -> Environment {
     Environment {
@@ -155,9 +155,15 @@ async fn a_candidate_in_a_directory_that_anyone_can_write_is_skipped_and_reporte
         .expect("install");
     assert_eq!(found.path(), expected);
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    let result = find(&environment(&[&open], &[]), &ClientConfig::default()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "a group-writable directory of the user's own group is refused: {result:?}"
+    );
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1775)).expect("chmod");
     let found = find(&environment(&[&open], &[]), &ClientConfig::default())
         .await
-        .expect("a group-writable directory is accepted, as Homebrew's is");
+        .expect("a sticky group-writable directory is accepted");
     assert_eq!(found.path(), program);
 }
 
@@ -240,7 +246,8 @@ async fn cancellation_stops_the_search() {
 
 #[tokio::test]
 async fn the_built_binary_reports_the_version_line_the_client_parses() {
-    let found = find(&environment(&[], &[]), &overriding(jackin()))
+    let root = tempfile::tempdir().expect("tempdir");
+    let found = find(&environment(&[], &[]), &overriding(sandboxed(root.path())))
         .await
         .expect("install");
     assert_eq!(found.source(), InstallSource::Override);

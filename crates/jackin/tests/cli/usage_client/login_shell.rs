@@ -9,13 +9,13 @@ use jackin_testkit::seed_usage_profile;
 use jackin_usage::accounts::DATABASE_PATH;
 use jackin_usage_client::{
     CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource, LoginEnv,
-    ProbeFailure, locate_in, read_overview,
+    ProbeFailure, locate_in, locate_in_at, read_overview,
 };
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use tokio::time::{Instant, sleep, timeout};
 
-use super::{jackin, link_jackin, sandboxed, subdir};
+use super::{link_jackin, sandboxed, subdir};
 
 const LOGIN: &str =
     "echo 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'\necho jackin_probe=end";
@@ -92,13 +92,14 @@ fn known_jackin(root: &Path) -> PathBuf {
 #[tokio::test]
 async fn the_login_shell_runs_once_and_finds_jackin_as_a_last_resort() {
     let root = tempfile::tempdir().expect("tempdir");
+    let wrapper = sandboxed(root.path());
     let shell = login_shell(
         root.path(),
         &counting(
             root.path(),
             &format!(
                 "echo 'alias jackin=x'\necho '/rc/banner/not-jackin'\necho 'jackin_path={}'\n{LOGIN}",
-                jackin().display()
+                wrapper.display()
             ),
         ),
     );
@@ -106,7 +107,7 @@ async fn the_login_shell_runs_once_and_finds_jackin_as_a_last_resort() {
     let first = find(&environment, &ClientConfig::default())
         .await
         .expect("install");
-    assert_eq!(first.path(), jackin());
+    assert_eq!(first.path(), wrapper);
     assert_eq!(first.source(), InstallSource::LoginShell);
     assert_eq!(first.login(), &login_env());
     let second = find(&environment, &ClientConfig::default())
@@ -135,7 +136,7 @@ async fn an_override_still_carries_the_login_shell_environment() {
     let root = tempfile::tempdir().expect("tempdir");
     let shell = login_shell(root.path(), LOGIN);
     let config = ClientConfig {
-        binary_override: Some(jackin()),
+        binary_override: Some(sandboxed(root.path())),
         ..ClientConfig::default()
     };
     let install = find(&environment(&[], shell), &config)
@@ -177,7 +178,7 @@ async fn a_hung_login_shell_never_hides_a_binary_that_discovery_found() {
     for config in [
         ClientConfig::default(),
         ClientConfig {
-            binary_override: Some(jackin()),
+            binary_override: Some(sandboxed(root.path())),
             ..ClientConfig::default()
         },
     ] {
@@ -186,6 +187,17 @@ async fn a_hung_login_shell_never_hides_a_binary_that_discovery_found() {
             .expect("a slow rc is not an error");
         assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
     }
+}
+
+#[tokio::test]
+async fn a_login_rc_that_takes_two_and_a_half_seconds_is_still_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), &format!("sleep 2.5\n{LOGIN}"));
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("a slow rc is not an error");
+    assert_eq!(install.login(), &login_env());
 }
 
 #[tokio::test]
@@ -490,5 +502,83 @@ async fn the_probes_run_with_an_allowlisted_environment() {
             allowed.contains(&key) || key.starts_with("LC_") || shell_added.contains(&key),
             "{key} leaked into the login shell probe"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_probe_leaves_no_job_of_the_rc_alive() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let dir = root.path().display();
+    let shell = login_shell(
+        root.path(),
+        &format!("(while :; do echo . >> '{dir}/beat'; sleep 0.05; done) &\nexit 3"),
+    );
+    let environment = environment(&[&known], shell);
+    for _ in 0..2 {
+        let install = find(&environment, &ClientConfig::default())
+            .await
+            .expect("install");
+        assert_eq!(install.login(), &unavailable(ProbeFailure::NonZeroExit));
+    }
+    sleep(Duration::from_millis(200)).await;
+    let before = beats(root.path());
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        beats(root.path()),
+        before,
+        "a job of a failed probe is still running"
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_is_remembered_for_sixty_seconds_and_then_probed_again() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), &counting(root.path(), "sleep 30"));
+    let environment = environment(&[&known], shell);
+    let start = Instant::now();
+    let window = Duration::from_secs(60);
+    for (at, expected_runs) in [
+        (start, 1),
+        (start + window - Duration::from_millis(1), 1),
+        (start + window, 2),
+    ] {
+        let install = timeout(
+            WATCHDOG,
+            locate_in_at(
+                &environment,
+                &ClientConfig::default(),
+                &CancellationToken::new(),
+                at,
+            ),
+        )
+        .await
+        .expect("bounded")
+        .expect("install");
+        assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
+        assert_eq!(runs(root.path()), expected_runs);
+    }
+}
+
+#[tokio::test]
+async fn a_csh_login_shell_is_not_probed_and_the_refusal_is_remembered() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    for name in ["csh", "tcsh"] {
+        let dir = subdir(root.path(), name);
+        let shell = dir.join(name);
+        script(&shell, &counting(&dir, LOGIN), 0o755);
+        let environment = environment(&[&known], shell);
+        for _ in 0..2 {
+            let install = find(&environment, &ClientConfig::default())
+                .await
+                .expect("a csh login shell never hides jackin");
+            assert_eq!(
+                install.login(),
+                &unavailable(ProbeFailure::UnsupportedShell)
+            );
+        }
+        assert_eq!(runs(&dir), 0, "{name} must not run");
     }
 }
