@@ -100,7 +100,7 @@ final class TerminalActionRunnerTests: XCTestCase {
         XCTAssertEqual(try mode(url), 0o700, "an executable script only its owner can read or change")
         XCTAssertEqual(try mode(runDirectory), 0o700, "each run has its own private directory")
         XCTAssertEqual(try mode(directory), 0o700)
-        let expected = try scripts.script(for: .reconnect(account: account)).contents
+        let expected = try scripts.script(for: .reconnect(account: account), using: .automatic).contents
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), expected)
         XCTAssertTrue(expected.contains("rm -f -- \"$0\""))
         XCTAssertEqual(opened, [url])
