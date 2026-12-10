@@ -30,6 +30,8 @@ private struct PathMasker {
 
     private static let maskScalars = Array(AccountConcealment.mask.unicodeScalars)
     private static let usersKey = Array("users".unicodeScalars)
+    private static let homeKey = Array("home".unicodeScalars)
+    private static let tildeOpeners = Set("([{<\"'`\u{201C}\u{2018}".unicodeScalars)
     private static let lineBreaks = Set("\n\r\u{0B}\u{0C}\u{85}\u{2028}\u{2029}".unicodeScalars)
     private static let quotes = Set("\"'`|".unicodeScalars)
     private static let brackets = Set(")]}>".unicodeScalars)
@@ -40,6 +42,7 @@ private struct PathMasker {
     private let count: Int
     private let homeKeys: [[Unicode.Scalar]]
     private let tokenStarts: [Bool]
+    private let tildeBoundaries: [Bool]
     private let afterWordOrDot: [Bool]
     private let nextEnd: [Int]
     private let nextNonFormat: [Int]
@@ -55,16 +58,19 @@ private struct PathMasker {
         homeKeys = home.split(separator: "/").map { Self.key(Array($0.unicodeScalars)[...]) }
         output.reserveCapacity(count)
         var starts = [Bool](repeating: true, count: count)
+        var boundaries = [Bool](repeating: true, count: count)
         var wordOrDot = [Bool](repeating: false, count: count)
         var previous: Unicode.Scalar?
         for (index, scalar) in pool.enumerated() {
             if let previous {
                 starts[index] = previous.properties.isWhitespace || (previous != "/" && !ScrubbedText.isWord(previous))
                 wordOrDot[index] = previous == "." || ScrubbedText.isWord(previous)
+                boundaries[index] = previous.properties.isWhitespace || previous == "=" || previous == ":" || Self.tildeOpeners.contains(previous)
             }
             if !ScrubbedText.isMark(scalar), !ScrubbedText.isFormat(scalar) { previous = scalar }
         }
         tokenStarts = starts
+        tildeBoundaries = boundaries
         afterWordOrDot = wordOrDot
         var ends = [Int](repeating: count, count: count + 1)
         var nonFormat = ends
@@ -127,7 +133,7 @@ private struct PathMasker {
         while nameEnd < count, !endsTildeName(at: nameEnd) { nameEnd += 1 }
         output.append("~")
         if nameEnd == start + 1 {
-            stack = homeKeys.map { Entry(key: $0, isUsers: $0 == Self.usersKey) }
+            stack = homeKeys.map { Entry(key: $0, isUsers: Self.isUsersRoot($0)) }
         } else {
             stack = [Entry(key: Self.usersKey, isUsers: true), Entry(key: [], isUsers: false)]
             output.append(contentsOf: Self.maskScalars)
@@ -159,7 +165,7 @@ private struct PathMasker {
             return
         }
         let key = Self.key(text)
-        stack.append(Entry(key: key, isUsers: key == Self.usersKey))
+        stack.append(Entry(key: key, isUsers: Self.isUsersRoot(key)))
         if !homeIsBlocked, isHome {
             output.removeSubrange(runStart...)
             output.append("~")
@@ -210,25 +216,45 @@ private struct PathMasker {
 
     private func tildeUse(at index: Int) -> Bool {
         let next = nextBase[index + 1]
-        return next < count && (pool[next] == "/" || pool[next] == "_" || pool[next].properties.isAlphabetic)
+        guard next < count else { return false }
+        let scalar = pool[next]
+        if scalar == "/" { return tildeBoundaries[index] }
+        return !Self.endsName(scalar)
     }
 
     private func relativeUsersEnd(at start: Int) -> Int? {
         guard tokenStarts[start] else { return nil }
         let stop = nextEnd[start]
         guard stop < count, stop > start, pool[stop] == "/" else { return nil }
-        var token: [Unicode.Scalar] = []
+        var matched = 0
         var cursor = nextNonFormat[start]
-        while cursor < stop, token.count <= Self.usersKey.count {
-            token.append(pool[cursor])
+        while cursor < stop {
+            guard matchUsers(pool[cursor], matched: &matched) else { return nil }
             cursor = nextNonFormat[cursor + 1]
         }
-        return Self.key(token[...]) == Self.usersKey ? stop : nil
+        return matched == Self.usersKey.count && cursor == stop ? stop : nil
     }
 
-    private func endsTildeName(at index: Int) -> Bool {
-        let scalar = pool[index]
-        return scalar == "/" || scalar.properties.isWhitespace || Self.quotes.contains(scalar) || Self.brackets.contains(scalar) || Self.separators.contains(scalar)
+    private func matchUsers(_ scalar: Unicode.Scalar, matched: inout Int) -> Bool {
+        if scalar.isASCII {
+            let folded = ("A"..."Z").contains(scalar) ? Unicode.Scalar(UInt8(truncatingIfNeeded: scalar.value + 32)) : scalar
+            guard matched < Self.usersKey.count, Self.usersKey[matched] == folded else { return false }
+            matched += 1
+            return true
+        }
+        for folded in String(scalar).folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping.unicodeScalars {
+            guard matched < Self.usersKey.count, Self.usersKey[matched] == folded else { return false }
+            matched += 1
+        }
+        return true
+    }
+
+    private static func isUsersRoot(_ key: [Unicode.Scalar]) -> Bool { key == usersKey || key == homeKey }
+
+    private func endsTildeName(at index: Int) -> Bool { Self.endsName(pool[index]) }
+
+    private static func endsName(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "/" || scalar.properties.isWhitespace || Self.quotes.contains(scalar) || Self.brackets.contains(scalar) || Self.separators.contains(scalar)
     }
 
     private static func key(_ scalars: ArraySlice<Unicode.Scalar>) -> [Unicode.Scalar] {

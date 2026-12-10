@@ -140,7 +140,7 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(HomeDirectoryMask.masked("/Users/JANE DOE/x", home: "/Users/Jane Doe"), "~/x")
     }
 
-    func testFloodsOfInvisibleScalarsAreMaskedWholeAndInLinearTime() {
+    func testFloodsOfInvisibleScalarsAreMaskedWhole() {
         let count = 200_000
         let marks = String(repeating: "\u{0301}", count: count)
         let invisible = String(repeating: "\u{200B}", count: count)
@@ -150,7 +150,7 @@ final class JackinSettingsTextsTests: XCTestCase {
         XCTAssertEqual(HomeDirectoryMask.masked("/" + invisible, home: home), "/" + invisible)
         XCTAssertEqual(HomeDirectoryMask.masked(invisible + "/Users/bob/x", home: home), invisible + "~/x")
         XCTAssertEqual(HomeDirectoryMask.masked(String(repeating: "!", count: count) + "Users/alice", home: home), String(repeating: "!", count: count) + "Users/\(mask)")
-        XCTAssertEqual(HomeDirectoryMask.masked("~" + marks + "3", home: home), "~" + marks + "3")
+        XCTAssertEqual(HomeDirectoryMask.masked("~" + marks + "3", home: home), "~\(mask)")
     }
 
     func testATildeIsTheHomeFolderAndATildeNameIsMasked() {
@@ -169,9 +169,10 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("/Users/bob/x ~carol/y", "~/x ~\(mask)/y"),
             ("/tmp/x ~carol", "/tmp/x ~\(mask)"),
             ("see ~/x and ~carol", "see ~/x and ~\(mask)"),
-            ("Retry ~3 times", "Retry ~3 times"),
-            ("~10 min", "~10 min"),
-            ("~. x", "~. x"),
+            ("Retry ~3 times", "Retry ~\(mask) times"),
+            ("~10 min", "~\(mask) min"),
+            ("~. x", "~\(mask) x"),
+            ("file-~carol.txt", "file-~\(mask)"),
             ("~_svc/x", "~\(mask)/x"),
             ("~\u{E9}mile/x", "~\(mask)/x"),
             ("k=~carol,~dave;~erin:~fay", "k=~\(mask),~\(mask);~\(mask):~\(mask)"),
@@ -186,11 +187,68 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("~\u{0301}carol/x", "~\(mask)/x"),
             ("~\u{00AD}carol/x", "~\(mask)/x"),
             ("~\u{200B}/../carol", "~\(mask)/../\(mask)"),
-            ("~\u{200B}3 times", "~\u{200B}3 times"),
+            ("~\u{200B}3 times", "~\(mask) times"),
+            ("~1bob", "~\(mask)"),
+            ("~9lives/x", "~\(mask)/x"),
+            ("~.dot", "~\(mask)"),
+            ("~+plus", "~\(mask)"),
+            ("~$dollar", "~\(mask)"),
+            ("!~1bob", "!~\(mask)"),
+            ("~-dash/../carol", "~\(mask)/../\(mask)"),
+            ("~\u{200B}/../bob/x", "~/x"),
         ]
         for (text, expected) in cases {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
         }
+    }
+
+    func testABareTildeIsTheHomeFolderOnlyAtAShellTildeBoundary() {
+        let cases: [(String, String)] = [
+            ("a-~/../bob/x", "a-~/../bob/x"),
+            ("/tmp/a-~/../bob/x", "/tmp/a-~/../bob/x"),
+            (",~/../bob/x", ",~/../bob/x"),
+            ("!~/../bob/x", "!~/../bob/x"),
+            ("x=~/../bob/x", "x=~/x"),
+            ("PATH=/a:~/../bob/x", "PATH=/a:~/x"),
+            ("(~/../bob/x)", "(~/x)"),
+            ("[~/../bob/x]", "[~/x]"),
+            ("\"~/../bob/x\"", "\"~/x\""),
+            ("'~/../bob/x'", "'~/x'"),
+            ("`~/../bob/x`", "`~/x`"),
+            ("\u{201C}~/../bob/x\u{201D}", "\u{201C}~/x\u{201D}"),
+            ("\u{200B}~/../bob/x", "\u{200B}~/x"),
+            ("x\u{200B}-~/../bob/x", "x\u{200B}-~/../bob/x"),
+            ("-\u{0301}~/../bob/x", "-\u{0301}~/../bob/x"),
+            ("~/../bob/x", "~/x"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+    }
+
+    func testAHomeFolderIsAUsersRootLikeUsersForAnyHome() {
+        for home in ["/Users/bob", "/var/root", "/home/zed"] {
+            XCTAssertEqual(HomeDirectoryMask.masked("/home/alice/x", home: home), "/home/\(mask)/x", home)
+            XCTAssertEqual(HomeDirectoryMask.masked("/HOME/alice", home: home), "/HOME/\(mask)", home)
+            XCTAssertEqual(HomeDirectoryMask.masked("/srv/home/alice/x", home: home), "/srv/home/\(mask)/x", home)
+            XCTAssertEqual(HomeDirectoryMask.masked("~/../../home/alice", home: "/Users/bob"), "~/../../home/\(mask)")
+        }
+        XCTAssertEqual(HomeDirectoryMask.masked("/home/zed/x", home: "/home/zed"), "~/x")
+    }
+
+    func testInvisibleScalarsInsideUsersAndANameFollowingATildeInsideAComponentCannotHideAName() {
+        let cases: [(String, String)] = [
+            ("U\u{200B}\u{200B}sers/alice", "U\u{200B}\u{200B}sers/\(mask)"),
+            ("Us\u{200B}\u{200B}\u{200B}ers/alice", "Us\u{200B}\u{200B}\u{200B}ers/\(mask)"),
+            ("Us\u{00AD}\u{00AD}ers/alice", "Us\u{00AD}\u{00AD}ers/\(mask)"),
+            ("/Users/alice~carol", "/Users/\(mask)"),
+            ("/Users/alice~carol/x", "/Users/\(mask)/x"),
+            ("/Users/bo\u{200B}b/x", "~/x"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
+        XCTAssertFalse(HomeDirectoryMask.masked("/Users/alice~carol/x", home: home).contains("carol"))
     }
 
     func testAPathRunEndsAtANewlineAClosingQuoteOrBracketBeforeWhitespaceOrAPunctuationMarkBeforeASpace() {
