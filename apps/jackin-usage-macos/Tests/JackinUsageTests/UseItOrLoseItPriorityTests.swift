@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import XCTest
+@testable import JackinUsage
+
+@MainActor
+final class UseItOrLoseItPriorityTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let hour: TimeInterval = 3600
+
+    private let personal = Provider(id: "claude@1", kind: .claude, accountLabel: "Personal")
+    private let chatGPT = Provider(id: "codex@1", kind: .codex, accountLabel: "ChatGPT")
+
+    private func limit(
+        _ title: String, used: Double, resetsIn: TimeInterval, periodMs: Int = MetricPeriod.weekMs, kind: MetricKind = .percent
+    ) -> WidgetData {
+        var data = WidgetData(title: title, kind: kind, used: used, limit: 100)
+        data.resetsAt = now.addingTimeInterval(resetsIn)
+        data.periodDurationMs = periodMs
+        return data
+    }
+
+    func testListsLimitsAboutToResetUnusedInTheirOwnSectionSoonestResetFirstAndOnlyWithTheSwitchOn() {
+        let accounts = [
+            DashboardAccount(personal,
+                    limit("Weekly", used: 30, resetsIn: 18 * hour),
+                    limit("Session", used: 10, resetsIn: 2 * hour, periodMs: MetricPeriod.sessionMs),
+                    limit("Daily", used: 10, resetsIn: 3 * hour, periodMs: MetricPeriod.dayMs),
+                    limit("Half", used: 50, resetsIn: 4 * hour),
+                    limit("Later", used: 10, resetsIn: 25 * hour)),
+            DashboardAccount(chatGPT,
+                    limit("Weekly", used: 20, resetsIn: 6 * hour),
+                    limit("Key Limit", used: 10, resetsIn: 5 * hour, periodMs: MetricPeriod.monthMs, kind: .dollars)),
+        ]
+
+        let board = PriorityBoard.make(accounts: accounts, burningFast: BurningFast(), useItOrLoseIt: true, now: now)
+
+        XCTAssertEqual(board.useItOrLoseIt.map(\.id), ["codex@1.Weekly", "claude@1.Weekly"],
+                       "soonest reset first; sessions, daily windows, exactly half left, over a day out, and dollar caps stay off")
+        XCTAssertEqual(board.useItOrLoseIt.map { $0.resetsInText(now: now) }, ["Resets in 6h", "Resets in 18h"])
+        XCTAssertEqual(board.useItOrLoseIt.map(\.reason.severity), [.normal, .normal], "the ring keeps meaning what's left")
+        XCTAssertTrue(board.attention.isEmpty, "nothing here is running out")
+        XCTAssertTrue(board.showsClearRow, "Running Out still says All Clear")
+        XCTAssertEqual(board.summary, .listed)
+
+        let off = PriorityBoard.make(accounts: accounts, burningFast: BurningFast(), useItOrLoseIt: false, now: now)
+        XCTAssertTrue(off.useItOrLoseIt.isEmpty)
+        XCTAssertEqual(off.summary, .allClear)
+    }
+
+    func testTheResetTimeAppearsWithAnUnusedLimit() {
+        let accounts = [DashboardAccount(personal, limit("Weekly", used: 30, resetsIn: 18 * hour))]
+        let board = PriorityBoard.make(accounts: accounts, useItOrLoseIt: true, now: now)
+        XCTAssertEqual(board.useItOrLoseIt.map(\.id), ["claude@1.Weekly"])
+        XCTAssertEqual(board.useItOrLoseIt.first?.resetsInText(now: now), "Resets in 18h")
+        XCTAssertTrue(board.showsClearRow)
+    }
+
+    func testTheStoreSwitchDefaultsToOnAndSurvivesARelaunch() {
+        let descriptor = personal.percent("weekly", "Weekly")
+        let group = ProviderMetrics(provider: personal, metrics: [descriptor])
+        let defaults = isolatedDefaults()
+        let store = WidgetDataStore.forTesting(
+            [], registry: WidgetRegistry(providers: [personal], descriptors: [descriptor]), defaults: defaults, now: { self.now }
+        )
+        store.snapshots[personal.id] = ProviderSnapshot(
+            provider: personal, plan: nil,
+            lines: [.percent("Weekly", 30, resetsAt: now.addingTimeInterval(18 * hour), periodMs: MetricPeriod.weekMs)],
+            refreshedAt: now
+        )
+        func listed() -> [String] { store.priorityBoard(in: [group], now: now).useItOrLoseIt.map(\.id) }
+
+        XCTAssertTrue(store.showsUseItOrLoseIt)
+        XCTAssertEqual(listed(), [descriptor.id])
+        store.showsUseItOrLoseIt = false
+        XCTAssertTrue(listed().isEmpty)
+        XCTAssertFalse(WidgetDataStore.forTesting([], defaults: defaults).showsUseItOrLoseIt, "the switch survives a relaunch")
+    }
+}

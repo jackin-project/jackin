@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import AppKit
+import SwiftUI
+import XCTest
+@testable import JackinUsage
+
+@MainActor
+final class MetricPinMenuTests: QuietWindowTestCase {
+    private struct Hosted {
+        let window: NSWindow
+        let host: NSView
+        let layout: LayoutStore
+        let frames: ReorderFrames
+        let account: String
+        let session: String
+        let weekly: String
+    }
+
+    private func hostDashboard(tab: DashboardTab) async throws -> Hosted {
+        let defaults = isolatedDefaults()
+        let personal = Account(kind: .claude, label: "Personal")
+        let account = personal.cardID
+        let snapshot = ProviderSnapshot(
+            providerID: account, displayName: "Claude", plan: "Ultra",
+            lines: [
+                .progress(label: "Session", used: 10, limit: 100, format: .percent),
+                .progress(label: "Weekly", used: 100, limit: 100, format: .percent),
+            ]
+        )
+        let container = await containerWith(accounts: [personal], snapshots: [account: snapshot], defaults: defaults)
+        container.popover.dashboardTab = tab
+        let metrics = try XCTUnwrap(container.layout.displayGroups.first { $0.id == account }).metrics
+        let frames = ReorderFrames()
+        let view = DashboardView()
+            .defaultAppStorage(defaults)
+            .onPreferenceChange(ReorderFramePreferenceKey.self) { frames.byID = $0 }
+            .environment(\.reduceAnimations, true)
+            .jackinUsageEnvironment(container)
+            .environment(\.colorScheme, .light)
+        let (window, host) = show(view, in: .titled, size: CGSize(width: PanelMetrics.width, height: 400))
+        let hosted = Hosted(
+            window: window, host: host, layout: container.layout, frames: frames, account: account,
+            session: try XCTUnwrap(metrics.first { $0.title == "Session" }).id,
+            weekly: try XCTUnwrap(metrics.first { $0.title == "Weekly" }).id
+        )
+        return hosted
+    }
+
+    private func contextMenu(at point: CGPoint, in hosted: Hosted, choosing title: String? = nil) -> [String] {
+        nonisolated(unsafe) var titles: [String] = []
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            nonisolated(unsafe) let object = note.object
+            MainActor.assumeIsolated {
+                guard let menu = object as? NSMenu else { return }
+                titles = menu.items.map { $0.isSeparatorItem ? "" : $0.title }
+                nonisolated(unsafe) let tracked = menu
+                RunLoop.main.perform(inModes: [.eventTracking]) {
+                    MainActor.assumeIsolated {
+                        if let title, let index = titles.firstIndex(of: title) { tracked.performActionForItem(at: index) }
+                        tracked.cancelTracking()
+                    }
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+            send(type, at: point, hosted.window, hosted.host)
+        }
+        return titles
+    }
+
+    private func priorityMenus(in hosted: Hosted) -> [(y: CGFloat, titles: [String])] {
+        stride(from: CGFloat(40), to: hosted.host.bounds.height - 40, by: 8).reduce(into: []) { found, y in
+            let titles = contextMenu(at: CGPoint(x: hosted.host.bounds.midX, y: y), in: hosted)
+            if !titles.isEmpty, found.last?.titles != titles { found.append((y, titles)) }
+        }
+    }
+
+    private let accountMenu = ["Refresh", "Rename", "Edit Account…", "", "Share Screenshot"]
+
+    func testTheAllUsageShortcutTogglesMenuBarMembershipAndSupportsUndo() async throws {
+        try QuietTestProcess.requireFocus()
+        let hosted = try await hostDashboard(tab: .allUsage)
+        try await waitUntil { [hosted.account, hosted.session, hosted.weekly].allSatisfy { hosted.frames.byID[$0] != nil } }
+        let session = try XCTUnwrap(hosted.frames.byID[hosted.session])
+        let row = CGPoint(x: session.midX, y: session.midY)
+
+        let titles = ["Show in Menu Bar", "Hide", ""] + accountMenu
+        XCTAssertEqual(contextMenu(at: row, in: hosted, choosing: "Show in Menu Bar"), titles)
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.weekly])
+        XCTAssertEqual(contextMenu(at: row, in: hosted, choosing: "Show in Menu Bar"), titles)
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.session, hosted.weekly])
+        XCTAssertTrue(hosted.layout.undo())
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.weekly])
+
+        let account = try XCTUnwrap(hosted.frames.byID[hosted.account])
+        let name = CGPoint(x: account.midX, y: (account.minY + session.minY) / 2)
+        XCTAssertEqual(contextMenu(at: name, in: hosted), accountMenu, "the account's name has no metric to show")
+    }
+
+    func testPriorityOffersNoPinOrMenuBarConfiguration() async throws {
+        try QuietTestProcess.requireFocus()
+        let hosted = try await hostDashboard(tab: .priority)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(priorityMenus(in: hosted).map(\.titles), [["Hide"]])
+    }
+
+    func testHideInAMetricsMenuOnACardTurnsItOffAndItsRowLeaves() async throws {
+        try QuietTestProcess.requireFocus()
+        let hosted = try await hostDashboard(tab: .allUsage)
+        try await waitUntil { [hosted.session, hosted.weekly].allSatisfy { hosted.frames.byID[$0] != nil } }
+        let session = try XCTUnwrap(hosted.frames.byID[hosted.session])
+
+        XCTAssertEqual(contextMenu(at: CGPoint(x: session.midX, y: session.midY), in: hosted, choosing: "Hide"),
+                       ["Show in Menu Bar", "Hide", ""] + accountMenu)
+        XCTAssertFalse(hosted.layout.isMetricShown(hosted.session), "its switch on the account page reads off")
+        try await waitUntil { hosted.frames.byID[hosted.session] == nil }
+        XCTAssertNotNil(hosted.frames.byID[hosted.weekly])
+    }
+
+    func testHideOnPriorityRemovesTheUsedUpRow() async throws {
+        try QuietTestProcess.requireFocus()
+        let hosted = try await hostDashboard(tab: .priority)
+        try await Task.sleep(for: .milliseconds(300))
+        let row = try XCTUnwrap(priorityMenus(in: hosted).first)
+        XCTAssertEqual(contextMenu(at: CGPoint(x: hosted.host.bounds.midX, y: row.y), in: hosted, choosing: "Hide"), ["Hide"])
+        XCTAssertFalse(hosted.layout.isMetricShown(hosted.weekly))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(priorityMenus(in: hosted).isEmpty)
+    }
+}

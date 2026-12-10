@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+enum ProviderKind: String, Codable, CaseIterable, Sendable {
+    case claude
+    case codex
+    case muse
+    case grok
+    case kimi
+    case zai
+    case minimax
+    case mimo
+    case antigravity
+    case opencode
+    case openrouter
+    case openaiPlatform
+    case googleCloudBilling
+    case other
+
+    var displayName: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .muse: "Muse Code"
+        case .grok: "Grok"
+        case .kimi: "Kimi"
+        case .zai: "Z.ai"
+        case .minimax: "MiniMax"
+        case .mimo: "MiMo"
+        case .antigravity: "Antigravity"
+        case .opencode: "OpenCode"
+        case .openrouter: "OpenRouter"
+        case .openaiPlatform: "OpenAI Platform"
+        case .googleCloudBilling: "Google Cloud Billing"
+        case .other: "Other"
+        }
+    }
+}
