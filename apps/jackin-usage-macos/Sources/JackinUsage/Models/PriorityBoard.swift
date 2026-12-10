@@ -159,6 +159,8 @@ struct PriorityBoard {
 }
 
 extension WidgetDataStore {
+    var priorityCopyText: String { spendFirst.hidingAccounts().copyText }
+
     func priorityBoard(in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
         let accounts = accounts(in: groups)
         let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
