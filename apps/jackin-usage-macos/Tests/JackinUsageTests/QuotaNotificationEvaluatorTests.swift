@@ -31,7 +31,9 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         limit("Session", used: used, resetsAt: start.addingTimeInterval(0.7 * day))
     }
 
-    private func evaluate(_ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil) async {
+    private func evaluate(
+        _ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil, scrubber: AccountScrubber = .off
+    ) async {
         await evaluator.evaluate(
             readings.map { WidgetDescriptor(provider: $0.provider, key: $0.data.title, metricLabel: $0.data.title, sample: $0.data) },
             data: \.sample,
