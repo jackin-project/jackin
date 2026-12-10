@@ -11,7 +11,7 @@ use jackin_usage::export::{
 use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
 };
-use jackin_usage::view::SpendKind as ExportSpendKind;
+use jackin_usage::view::{SpendKind as ExportSpendKind, SpendRoute, UrgencyTier};
 use jackin_usage_client::{
     Acquisition, ClientError, FailureKind, Freshness, Outcome, ProviderId, Recovery,
     SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind, decode_snapshot,
@@ -311,6 +311,8 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
         rank: 3,
         parallel_count: 2,
         account_id,
+        route: SpendRoute::RunningClient,
+        urgency: UrgencyTier::UrgentNow,
         kind: ExportSpendKind::ResetCredit,
         provider: "Claude".into(),
         account: "drift".into(),
@@ -319,6 +321,8 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
         deadline_at: 5_000,
         run: "now".into(),
         recommendation: "go".into(),
+        required_pct_per_hour: Some(1.5),
+        pace_ratio: Some(2.0),
         steps: vec![SpendPriorityStepExport {
             kind: ExportSpendKind::ExpiringBalance,
             spendable: "10 USD".into(),
