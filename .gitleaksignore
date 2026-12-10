@@ -254,39 +254,6 @@ c7263d8d4a190091897c05e7386dc4ec2fc05c79:plans/jackin-desktop/spec/providers.md:
 # 1 finding(s); rules: generic-api-key; files: .github/velnor/task-execution-manifest-v1.json (1)
 2c0f1c2e28c5bc7a6e1b569826db3a15517d6e9c:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
 
-# Working-tree fingerprints (file:rule:line) for the hk `gitleaks` builtin, which runs `gitleaks dir` on the checkout.
-# Each was reviewed on 2026-10-22; none is a credential.
-# Reason: PEM BEGIN/END marker lines (no key body) in redaction and build-log snapshot tests
-crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:130
-crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:143
-crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:155
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:106
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:125
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:136
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:244
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:257
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:267
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:358
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:69
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:80
-crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:97
-crates/services/jackin-diagnostics/src/redact/tests/case_02.rs:private-key:114
-# Reason: sequential fake token shapes (ghp_1234567890abcdef, sk-ant-api03-1234567890abcdef) in secret-scrub tests
-crates/services/jackin-diagnostics/src/secret_scrub/tests.rs:generic-api-key:39
-crates/services/jackin-diagnostics/src/secret_scrub/tests.rs:generic-api-key:9
-# Reason: test JWT whose payload is {"sub":"auth0|user_123"} and whose signature segment is base64("signature")
-crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs:jwt:8
-# Reason: same previously approved JWT fixture; quota helper shifted the unchanged test to line 14
-crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs:jwt:14
-# Reason: prose in Markdown documentation matched by a keyword rule, no literal credential
-crates/services/jackin-usage-provider-kimi/README.md:generic-api-key:3
-
-# Reason: P2.4 triage of a tree scan. The gateway token ID is an identifier, not the token.
-rewrite/evidence/P0.5-docker-laneA.md:generic-api-key:114
-
-# Reason: P2.4 triage of a tree scan. Prose in a README, no value.
-crates/usage/jackin-usage-provider-kimi/README.md:generic-api-key:3
-
 # Reason: test fixture or placeholder, no credential, reviewed 2026-11-03
 # History fingerprints for gitleaks git: the jackin placeholder ID token, e2e world fixture tokens, and two fake test values later rewritten
 e6924803372013dd7a1245c9588b2ae94575c6ce:crates/jackin-core/src/agent.rs:jwt:165
@@ -390,12 +357,7 @@ f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/evidence/A14-omp-final-live.md:
 # 1 finding(s); rules: generic-api-key; files: crates/jackin-session/tests/accounts/sync.rs (1)
 f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-session/tests/accounts/sync.rs:generic-api-key:379
 
-# Working-tree fingerprints (file:rule:line) for the `gitleaks dir` scan of the indexed tree.
-# Reason: e2e target-identity test fixture: the sibling credential placeholders (sibling-*-secret-0123456789) that the digest test proves are excluded from the target identity; no credential.
+# Reason: e2e target-identity test fixture: the sibling credential placeholders (sibling-*-secret-0123456789) that the digest test proves are excluded from the target identity; no credential. Same findings as the 18578a2b8 entries above, re-keyed to the squash-merge commit f683619b5; the fixture moved from lines 652 and 653 to 738 and 739 in the merged tree.
 # 2 finding(s); rules: generic-api-key; files: crates/xtask/tests/e2e/i_target.rs (2)
-crates/xtask/tests/e2e/i_target.rs:generic-api-key:738
-crates/xtask/tests/e2e/i_target.rs:generic-api-key:739
-
-# Reason: prose in the A14 decision log; the match is the evidence file name A14-t02-live-fixed.md that follows the word "auth" in the same cell; no credential.
-# 1 finding(s); rules: generic-api-key; files: rewrite/decisions.tsv (1)
-rewrite/decisions.tsv:generic-api-key:413
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/xtask/tests/e2e/i_target.rs:generic-api-key:738
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/xtask/tests/e2e/i_target.rs:generic-api-key:739

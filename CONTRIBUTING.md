@@ -36,7 +36,7 @@ The command is safe to run again. `--mise` runs each hook through `mise x`, so t
 
 - `mise` and `gitleaks`
 - `cargo_fmt` and `cargo_clippy` (workspace, all targets, all features, `-D warnings`)
-- `xtask_repo_gates` (`xtask ci --only comments,layers,pins,containers,errors`)
+- `xtask_repo_gates` (`xtask ci --only comments,layers,pins,containers,errors,secret-ignores`)
 - `rumdl` (Markdown, except `rewrite/` and `README.md`)
 - `jactionlint` and `zizmor` (workflows and composite actions)
 - `kingfisher-staged` (Kingfisher on the staged change, with `.kingfisher-baseline.yml`)
@@ -57,7 +57,7 @@ git add -p && git commit -s
 
 Never write a secret in a file, a log, a label, a commit, or a test. Use `op` for 1Password references.
 
-CI runs gitleaks, betterleaks, and Kingfisher as the `secrets-scan` check. Run the same scan locally with `mise run check:secrets-scan`. For a finding, either remove it from the source or review it and record it in the file of the scanner that reported it. `.gitleaks.toml` holds the path and pattern allowlists that gitleaks and betterleaks both read. Betterleaks 1.10.0 no longer loads it by itself, so every betterleaks command passes `--config .gitleaks.toml`. `.gitleaksignore` holds fingerprints for gitleaks. `.betterleaksignore` holds fingerprints for betterleaks. `.kingfisher-baseline.yml` holds the Kingfisher baseline. Refresh it with `--manage-baseline` in a clean clone that has no linked worktrees, and review the diff.
+CI runs gitleaks, betterleaks, and Kingfisher as the `secrets-scan` check. Run the same scan locally with `mise run check:secrets-scan`. For a finding, either remove it from the source or review it and record it in the file of the scanner that reported it. `.gitleaks.toml` holds the path and pattern allowlists that gitleaks and betterleaks both read. Betterleaks 1.10.0 no longer loads it by itself, so every betterleaks command passes `--config .gitleaks.toml`. `.gitleaksignore` holds fingerprints for gitleaks. `.betterleaksignore` holds fingerprints for betterleaks. Every entry in those two files is keyed by the commit that holds the finding, as `<40-hex commit>:<file>:<rule>:<line>`; the `secret-ignores` step of `xtask ci` fails on any other line, because a path-only entry would also silence a new secret at the same line in a later commit. A `dir` scan has no commit id, so its few reviewed findings are in `.gitleaks-dir-ignore`, which only the `dir` scans read. `.github/CODEOWNERS` assigns these files and `.kingfisher-baseline.yml` and `.gitleaks.toml` to the owner. `.kingfisher-baseline.yml` holds the Kingfisher baseline. Refresh it with `--manage-baseline` in a clean clone that has no linked worktrees, and review the diff.
 
 The full-history `security-audit` hook never fires from Git. Run it with `mise exec -- hk run security-audit`.
 

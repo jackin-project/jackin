@@ -434,14 +434,9 @@ d84c40a1677e4e190c11f9994492aab893f8ac4b:crates/adapters/jackin-docker/src/shell
 ddd296b40920dc19887107cca29f9204b4f8ae5e:crates/jackin-session/src/files.rs:jwt:7
 6e96df7af2d32cf9ad22b7e19227a0d1f603a46d:rewrite/reconciliation/P9.3.md:generic-password:31
 
-# Reason: prose, no credential, reviewed 2026-11-04
-# Working-tree fingerprint for betterleaks dir: the match is the quoted plan title in item 1 of the P9.3 reconciliation note ("login (plan 7.3, ...)"), which only names Session::sync_account; the same line is already listed above for betterleaks git at its first commit
-rewrite/reconciliation/P9.3.md:generic-password:31
-
 # Reason: test fixture, no credential, reviewed 2026-11-04
-# The match is the malformed-JSON fixture handed to the test helper that writes a fake Codex login in the J3 source-check test; history fingerprint at its first commit and the working-tree fingerprint
+# The match is the malformed-JSON fixture handed to the test helper that writes a fake Codex login in the J3 source-check test; history fingerprint at its first commit
 72437ac56b02c25975b34ae0cb0dd0a7f2755ee2:crates/jackin-session/tests/sources/check.rs:generic-password:79
-crates/jackin-session/tests/sources/check.rs:generic-password:79
 
 # Reason: fake userinfo URLs that the P13.3 C2 test feeds to role add to prove the source is never echoed, and the reconciliation record that quotes them; not credentials
 # 4 finding(s); rules: generic-credential-uri; files: crates/jackin/tests/cli/role_workspace.rs (2), rewrite/reconciliation/P13.3.md (2)
@@ -449,13 +444,6 @@ c8c07a6005841df58db667cda7d8228f1c139715:crates/jackin/tests/cli/role_workspace.
 c8c07a6005841df58db667cda7d8228f1c139715:crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:251
 e33179dba95f4086b3752612f69d360c0d2f8a21:rewrite/reconciliation/P13.3.md:generic-credential-uri:151
 e33179dba95f4086b3752612f69d360c0d2f8a21:rewrite/reconciliation/P13.3.md:generic-credential-uri:162
-
-# Reason: the same fake userinfo URLs of the P13.3 C2 test and its reconciliation record, as directory-scan fingerprints (file:rule:line); not credentials
-# 4 finding(s); rules: generic-credential-uri; files: crates/jackin/tests/cli/role_workspace.rs (2), rewrite/reconciliation/P13.3.md (2)
-crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:293
-crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:295
-rewrite/reconciliation/P13.3.md:generic-credential-uri:151
-rewrite/reconciliation/P13.3.md:generic-credential-uri:162
 
 # Reason: one historical research output marker in a fenced example command; synthetic response marker, not a credential.
 06b087a580ff79b49fba6b80b02747565924b4eb:rewrite/research/t13-t22-models.md:generic-api-key:118
@@ -481,12 +469,14 @@ rewrite/reconciliation/P13.3.md:generic-credential-uri:162
 a7d05033b5761f543b41501fe2777e89c043ca95:crates/jackin-tui/tests/launch/account.rs:generic-password:238
 a7d05033b5761f543b41501fe2777e89c043ca95:crates/jackin-tui/tests/launch/account.rs:generic-password:239
 
-# Working-tree fingerprints (file:rule:line) for the `betterleaks dir` scan of the indexed tree.
-# Reason: launch-account test fixture: the synthetic account names the test registers to prove that an explicit account wins over the default one; no credential.
-# 2 finding(s); rules: generic-password; files: crates/jackin-tui/tests/launch/account.rs (2)
-crates/jackin-tui/tests/launch/account.rs:generic-password:233
-crates/jackin-tui/tests/launch/account.rs:generic-password:234
-
 # Reason: historical synthetic URI and password fixtures in extension protocol tests.
 470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-credential-uri:28
 470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-password:128
+
+# Reason: fixtures and prose already approved above under their pre-merge commits, re-keyed to the squash-merge commit f683619b5 (the pre-merge commits are not in the main history): the malformed-JSON fixture of the J3 source-check test, the synthetic launch-account names, the fake userinfo URL quoted in the P13.3 reconciliation record, and the quoted plan title in the P9.3 reconciliation note; no credential.
+# 5 finding(s); rules: generic-password (4), generic-credential-uri (1); files: crates/jackin-session/tests/sources/check.rs (1), crates/jackin-tui/tests/launch/account.rs (2), rewrite/reconciliation/P13.3.md (1), rewrite/reconciliation/P9.3.md (1)
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-session/tests/sources/check.rs:generic-password:79
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.rs:generic-password:233
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.rs:generic-password:234
+f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P13.3.md:generic-credential-uri:162
+f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P9.3.md:generic-password:31

@@ -46,8 +46,8 @@ description = "Reject unused workspace dependencies"
 run = "cargo shear --deny-warnings"
 
 [tasks."check:repository-steps"]
-description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors"
-run = "cargo xtask ci --only comments,layers,pins,containers,errors"
+description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores"
+run = "cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores"
 
 [tasks."check:zizmor"]
 description = "Audit the GitHub workflows with zizmor"
@@ -87,9 +87,9 @@ git -c core.hooksPath=/dev/null worktree add --detach --no-checkout "$tree" HEAD
 git_dir=$(git -C "$tree" rev-parse --absolute-git-dir) || exit 1
 GIT_INDEX_FILE="$git_dir/index" git -C "$tree" -c core.hooksPath=/dev/null read-tree "$index_tree" || exit 1
 GIT_INDEX_FILE="$git_dir/index" git -C "$tree" -c core.hooksPath=/dev/null checkout-index --all || exit 1
-(cd "$tree" && gitleaks dir . --redact --no-banner) || status=1
+(cd "$tree" && gitleaks dir . --redact --no-banner --gitleaks-ignore-path .gitleaks-dir-ignore) || status=1
 gitleaks git . --redact --no-banner --log-opts=HEAD || status=1
-(cd "$tree" && betterleaks dir . --config .gitleaks.toml --redact --no-banner) || status=1
+(cd "$tree" && betterleaks dir . --config .gitleaks.toml --redact --no-banner --gitleaks-ignore-path .gitleaks-dir-ignore) || status=1
 betterleaks git . --config .gitleaks.toml --redact --no-banner --log-opts=HEAD || status=1
 (cd "$tree" && kingfisher scan . --git-history none --confidence low --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml) || status=1
 kingfisher scan . --git-history full --branch HEAD --confidence low --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml || status=1

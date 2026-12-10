@@ -1,0 +1,15 @@
+# gitleaks and betterleaks `dir` baseline: reviewed false positives in the indexed tree.
+# `dir` findings have no commit id, so their fingerprints are `file:rule:line` and cannot be keyed by commit.
+# Only the `dir` scans read this file (--gitleaks-ignore-path in `mise run check:secrets-scan` and the hk `gitleaks` step).
+# The `git` scans read `.gitleaksignore` and `.betterleaksignore`, which hold commit-keyed fingerprints only, so
+# an entry here cannot silence a finding in a new commit. Owner review is required (.github/CODEOWNERS).
+# A possibly real credential is never listed here.
+
+# Reason: prose in the A14 decision log; the match is the evidence file name A14-t02-live-fixed.md that follows the word "auth" in the same cell; no credential.
+rewrite/decisions.tsv:generic-api-key:413
+
+# Reason: the fake userinfo URL of the P13.3 C2 test, quoted in the reconciliation record; not a credential.
+rewrite/reconciliation/P13.3.md:generic-credential-uri:162
+
+# Reason: the match is the quoted plan title in item 1 of the P9.3 reconciliation note ("login (plan 7.3, ...)"), which only names Session::sync_account; no credential.
+rewrite/reconciliation/P9.3.md:generic-password:31

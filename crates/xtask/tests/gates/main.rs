@@ -6,4 +6,5 @@ mod baseline_branch;
 mod demo_gate;
 mod layers;
 mod screen;
+mod secret_ignores;
 mod workspace;

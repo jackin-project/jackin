@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::checks::{
     BaselineCheck, Check, CommentsCheck, ContainersCheck, DemoGateCheck, ErrorsCheck, LayersCheck,
-    PinsCheck, ScreenCheck,
+    PinsCheck, ScreenCheck, SecretIgnoresCheck,
 };
 use crate::repo::{Repo, cargo_program, without_git_env};
 use crate::text::plain;
@@ -87,6 +87,7 @@ pub enum CiStep {
     Baseline,
     Screen,
     DemoGate,
+    SecretIgnores,
     Reuse,
     Docs,
 }
@@ -96,7 +97,7 @@ static SCREEN: ScreenCheck = ScreenCheck::production();
 static DEMO_GATE: DemoGateCheck = DemoGateCheck::production();
 
 impl CiStep {
-    pub const ALL: [CiStep; 15] = [
+    pub const ALL: [CiStep; 16] = [
         CiStep::Fmt,
         CiStep::Clippy,
         CiStep::Nextest,
@@ -110,6 +111,7 @@ impl CiStep {
         CiStep::Baseline,
         CiStep::Screen,
         CiStep::DemoGate,
+        CiStep::SecretIgnores,
         CiStep::Reuse,
         CiStep::Docs,
     ];
@@ -149,6 +151,7 @@ impl CiStep {
             CiStep::Baseline => Action::Check(&BaselineCheck),
             CiStep::Screen => Action::Check(&SCREEN),
             CiStep::DemoGate => Action::Check(&DEMO_GATE),
+            CiStep::SecretIgnores => Action::Check(&SecretIgnoresCheck),
             CiStep::Reuse => Action::Tools(vec![ToolCall::named("reuse", &["lint"])]),
             CiStep::Docs => Action::Tools(vec![
                 ToolCall::named("bun", &["install", "--frozen-lockfile"]).in_dir("docs"),
@@ -174,6 +177,7 @@ impl fmt::Display for CiStep {
             CiStep::Baseline => "baseline",
             CiStep::Screen => "screen",
             CiStep::DemoGate => "demo-gate",
+            CiStep::SecretIgnores => "secret-ignores",
             CiStep::Reuse => "reuse",
             CiStep::Docs => "docs",
         })
