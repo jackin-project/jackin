@@ -64,7 +64,7 @@ final class AppContainer {
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
             providerName: { [layout, concealment] id in layout.provider(id: id)?.accessibleName(under: concealment) ?? id },
-            scrubber: concealment.scrubber(labels: accounts.compactMap(\.label))
+            scrubber: concealment.scrubber(labels: accounts.map(\.label))
         )
     }
 
