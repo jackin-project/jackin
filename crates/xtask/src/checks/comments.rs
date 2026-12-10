@@ -21,18 +21,21 @@ impl Check for CommentsCheck {
             if file.is_third_party_source() || file.is_generated() {
                 continue;
             }
-            let (found, uncertain) = match file.kind() {
+            let (found, uncertain, bare_slash) = match file.kind() {
                 FileKind::Rust => lexed_comments(lex_rust(file.text())),
                 FileKind::Swift => lexed_comments(lex_swift(file.text())),
-                FileKind::Toml => (toml_comments(file.text()), Vec::new()),
-                FileKind::Shell => (shell_comments(file.text()), Vec::new()),
-                FileKind::Dockerfile => (dockerfile_comments(file.text()), Vec::new()),
+                FileKind::Toml => (toml_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::Shell => (shell_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::Dockerfile => (dockerfile_comments(file.text()), Vec::new(), Vec::new()),
             };
             violations.extend(
                 uncertain.into_iter().map(|line| {
                     Violation::at_line(self.step(), file.path(), line, UNCERTAIN_MESSAGE)
                 }),
             );
+            violations.extend(bare_slash.into_iter().map(|line| {
+                Violation::at_line(self.step(), file.path(), line, BARE_SLASH_MESSAGE)
+            }));
             let mut next_directive = 1;
             for comment in found {
                 if !is_allowed(file.kind(), &comment, &mut next_directive) {
@@ -51,6 +54,10 @@ impl Check for CommentsCheck {
 
 const UNCERTAIN_MESSAGE: &str =
     "cannot lex Swift with certainty; rewrite the line so no comment can hide on it (D17)";
+
+const BARE_SLASH_MESSAGE: &str = "Swift: write regex literals as #/…/# and put spaces around /";
+
+const COPYRIGHT_HOLDERS: [&str; 2] = ["Alexey Zhokhov", "Robin Ebers"];
 
 const LICENSE_TAG: &str = "SPDX-License-Identifier:";
 const COPYRIGHT_TAG: &str = "SPDX-FileCopyrightText:";
@@ -92,10 +99,27 @@ fn is_spdx_header(kind: FileKind, text: &str) -> bool {
         !value.is_empty() && (!strict || is_license_expression(value))
     } else if let Some(value) = body.strip_prefix(COPYRIGHT_TAG) {
         let value = value.trim();
-        !value.is_empty() && (!strict || is_plain_copyright(value))
+        !value.is_empty()
+            && match kind {
+                FileKind::Swift => is_swift_copyright(value),
+                FileKind::Rust => is_plain_copyright(value),
+                _ => true,
+            }
     } else {
         false
     }
+}
+
+fn is_swift_copyright(value: &str) -> bool {
+    let Some((years, holder)) = value.split_once(' ') else {
+        return false;
+    };
+    let is_year = |year: &str| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit());
+    let years_ok = match years.split_once('-') {
+        Some((from, to)) => is_year(from) && is_year(to),
+        None => is_year(years),
+    };
+    years_ok && COPYRIGHT_HOLDERS.contains(&holder)
 }
 
 fn is_plain_copyright(value: &str) -> bool {
@@ -164,7 +188,7 @@ fn is_directive(text: &str) -> bool {
     })
 }
 
-fn lexed_comments(lexed: Lexed) -> (Vec<Found>, Vec<u32>) {
+fn lexed_comments(lexed: Lexed) -> (Vec<Found>, Vec<u32>, Vec<u32>) {
     let found = lexed
         .comments
         .into_iter()
@@ -174,7 +198,7 @@ fn lexed_comments(lexed: Lexed) -> (Vec<Found>, Vec<u32>) {
             after_content: comment.tokens_before > 0,
         })
         .collect();
-    (found, lexed.uncertain)
+    (found, lexed.uncertain, lexed.bare_slash)
 }
 
 fn hash_comment(cursor: &mut Cursor, after_content: bool) -> Found {

@@ -16,7 +16,7 @@ Keep this section identical in all four repositories. Write the rules for one re
 
 ## Code
 
-- Do not write comments in code. The only exceptions are SPDX license headers, shebang lines, parser directives such as the Dockerfile `# syntax=` line, and files that a repository generator writes and verifies.
+- Do not write comments in code. The only exceptions are SPDX license headers, shebang lines, parser directives such as the Dockerfile `# syntax=` line, and files that a repository generator writes and verifies. In Swift, write regex literals as `#/…/#` and put spaces on both sides of the infix `/`; the comment gate rejects every other bare `/`.
 - Write clap help text with `#[command(about = "...")]` and `#[arg(help = "...")]`. Do not use doc comments for help text.
 - Before you fix a bug, find why the design permitted it. Find whether the same design permits related bugs. Fix the cause. Do not fix only the symptom.
 - Judge work by correctness, consistency, and fit. Do not keep a known-wrong state because of cost or effort.

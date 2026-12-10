@@ -81,10 +81,12 @@ impl RepoFile {
 
     #[must_use]
     pub(crate) fn is_generated(&self) -> bool {
-        self.text
-            .lines()
-            .next()
-            .is_some_and(|line| line.contains(GENERATED_HEADER))
+        self.kind != FileKind::Swift
+            && self
+                .text
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains(GENERATED_HEADER))
     }
 }
 
@@ -395,7 +397,27 @@ fn is_skipped(path: &str) -> bool {
 }
 
 fn shebang_kind(bytes: &[u8]) -> Option<FileKind> {
-    bytes.starts_with(b"#!").then_some(FileKind::Shell)
+    let line = bytes
+        .strip_prefix(b"#!")?
+        .split(|&byte| matches!(byte, b'\n' | b'\r'))
+        .next()?;
+    let line = String::from_utf8_lossy(line);
+    let mut words = line.split_whitespace();
+    let program = words.next().map(basename)?;
+    let interpreter = if program == "env" {
+        words.find(|word| !word.starts_with('-')).map(basename)
+    } else {
+        Some(program)
+    };
+    Some(if interpreter == Some("swift") {
+        FileKind::Swift
+    } else {
+        FileKind::Shell
+    })
+}
+
+fn basename(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {

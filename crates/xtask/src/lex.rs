@@ -48,6 +48,10 @@ impl Cursor {
         count
     }
 
+    pub(crate) fn at(&self, index: usize) -> Option<char> {
+        self.chars.get(index).copied()
+    }
+
     pub(crate) fn line(&self) -> u32 {
         self.line
     }
@@ -70,6 +74,7 @@ pub(crate) struct Lexed {
     pub(crate) tokens: Vec<Token>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) uncertain: Vec<u32>,
+    pub(crate) bare_slash: Vec<u32>,
 }
 
 #[derive(Debug)]
