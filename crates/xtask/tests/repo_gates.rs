@@ -3259,6 +3259,39 @@ mod ci_run {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_tracked_path_fails_the_run_naming_it_escaped() -> TestResult {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let spy = Spy::new()?;
+        for (raw, escaped) in [
+            (&b"a\xff.swift"[..], "scripts/a\\xff.swift"),
+            (&b"a\xff.sh"[..], "scripts/a\\xff.sh"),
+            (&b"tool\xff"[..], "scripts/tool\\xff"),
+        ] {
+            for step in ["comments", "layers"] {
+                let fixture = green()?;
+                let dir = fixture.dir.path().join("scripts");
+                fs::create_dir_all(&dir)?;
+                fs::write(dir.join(OsStr::from_bytes(raw)), "let a = 1 // hidden\n")?;
+                let outcome = spy.run(&fixture, &["--only", step], "")?;
+                assert_ne!(
+                    outcome.code,
+                    Some(0),
+                    "{escaped} {step}: {}",
+                    outcome.stderr
+                );
+                assert!(
+                    outcome.stderr.contains(escaped),
+                    "{escaped} {step}: {}",
+                    outcome.stderr
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_non_utf8_classified_file_fails_the_run_naming_the_file() -> TestResult {
         let spy = Spy::new()?;

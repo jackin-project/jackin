@@ -457,10 +457,16 @@ fn shebang_kind(bytes: &[u8]) -> Option<FileKind> {
     )
 }
 
-fn tracked_path(entry: &[u8]) -> Result<&str, CiError> {
-    std::str::from_utf8(entry).map_err(|_| CiError::NotUtf8Path {
-        path: entry.escape_ascii().to_string(),
-    })
+fn tracked_paths(listing: &[u8]) -> Result<Vec<&str>, CiError> {
+    listing
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            std::str::from_utf8(entry).map_err(|_| CiError::NotUtf8Path {
+                path: entry.escape_ascii().to_string(),
+            })
+        })
+        .collect()
 }
 
 fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
@@ -481,11 +487,7 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
         ));
     }
     let mut files = Vec::new();
-    for entry in output.stdout.split(|&byte| byte == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let path = tracked_path(entry)?;
+    for path in tracked_paths(&output.stdout)? {
         if is_skipped(path) {
             continue;
         }
@@ -518,7 +520,7 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileKind, Repo, RepoFile, tracked_path};
+    use super::{FileKind, Repo, RepoFile, tracked_paths};
     use crate::checks::{Check, CommentsCheck, ErrorsCheck};
     use crate::ci::CiError;
     use std::ffi::OsStr;
@@ -526,21 +528,23 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn a_tracked_path_that_is_not_utf8_is_an_error_naming_it_escaped() {
+    fn a_listing_with_a_non_utf8_entry_is_an_error_naming_it_escaped() {
         for (raw, escaped) in [
             (&b"scripts/a\xff.swift"[..], "scripts/a\\xff.swift"),
             (&b"scripts/a\xff.sh"[..], "scripts/a\\xff.sh"),
             (&b"scripts/tool\xff"[..], "scripts/tool\\xff"),
         ] {
-            let entry = OsStr::from_bytes(raw).as_bytes();
-            match tracked_path(entry) {
+            let mut listing = b"ok.rs\0".to_vec();
+            listing.extend_from_slice(OsStr::from_bytes(raw).as_bytes());
+            listing.extend_from_slice(b"\0also.rs\0");
+            match tracked_paths(&listing) {
                 Err(CiError::NotUtf8Path { path }) => assert_eq!(path, escaped),
                 other => panic!("{escaped}: {other:?}"),
             }
         }
         assert_eq!(
-            tracked_path(b"scripts/a.swift").ok(),
-            Some("scripts/a.swift")
+            tracked_paths(b"a.rs\0b/c.swift\0").ok(),
+            Some(vec!["a.rs", "b/c.swift"])
         );
     }
 
