@@ -586,9 +586,9 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
             ScheduleActionKind::Burn,
             SCHEDULE_NOW,
             Some(sat(5 * DAY)),
-            Some(2.08),
+            Some(1.67),
             None,
-            "Burn weekly at ~2.1%/h until Tue 08:30",
+            "Burn weekly at ~1.7%/h until Tue 08:30",
         ),
     );
 
@@ -622,9 +622,9 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
             ScheduleActionKind::Burn,
             sat(12 * HOUR),
             Some(sat(5 * DAY)),
-            Some(2.78),
+            Some(0.93),
             None,
-            "Burn weekly at ~2.8%/h until Tue 08:30",
+            "Burn weekly at ~0.9%/h until Tue 08:30",
         ),
     );
 
@@ -1006,6 +1006,7 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
             ScheduleActionKind::SpendBalance,
             ScheduleActionKind::Burn,
             ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::Burn,
         ]
     );
     assert!(
@@ -1021,14 +1022,22 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
         .collect();
     assert_eq!(
         colliding_ends,
-        [sat(DAY), sat(DAY), sat(2 * DAY), sat(3 * DAY), sat(3 * DAY),]
+        [
+            sat(DAY),
+            sat(DAY),
+            sat(2 * DAY),
+            sat(3 * DAY),
+            sat(3 * DAY),
+            sat(3 * DAY),
+        ]
     );
     assert_eq!(p_colliding.phases[1].reset_number, Some(1));
     assert_eq!(p_colliding.phases[4].reset_number, Some(2));
+    assert_eq!(p_colliding.phases[3].target_pct_per_hour, Some(1.96));
     assert!(
-        p_colliding.phases[3].summary.contains("Burn fresh"),
+        p_colliding.phases[5].summary.contains("Burn fresh"),
         "{}",
-        p_colliding.phases[3].summary
+        p_colliding.phases[5].summary
     );
 
     Ok(())
@@ -1608,7 +1617,7 @@ fn spend_plan_interleaves_burns_across_separate_capped_reset_buckets() -> super:
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
             (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
-            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
         ]
     );
     assert_eq!(
@@ -1658,7 +1667,7 @@ fn spend_plan_interleaves_burns_across_separate_capped_reset_buckets() -> super:
         chained_phase_tuples(p_b2_single),
         vec![
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
-            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(25.0), None),
         ]
     );
 
@@ -1667,7 +1676,7 @@ fn spend_plan_interleaves_burns_across_separate_capped_reset_buckets() -> super:
         chained_phase_tuples(p_b2_cross),
         vec![
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
-            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(25.0), None),
             (ScheduleActionKind::Burn, sat(4 * HOUR), Some(100.0), None),
             (
                 ScheduleActionKind::RedeemReset,
@@ -1756,11 +1765,133 @@ fn spend_plan_uses_suffix_bottleneck_rate_across_later_capped_buckets() -> super
         chained_phase_tuples(p_b2_bot),
         vec![
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
-            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(60.0), None),
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
-            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(60.0), None),
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(3)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(60.0), None),
+        ]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn spend_plan_budgets_branch2_refill_and_chains_active_buckets() -> super::Result<()> {
+    let b2_final_budget = s_account(
+        44,
+        "b2-final-budget",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR + 1_800), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(3 * HOUR))],
+    );
+    let active_separate = s_account(
+        45,
+        "active-separate",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 0.50, sat(4 * HOUR))],
+    );
+    let blocker_earlier_nonclearing = s_account(
+        46,
+        "blocker-earlier-nonclearing",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(HOUR), 0),
+            s_credit("full", ResetStatus::Ready, 1, sat(2 * HOUR), 1),
+        ])],
+        vec![
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(5 * HOUR))
+            },
+            s_meter("Weekly", Role::Overall, 0.50, sat(3 * HOUR)),
+        ],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![
+            b2_final_budget,
+            active_separate,
+            blocker_earlier_nonclearing,
+        ],
+    )]);
+    let plans = spend_plan(&view);
+
+    let p_b2_budget = find_plan(&plans, "b2-final-budget")?;
+    assert_eq!(
+        chained_phase_tuples(p_b2_budget),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(66.67), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(66.67), None),
+        ]
+    );
+    assert!(
+        p_b2_budget.current_action.contains("~66.7%/h"),
+        "{}",
+        p_b2_budget.current_action
+    );
+
+    let p_active_sep = find_plan(&plans, "active-separate")?;
+    assert_eq!(
+        chained_phase_tuples(p_active_sep),
+        vec![
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(75.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(75.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, None, None),
+        ]
+    );
+    assert_eq!(
+        p_active_sep
+            .phases
+            .iter()
+            .map(|phase| phase.ends_at)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(sat(HOUR)),
+            Some(sat(HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(4 * HOUR)),
+        ]
+    );
+
+    let p_blocker = find_plan(&plans, "blocker-earlier-nonclearing")?;
+    assert!(
+        p_blocker.current_action.starts_with("Redeem reset #2")
+            && p_blocker.current_action.contains("~100.0%/h"),
+        "{}",
+        p_blocker.current_action
+    );
+    assert_eq!(
+        chained_phase_tuples(p_blocker),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
             (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(66.67), None),
+        ]
+    );
+    assert_eq!(
+        p_blocker
+            .phases
+            .iter()
+            .map(|phase| phase.ends_at)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(sat(2 * HOUR)),
+            Some(sat(HOUR)),
+            Some(sat(HOUR)),
+            Some(sat(3 * HOUR)),
         ]
     );
 
