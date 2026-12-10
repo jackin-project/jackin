@@ -1,0 +1,929 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "allOf": [
+    {
+      "$ref": "#/definitions/SchemaProbe"
+    },
+    {
+      "$ref": "#/definitions/Document"
+    }
+  ],
+  "definitions": {
+    "Account": {
+      "properties": {
+        "account": {
+          "$ref": "#/definitions/AccountRef"
+        },
+        "acquisition": {
+          "$ref": "#/definitions/Acquisition"
+        },
+        "details": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fetched_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "freshness": {
+          "$ref": "#/definitions/Freshness"
+        },
+        "outcome": {
+          "$ref": "#/definitions/Outcome"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "account",
+        "acquisition",
+        "freshness",
+        "outcome",
+        "stale"
+      ],
+      "type": "object"
+    },
+    "AccountRef": {
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "provider"
+      ],
+      "type": "object"
+    },
+    "Acquisition": {
+      "enum": [
+        "polled_api",
+        "push_status_line",
+        "browser_capture"
+      ],
+      "type": "string"
+    },
+    "Catalog": {
+      "properties": {
+        "account_count": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/CatalogStatus"
+        }
+      },
+      "required": [
+        "account_count",
+        "id",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "CatalogStatus": {
+      "enum": [
+        "connected",
+        "not_connected"
+      ],
+      "type": "string"
+    },
+    "Days": {
+      "properties": {
+        "days": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Range"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Document": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/definitions/Account"
+          },
+          "type": "array"
+        },
+        "generated_at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/definitions/Catalog"
+          },
+          "type": "array"
+        },
+        "spend_priority": {
+          "items": {
+            "$ref": "#/definitions/Spend"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "generated_at"
+      ],
+      "type": "object"
+    },
+    "FailureKind": {
+      "enum": [
+        "authentication",
+        "network",
+        "service",
+        "rate_limited",
+        "timeout",
+        "limitation",
+        "parse"
+      ],
+      "type": "string"
+    },
+    "Fields": {
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_remaining_percent": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "boost_permille": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exponent": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/Kind"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remaining": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remaining_fraction": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "remaining_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remaining_percent": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "resets_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rolled_over": {
+          "default": false,
+          "type": "boolean"
+        },
+        "starts_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Status"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usd": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "used": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "utilization": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window_seconds": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Freshness": {
+      "enum": [
+        "never_read",
+        "fresh",
+        "stale",
+        "past_reset"
+      ],
+      "type": "string"
+    },
+    "History": {
+      "properties": {
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Days"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Days"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ranges": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Range"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Kind": {
+      "enum": [
+        "consumption",
+        "quota",
+        "balance",
+        "amount",
+        "offer"
+      ],
+      "type": "string"
+    },
+    "Num": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "format": "numeric",
+          "type": "string"
+        }
+      ]
+    },
+    "OneOrMany": {
+      "anyOf": [
+        {
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      ]
+    },
+    "Outcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "ok"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/FailureKind"
+            },
+            "message": {
+              "type": "string"
+            },
+            "recovery": {
+              "$ref": "#/definitions/Recovery"
+            },
+            "retry_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "state": {
+              "enum": [
+                "failed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message",
+            "recovery",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/SkipReason"
+            },
+            "retry_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "state": {
+              "enum": [
+                "skipped"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PeriodSpend": {
+      "properties": {
+        "thisMonth": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Num"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "thisWeek": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Num"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "today": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Num"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Range": {
+      "properties": {
+        "by_model": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/definitions/Num"
+            },
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "expectedDays": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observedDays": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totals": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Num"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Reading": {
+      "$ref": "#/definitions/Fields"
+    },
+    "Recovery": {
+      "enum": [
+        "reconnect",
+        "recapture",
+        "wait_for_status_line",
+        "retry_or_wait"
+      ],
+      "type": "string"
+    },
+    "Reset": {
+      "properties": {
+        "clears": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "givesBackWeekly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remaining": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "usable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SchemaProbe": {
+      "properties": {
+        "schema": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema"
+      ],
+      "type": "object"
+    },
+    "SkipReason": {
+      "enum": [
+        "push_feed_only",
+        "within_poll_cooldown",
+        "rate_limit_hold",
+        "browser_not_connected",
+        "browser_sign_in_required",
+        "browser_on_demand_only"
+      ],
+      "type": "string"
+    },
+    "Spend": {
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "account_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "deadline": {
+          "type": "string"
+        },
+        "deadline_at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/definitions/SpendKind"
+        },
+        "pace_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "parallel_count": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "rank": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "required_pct_per_hour": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "route": {
+          "$ref": "#/definitions/SpendRoute"
+        },
+        "run": {
+          "type": "string"
+        },
+        "spendable": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/definitions/Step"
+          },
+          "type": "array"
+        },
+        "urgency": {
+          "$ref": "#/definitions/UrgencyTier"
+        }
+      },
+      "required": [
+        "account",
+        "account_id",
+        "deadline",
+        "deadline_at",
+        "kind",
+        "parallel_count",
+        "provider",
+        "rank",
+        "recommendation",
+        "route",
+        "run",
+        "spendable",
+        "urgency"
+      ],
+      "type": "object"
+    },
+    "SpendKind": {
+      "enum": [
+        "expiring_balance",
+        "reset_credit",
+        "quota_window"
+      ],
+      "type": "string"
+    },
+    "SpendRoute": {
+      "enum": [
+        "running_client",
+        "api_key",
+        "browser"
+      ],
+      "type": "string"
+    },
+    "Status": {
+      "enum": [
+        "not_in_plan",
+        "unlimited",
+        "exhausted",
+        "limited",
+        "unreported"
+      ],
+      "type": "string"
+    },
+    "Step": {
+      "properties": {
+        "deadline": {
+          "type": "string"
+        },
+        "deadline_at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/definitions/SpendKind"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "spendable": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deadline",
+        "deadline_at",
+        "kind",
+        "recommendation",
+        "spendable"
+      ],
+      "type": "object"
+    },
+    "Summary": {
+      "properties": {
+        "failed": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "hubs_failed": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "refreshed": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "skipped": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "failed",
+        "hubs_failed",
+        "refreshed",
+        "skipped",
+        "total"
+      ],
+      "type": "object"
+    },
+    "UrgencyTier": {
+      "enum": [
+        "urgent_now",
+        "active_soon",
+        "low",
+        "other_client"
+      ],
+      "type": "string"
+    },
+    "Usage": {
+      "properties": {
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/History"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "period_spend": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PeriodSpend"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resets": {
+          "items": {
+            "$ref": "#/definitions/Reset"
+          },
+          "type": "array"
+        },
+        "resources": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Reading"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "title": "jackin usage wire documents, schema 3"
+}

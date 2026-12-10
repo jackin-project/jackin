@@ -19,8 +19,6 @@ import { join } from "node:path";
 import * as tool from "./record-fixtures.ts";
 
 const SCRIPT = join(import.meta.dir, "record-fixtures.ts");
-const SRC = join(import.meta.dir, "..", "src");
-const WIRE = join(SRC, "wire.rs");
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const TOKEN = ["s", "k"].join("") + "-" + "q".repeat(24);
 const REAL_EMAIL = "jane.doe@corp-secret.test";
@@ -50,11 +48,8 @@ beforeEach(async () => {
   fixtures = join(root, "tests", "fixtures");
   await mkdir(join(root, "tools"), { recursive: true });
   await mkdir(fixtures, { recursive: true });
-  await mkdir(join(root, "src"), { recursive: true });
   await copyFile(SCRIPT, join(root, "tools", "record-fixtures.ts"));
-  for (const name of ["wire.rs", "model.rs"]) {
-    await copyFile(join(SRC, name), join(root, "src", name));
-  }
+  await copyFile(join(import.meta.dir, "wire-schema.json"), join(root, "tools", "wire-schema.json"));
 });
 
 afterEach(async () => {
@@ -114,6 +109,44 @@ async function writeFixture(name: string, doc: unknown) {
 async function checkDoc(doc: unknown) {
   await writeFixture("leaky.json", doc);
   return run(["--check"]);
+}
+
+const SCHEMA_PATH = join(import.meta.dir, "wire-schema.json");
+
+type SchemaDoc = Record<string, any>;
+
+async function schemaText(): Promise<string> {
+  return readFile(SCHEMA_PATH, "utf8");
+}
+
+async function schemaDoc(): Promise<SchemaDoc> {
+  return JSON.parse(await schemaText()) as SchemaDoc;
+}
+
+async function writeSchema(doc: unknown) {
+  await writeFile(join(root, "tools", "wire-schema.json"), JSON.stringify(doc));
+}
+
+function withSummaryField(doc: SchemaDoc, name: string, node: unknown): SchemaDoc {
+  doc.definitions.Summary.properties[name] = node;
+  return doc;
+}
+
+function loadError(doc: unknown): string {
+  try {
+    tool.buildRules(JSON.stringify(doc));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return "";
+}
+
+function expectLoadError(what: string, doc: unknown, fragment: string) {
+  const error = loadError(doc);
+  expect({ what, error }).toEqual({
+    what,
+    error: fragment === "" ? "" : expect.stringContaining(fragment),
+  });
 }
 
 async function fakeBinary(document: unknown): Promise<string> {
@@ -593,10 +626,8 @@ test("the evolved fixture marks the first spend row with a route and urgency thi
   expect(evolved.spend_priority[0].pace_ratio).toBe(2.5);
 });
 
-test("every failure kind of model.rs passes the check and an unlisted kind does not", async () => {
-  const model = await Bun.file(join(SRC, "model.rs")).text();
-  const block = /string_enum!\(FailureKind \{([\s\S]*?)\}\)/.exec(model)?.[1] ?? "";
-  const kinds = [...block.matchAll(/=> "([^"]+)"/g)].map((m) => m[1] ?? "");
+test("every failure kind of the schema passes the check and an unlisted kind does not", async () => {
+  const kinds = (await schemaDoc()).definitions.FailureKind.enum as string[];
   expect(kinds.length).toBeGreaterThan(3);
   for (const kind of kinds) {
     const doc = documentWith({}, { outcome: { state: "failed", kind, message: "text-1" } });
@@ -606,21 +637,81 @@ test("every failure kind of model.rs passes the check and an unlisted kind does 
   expect((await checkDoc(unlisted)).code).toBe(1);
 });
 
-test("the schema keys come from the serde names in wire.rs", async () => {
-  const schema = tool.parseWire(await Bun.file(WIRE).text());
-  const names = (record: string): string[] => [...(schema.records.get(record)?.keys() ?? [])];
-  expect(names("Range")).toEqual(["observedDays", "expectedDays", "totals", "by_model"]);
-  expect(names("Reset")).toContain("expiresAt");
-  expect(names("Reset")).toContain("givesBackWeekly");
-  expect(names("PeriodSpend")).toEqual(["today", "thisWeek", "thisMonth"]);
-  expect(names("Spend")).toEqual(
+test("the schema keys come from wire-schema.json, serde renames applied", async () => {
+  const root = tool.loadSchema(await schemaText()).record;
+  const names = (fields: ReadonlyMap<string, tool.Type> | undefined): string[] => [...(fields?.keys() ?? [])];
+  const accounts = root?.get("accounts")?.list?.record;
+  const usage = accounts?.get("usage")?.record;
+  expect(names(root)).toEqual(expect.arrayContaining(["schema", "generated_at", "accounts"]));
+  const range = usage?.get("history")?.record?.get("counts")?.record?.get("days")?.map?.record;
+  expect(names(range).sort()).toEqual(["by_model", "expectedDays", "observedDays", "totals"]);
+  expect(names(usage?.get("resets")?.list?.record)).toEqual(
+    expect.arrayContaining(["expiresAt", "givesBackWeekly"]),
+  );
+  expect(names(usage?.get("period_spend")?.record).sort()).toEqual(["thisMonth", "thisWeek", "today"]);
+  expect(names(root?.get("spend_priority")?.list?.record)).toEqual(
     expect.arrayContaining(["route", "urgency", "required_pct_per_hour", "pace_ratio"]),
   );
-  expect(names("Outcome")).toEqual(expect.arrayContaining(["state", "kind", "reason", "retry_at"]));
-  expect(names("Reading")).toEqual(
+  expect(names(accounts?.get("outcome")?.record)).toEqual(
+    expect.arrayContaining(["state", "kind", "reason", "retry_at"]),
+  );
+  expect(names(usage?.get("resources")?.map?.record)).toEqual(
     expect.arrayContaining(["kind", "used", "expires_at", "rolled_over"]),
   );
-  expect(names("$root")).toEqual(expect.arrayContaining(["schema", "generated_at", "accounts"]));
+});
+
+test("the keys the recorder keeps come from wire-schema.json alone", async () => {
+  const parsed = { schema: 3, generated_at: GENERATED, summary: { total: 1, nickname: "text-1" } };
+  expect((await checkDoc(parsed)).code).toBe(1);
+  await writeSchema(withSummaryField(await schemaDoc(), "nickname", { type: "string" }));
+  expect(await run(["--check"])).toMatchObject({ code: 0, stderr: "" });
+});
+
+const UNIMPLEMENTED: [string, (doc: SchemaDoc) => void, string][] = [
+  ["a pattern", (d) => (d.definitions.Summary.properties.total.pattern = "^1$"), "#/definitions/Summary/properties/total/pattern: this schema keyword is not implemented"],
+  ["a not", (d) => (d.definitions.Summary.properties.total.not = {}), "#/definitions/Summary/properties/total/not: this schema keyword is not implemented"],
+  ["a const", (d) => (d.definitions.Summary.properties.total.const = 1), "#/definitions/Summary/properties/total/const: this schema keyword is not implemented"],
+  ["a $defs", (d) => (d.$defs = {}), "wire-schema.json#/$defs: this schema keyword is not implemented"],
+  ["definitions below the root", (d) => (d.definitions.Summary.definitions = {}), "#/definitions/Summary/definitions: this schema keyword is not implemented"],
+  ["a boolean schema", (d) => (d.definitions.Summary.properties.total = true), "#/definitions/Summary/properties/total: a schema must be an object"],
+  ["a closed object", (d) => (d.definitions.Summary.additionalProperties = false), "#/definitions/Summary: an object needs properties or additionalProperties, not both"],
+  ["a tuple of items", (d) => (d.definitions.Document.properties.accounts.items = [{}]), "#/definitions/Document/properties/accounts/items: a schema must be an object"],
+  ["an external $ref", (d) => (d.definitions.Summary.properties.total = { $ref: "https://example.invalid/x.json" }), "#/definitions/Summary/properties/total/$ref: only a reference to a definition of this file is implemented"],
+  ["a missing definition", (d) => (d.definitions.Summary.properties.total = { $ref: "#/definitions/Nothing" }), "#/definitions/Summary/properties/total/$ref: only a reference to a definition of this file is implemented"],
+  ["a $ref with a sibling", (d) => (d.definitions.Summary.properties.total = { $ref: "#/definitions/Num", type: "string" }), "#/definitions/Summary/properties/total/type: a $ref stands alone"],
+  ["a recursive type", (d) => (d.definitions.Summary.properties.again = { $ref: "#/definitions/Summary" }), "#/definitions/Summary/properties/again/$ref: a recursive type is not implemented"],
+  ["an untyped schema", (d) => (d.definitions.Summary.properties.total = {}), "#/definitions/Summary/properties/total: a schema without type, $ref or combinator is not implemented"],
+  ["a type that is not implemented", (d) => (d.definitions.Summary.properties.total = { type: "tuple" }), "#/definitions/Summary/properties/total/type: type \"tuple\" is not implemented"],
+  ["two types besides null", (d) => (d.definitions.Summary.properties.total = { type: ["string", "integer"] }), "#/definitions/Summary/properties/total/type: only one type besides null is implemented"],
+  ["a keyword the type does not take", (d) => (d.definitions.Summary.properties.total = { type: "string", minimum: 0 }), "#/definitions/Summary/properties/total/minimum: this keyword does not fit the type"],
+  ["a string format that is not implemented", (d) => (d.definitions.AccountRef.properties.label = { type: "string", format: "email" }), "#/definitions/AccountRef/properties/label/format: this string format is not implemented"],
+  ["an enum of numbers", (d) => (d.definitions.Kind.enum = [1, 2]), "#/definitions/Kind/enum: an enum of strings only is implemented"],
+  ["a required name that is not declared", (d) => (d.definitions.Summary.required = ["nothing"]), "#/definitions/Summary/required: a required name is not a declared property"],
+  ["an allOf of non-objects", (d) => (d.definitions.Summary.properties.total = { allOf: [{ type: "string" }] }), "#/definitions/Summary/properties/total/allOf/0: allOf is implemented for objects with properties only"],
+  ["an integer merged with a float", (d) => (d.definitions.Summary.properties.total = { anyOf: [{ type: "integer" }, { type: "number" }] }), "#/definitions/Summary/properties/total/anyOf/1: an integer and a float are merged"],
+];
+
+test("an unknown schema construct fails the load and names its JSON pointer", async () => {
+  for (const [what, mutate, message] of UNIMPLEMENTED) {
+    const doc = await schemaDoc();
+    mutate(doc);
+    expectLoadError(what, doc, message);
+  }
+});
+
+test("an unknown schema construct fails the command line load with a fixed message and no stack", async () => {
+  const doc = await schemaDoc();
+  doc.definitions.Summary.properties.total.pattern = "^1$";
+  await writeSchema(doc);
+  for (const args of [["--check"], [ALLOW]]) {
+    const refused = await run(args, { JACKIN_BIN: await fakeBinary(documentWith()) });
+    expect([args, refused.code]).toEqual([args, 1]);
+    expect(refused.stderr).toBe(
+      "wire-schema.json#/definitions/Summary/properties/total/pattern: this schema keyword is not implemented\n",
+    );
+  }
+  await Bun.write(join(root, "tools", "wire-schema.json"), "not json");
+  expect(await run(["--check"])).toMatchObject({ code: 1, stderr: "wire-schema.json is not valid JSON\n" });
 });
 
 const CARD = Number("4".repeat(16));
@@ -905,15 +996,20 @@ test(
   SLOW,
 );
 
-test("F-A: every numeric field of wire.rs has a domain, and a new one fails closed", async () => {
-  const wire = await Bun.file(WIRE).text();
-  expect(tool.unclassifiedNumbers(tool.parseWire(wire))).toEqual([]);
-  const grown = wire.replace(
-    "pub(crate) struct Summary {",
-    "pub(crate) struct Summary {\n    pub(crate) weight: Option<u64>,",
-  );
-  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.weight"]);
-  expect(() => tool.buildRules(grown, "")).toThrow("Summary.weight");
+test("F-A: a numeric field without a domain entry fails the load, in the tool and on the command line", async () => {
+  expectLoadError("committed", await schemaDoc(), "");
+  const grown = withSummaryField(await schemaDoc(), "weight", { type: ["integer", "null"], format: "int64" });
+  expectLoadError("weight", grown, "no number domain for summary.weight");
+  await writeSchema(grown);
+  for (const args of [["--check"], [ALLOW]]) {
+    const refused = await run(args, { JACKIN_BIN: await fakeBinary(documentWith()) });
+    expect([args, refused.code, refused.stderr]).toEqual([
+      args,
+      1,
+      "no number domain for summary.weight\n",
+    ]);
+  }
+  expect(await readdir(fixtures)).toEqual([]);
 });
 
 const NINE = "4155551234";
@@ -1073,27 +1169,6 @@ test("F-G: equal raw values share a placeholder, distinct ones differ, whatever 
   expect(a).not.toBe(c);
 });
 
-test("F-H: an enum is read up to its own closing brace, however it is indented", async () => {
-  const source = [
-    "mod inner {",
-    "    pub(crate) enum First {",
-    "        One,",
-    "        Two { x: u8 },",
-    '        #[serde(rename = "x")]',
-    "        ThreeParts(Vec<u8>),",
-    "    }",
-    "}",
-    "pub(crate) enum Second {",
-    "    Other,",
-    "}",
-  ].join("\n");
-  const enums = tool.parseEnums(source, "");
-  expect([...(enums.get("First") ?? [])]).toEqual(["one", "two", "three_parts"]);
-  expect([...(enums.get("Second") ?? [])]).toEqual(["other"]);
-  const real = tool.parseEnums(await Bun.file(WIRE).text(), "");
-  expect([...(real.get("Outcome") ?? [])]).toEqual(["ok", "failed", "skipped"]);
-});
-
 const FUTURE_TOKEN = ["satellite", "uplink"].join("_");
 
 function acquiring(token: string): Doc {
@@ -1123,11 +1198,9 @@ test(
 );
 
 test("F-I: the production vocabulary holds no constructed value", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const model = await Bun.file(join(SRC, "model.rs")).text();
-  const base = tool.buildRules(wire, model);
+  const base = tool.buildRules(await schemaText());
   const later = tool.rulesFor(base, "evolved.json");
-  expect(base.vocab.get("acquisition")?.has(FUTURE_TOKEN)).toBe(false);
+  expect(base.vocab.get("acquisition")?.has(FUTURE_TOKEN) ?? false).toBe(false);
   expect(later.vocab.get("acquisition")?.has(FUTURE_TOKEN)).toBe(true);
   expect(base.extras).not.toHaveProperty("shiny_new_field");
   expect(base.resources.has("telemetry")).toBe(false);
@@ -1140,7 +1213,7 @@ test("F-I: --help states the rule the tool applies", async () => {
   for (const phrase of [
     "default-deny",
     "12 significant digits",
-    "wire.rs declares numeric",
+    "wire-schema.json declares numeric",
     "4 digits",
     "evolved.json",
     "Reset N · kind · ",
@@ -1186,53 +1259,78 @@ test("F-J: the generated required job waits for the job that runs check:reposito
   expect(requiredWaitsFor(dropped, "check:repository-steps")).toBe(false);
 });
 
-const PRIMITIVES = [
-  "u8", "u16", "u32", "u64", "u128", "usize",
-  "i8", "i16", "i32", "i64", "i128", "isize",
-  "f32", "f64",
+const NUMBER_FORMATS: readonly (readonly [string, string])[] = [
+  ["integer", "int8"],
+  ["integer", "int16"],
+  ["integer", "int32"],
+  ["integer", "int64"],
+  ["integer", "int128"],
+  ["integer", "int"],
+  ["integer", "uint8"],
+  ["integer", "uint16"],
+  ["integer", "uint32"],
+  ["integer", "uint64"],
+  ["integer", "uint128"],
+  ["integer", "uint"],
+  ["number", "float"],
+  ["number", "double"],
 ];
 
-function summaryField(wire: string, declaration: string): string {
-  return wire.replace("pub(crate) struct Summary {", `pub(crate) struct Summary {\n    ${declaration}`);
+const WIDE_ENOUGH = new Set(["int64", "int128", "int", "uint64", "uint128", "uint", "float", "double"]);
+
+function wrappings(type: string, format: string): [string, unknown][] {
+  const bare = { type, format };
+  return [
+    ["bare", bare],
+    ["nullable", { type: [type, "null"], format }],
+    ["list", { type: "array", items: bare }],
+    ["nullable list", { type: ["array", "null"], items: bare }],
+    ["map", { type: "object", additionalProperties: bare }],
+  ];
 }
 
-test("F-5: every integer and float primitive is classified, bare or wrapped", async () => {
-  const wire = await Bun.file(WIRE).text();
-  for (const primitive of PRIMITIVES) {
-    for (const wrapped of [primitive, `Option<${primitive}>`, `Vec<${primitive}>`, `Option<Vec<${primitive}>>`]) {
-      const named = summaryField(wire, `pub(crate) total_again: ${wrapped},`);
-      expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(named))]).toEqual([
-        wrapped,
-        ["Summary.total_again"],
-      ]);
-      const covered = summaryField(wire, `pub(crate) rank: ${wrapped},`);
-      expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(covered))]).toEqual([wrapped, []]);
+test("F-5: every numeric type of the schema is classified, bare or wrapped", async () => {
+  for (const [type, format] of NUMBER_FORMATS) {
+    for (const [how, node] of wrappings(type, format)) {
+      const what = `${format} ${how}`;
+      expectLoadError(
+        what,
+        withSummaryField(await schemaDoc(), "total_again", node),
+        "no number domain for summary.total_again",
+      );
+      expectLoadError(
+        what,
+        withSummaryField(await schemaDoc(), "amount", node),
+        WIDE_ENOUGH.has(format) ? "" : "the domain of summary.amount is wider than its wire type",
+      );
     }
   }
 });
 
-test("F-5: an unclassified numeric type fails the load", async () => {
-  const wire = await Bun.file(WIRE).text();
-  for (const type of ["NonZeroU32", "Decimal", "Duration", "(u32, u32)"]) {
-    const grown = summaryField(wire, `pub(crate) total_again: Option<${type}>,`);
-    expect(() => tool.buildRules(grown, "")).toThrow(`Summary.total_again (type ${type})`);
+test("F-5: a numeric format the loader does not know fails the load and names it", async () => {
+  for (const format of ["uint256", "decimal", "date-time"]) {
+    expectLoadError(
+      format,
+      withSummaryField(await schemaDoc(), "total_again", { type: "integer", format }),
+      "wire-schema.json#/definitions/Summary/properties/total_again/format: this numeric format is not implemented",
+    );
   }
-  const wrapped = wire.replace("Number(f64),", "Number(NonZeroU32),");
-  expect(() => tool.buildRules(wrapped, "")).toThrow("Num (type NonZeroU32)");
 });
 
-test("F-5: a scratch wire.rs with a u16 key checks like any other number", async () => {
-  const wire = await Bun.file(WIRE).text();
-  await writeFile(join(root, "src", "wire.rs"), wire.replace("pub(crate) total: u32,", "pub(crate) total: u16,"));
-  const doc = { schema: 3, generated_at: GENERATED, summary: { total: 3 } };
-  expect(await checkDoc(doc)).toMatchObject({ code: 0, stderr: "" });
-  await writeFile(
-    join(root, "src", "wire.rs"),
-    wire.replace("pub(crate) total: u32,", "pub(crate) total: NonZeroU32,"),
-  );
+test("F-5: a wire type narrower than its domain fails the load, one that fits checks like any number", async () => {
+  const doc = await schemaDoc();
+  const narrow = structuredClone(doc);
+  narrow.definitions.Summary.properties.total = { type: "integer", format: "uint8" };
+  expectLoadError("uint8", narrow, "the domain of summary.total is wider than its wire type");
+  const wide = structuredClone(doc);
+  wide.definitions.Summary.properties.total = { type: "integer", format: "uint16" };
+  await writeSchema(wide);
+  const parsed = { schema: 3, generated_at: GENERATED, summary: { total: 3 } };
+  expect(await checkDoc(parsed)).toMatchObject({ code: 0, stderr: "" });
+  await writeSchema(narrow);
   const refused = await run(["--check"]);
-  expect(refused.code).not.toBe(0);
-  expect(refused.stderr).toContain("Summary.total (type NonZeroU32)");
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("the domain of summary.total is wider than its wire type");
 });
 
 const COMMITTED = join(import.meta.dir, "..", "tests", "fixtures");
@@ -1337,151 +1435,21 @@ test(
   SLOW,
 );
 
-async function modelSource(): Promise<string> {
-  return Bun.file(join(SRC, "model.rs")).text();
-}
-
-test("R3-1: a field of any visibility, name or spelling is read", async () => {
-  const wire = await Bun.file(WIRE).text();
-  for (const visibility of ["pub", "pub(crate)", "pub(super)", "pub(in crate::wire)", ""]) {
-    const grown = summaryField(wire, `${visibility} total_again: u64,`.trim());
-    expect([visibility, tool.unclassifiedNumbers(tool.parseWire(grown))]).toEqual([
-      visibility,
-      ["Summary.total_again"],
-    ]);
-  }
-  for (const [declaration, name] of [
-    ["pub Total_Again: u64,", "Total_Again"],
-    ["pub r#type: u64,", "type"],
-    ["pub pub_total: u64,", "pub_total"],
-  ] as const) {
-    const schema = tool.parseWire(summaryField(wire, declaration));
-    expect([declaration, schema.records.get("Summary")?.has(name)]).toEqual([declaration, true]);
-  }
-});
-
-test("R3-1: a field after an inline attribute is read", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(wire, "#[serde(default)] pub(crate) total_again: u64,");
-  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
-  const renamed = summaryField(wire, '#[serde(rename = "a,b")] pub(crate) total_again: u64,');
-  expect(tool.parseWire(renamed).records.get("Summary")?.has("a,b")).toBe(true);
-});
-
-test("R3-1: a non-ASCII field name is read", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(wire, "pub(crate) café: u64,");
-  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.café"]);
-});
-
-test("R3-1: a visibility with no space before the name is read", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(wire, "pub(crate)total_again: u64,");
-  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
-});
-
-test("R3-1: an attribute in a struct variant is read, one line or several", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const inline = wire.replace(
-    "Skipped {",
-    "Skipped {\n        #[serde(default)] total_again: u64,",
-  );
-  expect(tool.unclassifiedNumbers(tool.parseWire(inline))).toEqual(["Outcome.total_again"]);
-  const own = wire.replace("Skipped {", "Skipped {\n        #[serde(default)]\n        total_again: u64,");
-  expect(tool.unclassifiedNumbers(tool.parseWire(own))).toEqual(["Outcome.total_again"]);
-  const oneLine = wire.replace(
-    "Skipped {",
-    "Skipped { #[serde(default)] total_again: u64, ignored: String },\n    Other {",
-  );
-  expect(tool.unclassifiedNumbers(tool.parseWire(oneLine))).toEqual(["Outcome.total_again"]);
-});
-
-test("R3-1: an unreferenced generic struct or enum is parsed too", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const stray = `${wire}\nstruct Stray<T> {\n    secret_count: u64,\n}\n`;
-  expect(tool.unclassifiedNumbers(tool.parseWire(stray))).toEqual(["Stray.secret_count"]);
-  const strayEnum = `${wire}\npub(crate) enum Wild<'a, T: Clone> {\n    Hidden { secret_count: u64 },\n}\n`;
-  expect(tool.unclassifiedNumbers(tool.parseWire(strayEnum))).toEqual(["Wild.secret_count"]);
-});
-
-test("R3-1: a type that spans lines is tracked", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(wire, "pub(crate) total_again: Option<Vec<\n        u64,\n    >>,");
-  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
-  const open = summaryField(wire, "pub(crate) total_again: Option<Vec<\n        u64,");
-  expect(() => tool.parseWire(open)).toThrow("wire.rs:");
-});
-
-test("R3-1: a line no form recognizes fails the load and names the line", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(wire, "macro_call!();");
-  const at = grown.split("\n").findIndex((line) => line.includes("macro_call!();")) + 1;
-  expect(() => tool.parseWire(grown)).toThrow(`wire.rs:${at}: unrecognized field in Summary: macro_call!();`);
-  for (const declaration of [
-    "pub(crate) total_again: u64, // trailing",
-    "pub(crate) total_again: u64, other: u64,",
-    "pub(crate) total_again: u64 = 3,",
-    "/* block */ pub(crate) total_again: u64,",
-    "#[serde(\n        default)]",
-  ]) {
-    expect(() => tool.parseWire(summaryField(wire, declaration))).toThrow("wire.rs:");
-  }
-  const variant = wire.replace("Skipped {", "Skipped {\n        macro_call!();");
-  expect(() => tool.parseWire(variant)).toThrow("unrecognized field in Outcome: macro_call!();");
-  const header = `${wire}\npub(crate) struct Broken<T> where T: Clone {\n}\n`;
-  expect(() => tool.parseWire(header)).toThrow("unrecognized struct or enum header");
-  const oneLine = `${wire}\nstruct Hidden { secret_count: u64 }\n`;
-  expect(() => tool.parseWire(oneLine)).toThrow("unrecognized struct or enum header");
-  const open = `${wire}\nstruct Open {\n    a: u8,\n`;
-  expect(() => tool.parseWire(open)).toThrow("Open is not closed");
-});
-
-test("R3-1: model.rs is read the same way, headers included", async () => {
-  const model = await modelSource();
-  const wire = await Bun.file(WIRE).text();
-  expect(() => tool.buildRules(wire, model)).not.toThrow();
-  expect(() => tool.buildRules(wire, `${model}\npub struct Hidden { a: u8 }\n`)).toThrow(
-    "model.rs:",
-  );
-  expect(() => tool.buildRules(wire, `${model}\npub struct Plain {\n    macro_call!();\n}\n`)).toThrow(
-    "model.rs:",
-  );
-});
-
-test("R3-2: a comment between an attribute and its field keeps the attribute", async () => {
-  const wire = await Bun.file(WIRE).text();
-  const grown = summaryField(
-    wire,
-    '#[serde(rename = "renamedKey")]\n    /// note\n    // another\n\n    pub(crate) total_again: u64,',
-  );
-  const summary = tool.parseWire(grown).records.get("Summary");
-  expect([summary?.has("renamedKey"), summary?.has("total_again")]).toEqual([true, false]);
-  const tagged = wire.replace(
-    '#[serde(tag = "state", rename_all = "snake_case")]',
-    '#[serde(tag = "state", rename_all = "snake_case")]\n/// docs',
-  );
-  expect(tool.parseWire(tagged).records.get("Outcome")?.has("state")).toBe(true);
-});
-
 test("R3-3: a Num field needs a domain entry, bare or wrapped", async () => {
-  const wire = await Bun.file(WIRE).text();
-  for (const wrapped of [
-    "Num",
-    "Option<Num>",
-    "Vec<Num>",
-    "Option<Vec<Num>>",
-    "BTreeMap<String, Num>",
-    "Option<BTreeMap<String, Num>>",
-    "BTreeMap<String, BTreeMap<String, Num>>",
-  ]) {
-    const named = summaryField(wire, `pub(crate) account_number: ${wrapped},`);
-    expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(named))]).toEqual([
-      wrapped,
-      ["Summary.account_number"],
-    ]);
-    expect(() => tool.buildRules(named, "")).toThrow("Summary.account_number");
-    const covered = summaryField(wire, `pub(crate) amount: ${wrapped},`);
-    expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(covered))]).toEqual([wrapped, []]);
+  const num = { $ref: "#/definitions/Num" };
+  const wrapped: [string, unknown][] = [
+    ["Num", num],
+    ["Option<Num>", { anyOf: [num, { type: "null" }] }],
+    ["Vec<Num>", { type: "array", items: num }],
+    ["BTreeMap<String, Num>", { type: "object", additionalProperties: num }],
+    [
+      "BTreeMap<String, BTreeMap<String, Num>>",
+      { type: "object", additionalProperties: { type: "object", additionalProperties: num } },
+    ],
+  ];
+  for (const [what, node] of wrapped) {
+    expectLoadError(what, withSummaryField(await schemaDoc(), "account_number", node), "no number domain for summary.account_number");
+    expectLoadError(what, withSummaryField(await schemaDoc(), "amount", node), "");
   }
 });
 
@@ -1552,15 +1520,27 @@ test("R2-6: duplicate keys in raw jackin output are refused, and HELP states the
   expect(stdout).toContain("interrupted");
 });
 
-test("R4-1: a numeric string over the cap is rounded, not replaced by a text placeholder", async () => {
+test("R4-1: a numeric string over the cap or out of domain becomes \"0\", one inside the cap stays", async () => {
   const resources = {
-    session: { kind: "quota", used: "0.0045000000000000005", limit: "123456789012345678" },
+    session: {
+      kind: "quota",
+      used: "0.0045000000000000005",
+      limit: "123456789012345678",
+      remaining: "-5",
+      available: "1e999",
+      amount: "12.50",
+    },
   };
-  const { code, snapshot } = await recordAllowing(labelled("default", { resources }));
+  const { code, stdout, snapshot } = await recordAllowing(labelled("default", { resources }));
   expect(code).toBe(0);
   const reading = Object.values(snapshot.accounts[0].usage.resources)[0] as Record<string, string>;
-  expect(Number(reading.used)).toBe(0.0045);
+  expect(reading.used).toBe("0");
   expect(reading.limit).toBe("0");
+  expect(reading.remaining).toBe("0");
+  expect(reading.available).toBe("0");
+  expect(reading.amount).toBe("12.50");
+  expect(stdout).toContain("rewrote 20 out-of-domain numbers");
+  expect(stdout + JSON.stringify(snapshot)).not.toContain("0.0045");
 });
 
 test("R4-2: a raw numeric literal with an unbounded exponent is a violation", async () => {

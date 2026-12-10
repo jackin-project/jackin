@@ -19,6 +19,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 jackin-usage = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
 
 [lints]
 workspace = true

@@ -9,11 +9,13 @@ use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct SchemaProbe {
     pub(crate) schema: u32,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Document {
     pub(crate) generated_at: i64,
     #[serde(default)]
@@ -26,9 +28,12 @@ pub(crate) struct Document {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Account {
     pub(crate) account: AccountRef,
+    #[cfg_attr(test, schemars(with = "crate::model::Acquisition"))]
     pub(crate) acquisition: String,
+    #[cfg_attr(test, schemars(with = "crate::model::Freshness"))]
     pub(crate) freshness: String,
     pub(crate) stale: bool,
     pub(crate) fetched_at: Option<i64>,
@@ -39,6 +44,7 @@ pub(crate) struct Account {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct AccountRef {
     pub(crate) id: Uuid,
     pub(crate) provider: String,
@@ -46,16 +52,20 @@ pub(crate) struct AccountRef {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Outcome {
     Ok,
     Failed {
+        #[cfg_attr(test, schemars(with = "crate::model::FailureKind"))]
         kind: String,
         message: String,
         retry_at: Option<i64>,
+        #[cfg_attr(test, schemars(with = "crate::model::Recovery"))]
         recovery: String,
     },
     Skipped {
+        #[cfg_attr(test, schemars(with = "crate::model::SkipReason"))]
         reason: String,
         retry_at: Option<i64>,
     },
@@ -76,6 +86,7 @@ pub(crate) enum OneOrMany {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Usage {
     pub(crate) plan: Option<String>,
     #[serde(default)]
@@ -87,6 +98,7 @@ pub(crate) struct Usage {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
     Consumption,
@@ -141,6 +153,7 @@ impl<'de> Deserialize<'de> for Reading {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Fields {
     pub(crate) kind: Kind,
     pub(crate) unit: Option<String>,
@@ -163,6 +176,7 @@ pub(crate) struct Fields {
     pub(crate) exponent: Option<i32>,
     pub(crate) currency: Option<String>,
     pub(crate) usd: Option<f64>,
+    #[cfg_attr(test, schemars(with = "Option<crate::model::Status>"))]
     pub(crate) status: Option<String>,
     #[serde(default)]
     pub(crate) rolled_over: bool,
@@ -172,6 +186,7 @@ pub(crate) struct Fields {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Reset {
     pub(crate) kind: Option<String>,
@@ -184,6 +199,7 @@ pub(crate) struct Reset {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct History {
     pub(crate) counts: Option<Days>,
     pub(crate) credits: Option<Days>,
@@ -192,12 +208,14 @@ pub(crate) struct History {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Days {
     #[serde(default)]
     pub(crate) days: BTreeMap<String, Range>,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Range {
     #[serde(rename = "observedDays")]
     pub(crate) observed_days: Option<u32>,
@@ -210,6 +228,7 @@ pub(crate) struct Range {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeriodSpend {
     pub(crate) today: Option<BTreeMap<String, Num>>,
@@ -218,12 +237,16 @@ pub(crate) struct PeriodSpend {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Spend {
     pub(crate) rank: u32,
     pub(crate) parallel_count: u32,
     pub(crate) account_id: Uuid,
+    #[cfg_attr(test, schemars(with = "crate::model::SpendRoute"))]
     pub(crate) route: String,
+    #[cfg_attr(test, schemars(with = "crate::model::UrgencyTier"))]
     pub(crate) urgency: String,
+    #[cfg_attr(test, schemars(with = "crate::model::SpendKind"))]
     pub(crate) kind: String,
     pub(crate) provider: String,
     pub(crate) account: String,
@@ -239,7 +262,9 @@ pub(crate) struct Spend {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Step {
+    #[cfg_attr(test, schemars(with = "crate::model::SpendKind"))]
     pub(crate) kind: String,
     pub(crate) spendable: String,
     pub(crate) deadline: String,
@@ -248,14 +273,17 @@ pub(crate) struct Step {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Catalog {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[cfg_attr(test, schemars(with = "crate::model::CatalogStatus"))]
     pub(crate) status: String,
     pub(crate) account_count: u32,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Summary {
     pub(crate) total: u32,
     pub(crate) refreshed: u32,
@@ -263,3 +291,6 @@ pub(crate) struct Summary {
     pub(crate) failed: u32,
     pub(crate) hubs_failed: u32,
 }
+
+#[cfg(test)]
+mod schema;

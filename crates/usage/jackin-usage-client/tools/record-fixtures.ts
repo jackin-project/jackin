@@ -10,8 +10,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 
 const FIXTURES = fileURLToPath(new URL("../tests/fixtures/", import.meta.url));
-const WIRE = new URL("../src/wire.rs", import.meta.url);
-const MODEL = new URL("../src/model.rs", import.meta.url);
+const WIRE_SCHEMA = new URL("./wire-schema.json", import.meta.url);
 const SCHEMA = 3;
 const ACCEPTED_EXIT_CODES: readonly number[] = [0, 4];
 const STAGING = ".recording-";
@@ -21,16 +20,18 @@ export const HELP = `usage: bun tools/record-fixtures.ts [--check | --allow-prof
 Records the usage fixtures of jackin-usage-client from a live jackin and writes them
 under tests/fixtures. Every scalar is default-deny.
 
-Strings: a value survives only when the field it sits under allows it: an enum or protocol
-value read from src/wire.rs or src/model.rs, an entry of the vocabularies listed in this
+Strings: a value survives only when the field it sits under allows it: a value of the enum
+that tools/wire-schema.json gives that field, an entry of the vocabularies listed in this
 tool (provider ids and names, plans, units, currencies, metric, resource and period names),
 a decimal of at most 12 significant digits in a numeric text field, or a placeholder of
 the shape this tool issues: text-N, account-N, userN@example.com, key-N, project-N, a
 zero-prefixed uuid, with N of at most 4 digits. Everything else becomes a placeholder,
 numbered in first-seen order. The detail line of a reset grant keeps its
-"Reset N · kind · " prefix and the rest becomes text-N.
+"Reset N · kind · " prefix and the rest becomes text-N. Any numeric string of a numeric
+text field that is not a decimal of at most 12 significant digits in the amount domain
+(over the cap, negative, too large) becomes "0": it stays decodable and keeps no digits.
 
-Numbers: a number survives only under a key that src/wire.rs declares numeric (or one of
+Numbers: a number survives only under a key that tools/wire-schema.json declares numeric (or one of
 this tool's own extra numeric fields: oldest_reset_at and period_start, and in evolved.json
 nested and shiny_new_field), inside the domain of that key and within the digit cap of that
 domain. The caps follow what jackin emits (crates/usage/jackin-usage/src/export.rs):
@@ -54,14 +55,22 @@ last group can therefore still carry up to 12 significant digits, a timestamp 10
 spend-pace figure 8. The tool cannot tell such a quantity from an identifier of that length,
 so a reviewer reads the numeric diff of a regeneration.
 
-Reading the sources: src/wire.rs and src/model.rs are read default-deny. Every line inside a
-struct or enum body must be a blank line, a comment, an attribute, a field, a variant, the
-rest of a multi-line type or the closing brace, and every struct or enum header must parse;
-anything else fails the load, naming file:line. Every numeric field, Num included, needs a
-domain entry in this tool; a Num value is read in the amount domain whatever its entry says, so
-the entry records that the field holds a quantity, reviewed on purpose.
+Reading the schema: this tool parses no Rust. tools/wire-schema.json is the JSON Schema of the
+wire types, written by the unit test wire::schema::committed_wire_schema_is_current of
+this crate (UPDATE_WIRE_SCHEMA=1 rewrites it; a stale file fails that test). It supplies the
+field names (serde renames applied), the enum values of string fields, and the numeric types
+(integer or number, with the format and minimum). The loader is default-deny. It implements:
+$ref to #/definitions, type (one type besides null), format (the schemars integer and float
+formats; uuid and numeric on strings), minimum, maximum, enum (strings only), items,
+properties, required (checked against properties, not enforced), additionalProperties (a
+schema), anyOf, oneOf, allOf (objects only) and the annotations $schema, title, description
+and default. Any other keyword, type or format, a recursive type, a $ref outside
+#/definitions or a boolean schema fails the load, naming the JSON pointer. Every numeric
+field, Num included, needs a domain entry in this tool, and the domain must fit the numeric
+type of the wire; a Num value is read in the amount domain whatever its entry says, so the
+entry records that the field holds a quantity, reviewed on purpose.
 
-Extra fields: fields this tool knows that wire.rs does not declare keep their own kind:
+Extra fields: fields this tool knows that wire-schema.json does not declare keep their own kind:
 oldest_reset_at and period_start are timestamps (the caps above), auto_renew and
 claw_enabled are booleans, the rest are text.
 
@@ -72,7 +81,7 @@ follows the rule above. evolved.json alone also allows the constructed numbers n
 shiny_new_field (counts, at most 12 digits, only in that file); a number of that name
 anywhere else is outside the schema.
 
-Keys: an object key survives only as a field of wire.rs, an extra field of this tool, a
+Keys: an object key survives only as a field of wire-schema.json, an extra field of this tool, a
 metric, resource or period name of its vocabulary, a key-N placeholder, or a day. A day key
 is a real calendar date (YYYY-MM-DD, so 2026-02-30 and 4155-55-12 are not) with a year from
 2020 to 2100, the range of the timestamps. Any other key becomes key-N. A duplicate key in
@@ -223,35 +232,6 @@ const DOMAINS: Readonly<Record<DomainName, Domain>> = {
   round2: { min: 0, max: 999_999.99, integer: false, digits: 8, decimals: 2 },
 };
 
-type Primitive = { readonly integer: boolean };
-
-const INTEGER: Primitive = { integer: true };
-const FLOAT: Primitive = { integer: false };
-
-const PRIMITIVES: Readonly<Record<string, Primitive>> = {
-  u8: INTEGER,
-  u16: INTEGER,
-  u32: INTEGER,
-  u64: INTEGER,
-  u128: INTEGER,
-  usize: INTEGER,
-  i8: INTEGER,
-  i16: INTEGER,
-  i32: INTEGER,
-  i64: INTEGER,
-  i128: INTEGER,
-  isize: INTEGER,
-  f32: FLOAT,
-  f64: FLOAT,
-};
-
-const NUMBER_WRAPPERS: Readonly<Record<string, Primitive>> = {
-  Num: FLOAT,
-  OneOrMany: INTEGER,
-};
-
-const PLAIN_TYPES: ReadonlySet<string> = new Set(["String", "bool", "Uuid"]);
-
 const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   used: "amount",
   limit: "amount",
@@ -336,20 +316,6 @@ const FILE_RULES: Readonly<Record<string, FileRules>> = {
     resources: [],
   },
 };
-
-const FIELD_ENUMS: Readonly<Record<string, readonly string[]>> = {
-  acquisition: ["Acquisition"],
-  freshness: ["Freshness"],
-  kind: ["FailureKind", "SpendKind", "Kind"],
-  reason: ["SkipReason"],
-  recovery: ["Recovery"],
-  status: ["Status", "CatalogStatus"],
-  route: ["SpendRoute"],
-  urgency: ["UrgencyTier"],
-  state: ["Outcome"],
-};
-
-const UUID_FIELDS: ReadonlySet<string> = new Set(["id", "account_id"]);
 
 const EXTRA_FIELDS: Extras = {
   authMethod: "text",
@@ -448,375 +414,409 @@ function list(value: Json | undefined): Json[] {
   return Array.isArray(value) ? value : [];
 }
 
-function snakeCase(pascal: string): string {
-  return pascal.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-}
+class SchemaError extends Error {}
 
-function closingBrace(source: string, open: number): number {
-  let depth = 0;
-  for (let at = open; at < source.length; at += 1) {
-    if (source[at] === "{") depth += 1;
-    if (source[at] === "}") depth -= 1;
-    if (depth === 0) return at;
-  }
-  return -1;
-}
+type Span = { readonly integer: boolean; readonly min: number; readonly max: number };
 
-function enumBlocks(source: string): Map<string, string> {
-  const code = source.replace(/\/\/[^\n]*/g, "");
-  const blocks = new Map<string, string>();
-  for (const m of code.matchAll(/\benum\s+(\w+)\s*\{/g)) {
-    if (m[1] === undefined) continue;
-    const open = m.index + m[0].length - 1;
-    const close = closingBrace(code, open);
-    if (close > open) blocks.set(m[1], code.slice(open + 1, close));
-  }
-  return blocks;
-}
-
-function variantNames(body: string): string[] {
-  const names: string[] = [];
-  let depth = 0;
-  let start = 0;
-  const take = (end: number): void => {
-    const item = body.slice(start, end).replace(/#\[[^\]]*\]/g, "");
-    const name = /^\s*([A-Z]\w*)/.exec(item)?.[1];
-    if (name !== undefined) names.push(snakeCase(name));
-    start = end + 1;
-  };
-  for (let at = 0; at < body.length; at += 1) {
-    const c = body[at];
-    if (c === "{" || c === "(" || c === "[" || c === "<") depth += 1;
-    if (c === "}" || c === ")" || c === "]" || c === ">") depth -= 1;
-    if (c === "," && depth === 0) take(at);
-  }
-  take(body.length);
-  return names;
-}
-
-export function parseEnums(wire: string, model: string): Map<string, Set<string>> {
-  const enums = new Map<string, Set<string>>();
-  for (const m of model.matchAll(/string_enum!\(\s*(\w+)\s*\{([\s\S]*?)\}\s*\)/g)) {
-    if (m[1] === undefined || m[2] === undefined) continue;
-    enums.set(m[1], new Set([...m[2].matchAll(/=>\s*"([^"]+)"/g)].map((v) => v[1] ?? "")));
-  }
-  for (const [name, body] of enumBlocks(wire)) enums.set(name, new Set(variantNames(body)));
-  return enums;
-}
-
-export type Vocab = ReadonlyMap<string, ReadonlySet<string>>;
-
-export function buildVocab(wire: string, model: string): Vocab {
-  const enums = parseEnums(wire, model);
-  const vocab = new Map<string, Set<string>>();
-  const add = (key: string, values: Iterable<string>): void => {
-    const into = vocab.get(key) ?? new Set<string>();
-    for (const value of values) into.add(value);
-    vocab.set(key, into);
-  };
-  for (const [key, names] of Object.entries(FIELD_ENUMS)) {
-    for (const name of names) {
-      const values = enums.get(name);
-      if (values === undefined || values.size === 0)
-        throw new Error(`no enum ${name} in the Rust sources`);
-      add(key, values);
-    }
-  }
-  for (const [key, values] of Object.entries(STATIC_VOCAB)) add(key, values);
-  return vocab;
-}
-
-type TypeExpr =
-  | { readonly tag: "name"; readonly name: string; readonly nullable?: boolean }
-  | { readonly tag: "list"; readonly of: TypeExpr; readonly nullable?: boolean }
-  | { readonly tag: "map"; readonly of: TypeExpr; readonly nullable?: boolean };
-
-type Fields = Map<string, TypeExpr>;
-
-export type Schema = {
-  readonly records: ReadonlyMap<string, Fields>;
-  readonly wrapped: ReadonlyMap<string, readonly TypeExpr[]>;
-  readonly root: TypeExpr;
+type Text = {
+  readonly values: ReadonlySet<string> | undefined;
+  readonly format: "uuid" | "numeric" | undefined;
 };
 
-type Shape =
-  | { readonly tag: "record"; readonly fields: Fields }
-  | { readonly tag: "map"; readonly of: TypeExpr }
-  | { readonly tag: "list"; readonly of: TypeExpr }
-  | { readonly tag: "scalar" };
+export type Type = {
+  readonly nullable: boolean;
+  readonly number: Span | undefined;
+  readonly text: Text | undefined;
+  readonly bool: boolean;
+  readonly list: Type | undefined;
+  readonly map: Type | undefined;
+  readonly record: ReadonlyMap<string, Type> | undefined;
+};
 
-const ROOT_RECORDS = ["SchemaProbe", "Document"] as const;
-const ROOT = "$root";
+const NOTHING: Type = {
+  nullable: false,
+  number: undefined,
+  text: undefined,
+  bool: false,
+  list: undefined,
+  map: undefined,
+  record: undefined,
+};
 
-function unwrap(text: string, wrapper: string): string | undefined {
-  const open = `${wrapper}<`;
-  return text.startsWith(open) && text.endsWith(">")
-    ? text.slice(open.length, -1).trim()
-    : undefined;
+const SCHEMA_FILE = "wire-schema.json";
+const ANNOTATIONS = ["$schema", "title", "description", "default"];
+const COMBINATORS = ["anyOf", "oneOf", "allOf"];
+const NODE_KEYWORDS: ReadonlySet<string> = new Set([
+  ...ANNOTATIONS,
+  ...COMBINATORS,
+  "$ref",
+  "type",
+  "format",
+  "minimum",
+  "maximum",
+  "enum",
+  "items",
+  "properties",
+  "required",
+  "additionalProperties",
+]);
+const KEYWORDS_OF_TYPE: Readonly<Record<string, readonly string[]>> = {
+  object: ["properties", "required", "additionalProperties"],
+  array: ["items"],
+  string: ["enum", "format"],
+  integer: ["format", "minimum", "maximum"],
+  number: ["format", "minimum", "maximum"],
+  boolean: [],
+};
+const STRUCTURAL = [
+  "format",
+  "minimum",
+  "maximum",
+  "enum",
+  "items",
+  "properties",
+  "required",
+  "additionalProperties",
+];
+const TEXT_FORMATS: ReadonlySet<string> = new Set(["uuid", "numeric"]);
+
+const WIDE: Span = { integer: false, min: -Number.MAX_VALUE, max: Number.MAX_VALUE };
+
+function whole(bits: number, signed: boolean): Span {
+  const limit = 2 ** (signed ? bits - 1 : bits);
+  return { integer: true, min: signed ? -limit : 0, max: limit - 1 };
 }
 
-function parseType(raw: string): TypeExpr {
-  const text = raw.trim();
-  const optional = unwrap(text, "Option");
-  if (optional !== undefined) return { ...parseType(optional), nullable: true };
-  const boxed = unwrap(text, "Box");
-  if (boxed !== undefined) return parseType(boxed);
-  const item = unwrap(text, "Vec");
-  if (item !== undefined) return { tag: "list", of: parseType(item) };
-  const entry = unwrap(text, "BTreeMap");
-  if (entry !== undefined)
-    return { tag: "map", of: parseType(entry.replace(/^String\s*,\s*/, "")) };
-  return { tag: "name", name: text };
+const NUMBER_FORMATS: Readonly<Record<string, Span>> = {
+  int8: whole(8, true),
+  int16: whole(16, true),
+  int32: whole(32, true),
+  int64: whole(64, true),
+  int128: whole(128, true),
+  int: whole(64, true),
+  uint8: whole(8, false),
+  uint16: whole(16, false),
+  uint32: whole(32, false),
+  uint64: whole(64, false),
+  uint128: whole(128, false),
+  uint: whole(64, false),
+  float: { integer: false, min: -3.4028235e38, max: 3.4028235e38 },
+  double: WIDE,
+};
+
+const DEFINITION = /^#\/definitions\/([A-Za-z0-9_]+)$/;
+
+function refuse(pointer: string, why: string): never {
+  throw new SchemaError(`${SCHEMA_FILE}${pointer}: ${why}`);
 }
 
-function camelCase(snake: string): string {
-  return snake.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-}
-
-function attributeValue(attrs: readonly string[], key: string): string | undefined {
-  for (const attr of attrs) {
-    const m = new RegExp(`\\b${key}\\s*=\\s*"([^"]*)"`).exec(attr);
-    if (m?.[1] !== undefined) return m[1];
+function schemaObject(node: unknown, pointer: string): { readonly [key: string]: unknown } {
+  if (typeof node !== "object" || node === null || Array.isArray(node)) {
+    return refuse(pointer, "a schema must be an object");
   }
-  return undefined;
+  return node as { readonly [key: string]: unknown };
 }
 
-const IDENT = String.raw`(?:r#)?[\p{ID_Start}_]\p{ID_Continue}*`;
-const VIS = String.raw`(?:pub(?:\([^)]*\)\s*|\s+))?`;
-const FIELD = new RegExp(String.raw`^${VIS}(${IDENT})\s*:(?!:)\s*(.+)$`, "u");
-const HEADER_START = new RegExp(String.raw`^${VIS}(?:struct|enum|union)\s`, "u");
-const HEADER = new RegExp(
-  String.raw`^${VIS}(struct|enum)\s+(\$?${IDENT})(?:<.+>)?\s*(\{|\(.*\)\s*;|;)$`,
-  "u",
-);
-const TYPE_TEXT = /^[\p{ID_Continue}\s<>,:&'()[\]]+$/u;
-const UNIT_VARIANT = new RegExp(String.raw`^${IDENT},?$`, "u");
-const TUPLE_VARIANT = new RegExp(String.raw`^${IDENT}\((.+)\),?$`, "u");
-const OPEN_VARIANT = new RegExp(String.raw`^${IDENT}\s*\{$`, "u");
-const INLINE_VARIANT = new RegExp(String.raw`^${IDENT}\s*\{(.*)\},?$`, "u");
-const MACRO_REPEAT = /^\$\(.*\)[,;]?[+*?]$/;
+function schemaArray(value: unknown, pointer: string): readonly unknown[] {
+  return Array.isArray(value) && value.length > 0
+    ? (value as unknown[])
+    : refuse(pointer, "expected a non-empty array");
+}
 
-function scanTop(text: string): { depth: number; commas: number[] } {
-  let depth = 0;
-  let quoted = false;
-  const commas: number[] = [];
-  for (let at = 0; at < text.length; at += 1) {
-    const c = text[at];
-    if (quoted) {
-      if (c === "\\") at += 1;
-      else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === "-" && text[at + 1] === ">") at += 1;
-    else if (c === "<" || c === "(" || c === "[") depth += 1;
-    else if (c === ">" || c === ")" || c === "]") depth -= 1;
-    else if (c === "," && depth === 0) commas.push(at);
+function both<T>(a: T | undefined, b: T | undefined, join: (a: T, b: T) => T): T | undefined {
+  return a === undefined ? b : b === undefined ? a : join(a, b);
+}
+
+function merge(a: Type, b: Type, pointer: string): Type {
+  if (a.record !== undefined && b.map !== undefined) {
+    return refuse(pointer, "an object with properties and an object with a map are merged");
   }
-  return { depth, commas };
-}
-
-function takeAttributes(text: string): { attrs: string[]; rest: string } | undefined {
-  const attrs: string[] = [];
-  let rest = text;
-  while (rest.startsWith("#[")) {
-    let depth = 0;
-    let quoted = false;
-    let end = -1;
-    for (let at = 1; at < rest.length && end < 0; at += 1) {
-      const c = rest[at];
-      if (quoted) {
-        if (c === "\\") at += 1;
-        else if (c === '"') quoted = false;
-      } else if (c === '"') quoted = true;
-      else if (c === "[") depth += 1;
-      else if (c === "]") {
-        depth -= 1;
-        if (depth === 0) end = at;
+  if (a.map !== undefined && b.record !== undefined) {
+    return refuse(pointer, "an object with properties and an object with a map are merged");
+  }
+  return {
+    nullable: a.nullable || b.nullable,
+    number: both(a.number, b.number, (x, y) =>
+      x.integer === y.integer
+        ? { integer: x.integer, min: Math.min(x.min, y.min), max: Math.max(x.max, y.max) }
+        : refuse(pointer, "an integer and a float are merged"),
+    ),
+    text: both(a.text, b.text, (x, y) =>
+      x.format === y.format
+        ? {
+            format: x.format,
+            values:
+              x.values === undefined || y.values === undefined
+                ? undefined
+                : new Set([...x.values, ...y.values]),
+          }
+        : refuse(pointer, "strings of two formats are merged"),
+    ),
+    bool: a.bool || b.bool,
+    list: both(a.list, b.list, (x, y) => merge(x, y, pointer)),
+    map: both(a.map, b.map, (x, y) => merge(x, y, pointer)),
+    record: both(a.record, b.record, (x, y) => {
+      const fields = new Map(x);
+      for (const [key, type] of y) {
+        const known = fields.get(key);
+        fields.set(key, known === undefined ? type : merge(known, type, `${pointer}/${key}`));
       }
-    }
-    if (end < 0) return undefined;
-    attrs.push(rest.slice(0, end + 1));
-    rest = rest.slice(end + 1).trimStart();
-  }
-  return { attrs, rest };
-}
-
-type Body = {
-  readonly name: string;
-  readonly kind: "struct" | "enum";
-  readonly fields: Fields;
-  readonly rename: string | undefined;
-  readonly wrapped: TypeExpr[];
-  variant: boolean;
-};
-
-type Items = {
-  readonly records: Map<string, Fields>;
-  readonly includes: Map<string, TypeExpr[]>;
-};
-
-function readItems(source: string, file: string): Items {
-  const records = new Map<string, Fields>();
-  const includes = new Map<string, TypeExpr[]>();
-  let attrs: string[] = [];
-  let current: Body | undefined;
-  let pending: { text: string; line: number } | undefined;
-  const refuse = (line: number, why: string, text: string): Error =>
-    new Error(`${file}:${line}: ${why}: ${text}`);
-  const declare = (body: Body, text: string, held: readonly string[], line: number): void => {
-    const field = FIELD.exec(text.replace(/,$/, ""));
-    const type = field?.[2]?.trim().replace(/,\s*(?=[>)\]])/g, "");
-    const scan = type === undefined ? undefined : scanTop(type);
-    if (
-      field?.[1] === undefined ||
-      type === undefined ||
-      !TYPE_TEXT.test(type) ||
-      scan?.depth !== 0 ||
-      scan.commas.length > 0
-    )
-      throw refuse(line, `unrecognized field in ${body.name}`, text);
-    const name = field[1].replace(/^r#/, "");
-    const wire =
-      attributeValue(held, "rename") ?? (body.rename === "camelCase" ? camelCase(name) : name);
-    body.fields.set(wire, parseType(type));
+      return fields;
+    }),
   };
-  const lines = source.split("\n");
-  for (const [index, raw] of lines.entries()) {
-    const line = index + 1;
-    const trimmed = raw.trim();
-    if (pending === undefined && (trimmed === "" || trimmed.startsWith("//"))) continue;
-    if (trimmed.includes("/*")) throw refuse(line, "block comments are not read", trimmed);
-    let text = trimmed;
-    if (pending !== undefined) {
-      if (trimmed === "" || trimmed.startsWith("//")) continue;
-      text = `${pending.text} ${trimmed}`;
-    } else {
-      const taken = takeAttributes(trimmed);
-      if (taken === undefined) throw refuse(line, "attribute not closed on its line", trimmed);
-      attrs.push(...taken.attrs);
-      text = taken.rest;
-      if (text === "") continue;
+}
+
+function numberSpan(node: { readonly [key: string]: unknown }, kind: string, pointer: string): Span {
+  const { format, minimum, maximum } = node;
+  let span: Span = { ...WIDE, integer: kind === "integer" };
+  if (format !== undefined) {
+    const known =
+      typeof format === "string" && Object.hasOwn(NUMBER_FORMATS, format)
+        ? NUMBER_FORMATS[format]
+        : undefined;
+    if (known === undefined) {
+      return refuse(`${pointer}/format`, "this numeric format is not implemented");
     }
-    if (current === undefined) {
-      if (!HEADER_START.test(text)) {
-        attrs = [];
-        continue;
+    if (known.integer !== span.integer) {
+      return refuse(`${pointer}/format`, `the format does not fit type ${kind}`);
+    }
+    span = known;
+  }
+  for (const [key, value] of [
+    ["minimum", minimum],
+    ["maximum", maximum],
+  ] as const) {
+    if (value !== undefined && typeof value !== "number") {
+      return refuse(`${pointer}/${key}`, "expected a number");
+    }
+  }
+  return {
+    integer: span.integer,
+    min: typeof minimum === "number" ? Math.max(span.min, minimum) : span.min,
+    max: typeof maximum === "number" ? Math.min(span.max, maximum) : span.max,
+  };
+}
+
+function textPart(node: { readonly [key: string]: unknown }, pointer: string): Text {
+  const { format, enum: values } = node;
+  if (format !== undefined && (typeof format !== "string" || !TEXT_FORMATS.has(format))) {
+    return refuse(`${pointer}/format`, "this string format is not implemented");
+  }
+  if (values !== undefined) {
+    const listed = schemaArray(values, `${pointer}/enum`);
+    if (!listed.every((value) => typeof value === "string")) {
+      return refuse(`${pointer}/enum`, "an enum of strings only is implemented");
+    }
+    return {
+      format: format as Text["format"],
+      values: new Set(listed as string[]),
+    };
+  }
+  return { format: format as Text["format"], values: undefined };
+}
+
+type Reader = {
+  readonly definitions: { readonly [key: string]: unknown };
+  readonly done: Map<string, Type>;
+  readonly open: Set<string>;
+};
+
+function readDefinition(name: string, pointer: string, reader: Reader): Type {
+  const cached = reader.done.get(name);
+  if (cached !== undefined) return cached;
+  if (reader.open.has(name)) return refuse(pointer, "a recursive type is not implemented");
+  reader.open.add(name);
+  const type = readNode(reader.definitions[name], `#/definitions/${name}`, reader, false);
+  reader.open.delete(name);
+  reader.done.set(name, type);
+  return type;
+}
+
+function readRef(reference: string, pointer: string, reader: Reader): Type {
+  const name = DEFINITION.exec(reference)?.[1];
+  if (name === undefined || !Object.hasOwn(reader.definitions, name)) {
+    return refuse(`${pointer}/$ref`, "only a reference to a definition of this file is implemented");
+  }
+  return readDefinition(name, `${pointer}/$ref`, reader);
+}
+
+function readBody(
+  node: { readonly [key: string]: unknown },
+  kind: string,
+  pointer: string,
+  reader: Reader,
+): Type {
+  switch (kind) {
+    case "object": {
+      const { properties, additionalProperties, required } = node;
+      if ((properties === undefined) === (additionalProperties === undefined)) {
+        return refuse(pointer, "an object needs properties or additionalProperties, not both");
       }
-      const header = HEADER.exec(text);
-      if (header?.[1] === undefined || header[2] === undefined)
-        throw refuse(line, "unrecognized struct or enum header", text);
-      if (header[3] === "{") {
-        const kind = header[1] === "enum" ? "enum" : "struct";
-        const fields: Fields = new Map();
-        const tag = attributeValue(attrs, "tag");
-        if (kind === "enum" && tag !== undefined) fields.set(tag, { tag: "name", name: "String" });
-        current = {
-          name: header[2],
-          kind,
-          fields,
-          rename: kind === "struct" ? attributeValue(attrs, "rename_all") : undefined,
-          wrapped: [],
-          variant: false,
-        };
+      if (additionalProperties !== undefined) {
+        const of = readNode(additionalProperties, `${pointer}/additionalProperties`, reader, false);
+        return { ...NOTHING, map: of };
       }
-      attrs = [];
-      continue;
-    }
-    if (scanTop(text).depth > 0) {
-      pending = { text, line: pending?.line ?? line };
-      continue;
-    }
-    pending = undefined;
-    if (text === "}" || text === "},") {
-      if (attrs.length > 0) throw refuse(line, `attribute without a field in ${current.name}`, text);
-      if (current.variant) {
-        current.variant = false;
-      } else if (text === "}") {
-        records.set(current.name, current.fields);
-        includes.set(current.name, current.wrapped);
-        current = undefined;
-      } else {
-        throw refuse(line, `unrecognized line in ${current.name}`, text);
+      const declared = schemaObject(properties, `${pointer}/properties`);
+      const fields = new Map<string, Type>();
+      for (const [key, child] of Object.entries(declared)) {
+        fields.set(key, readNode(child, `${pointer}/properties/${key}`, reader, false));
       }
-      continue;
-    }
-    if (current.kind === "struct" || current.variant) {
-      declare(current, text, attrs, line);
-    } else if (OPEN_VARIANT.test(text)) {
-      current.variant = true;
-    } else if (!MACRO_REPEAT.test(text) && !UNIT_VARIANT.test(text)) {
-      const tuple = TUPLE_VARIANT.exec(text);
-      const inline = INLINE_VARIANT.exec(text);
-      if (tuple?.[1] !== undefined && TYPE_TEXT.test(tuple[1])) {
-        current.wrapped.push(parseType(tuple[1]));
-      } else if (inline?.[1] !== undefined) {
-        const body = inline[1];
-        let from = 0;
-        for (const cut of [...scanTop(body).commas, body.length]) {
-          const piece = takeAttributes(body.slice(from, cut).trim());
-          from = cut + 1;
-          if (piece === undefined) throw refuse(line, "attribute not closed", text);
-          if (piece.rest !== "") declare(current, piece.rest, piece.attrs, line);
+      if (required !== undefined) {
+        const names = schemaArray(required, `${pointer}/required`);
+        if (!names.every((name) => typeof name === "string" && fields.has(name))) {
+          return refuse(`${pointer}/required`, "a required name is not a declared property");
         }
-      } else {
-        throw refuse(line, `unrecognized line in ${current.name}`, text);
       }
+      return { ...NOTHING, record: fields };
     }
-    attrs = [];
+    case "array": {
+      if (node.items === undefined) return refuse(pointer, "an array needs items");
+      return { ...NOTHING, list: readNode(node.items, `${pointer}/items`, reader, false) };
+    }
+    case "string":
+      return { ...NOTHING, text: textPart(node, pointer) };
+    case "integer":
+    case "number":
+      return { ...NOTHING, number: numberSpan(node, kind, pointer) };
+    case "boolean":
+      return { ...NOTHING, bool: true };
+    default:
+      return refuse(`${pointer}/type`, `type "${kind}" is not implemented`);
   }
-  if (current !== undefined) throw refuse(lines.length, `${current.name} is not closed`, "");
-  if (pending !== undefined) throw refuse(pending.line, "a type is not closed", pending.text);
-  return { records, includes };
 }
 
-export function parseWire(source: string): Schema {
-  const { records, includes } = readItems(source, "wire.rs");
-  for (const [name, wrapped] of includes) {
-    for (const expr of wrapped) {
-      if (expr.tag !== "name") continue;
-      for (const [key, type] of records.get(expr.name) ?? []) records.get(name)?.set(key, type);
+function readNode(raw: unknown, pointer: string, reader: Reader, root: boolean): Type {
+  const node = schemaObject(raw, pointer);
+  for (const key of Object.keys(node)) {
+    if (!NODE_KEYWORDS.has(key) && !(root && key === "definitions")) {
+      return refuse(`${pointer}/${key}`, "this schema keyword is not implemented");
     }
   }
-  const root: Fields = new Map();
-  for (const name of ROOT_RECORDS) {
-    const fields = records.get(name);
-    if (fields === undefined) throw new Error(`wire.rs has no ${name}`);
-    for (const [key, type] of fields) root.set(key, type);
+  if (node.$ref !== undefined) {
+    const extra = Object.keys(node).find((key) => key !== "$ref" && !ANNOTATIONS.includes(key));
+    if (extra !== undefined) return refuse(`${pointer}/${extra}`, "a $ref stands alone");
+    if (typeof node.$ref !== "string") return refuse(`${pointer}/$ref`, "expected a string");
+    return readRef(node.$ref, pointer, reader);
   }
-  records.set(ROOT, root);
-  return { records, wrapped: includes, root: { tag: "name", name: ROOT } };
+  const declared = node.type === undefined ? [] : [node.type].flat();
+  if (!declared.every((kind) => typeof kind === "string")) {
+    return refuse(`${pointer}/type`, "expected a type name or a list of them");
+  }
+  const kinds = (declared as string[]).filter((kind) => kind !== "null");
+  const [kind, ...more] = kinds;
+  if (more.length > 0) return refuse(`${pointer}/type`, "only one type besides null is implemented");
+  const applicable = kind === undefined ? [] : (KEYWORDS_OF_TYPE[kind] ?? []);
+  const stray = STRUCTURAL.find((key) => node[key] !== undefined && !applicable.includes(key));
+  if (stray !== undefined) return refuse(`${pointer}/${stray}`, "this keyword does not fit the type");
+  let type: Type =
+    kind === undefined ? NOTHING : readBody(node, kind, pointer, reader);
+  type = { ...type, nullable: declared.includes("null") };
+  let combined = false;
+  for (const keyword of COMBINATORS) {
+    const alternatives = node[keyword];
+    if (alternatives === undefined) continue;
+    combined = true;
+    schemaArray(alternatives, `${pointer}/${keyword}`).forEach((alternative, index) => {
+      const at = `${pointer}/${keyword}/${index}`;
+      const read = readNode(alternative, at, reader, false);
+      if (keyword === "allOf" && read.record === undefined) {
+        refuse(at, "allOf is implemented for objects with properties only");
+      }
+      type = merge(type, read, at);
+    });
+  }
+  if (kind === undefined && !combined && !declared.includes("null")) {
+    return refuse(pointer, "a schema without type, $ref or combinator is not implemented");
+  }
+  return type;
 }
 
-function shapeOf(schema: Schema, expr: TypeExpr | undefined): Shape | undefined {
-  if (expr === undefined) return undefined;
-  if (expr.tag !== "name") return expr;
-  const fields = schema.records.get(expr.name);
-  return fields === undefined || fields.size === 0 ? { tag: "scalar" } : { tag: "record", fields };
+function reachableFields(
+  type: Type,
+  path: string,
+  seen: Set<Type>,
+  each: (path: string, key: string, field: Type) => void,
+): void {
+  if (seen.has(type)) return;
+  seen.add(type);
+  for (const [key, field] of type.record ?? []) {
+    const at = path === "" ? key : `${path}.${key}`;
+    each(path, key, field);
+    reachableFields(field, at, seen, each);
+  }
+  if (type.list !== undefined) reachableFields(type.list, `${path}[]`, seen, each);
+  if (type.map !== undefined) reachableFields(type.map, `${path}{}`, seen, each);
+}
+
+function numeric(type: Type): Span | undefined {
+  if (type.text?.format === "numeric") return { ...WIDE };
+  if (type.number !== undefined) return type.number;
+  const inner = type.list ?? type.map;
+  return inner === undefined ? undefined : numeric(inner);
+}
+
+function classifyNumbers(root: Type): void {
+  const missing = new Set<string>();
+  reachableFields(root, "", new Set(), (path, key, field) => {
+    const span = numeric(field);
+    if (span === undefined) return;
+    const name = Object.hasOwn(FIELD_DOMAINS, key) ? FIELD_DOMAINS[key] : undefined;
+    const domain = name === undefined ? undefined : DOMAINS[name];
+    const at = path === "" ? key : `${path}.${key}`;
+    if (domain === undefined) missing.add(`no number domain for ${at}`);
+    else if (domain.min < span.min || domain.max > span.max) {
+      missing.add(`the domain of ${at} is wider than its wire type`);
+    }
+  });
+  if (missing.size > 0) throw new SchemaError([...missing].join("; "));
+}
+
+export function loadSchema(text: string): Type {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new SchemaError(`${SCHEMA_FILE} is not valid JSON`);
+  }
+  const root = schemaObject(parsed, "#");
+  const definitions = schemaObject(root.definitions ?? {}, "#/definitions");
+  const reader: Reader = { definitions, done: new Map(), open: new Set() };
+  for (const name of Object.keys(definitions)) {
+    readDefinition(name, `#/definitions/${name}`, reader);
+  }
+  const type = readNode(root, "#", reader, true);
+  if (type.record === undefined) throw new SchemaError(`${SCHEMA_FILE}#: the root is not an object`);
+  classifyNumbers(type);
+  return type;
 }
 
 type KeyKind = "field" | "metric" | "resource" | "period" | "day" | "data";
 
 type Role =
-  | { readonly tag: "value"; readonly field: string }
+  | {
+      readonly tag: "value";
+      readonly field: string;
+      readonly values: ReadonlySet<string> | undefined;
+      readonly uuid: boolean;
+    }
   | { readonly tag: "num" }
   | { readonly tag: "label" }
   | { readonly tag: "project" }
   | { readonly tag: "key"; readonly kind: KeyKind };
 
+export type Vocab = ReadonlyMap<string, ReadonlySet<string>>;
+
 export type Rules = {
-  readonly schema: Schema;
+  readonly schema: Type;
   readonly vocab: Vocab;
   readonly extras: Extras;
   readonly resources: ReadonlySet<string>;
 };
 
-export function buildRules(wire: string, model: string): Rules {
-  const schema = parseWire(wire);
-  readItems(model, "model.rs");
-  const missing = unclassifiedNumbers(schema);
-  if (missing.length > 0) throw new Error(`no number domain for ${missing.join(", ")}`);
+export function buildRules(schemaText: string): Rules {
   return {
-    schema,
-    vocab: buildVocab(wire, model),
+    schema: loadSchema(schemaText),
+    vocab: new Map(Object.entries(STATIC_VOCAB).map(([key, values]) => [key, new Set(values)])),
     extras: EXTRA_FIELDS,
     resources: new Set(RESOURCES),
   };
@@ -839,46 +839,8 @@ export function rulesFor(base: Rules, file: string): Rules {
   };
 }
 
-function leafName(type: TypeExpr): string {
-  return type.tag === "name" ? type.name : leafName(type.of);
-}
-
-function numericPrimitive(name: string): Primitive | undefined {
-  return own(PRIMITIVES, name) ?? own(NUMBER_WRAPPERS, name);
-}
-
-function knownType(schema: Schema, name: string): boolean {
-  return (
-    Object.hasOwn(PRIMITIVES, name) ||
-    Object.hasOwn(NUMBER_WRAPPERS, name) ||
-    PLAIN_TYPES.has(name) ||
-    schema.records.has(name)
-  );
-}
-
-export function unclassifiedNumbers(schema: Schema): string[] {
-  const missing: string[] = [];
-  for (const [record, fields] of schema.records) {
-    for (const [key, type] of fields) {
-      const name = leafName(type);
-      if (!knownType(schema, name)) {
-        missing.push(`${record}.${key} (type ${name})`);
-      } else if (numericPrimitive(name) !== undefined && !Object.hasOwn(FIELD_DOMAINS, key)) {
-        missing.push(`${record}.${key}`);
-      }
-    }
-  }
-  for (const [record, types] of schema.wrapped) {
-    for (const type of types) {
-      const name = leafName(type);
-      if (!knownType(schema, name)) missing.push(`${record} (type ${name})`);
-    }
-  }
-  return missing;
-}
-
-function mapKeyKind(shape: Shape & { readonly tag: "map" }, schema: Schema, leaf: string): KeyKind {
-  if (shapeOf(schema, shape.of)?.tag === "scalar") return "metric";
+function mapKeyKind(of: Type, leaf: string): KeyKind {
+  if (of.record === undefined && of.map === undefined && of.list === undefined) return "metric";
   if (leaf === "resources") return "resource";
   if (leaf === "ranges") return "period";
   return leaf === "days" ? "day" : "data";
@@ -894,24 +856,22 @@ function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined 
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
-function slotOf(rules: Rules, expr: TypeExpr | undefined, leaf: string): Slot {
-  if (expr === undefined) {
+function slotOf(rules: Rules, type: Type | undefined, leaf: string): Slot {
+  if (type === undefined) {
     const extra = own(rules.extras, leaf);
     const domain =
       extra === undefined || extra === "text" || extra === "bool" ? undefined : DOMAINS[extra];
     return { domain, bool: extra === "bool", nullable: false };
   }
-  const nullable = expr.nullable === true;
-  if (expr.tag !== "name") return { domain: undefined, bool: false, nullable };
-  if (expr.name === "Num") return { domain: DOMAINS.amount, bool: false, nullable };
-  const primitive = numericPrimitive(expr.name);
-  const named = primitive === undefined ? undefined : own(FIELD_DOMAINS, leaf);
+  const { nullable, number } = type;
+  if (type.text?.format === "numeric") return { domain: DOMAINS.amount, bool: false, nullable };
+  const named = number === undefined ? undefined : own(FIELD_DOMAINS, leaf);
   return {
     domain:
-      primitive === undefined || named === undefined
+      number === undefined || named === undefined
         ? undefined
-        : { ...DOMAINS[named], integer: DOMAINS[named].integer || primitive.integer },
-    bool: expr.name === "bool",
+        : { ...DOMAINS[named], integer: DOMAINS[named].integer || number.integer },
+    bool: type.bool,
     nullable,
   };
 }
@@ -975,42 +935,39 @@ type Visitor = {
 };
 
 function rewrite(doc: Json, rules: Rules, visit: Visitor, sites?: Sites): Json {
-  const { schema } = rules;
   const walk = (
     v: Json,
-    expr: TypeExpr | undefined,
+    type: Type | undefined,
     trail: readonly string[],
     where: Where,
   ): Json | typeof DROP => {
     const leaf = trail[trail.length - 1] ?? "";
-    const shape = shapeOf(schema, expr);
-    if (typeof v === "string") return visit.text(v, valueRole(expr, trail, leaf), where.line);
+    if (typeof v === "string") return visit.text(v, valueRole(type, trail, leaf), where.line);
     if (Array.isArray(v)) {
-      const item = shape?.tag === "list" ? shape.of : shape?.tag === "scalar" ? expr : undefined;
       const at = sites?.get(v);
       return v
-        .map((entry, index) => walk(entry, item, trail, whereOf(at?.get(index))))
+        .map((entry, index) => walk(entry, type?.list, trail, whereOf(at?.get(index))))
         .filter((entry): entry is Json => entry !== DROP);
     }
-    if (!isObject(v)) return visit.scalar(v, slotOf(rules, expr, leaf), where);
+    if (!isObject(v)) return visit.scalar(v, slotOf(rules, type, leaf), where);
     const out: JsonObject = {};
     const at = sites?.get(v);
+    const of = type?.map;
     for (const [key, child] of Object.entries(v)) {
-      const known = shape?.tag === "record" ? shape.fields.get(key) : undefined;
-      const mapped = shape?.tag === "map";
+      const known = type?.record?.get(key);
       const site = at?.get(key);
       const name =
-        shape?.tag === "record" && known !== undefined
+        known !== undefined
           ? key
           : visit.text(
               key,
-              { tag: "key", kind: mapped ? mapKeyKind(shape, schema, leaf) : "field" },
+              { tag: "key", kind: of === undefined ? "field" : mapKeyKind(of, leaf) },
               site?.keyLine,
             );
       const value = walk(
         child,
-        mapped ? shape.of : known,
-        mapped ? trail : [...trail, key],
+        of ?? known,
+        of === undefined ? [...trail, key] : trail,
         whereOf(site),
       );
       if (value === DROP) continue;
@@ -1021,7 +978,7 @@ function rewrite(doc: Json, rules: Rules, visit: Visitor, sites?: Sites): Json {
     }
     return out;
   };
-  const result = walk(doc, schema.root, [], NOWHERE);
+  const result = walk(doc, rules.schema, [], NOWHERE);
   return result === DROP ? null : result;
 }
 
@@ -1124,11 +1081,16 @@ function parseLocated(text: string): Located {
   return { doc, sites, duplicates };
 }
 
-function valueRole(expr: TypeExpr | undefined, trail: readonly string[], leaf: string): Role {
+function valueRole(type: Type | undefined, trail: readonly string[], leaf: string): Role {
   if (LABEL_PATHS.has(trail.join("."))) return { tag: "label" };
   if (leaf === "project") return { tag: "project" };
-  if (expr?.tag === "name" && expr.name === "Num") return { tag: "num" };
-  return { tag: "value", field: leaf };
+  if (type?.text?.format === "numeric") return { tag: "num" };
+  return {
+    tag: "value",
+    field: leaf,
+    values: type?.text?.values,
+    uuid: type?.text?.format === "uuid",
+  };
 }
 
 function normalize(text: string): string {
@@ -1167,7 +1129,8 @@ function keeps(rules: Rules, role: Role, text: string): boolean {
       return (
         TEXT_PLACEHOLDER.test(text) ||
         (reset?.[1] !== undefined && RESET_KINDS.includes(reset[1])) ||
-        (UUID_FIELDS.has(role.field) && UUID_PLACEHOLDER.test(text)) ||
+        (role.uuid && UUID_PLACEHOLDER.test(text)) ||
+        role.values?.has(text) === true ||
         rules.vocab.get(role.field)?.has(text) === true
       );
     }
@@ -1261,11 +1224,9 @@ export class Sanitizer {
   }
 
   private numericString(raw: string): string | undefined {
-    const text = raw.trim();
-    if (!NUMERIC.test(text)) return undefined;
-    const rounded = roundToCap(Number(text), DOMAINS.amount);
+    if (!NUMERIC.test(raw.trim())) return undefined;
     this.rewritten += 1;
-    return String(inDomain(rounded, DOMAINS.amount) ? rounded : DOMAINS.amount.min);
+    return String(DOMAINS.amount.min);
   }
 
   private replace(role: Role, raw: string): string {
@@ -1278,7 +1239,7 @@ export class Sanitizer {
       case "project":
         return this.placeholder("project", raw, (n) => `project-${n}`);
       case "value": {
-        if (UUID_FIELDS.has(role.field) && UUID_SHAPE.test(normal)) return this.uuid(normal);
+        if (role.uuid && UUID_SHAPE.test(normal)) return this.uuid(normal);
         const reset = role.field === "details" ? resetLine(raw) : undefined;
         return reset === undefined
           ? this.text(raw)
@@ -1400,9 +1361,7 @@ async function fixtureTree(dir: string, prefix = ""): Promise<Tree> {
 }
 
 async function loadRules(): Promise<Rules> {
-  const wire = await Bun.file(WIRE).text();
-  const model = await Bun.file(MODEL).text();
-  return buildRules(wire, model);
+  return buildRules(await Bun.file(WIRE_SCHEMA).text());
 }
 
 async function check(): Promise<number> {
@@ -1709,7 +1668,13 @@ if (import.meta.main) {
     console.log(HELP);
     process.exit(0);
   }
-  if (command.tag === "check") process.exit(await check());
-  const recorded = await record(command.allowProfileChange);
-  process.exit(recorded === 0 ? await check() : recorded);
+  try {
+    if (command.tag === "check") process.exit(await check());
+    const recorded = await record(command.allowProfileChange);
+    process.exit(recorded === 0 ? await check() : recorded);
+  } catch (error) {
+    if (!(error instanceof SchemaError)) throw error;
+    console.error(error.message);
+    process.exit(1);
+  }
 }
