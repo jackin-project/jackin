@@ -153,7 +153,7 @@ async function fakeBinary(document: unknown): Promise<string> {
   const fake = join(root, "fake-jackin");
   const data = join(root, "fake-output.json");
   await writeFile(data, typeof document === "string" ? document : JSON.stringify(document));
-  await writeFile(fake, `#!/bin/sh\ncat '${data}'\n`);
+  await writeFile(fake, `#!/bin/sh\ncase "$*" in\n  "usage snapshot --json"|"usage details --json"|"usage --json"|"usage refresh --json") cat '${data}' ;;\n  *) echo "unexpected arguments: $*" >&2; exit 64 ;;\nesac\n`);
   await chmod(fake, 0o755);
   return fake;
 }
@@ -594,6 +594,7 @@ test("recording what was recorded changes nothing", async () => {
   expect(first.code).toBe(0);
   const names = ["snapshot.json", "evolved.json", "refresh.json"];
   const before = await Promise.all(names.map((n) => readFile(join(fixtures, n), "utf8")));
+  expect(before[0]).toContain("\"text-1\"");
   const again = await run([], { JACKIN_BIN: await fakeBinary(JSON.parse(before[0] ?? "{}")) });
   expect(again.code).toBe(0);
   const after = await Promise.all(names.map((n) => readFile(join(fixtures, n), "utf8")));
@@ -766,7 +767,8 @@ test(
 
 const OUT_OF_DOMAIN: [string, Doc][] = [
   ["percent above 100", credits({ remaining_percent: 150 })],
-  ["fraction above 1", credits({ utilization: 2 })],
+  ["fraction above 1", credits({ remaining_fraction: 2 })],
+  ["utilization above 100", credits({ utilization: 101 })],
   ["negative amount", credits({ used: -1 })],
   ["negative usd", credits({ usd: -0.5 })],
   ["timestamp before 2020", credits({ resets_at: 5 })],
@@ -1355,11 +1357,12 @@ async function replayBinary(input: Pristine): Promise<string> {
     "#!/bin/sh",
     `d='${data}'`,
     'case "$HOME" in *jackin-empty-*) home=empty ;; *) home=real ;; esac',
-    'case "$2" in',
-    '  snapshot) cat "$d/snapshot.json" ;;',
-    '  details) cat "$d/details.json" ;;',
-    '  refresh) cat "$d/refresh-empty.json" ;;',
-    '  *) if [ "$home" = empty ]; then cat "$d/empty.json"; else cat "$d/usage.json"; fi ;;',
+    'case "$*" in',
+    '  "usage snapshot --json") cat "$d/snapshot.json" ;;',
+    '  "usage details --json") cat "$d/details.json" ;;',
+    '  "usage refresh --json") cat "$d/refresh-empty.json" ;;',
+    '  "usage --json") if [ "$home" = empty ]; then cat "$d/empty.json"; else cat "$d/usage.json"; fi ;;',
+    '  *) echo "unexpected arguments: $*" >&2; exit 64 ;;',
     "esac",
     "",
   ].join("\n");
@@ -1479,22 +1482,81 @@ test("R3-5: HELP says the rerun needs --allow-profile-change again if the profil
   );
 });
 
-test("R2-3: a day key is a real calendar date between 2020 and 2100", async () => {
+test("R2-3: a day key is a real calendar date from 2020-01-01 to 2100-01-01", async () => {
   const days = {
     "2026-01-01": { totals: { credits: 1 } },
     "4155-55-12": { totals: { credits: 2 } },
     "2026-02-30": { totals: { credits: 3 } },
     "2019-12-31": { totals: { credits: 4 } },
     "2101-01-01": { totals: { credits: 5 } },
+    "2020-01-01": { totals: { credits: 6 } },
+    "2100-01-01": { totals: { credits: 7 } },
+    "2100-01-02": { totals: { credits: 8 } },
+    "2100-12-31": { totals: { credits: 9 } },
   };
   const usage = { resources: {}, history: { credits: { days } } };
   const { code, snapshot } = await recordAllowing(labelled("credits", usage));
   expect(code).toBe(0);
   const kept = Object.keys(snapshot.accounts[0].usage.history.credits.days);
-  expect(kept.filter((key: string) => /^\d{4}-/.test(key))).toEqual(["2026-01-01"]);
-  expect(kept.length).toBe(5);
+  expect(kept.filter((key: string) => /^\d{4}-/.test(key)).sort()).toEqual([
+    "2020-01-01",
+    "2026-01-01",
+    "2100-01-01",
+  ]);
+  expect(kept.length).toBe(9);
   const { stdout } = await run(["--help"]);
-  expect(stdout).toContain("calendar date");
+  expect(stdout.replace(/\s+/g, " ")).toContain("from 2020-01-01 to 2100-01-01");
+});
+
+test("F3: an over-limit utilization is kept, and one above 100 is not", async () => {
+  const over = await recordedCredits({ utilization: 1.3 });
+  expect(over.reading.utilization).toBe(1.3);
+  expect(await run(["--check"])).toMatchObject({ code: 0 });
+  expect((await checkDoc(credits({ utilization: 100.5 }))).code).toBe(1);
+  const { stdout } = await run(["--help"]);
+  expect(stdout.replace(/\s+/g, " ")).toContain("utilization 0..=100");
+});
+
+test("F1: a raw string that already has a placeholder shape is replaced, not kept", async () => {
+  const accounts = accountsLabelled("account-42").map((account, index) => ({
+    ...account,
+    ...failed(["text-2", "text-1", "text-2"][index] ?? ""),
+  }));
+  accounts[1] = { ...accounts[1], account: { ...(accounts[1]?.account as Doc), label: "user7@example.com" } };
+  const raw = {
+    schema: 3,
+    generated_at: GENERATED,
+    accounts,
+    spend_priority: [{ ...spendRow("text-9"), account: "account-43" }],
+  };
+  const { code, stderr, snapshot } = await recordAllowing(raw);
+  expect([code, stderr]).toEqual([0, ""]);
+  const labels = snapshot.accounts.map((a: { account: { label: string } }) => a.account.label);
+  expect(labels).toEqual(["account-1", "user1@example.com", "default"]);
+  expect([0, 1, 2].map((i) => messageOf(snapshot, i))).toEqual(["text-1", "text-2", "text-1"]);
+  expect(snapshot.spend_priority[0].account).toBe("account-2");
+  expect(snapshot.spend_priority[0].recommendation).toBe("text-3");
+  expect(JSON.stringify(snapshot)).not.toMatch(/account-4[23]|user7@/);
+  expect(await run(["--check"])).toMatchObject({ code: 0, stderr: "" });
+});
+
+test("F1: a raw key, project and uuid with a placeholder shape are replaced too", async () => {
+  const id = "00000000-0000-4000-8000-000000000042";
+  const raw = {
+    ...documentWith({}, { usage: { resources: { "key-9": { kind: "amount", project: "project-7" } } } }),
+  };
+  (raw.accounts as Doc[])[0] = {
+    ...(raw.accounts as Doc[])[0],
+    account: { id, provider: "claude", label: "default" },
+    details: ["Reset 1 · full · text-9"],
+  };
+  const { code, stderr, snapshot } = await recordAllowing(raw);
+  expect([code, stderr]).toEqual([0, ""]);
+  const first = snapshot.accounts[0];
+  expect(first.account.id).toBe("00000000-0000-4000-8000-000000000001");
+  expect(Object.keys(first.usage.resources)).toEqual(["key-1"]);
+  expect(first.usage.resources["key-1"].project).toBe("project-1");
+  expect(first.details).toEqual(["Reset 1 · full · text-1"]);
 });
 
 test("R2-4: HELP names the tool's own numeric fields, and the flag leaves a trace", async () => {
@@ -1553,7 +1615,7 @@ test("R4-2: a raw numeric literal with an unbounded exponent is a violation", as
   expect(await run(["--check"])).toMatchObject({ code: 0 });
 });
 
-test("R4-3: a placeholder uuid already in the input is never issued again", async () => {
+test("R4-3: a placeholder uuid in the raw input is replaced like any other uuid", async () => {
   const issued = "00000000-0000-4000-8000-000000000004";
   const resources = {
     [`prepaidCredits/${issued}`]: { kind: "amount" },
@@ -1562,6 +1624,9 @@ test("R4-3: a placeholder uuid already in the input is never issued again", asyn
   const { code, stderr, snapshot } = await recordAllowing(labelled("default", { resources }));
   expect([code, stderr]).toEqual([0, ""]);
   const keys = Object.keys(snapshot.accounts[0].usage.resources);
-  expect(keys).toHaveLength(2);
-  expect(keys).toContain(`prepaidCredits/${issued}`);
+  expect(keys).toEqual([
+    "prepaidCredits/00000000-0000-4000-8000-000000000002",
+    "prepaidCredits/00000000-0000-4000-8000-000000000003",
+  ]);
+  expect(keys).not.toContain(`prepaidCredits/${issued}`);
 });

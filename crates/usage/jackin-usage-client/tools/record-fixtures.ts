@@ -20,13 +20,15 @@ export const HELP = `usage: bun tools/record-fixtures.ts [--check | --allow-prof
 Records the usage fixtures of jackin-usage-client from a live jackin and writes them
 under tests/fixtures. Every scalar is default-deny.
 
-Strings: a value survives only when the field it sits under allows it: a value of the enum
-that tools/wire-schema.json gives that field, an entry of the vocabularies listed in this
-tool (provider ids and names, plans, units, currencies, metric, resource and period names),
-a decimal of at most 12 significant digits in a numeric text field, or a placeholder of
-the shape this tool issues: text-N, account-N, userN@example.com, key-N, project-N, a
-zero-prefixed uuid, with N of at most 4 digits. Everything else becomes a placeholder,
-numbered in first-seen order. The detail line of a reset grant keeps its
+Strings: when recording, a raw string survives only as a constant: a value of the enum that
+tools/wire-schema.json gives that field, an entry of the vocabularies listed in this tool
+(provider ids and names, plans, units, currencies, the label "default", metric, resource and
+period names, day keys), or a decimal of at most 12 significant digits in a numeric text
+field. Every other raw string, one that already looks like a placeholder included (account-42,
+text-7), becomes a fresh placeholder, numbered in first-seen order: text-N, account-N,
+userN@example.com, key-N, project-N, a zero-prefixed uuid, with N of at most 4 digits. The
+placeholder shapes are accepted only when --check reads a rendered file, never in the raw
+output of jackin. The detail line of a reset grant keeps its
 "Reset N · kind · " prefix and the rest becomes text-N. Any numeric string of a numeric
 text field that is not a decimal of at most 12 significant digits in the amount domain
 (over the cap, negative, too large) becomes "0": it stays decodable and keeps no digits.
@@ -37,15 +39,18 @@ nested and shiny_new_field), inside the domain of that key and within the digit 
 domain. The caps follow what jackin emits (crates/usage/jackin-usage/src/export.rs):
   required_pct_per_hour, pace_ratio   round2 there: at most 2 decimals, below 10^6
                                       (8 significant digits)
-  timestamps                          integers between 2020 and 2100 (10 digits)
+  timestamps                          integers from 2020-01-01 to 2100-01-01 (10 digits)
   rank, parallel_count, account_count, summary counts, the remaining of a reset grant,
   the schema number                   integers below 10^4 (4 digits)
   observedDays, expectedDays          integers up to 3660 (4 digits)
   exponent                            an integer from -18 to 18 (2 digits)
+  utilization                         0..=100 (12 significant digits): used / limit, which
+                                      jackin falls back to unclamped, so an account over its
+                                      limit can exceed 1; the domain admits that
   percentages 0..=100, fractions 0..=1, amounts, usd, token counts, durations and every
   other count                         non-negative and below 10^12, 12 significant digits;
                                       jackin copies these from the provider or computes them
-                                      unrounded (utilization is used / limit)
+                                      unrounded
 An out-of-domain number is rounded to its cap or replaced by the lowest value of its domain;
 a number anywhere else is dropped. Booleans survive only under a bool key, null only under an
 Option key. A recording logs how many numbers it rewrote or dropped, never their values.
@@ -83,8 +88,8 @@ anywhere else is outside the schema.
 
 Keys: an object key survives only as a field of wire-schema.json, an extra field of this tool, a
 metric, resource or period name of its vocabulary, a key-N placeholder, or a day. A day key
-is a real calendar date (YYYY-MM-DD, so 2026-02-30 and 4155-55-12 are not) with a year from
-2020 to 2100, the range of the timestamps. Any other key becomes key-N. A duplicate key in
+is a real calendar date (YYYY-MM-DD, so 2026-02-30 and 4155-55-12 are not) from 2020-01-01 to
+2100-01-01, the range of the timestamps. Any other key becomes key-N. A duplicate key in
 the output of jackin, or in a fixture, is refused.
 
   --check                 apply the same rules to every file under tests/fixtures, each
@@ -254,7 +259,7 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   deadline_at: "timestamp",
   remaining_percent: "percent",
   base_remaining_percent: "percent",
-  utilization: "fraction",
+  utilization: "percent",
   remaining_fraction: "fraction",
   remaining_ms: "count",
   boost_permille: "count",
@@ -389,12 +394,13 @@ function isDay(text: string): boolean {
   if (m === null) return false;
   const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const date = new Date(Date.UTC(year, month - 1, day));
+  const seconds = date.getTime() / 1000;
   return (
-    year >= 2020 &&
-    year <= 2100 &&
     date.getUTCFullYear() === year &&
     date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
+    date.getUTCDate() === day &&
+    seconds >= DOMAINS.timestamp.min &&
+    seconds <= DOMAINS.timestamp.max
   );
 }
 
@@ -1116,26 +1122,19 @@ function resetLine(text: string): { n: string; kind: string; rest: string } | un
     : undefined;
 }
 
-function keeps(rules: Rules, role: Role, text: string): boolean {
+function keepsConstant(rules: Rules, role: Role, text: string): boolean {
   switch (role.tag) {
     case "label":
-      return text === DEFAULT_LABEL || ACCOUNT_PLACEHOLDER.test(text);
+      return text === DEFAULT_LABEL;
     case "project":
-      return PROJECT_PLACEHOLDER.test(text);
+      return false;
     case "num":
-      return numericText(text) || TEXT_PLACEHOLDER.test(text);
-    case "value": {
-      const reset = role.field === "details" ? RESET_LINE_PLACEHOLDER.exec(text) : null;
+      return numericText(text);
+    case "value":
       return (
-        TEXT_PLACEHOLDER.test(text) ||
-        (reset?.[1] !== undefined && RESET_KINDS.includes(reset[1])) ||
-        (role.uuid && UUID_PLACEHOLDER.test(text)) ||
-        role.values?.has(text) === true ||
-        rules.vocab.get(role.field)?.has(text) === true
+        role.values?.has(text) === true || rules.vocab.get(role.field)?.has(text) === true
       );
-    }
-    case "key": {
-      if (KEY_PLACEHOLDER.test(text)) return true;
+    case "key":
       switch (role.kind) {
         case "field":
           return Object.hasOwn(rules.extras, text);
@@ -1143,7 +1142,7 @@ function keeps(rules: Rules, role: Role, text: string): boolean {
           return METRICS.has(text);
         case "resource": {
           const { base, uuid } = resourceBase(text);
-          return rules.resources.has(base) && (uuid === undefined || UUID_PLACEHOLDER.test(uuid));
+          return rules.resources.has(base) && uuid === undefined;
         }
         case "period":
           return PERIOD.test(text);
@@ -1152,8 +1151,37 @@ function keeps(rules: Rules, role: Role, text: string): boolean {
         case "data":
           return false;
       }
+  }
+}
+
+function placeholderShaped(role: Role, text: string): boolean {
+  switch (role.tag) {
+    case "label":
+      return ACCOUNT_PLACEHOLDER.test(text);
+    case "project":
+      return PROJECT_PLACEHOLDER.test(text);
+    case "num":
+      return TEXT_PLACEHOLDER.test(text);
+    case "value": {
+      const reset = role.field === "details" ? RESET_LINE_PLACEHOLDER.exec(text) : null;
+      return (
+        TEXT_PLACEHOLDER.test(text) ||
+        (reset?.[1] !== undefined && RESET_KINDS.includes(reset[1])) ||
+        (role.uuid && UUID_PLACEHOLDER.test(text))
+      );
+    }
+    case "key": {
+      const { uuid } = resourceBase(text);
+      return (
+        KEY_PLACEHOLDER.test(text) ||
+        (role.kind === "resource" && uuid !== undefined && UUID_PLACEHOLDER.test(uuid))
+      );
     }
   }
+}
+
+function rendered(rules: Rules, role: Role, text: string): boolean {
+  return keepsConstant(rules, role, text) || placeholderShaped(role, text);
 }
 
 function violationKind(text: string): string {
@@ -1180,10 +1208,8 @@ export class Sanitizer {
   ) {
     for (const doc of documents) {
       rewrite(doc, rules, {
-        text: (text) => {
-          this.taken.add(text);
-          const suffix = resourceBase(text).uuid;
-          if (suffix !== undefined) this.taken.add(suffix.toLowerCase());
+        text: (text, role) => {
+          if (keepsConstant(rules, role, text)) this.taken.add(text);
           return text;
         },
         scalar: (value) => value,
@@ -1273,7 +1299,8 @@ export class Sanitizer {
 
   clean(doc: Json): Json {
     return rewrite(doc, this.rules, {
-      text: (text, role) => (keeps(this.rules, role, text) ? text : this.replace(role, text)),
+      text: (text, role) =>
+        keepsConstant(this.rules, role, text) ? text : this.replace(role, text),
       scalar: (value, slot) => this.scalar(value, slot),
     });
   }
@@ -1318,7 +1345,7 @@ export function violations(name: string, text: string, rules: Rules): string[] {
     rules,
     {
       text: (value, role, line) => {
-        if (!keeps(rules, role, value)) {
+        if (!rendered(rules, role, value)) {
           found.add(`${name}: ${violationKind(value)} at ${at(line)}`);
         }
         return value;
