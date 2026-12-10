@@ -600,68 +600,7 @@ fn emit_active_quota(
         })
     {
         consumed[j] = true;
-        let reset_step = &steps[j];
-        let reset_expires_at = reset_step.deadline_at;
-        let effective = resets_at.min(reset_expires_at);
-        let clock = deadline_date(view, effective);
-        let reset_date = deadline_date(view, reset_expires_at);
-        let reset_number = reset_step.reset_numbers.first().copied();
-        let reset_tag = reset_label(reset_number);
-        let (req, chained_rate) = if reset_step.reset_numbers.len() > 1
-            && reset_expires_at <= resets_at
-            && let StepPace::ActiveQuota { used, .. } = step.pace
-        {
-            let total_pct = ((1.0 - used) + (reset_step.reset_numbers.len() - 1) as f64) * 100.0;
-            let rate = chained_burn_rate(route, total_pct, view.now, effective);
-            (rate, rate)
-        } else {
-            let extra = reset_step.reset_numbers.len().saturating_sub(1);
-            let chained_rate = (extra > 0)
-                .then(|| chained_burn_rate(route, 100.0 * extra as f64, view.now, reset_expires_at))
-                .flatten();
-            (req, chained_rate)
-        };
-        let rate_text = format_rate(req);
-
-        phases.push(SchedulePhase {
-            kind: ScheduleActionKind::Burn,
-            starts_at: view.now,
-            ends_at: Some(effective),
-            target_pct_per_hour: req.map(round2),
-            reset_number: None,
-            summary: format!("Burn {name} to cap at {rate_text} before {clock}"),
-        });
-        phases.push(SchedulePhase {
-            kind: ScheduleActionKind::RedeemReset,
-            starts_at: view.now,
-            ends_at: Some(reset_expires_at),
-            target_pct_per_hour: None,
-            reset_number,
-            summary: format!("Redeem {reset_tag} before {reset_date}"),
-        });
-        if reset_step.reset_numbers.len() > 1 {
-            emit_chained_quota_resets(
-                view,
-                name,
-                &reset_step.reset_numbers[1..],
-                view.now,
-                reset_expires_at,
-                chained_rate,
-                phases,
-            );
-        }
-        phases.push(SchedulePhase {
-            kind: ScheduleActionKind::Burn,
-            starts_at: view.now,
-            ends_at: Some(resets_at.max(reset_expires_at)),
-            target_pct_per_hour: None,
-            reset_number: None,
-            summary: format!("Burn fresh {name} window"),
-        });
-
-        return format!(
-            "Burn {name} to cap at {rate_text} before {clock}, redeem {reset_tag}, then burn"
-        );
+        return emit_active_colliding(view, step, &steps[j], route, name, resets_at, req, phases);
     }
 
     let until = deadline_date(view, resets_at);
@@ -674,6 +613,103 @@ fn emit_active_quota(
         summary: format!("Burn {name} at {rate_text} until {until}"),
     });
     format!("Burn {name} now at {rate_text} until {until}")
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "colliding active quota phase emitter"
+)]
+fn emit_active_colliding(
+    view: &UsageView,
+    step: &Step,
+    reset_step: &Step,
+    route: SpendRoute,
+    name: &str,
+    resets_at: Timestamp,
+    req: Option<f64>,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let reset_expires_at = reset_step.deadline_at;
+    let effective = resets_at.min(reset_expires_at);
+    let clock = deadline_date(view, effective);
+    let reset_number = reset_step.reset_numbers.first().copied();
+    let reset_tag = reset_label(reset_number);
+
+    let post_reset_chained = reset_step.reset_numbers.len() > 1 && resets_at < reset_expires_at;
+    let req = if !post_reset_chained
+        && reset_step.reset_numbers.len() > 1
+        && let StepPace::ActiveQuota { used, .. } = step.pace
+    {
+        let total_pct = ((1.0 - used) + (reset_step.reset_numbers.len() - 1) as f64) * 100.0;
+        chained_burn_rate(route, total_pct, view.now, effective)
+    } else {
+        req
+    };
+    let rate_text = format_rate(req);
+
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Burn,
+        starts_at: view.now,
+        ends_at: Some(effective),
+        target_pct_per_hour: req.map(round2),
+        reset_number: None,
+        summary: format!("Burn {name} to cap at {rate_text} before {clock}"),
+    });
+
+    let fresh_start = if post_reset_chained {
+        let post_start = resets_at.max(view.now);
+        let post_rate = chained_burn_rate(
+            route,
+            100.0 * reset_step.reset_numbers.len() as f64,
+            post_start,
+            reset_expires_at,
+        );
+        emit_chained_quota_resets(
+            view,
+            name,
+            &reset_step.reset_numbers,
+            post_start,
+            reset_expires_at,
+            post_rate,
+            phases,
+        );
+        post_start
+    } else {
+        let reset_date = deadline_date(view, reset_expires_at);
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at: view.now,
+            ends_at: Some(reset_expires_at),
+            target_pct_per_hour: None,
+            reset_number,
+            summary: format!("Redeem {reset_tag} before {reset_date}"),
+        });
+        if let Some((_, extra_numbers)) = reset_step.reset_numbers.split_first()
+            && !extra_numbers.is_empty()
+        {
+            emit_chained_quota_resets(
+                view,
+                name,
+                extra_numbers,
+                view.now,
+                reset_expires_at,
+                req,
+                phases,
+            );
+        }
+        view.now
+    };
+
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::Burn,
+        starts_at: fresh_start,
+        ends_at: Some(resets_at.max(reset_expires_at)),
+        target_pct_per_hour: None,
+        reset_number: None,
+        summary: format!("Burn fresh {name} window"),
+    });
+
+    format!("Burn {name} to cap at {rate_text} before {clock}, redeem {reset_tag}, then burn")
 }
 
 fn find_partner(

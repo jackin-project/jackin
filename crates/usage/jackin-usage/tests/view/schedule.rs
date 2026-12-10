@@ -1456,16 +1456,7 @@ fn spend_plan_budgets_initial_burn_into_chained_reset_pacing() -> super::Result<
 
     let p_b1_two = find_plan(&plans, "b1-two-resets")?;
     assert_eq!(
-        p_b1_two
-            .phases
-            .iter()
-            .map(|phase| (
-                phase.kind,
-                phase.starts_at,
-                phase.target_pct_per_hour,
-                phase.reset_number
-            ))
-            .collect::<Vec<_>>(),
+        chained_phase_tuples(p_b1_two),
         vec![
             (ScheduleActionKind::Wait, SCHEDULE_NOW, None, None),
             (ScheduleActionKind::Burn, sat(HOUR), Some(100.0), None),
@@ -1497,16 +1488,7 @@ fn spend_plan_budgets_initial_burn_into_chained_reset_pacing() -> super::Result<
 
     let p_active_two = find_plan(&plans, "active-two-resets")?;
     assert_eq!(
-        p_active_two
-            .phases
-            .iter()
-            .map(|phase| (
-                phase.kind,
-                phase.starts_at,
-                phase.target_pct_per_hour,
-                phase.reset_number
-            ))
-            .collect::<Vec<_>>(),
+        chained_phase_tuples(p_active_two),
         vec![
             (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
             (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
@@ -1523,43 +1505,33 @@ fn spend_plan_budgets_initial_burn_into_chained_reset_pacing() -> super::Result<
 
     let p_reset_before = find_plan(&plans, "active-reset-before-credits")?;
     assert_eq!(
-        p_reset_before
-            .phases
-            .iter()
-            .map(|phase| (
-                phase.kind,
-                phase.ends_at,
-                phase.target_pct_per_hour,
-                phase.reset_number
-            ))
-            .collect::<Vec<_>>(),
+        chained_phase_tuples(p_reset_before),
         vec![
-            (
-                ScheduleActionKind::Burn,
-                Some(sat(4 * HOUR)),
-                Some(12.5),
-                None
-            ),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(12.5), None),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), Some(8.33), None),
             (
                 ScheduleActionKind::RedeemReset,
-                Some(sat(28 * HOUR)),
+                sat(4 * HOUR),
                 None,
                 Some(1)
             ),
-            (
-                ScheduleActionKind::Burn,
-                Some(sat(28 * HOUR)),
-                Some(3.57),
-                None
-            ),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), Some(8.33), None),
             (
                 ScheduleActionKind::RedeemReset,
-                Some(sat(28 * HOUR)),
+                sat(4 * HOUR),
                 None,
                 Some(2)
             ),
-            (ScheduleActionKind::Burn, Some(sat(28 * HOUR)), None, None),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), None, None),
         ]
+    );
+    assert_eq!(p_reset_before.phases[0].ends_at, Some(sat(4 * HOUR)));
+    assert!(
+        p_reset_before.phases[1..]
+            .iter()
+            .all(|phase| phase.ends_at == Some(sat(28 * HOUR))),
+        "{:?}",
+        p_reset_before.phases
     );
     assert!(
         p_reset_before.current_action.contains("~12.5%/h"),
@@ -1568,4 +1540,20 @@ fn spend_plan_budgets_initial_burn_into_chained_reset_pacing() -> super::Result<
     );
 
     Ok(())
+}
+
+fn chained_phase_tuples(
+    plan: &AccountSpendPlan,
+) -> Vec<(ScheduleActionKind, Timestamp, Option<f64>, Option<usize>)> {
+    plan.phases
+        .iter()
+        .map(|phase| {
+            (
+                phase.kind,
+                phase.starts_at,
+                phase.target_pct_per_hour,
+                phase.reset_number,
+            )
+        })
+        .collect()
 }
