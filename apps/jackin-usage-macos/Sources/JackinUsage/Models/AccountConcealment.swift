@@ -45,7 +45,7 @@ struct AccountScrubber: Equatable, Sendable {
     func scrub(_ text: String) -> String {
         guard concealment != .off else { return text }
         let mask = AccountConcealment.mask
-        var result = text.replacing(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/, with: mask)
+        var result = text.replacingEmailAddresses(with: mask)
         for secret in secrets { result = Self.replacing(secret, in: result, with: mask) }
         return result
     }
@@ -91,5 +91,12 @@ struct AccountScrubber: Equatable, Sendable {
             if after == ".", following < text.endIndex, isWord(text[following]) { return false }
         }
         return true
+    }
+}
+
+extension String {
+    /// Every email-shaped token, Unicode-aware and dotless-domain friendly (`müller@x.com`, `user@localhost`).
+    func replacingEmailAddresses(with replacement: String) -> String {
+        replacing(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/, with: replacement)
     }
 }
