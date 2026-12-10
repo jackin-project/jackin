@@ -14,6 +14,7 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual(scrubber.scrub("Weekly 10% used, 21 left"), "Weekly 10% used, 21 left")
         XCTAssertEqual(scrubber.scrub("Account 1 resets"), "Account \(mask) resets")
         XCTAssertEqual(scrubber.scrub("Time to move"), "Time to move")
+        XCTAssertEqual(scrubber.scrub("1. Burn 1 first\n2. Move 1 next"), "1. Burn \(mask) first\n2. Move \(mask) next", "a list number is not the account")
         XCTAssertEqual(scrubber.scrub("Refresh failed for work."), "Refresh failed for \(mask).")
     }
 

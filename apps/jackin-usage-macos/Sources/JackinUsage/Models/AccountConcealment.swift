@@ -33,6 +33,10 @@ struct AccountScrubber: Equatable, Sendable {
 
     static let off = AccountScrubber(concealment: .off, labels: [])
 
+    func adding(_ more: [String]) -> AccountScrubber {
+        AccountScrubber(concealment: concealment, labels: labels + more)
+    }
+
     /// True when `label` is one this scrubber hides.
     func hides(_ label: String) -> Bool {
         switch concealment {
@@ -61,7 +65,7 @@ struct AccountScrubber: Equatable, Sendable {
         var out = ""
         var cursor = text.startIndex
         while let hit = text.range(of: secret, options: .caseInsensitive, range: cursor..<text.endIndex) {
-            if isWholeToken(hit, in: text) {
+            if isWholeToken(hit, in: text), !isListMarker(hit, in: text) {
                 out += text[cursor..<hit.lowerBound]
                 out += mask
                 cursor = hit.upperBound
@@ -72,6 +76,12 @@ struct AccountScrubber: Equatable, Sendable {
             }
         }
         return out + text[cursor...]
+    }
+
+    /// A number opening a line and followed by ". " numbers a list ("1. Burn weekly first"); it is not an account called `1`.
+    private static func isListMarker(_ range: Range<String.Index>, in text: String) -> Bool {
+        guard text[range].allSatisfy(\.isNumber), text[range.upperBound...].hasPrefix(". ") else { return false }
+        return range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)].isNewline
     }
 
     /// A token runs through letters, digits and `_ + -`, and through a `.` that sits between two of them, so a
