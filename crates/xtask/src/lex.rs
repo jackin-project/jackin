@@ -44,6 +44,10 @@ impl Cursor {
         count
     }
 
+    pub(crate) fn before(&self, distance: usize) -> Option<char> {
+        self.chars.get(self.pos.checked_sub(distance)?).copied()
+    }
+
     pub(crate) fn line(&self) -> u32 {
         self.line
     }
@@ -119,6 +123,8 @@ impl Token {
         self.ident() == Some(expected)
     }
 }
+
+const REGEX_KEYWORDS: [&str; 7] = ["return", "in", "case", "where", "try", "await", "throw"];
 
 fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
@@ -322,6 +328,7 @@ impl Lexer {
             match c {
                 '/' if self.cur.peek(1) == Some('/') => self.line_comment(line),
                 '/' if self.cur.peek(1) == Some('*') => self.block_comment(line),
+                '#' | '/' if self.swift_regex(line) => {}
                 '#' | '"' if self.swift_string(line) => {}
                 ')' if interpolation && depth == 0 => {
                     self.cur.bump();
@@ -339,6 +346,73 @@ impl Lexer {
                     self.cur.bump();
                     self.push(Tok::Other, line);
                 }
+            }
+        }
+    }
+
+    fn swift_regex(&mut self, line: u32) -> bool {
+        let hashes = self.cur.run_of('#');
+        if self.cur.peek(hashes) != Some('/') || (hashes == 0 && !self.regex_may_start()) {
+            return false;
+        }
+        let Some(len) = self.regex_len(hashes) else {
+            return false;
+        };
+        self.cur.skip(len);
+        self.push(Tok::Other, line);
+        true
+    }
+
+    fn regex_may_start(&self) -> bool {
+        let mut end = 1;
+        while self.cur.before(end).is_some_and(char::is_whitespace) {
+            end += 1;
+        }
+        let Some(prev) = self.cur.before(end) else {
+            return true;
+        };
+        if is_ident_continue(prev) {
+            let mut start = end;
+            while self.cur.before(start + 1).is_some_and(is_ident_continue) {
+                start += 1;
+            }
+            let word: String = (end..=start)
+                .rev()
+                .filter_map(|back| self.cur.before(back))
+                .collect();
+            return REGEX_KEYWORDS.contains(&word.as_str());
+        }
+        !matches!(prev, ')' | ']' | '}' | '"' | '#')
+    }
+
+    fn regex_len(&self, hashes: usize) -> Option<usize> {
+        let extended = hashes > 0;
+        let body = hashes + 1;
+        let multiline = extended && self.cur.peek(body) == Some('\n');
+        if !extended && matches!(self.cur.peek(body), None | Some(' ' | '\t' | '\n' | '/' | '*')) {
+            return None;
+        }
+        let mut at = body;
+        loop {
+            match self.cur.peek(at)? {
+                '\n' if !multiline => return None,
+                '\\' if multiline || self.cur.peek(at + 1) != Some('\n') => at += 2,
+                '/' if extended => {
+                    if (1..=hashes).all(|k| self.cur.peek(at + k) == Some('#')) {
+                        return Some(at + 1 + hashes);
+                    }
+                    at += 1;
+                }
+                '/' => {
+                    if matches!(self.cur.peek(at + 1), Some('/' | '*')) {
+                        return None;
+                    }
+                    if !matches!(self.cur.peek(at - 1), Some(' ' | '\t')) {
+                        return Some(at + 1);
+                    }
+                    at += 1;
+                }
+                _ => at += 1,
             }
         }
     }

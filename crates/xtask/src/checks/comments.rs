@@ -69,18 +69,18 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
 }
 
 fn is_spdx_header(kind: FileKind, text: &str) -> bool {
-    let marker = if matches!(kind, FileKind::Rust | FileKind::Swift) {
-        "//"
+    let (marker, nested): (&str, &[&str]) = if matches!(kind, FileKind::Rust | FileKind::Swift) {
+        ("//", &["//", "/*"])
     } else {
-        "#"
+        ("#", &["#"])
     };
     let Some(body) = text.strip_prefix(marker) else {
         return false;
     };
     SPDX_TAGS.iter().any(|tag| {
-        body.trim_start()
-            .strip_prefix(tag)
-            .is_some_and(|value| !value.trim().is_empty())
+        body.trim_start().strip_prefix(tag).is_some_and(|value| {
+            !value.trim().is_empty() && !nested.iter().any(|opener| value.contains(opener))
+        })
     })
 }
 
