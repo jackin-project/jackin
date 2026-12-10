@@ -2650,3 +2650,399 @@ fn spend_priority_multi_pool_assigns_scoped_before_wildcard_resets() {
         "2. Redeem at cap before Fri 22:37, then burn"
     );
 }
+
+#[test]
+fn spend_priority_scores_all_independent_pools_on_multi_pool_account() {
+    let scoped_meter = |key: &str, name: &str, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, Role::Scoped, used, Some(at(resets_at)))
+    };
+    let ag_account =
+        |id: u128, label: &str, notes: Vec<Note>, trees: Vec<jackin_usage::view::MeterTree>| {
+            let mut acc = account(id, label, notes, Vec::new());
+            acc.meter_trees = trees;
+            acc
+        };
+    let tree = |root: Meter| jackin_usage::view::MeterTree {
+        root,
+        children: Vec::new(),
+    };
+
+    let mixed = ag_account(
+        1,
+        "ag_mixed_pools",
+        vec![reset("gemini", at(10 * DAY), 1)],
+        vec![
+            tree(scoped_meter("gemini-weekly", "Weekly", 1.0, DAY)),
+            tree(scoped_meter("3p-weekly", "Claude Weekly", 0.20, 2 * DAY)),
+        ],
+    );
+    let active_only = ag_account(
+        2,
+        "ag_active_only",
+        Vec::new(),
+        vec![tree(scoped_meter(
+            "3p-weekly",
+            "Claude Weekly",
+            0.50,
+            5 * DAY,
+        ))],
+    );
+    let low_only = ag_account(
+        3,
+        "ag_low_only",
+        vec![reset("gemini", at(10 * DAY), 1)],
+        vec![
+            tree(scoped_meter("gemini-weekly", "Weekly", 1.0, DAY)),
+            tree(scoped_meter("3p-weekly", "Claude Weekly", 0.85, 5 * DAY)),
+        ],
+    );
+
+    let rows = spend_priority_rows(&provider_view(
+        UsageProvider::Antigravity,
+        vec![low_only, active_only, mixed],
+    ));
+    let ordered: Vec<_> = rows.iter().map(|r| r.account.as_str()).collect();
+    assert_eq!(ordered, ["ag_mixed_pools", "ag_active_only", "ag_low_only"]);
+
+    let mixed_row = &rows[0];
+    assert_eq!(mixed_row.urgency, UrgencyTier::UrgentNow);
+    assert_close(mixed_row.required_pct_per_hour, 80.0 / 48.0);
+    assert_close(mixed_row.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
+    assert_eq!(mixed_row.steps[0].spendable, "Weekly 100% used");
+    assert_eq!(mixed_row.steps[1].spendable, "Claude Weekly 20% used");
+    assert_eq!(mixed_row.steps[2].spendable, "1 ready gemini reset");
+
+    assert_eq!(rows[2].urgency, UrgencyTier::Low);
+}
+
+#[test]
+fn spend_priority_distributes_same_expiry_wildcard_reset_bucket_across_capped_pools() {
+    let scoped_meter = |key: &str, name: &str, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, Role::Scoped, used, Some(at(resets_at)))
+    };
+    let two_capped = |id: u128, label: &str, notes: Vec<Note>| {
+        let mut acc = account(id, label, notes, Vec::new());
+        acc.meter_trees = vec![
+            jackin_usage::view::MeterTree {
+                root: scoped_meter("gemini-weekly", "Weekly", 1.0, 6 * HOUR),
+                children: Vec::new(),
+            },
+            jackin_usage::view::MeterTree {
+                root: scoped_meter("3p-weekly", "Claude Weekly", 1.0, 6 * HOUR),
+                children: Vec::new(),
+            },
+        ];
+        acc
+    };
+
+    let rows = spend_priority_rows(&provider_view(
+        UsageProvider::Antigravity,
+        vec![
+            two_capped(1, "ag_wildcard_two", vec![reset("full", at(3 * DAY), 2)]),
+            two_capped(2, "ag_wildcard_three", vec![reset("full", at(3 * DAY), 3)]),
+            two_capped(3, "ag_specific_two", vec![reset("3p", at(3 * DAY), 2)]),
+            two_capped(4, "ag_wildcard_one", vec![reset("full", at(3 * DAY), 1)]),
+        ],
+    ));
+    let by_name = |name: &str| {
+        rows.iter()
+            .find(|r| r.account == name)
+            .expect("missing bucket row")
+    };
+
+    let wild_two = by_name("ag_wildcard_two");
+    assert_eq!(wild_two.urgency, UrgencyTier::ActiveSoon);
+    assert!(wild_two.required_pct_per_hour.is_some());
+    assert!(wild_two.pace_ratio.is_some());
+    assert_eq!(wild_two.steps.len(), 4);
+    assert!(wild_two.steps.iter().any(|s| {
+        s.spendable == "Claude Weekly 100% used"
+            && s.recommendation.ends_with("Wait for reset, then burn")
+    }));
+    assert!(wild_two.steps.iter().any(|s| {
+        s.spendable == "Weekly 100% used" && s.recommendation.ends_with("Wait for reset, then burn")
+    }));
+    assert_eq!(
+        wild_two
+            .steps
+            .iter()
+            .filter(|s| {
+                s.spendable == "1 ready full reset"
+                    && s.recommendation
+                        .ends_with("Redeem at cap before Fri 22:37, then burn")
+            })
+            .count(),
+        2
+    );
+
+    let wild_three = by_name("ag_wildcard_three");
+    assert_eq!(wild_three.steps.len(), 4);
+    assert!(
+        wild_three
+            .steps
+            .iter()
+            .any(|s| s.spendable == "2 ready full resets")
+    );
+    assert!(
+        wild_three
+            .steps
+            .iter()
+            .any(|s| s.spendable == "1 ready full reset")
+    );
+
+    let spec_two = by_name("ag_specific_two");
+    assert_eq!(spec_two.steps.len(), 2);
+    assert_eq!(spec_two.steps[0].spendable, "Claude Weekly 100% used");
+    assert_eq!(spec_two.steps[1].spendable, "2 ready 3p resets");
+
+    let wild_one = by_name("ag_wildcard_one");
+    assert_eq!(wild_one.steps.len(), 2);
+    assert_eq!(wild_one.steps[0].spendable, "Claude Weekly 100% used");
+    assert_eq!(wild_one.steps[1].spendable, "1 ready full reset");
+}
+
+#[test]
+fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() {
+    let meter_with_key = |key: &str, name: &str, role: Role, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, role, used, Some(at(resets_at)))
+    };
+
+    let chatgpt_cleared = account(
+        1,
+        "chatgpt_cleared",
+        vec![
+            reset("full", at(2 * DAY), 1),
+            reset("weekly", at(10 * DAY), 1),
+        ],
+        vec![
+            meter_with_key("weekly", "Weekly", Role::Overall, 0.20, 4 * DAY),
+            meter_with_key("session", "Session", Role::Overall, 1.0, 5 * DAY),
+        ],
+    );
+    let chatgpt_rows = spend_priority_rows(&provider_view(
+        UsageProvider::ChatGpt,
+        vec![chatgpt_cleared],
+    ));
+    assert_eq!(chatgpt_rows.len(), 1);
+    let cg = &chatgpt_rows[0];
+    assert_eq!(cg.urgency, UrgencyTier::UrgentNow);
+    assert_eq!(cg.kind, SpendKind::ResetCredit);
+    assert_eq!(cg.deadline_at, at(2 * DAY));
+    assert_eq!(cg.spendable, "1 ready full reset");
+    assert_eq!(cg.recommendation, "1. Claim & burn before expiry");
+    assert_eq!(cg.recommendation_tone, Tone::Warn);
+    assert_close(cg.required_pct_per_hour, 80.0 / 48.0);
+    assert_close(cg.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
+    assert_eq!(cg.steps.len(), 3);
+    assert_eq!(cg.steps[1].kind, SpendKind::QuotaWindow);
+    assert_eq!(cg.steps[1].spendable, "Weekly 20% used");
+    assert_eq!(cg.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(cg.steps[2].spendable, "1 ready weekly reset");
+    assert_eq!(cg.steps[2].recommendation, "3. Reset buffer; claim at cap");
+
+    let mut ag_pool_cleared = account(
+        2,
+        "ag_pool_cleared",
+        vec![reset("gemini", at(2 * DAY), 1)],
+        Vec::new(),
+    );
+    ag_pool_cleared.meter_trees = vec![
+        jackin_usage::view::MeterTree {
+            root: meter_with_key("gemini-weekly", "Weekly", Role::Scoped, 0.20, 4 * DAY),
+            children: vec![meter_with_key(
+                "gemini-5h",
+                "Session",
+                Role::Scoped,
+                1.0,
+                5 * DAY,
+            )],
+        },
+        jackin_usage::view::MeterTree {
+            root: meter_with_key("3p-weekly", "Claude Weekly", Role::Scoped, 0.30, 5 * DAY),
+            children: Vec::new(),
+        },
+    ];
+
+    let mut ag_partial_blocked = account(
+        3,
+        "ag_partial_blocked",
+        vec![reset("gemini", at(2 * DAY), 1)],
+        Vec::new(),
+    );
+    ag_partial_blocked.meter_trees = vec![jackin_usage::view::MeterTree {
+        root: meter_with_key("gemini-weekly", "Weekly", Role::Scoped, 0.20, 4 * DAY),
+        children: vec![
+            meter_with_key("gemini-5h", "Gemini Session", Role::Scoped, 1.0, 5 * DAY),
+            meter_with_key("session", "Session", Role::Overall, 1.0, 5 * DAY),
+        ],
+    }];
+
+    let ag_rows = spend_priority_rows(&provider_view(
+        UsageProvider::Antigravity,
+        vec![ag_pool_cleared, ag_partial_blocked],
+    ));
+    let ag_cleared = ag_rows
+        .iter()
+        .find(|r| r.account == "ag_pool_cleared")
+        .expect("missing ag_pool_cleared");
+    assert_eq!(ag_cleared.urgency, UrgencyTier::UrgentNow);
+    assert_eq!(ag_cleared.steps[0].spendable, "1 ready gemini reset");
+    assert_eq!(
+        ag_cleared.steps[0].recommendation,
+        "1. Claim & burn before expiry"
+    );
+    assert_eq!(ag_cleared.steps[1].spendable, "Weekly 20% used");
+    assert_eq!(ag_cleared.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(ag_cleared.steps[2].spendable, "Claude Weekly 30% used");
+    assert_close(ag_cleared.required_pct_per_hour, 80.0 / 48.0);
+
+    let ag_blocked = ag_rows
+        .iter()
+        .find(|r| r.account == "ag_partial_blocked")
+        .expect("missing ag_partial_blocked");
+    assert_eq!(ag_blocked.kind, SpendKind::ResetCredit);
+    assert_eq!(ag_blocked.steps.len(), 1);
+    assert_eq!(ag_blocked.spendable, "1 ready gemini reset");
+}
+
+#[test]
+fn spend_priority_ignores_passive_buffer_resets_and_preserves_quota_pace() {
+    let weekly = |used: f64, resets_at: i64| Meter {
+        key: "weekly".to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter("Weekly", Role::Overall, used, Some(at(resets_at)))
+    };
+
+    let passive_buffer = account(
+        1,
+        "cg_passive_buffer",
+        vec![reset("weekly", at(65 * HOUR), 1)],
+        vec![weekly(0.85, 40 * HOUR)],
+    );
+    let later_booster = account(
+        2,
+        "cg_later_booster",
+        vec![balance_with_key(
+            "booster",
+            "Booster",
+            25.0,
+            USD,
+            Some(at(6 * DAY)),
+        )],
+        vec![weekly(0.20, 5 * DAY)],
+    );
+    let capped_second_reset = account(
+        3,
+        "cg_capped_two_resets",
+        vec![
+            reset("weekly", at(23 * HOUR), 1),
+            reset("weekly", at(24 * HOUR), 1),
+        ],
+        vec![weekly(1.0, 20 * HOUR)],
+    );
+
+    let rows = spend_priority_rows(&provider_view(
+        UsageProvider::ChatGpt,
+        vec![passive_buffer, later_booster, capped_second_reset],
+    ));
+    let by_name = |name: &str| {
+        rows.iter()
+            .find(|r| r.account == name)
+            .expect("missing row")
+    };
+
+    let buf = by_name("cg_passive_buffer");
+    assert_eq!(buf.urgency, UrgencyTier::Low);
+    assert_eq!(buf.steps[1].recommendation, "2. Reset buffer; claim at cap");
+    assert_close(buf.required_pct_per_hour, 15.0 / 40.0);
+    assert_close(buf.pace_ratio, (15.0 / 40.0) / (100.0 / 168.0));
+
+    let booster = by_name("cg_later_booster");
+    assert_eq!(booster.urgency, UrgencyTier::ActiveSoon);
+    assert_eq!(booster.spendable, "Weekly 20% used");
+    assert_close(booster.required_pct_per_hour, 80.0 / 120.0);
+    assert_close(booster.pace_ratio, (80.0 / 120.0) / (100.0 / 168.0));
+
+    let capped = by_name("cg_capped_two_resets");
+    assert_eq!(capped.urgency, UrgencyTier::ActiveSoon);
+    assert_close(capped.required_pct_per_hour, 100.0 / 3.0);
+}
+
+#[test]
+fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
+    let meter_with_key = |key: &str, name: &str, role: Role, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, role, used, Some(at(resets_at)))
+    };
+    let ag_account = |id: u128, label: &str, gemini_5h_used: f64| {
+        let mut acc = account(id, label, vec![reset("full", at(3 * DAY), 1)], Vec::new());
+        acc.meter_trees = vec![
+            jackin_usage::view::MeterTree {
+                root: meter_with_key("3p-weekly", "Claude Weekly", Role::Scoped, 0.20, 12 * HOUR),
+                children: Vec::new(),
+            },
+            jackin_usage::view::MeterTree {
+                root: meter_with_key("gemini-weekly", "Weekly", Role::Scoped, 0.20, 4 * DAY),
+                children: vec![meter_with_key(
+                    "gemini-5h",
+                    "Session",
+                    Role::Scoped,
+                    gemini_5h_used,
+                    5 * DAY,
+                )],
+            },
+        ];
+        acc
+    };
+
+    let rows = spend_priority_rows(&provider_view(
+        UsageProvider::Antigravity,
+        vec![
+            ag_account(1, "ag_reserved_clear", 1.0),
+            ag_account(2, "ag_unblocked_buffer", 0.50),
+        ],
+    ));
+    let by_name = |name: &str| {
+        rows.iter()
+            .find(|r| r.account == name)
+            .expect("missing row")
+    };
+
+    let reserved = by_name("ag_reserved_clear");
+    assert!(reserved.steps.iter().any(|s| {
+        s.spendable == "1 ready full reset"
+            && s.deadline_at == at(3 * DAY)
+            && s.recommendation.ends_with("Claim & burn before expiry")
+    }));
+    assert!(reserved.steps.iter().any(|s| {
+        s.spendable == "Weekly 20% used"
+            && s.deadline_at == at(4 * DAY)
+            && s.recommendation.ends_with("Burn weekly next")
+    }));
+    assert!(
+        !reserved
+            .steps
+            .iter()
+            .any(|s| s.recommendation.contains("Reset buffer; claim at cap"))
+    );
+
+    let unblocked = by_name("ag_unblocked_buffer");
+    assert!(unblocked.steps.iter().any(|s| {
+        s.spendable == "1 ready full reset"
+            && s.deadline_at == at(3 * DAY)
+            && s.recommendation.ends_with("Reset buffer; claim at cap")
+    }));
+    assert!(
+        !unblocked
+            .steps
+            .iter()
+            .any(|s| s.recommendation.ends_with("Burn weekly next"))
+    );
+}
