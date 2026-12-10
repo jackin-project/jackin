@@ -148,7 +148,7 @@ pub const LAYERS: &[LayerRule] = &[
             "jackin-tui",
             "jackin-usage",
         ],
-        dev_depends: &["jackin-testkit"],
+        dev_depends: &["jackin-testkit", "jackin-usage-client"],
         imports: &[],
     },
     LayerRule {
