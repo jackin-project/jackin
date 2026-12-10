@@ -20,6 +20,10 @@ const SHAPE_SOURCE =
   "|(?<url>https?:\\/\\/[^\\s\"'<>]+)" +
   "|(?<token>\\b(?:sk|pk|rk|ghp|gho|xox[abprs]|AIza)[-_A-Za-z0-9]{8,}|[A-Za-z0-9_-]{32,})";
 
+// Maps whose keys are data (provider resource ids, model names, dates). Every other key is a
+// schema field name and must survive an account label or identity token that happens to equal it.
+const DYNAMIC_KEY_MAPS: ReadonlySet<string> = new Set(["resources", "by_model", "totals", "days"]);
+
 const PLACEHOLDER_UUID = /^00000000-0000-4000-8000-\d{12}$/;
 const PLACEHOLDER_LABEL = /^(?:user\d+@example\.com|account-\d+|person-\d+|default)$/;
 
@@ -290,7 +294,7 @@ class Sanitizer {
     );
   }
 
-  clean(v: Json): Json {
+  clean(v: Json, parent = ""): Json {
     if (typeof v === "string") return this.identity(this.shapes(v));
     if (Array.isArray(v)) return v.map((item) => this.clean(item));
     if (isObject(v)) {
@@ -299,8 +303,8 @@ class Sanitizer {
         const value =
           key === "project" && typeof child === "string"
             ? this.placeholderFor("project", child, (n) => `project-${n}`)
-            : this.clean(child);
-        out[this.identity(this.shapes(key))] = value;
+            : this.clean(child, key);
+        out[DYNAMIC_KEY_MAPS.has(parent) ? this.identity(this.shapes(key)) : key] = value;
       }
       return out;
     }
