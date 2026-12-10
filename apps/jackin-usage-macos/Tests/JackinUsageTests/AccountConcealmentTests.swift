@@ -59,7 +59,7 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage("refresh for o'brien@x.com"), "refresh for [EMAIL]")
     }
 
-    func testScanningLongTextStaysLinearAndCapsItsLength() {
+    func testLongTextIsCappedAtMaxLengthAndItsAddressesAreHidden() {
         let scrubber = AccountConcealment.accounts.scrubber(labels: ["alex", "work account"])
         let plain = String(repeating: "a", count: 20_000)
         let ats = String(repeating: "a@", count: 10_000)
@@ -145,12 +145,18 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual((padding + email + tail).replacingEmailAddresses(with: "[EMAIL]"), capped(padding + "[EMAIL]" + tail))
     }
 
-    func testAMillionAdversarialScalarsAreScrubbedInLinearTime() {
+    func testAMillionAdversarialScalarsAreCappedAtMaxLengthAndTheLabelsNearTheStartAreMasked() {
         let scrubber = AccountConcealment.accounts.scrubber(labels: [String(repeating: "a", count: 255) + "b", "work account", "山田"])
         let inputs = [String(repeating: "a", count: 1_000_000), String(repeating: "a@", count: 500_000)]
         for input in inputs {
-            XCTAssertLessThanOrEqual(scrubber.scrub(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
-            XCTAssertLessThanOrEqual(input.replacingEmailAddresses(with: "[EMAIL]").unicodeScalars.count, AccountScrubber.maxLength + 1)
+            let scrubbed = scrubber.scrub("work account \(input)")
+            XCTAssertEqual(scrubbed.unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertTrue(scrubbed.hasPrefix("\(mask) "))
+            XCTAssertFalse(scrubbed.contains("work"))
+            let logged = "robin@example.com \(input)".replacingEmailAddresses(with: "[EMAIL]")
+            XCTAssertEqual(logged.unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertTrue(logged.hasPrefix("[EMAIL] "))
+            XCTAssertFalse(logged.contains("robin"))
         }
     }
 
