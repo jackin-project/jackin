@@ -90,11 +90,11 @@ final class MetricPinMenuTests: QuietWindowTestCase {
 
         let titles = ["Show in Menu Bar", "Hide", ""] + accountMenu
         XCTAssertEqual(contextMenu(at: row, in: hosted, choosing: "Show in Menu Bar"), titles)
-        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.weekly])
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [])
         XCTAssertEqual(contextMenu(at: row, in: hosted, choosing: "Show in Menu Bar"), titles)
-        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.session, hosted.weekly])
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.session])
         XCTAssertTrue(hosted.layout.undo())
-        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [hosted.weekly])
+        XCTAssertEqual(hosted.layout.state.menuBarSelections[hosted.account], [])
 
         let account = try XCTUnwrap(hosted.frames.byID[hosted.account])
         let name = CGPoint(x: account.midX, y: (account.minY + session.minY) / 2)

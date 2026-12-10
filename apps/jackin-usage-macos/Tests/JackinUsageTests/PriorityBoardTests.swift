@@ -286,12 +286,12 @@ final class PriorityBoardTests: XCTestCase {
         let live = store.priorityBoard(in: groups, now: now)
         XCTAssertEqual(live.summary, .listed)
         XCTAssertEqual(live.attention.map(\.id), [other.id])
-        XCTAssertEqual(live.notices.map(\.message), [failure.message])
+        XCTAssertEqual(live.needsAttention.map(\.attention.message), [failure.message])
         XCTAssertFalse(live.showsClearRow)
         let shared = store.priorityBoard(in: groups, now: now, hidingEmails: true)
-        let notice = try XCTUnwrap(shared.notices.first)
+        let notice = try XCTUnwrap(shared.needsAttention.first)
         XCTAssertFalse(notice.provider.fullName.contains(email))
-        XCTAssertFalse(notice.message.contains(email))
+        XCTAssertFalse(try XCTUnwrap(notice.attention.message).contains(email))
     }
 
     func testEachAccountWithoutAReadingWaitsInItsOwnRowBesideWhatHasReported() {
@@ -330,7 +330,7 @@ final class PriorityBoardTests: XCTestCase {
 
         let firstLaunch = store.priorityBoard(in: groups, now: now)
         XCTAssertEqual(firstLaunch.waiting.map(\.id), [personal.id, chatGPT.id])
-        XCTAssertEqual(firstLaunch.notices.map(\.provider.id), [work.id])
+        XCTAssertEqual(firstLaunch.needsAttention.map(\.provider.id), [work.id])
         XCTAssertEqual(skeletons(), [[session.id, weekly.id], [], [codex.id]], "Work shares Claude's card, ahead of ChatGPT")
 
         store.snapshots[personal.id] = ProviderSnapshot(provider: personal, plan: nil, lines: [.percent("Weekly", 80)], refreshedAt: now)
@@ -342,5 +342,122 @@ final class PriorityBoardTests: XCTestCase {
         store.snapshots[chatGPT.id] = ProviderSnapshot(provider: chatGPT, plan: nil, lines: [.percent("Weekly", 10)], refreshedAt: now)
         XCTAssertTrue(store.priorityBoard(in: groups, now: now).waiting.isEmpty)
         XCTAssertEqual(skeletons(), [[], [], []])
+    }
+
+    private func spendRow(rank: Int, deadlineIn seconds: TimeInterval, account: String) -> SpendFirstRow {
+        SpendFirstRow(
+            rank: rank, parallelCount: 1, account: UUID(uuidString: "00000000-0000-4000-8000-0000000000\(account)")!,
+            providerName: "Claude", accountLabel: "user\(account)@example.com", spendable: "Weekly 10% used", deadline: "soon",
+            deadlineAt: now.addingTimeInterval(seconds), run: "now", recommendation: "\(rank). Burn"
+        )
+    }
+
+    func testSpendFirstFollowsDeadlineAtNotRankWhateverTheInputOrder() {
+        let ordered = SpendFirst(SpendFirstFixture.rows.reversed())
+
+        XCTAssertEqual(ordered.rows.map(\.deadlineAt), SpendFirstFixture.rows.map(\.deadlineAt).sorted())
+        XCTAssertEqual(
+            ordered.rows.map { String($0.account.uuidString.suffix(2)) },
+            ["19", "02", "04", "13", "01", "18", "11", "15", "07", "08", "10", "16", "09", "12", "21", "22", "24"],
+            "equal deadlines fall back to rank and then the account, never the input order"
+        )
+        XCTAssertEqual(SpendFirst(SpendFirstFixture.rows).rows, ordered.rows)
+    }
+
+    func testARowWithTheBetterRankButALaterDeadlineComesAfter() {
+        let rankOne = spendRow(rank: 1, deadlineIn: 7200, account: "31")
+        let rankTwo = spendRow(rank: 2, deadlineIn: 3600, account: "32")
+        XCTAssertEqual(SpendFirst([rankOne, rankTwo]).rows.map(\.rank), [2, 1])
+        XCTAssertEqual(SpendFirst([rankTwo, rankOne]).rows.map(\.rank), [2, 1])
+    }
+
+    func testEqualDeadlinesFallBackToRankThenAccount() {
+        let low = spendRow(rank: 3, deadlineIn: 3600, account: "33")
+        let high = spendRow(rank: 2, deadlineIn: 3600, account: "35")
+        let tie = spendRow(rank: 2, deadlineIn: 3600, account: "34")
+        XCTAssertEqual(SpendFirst([low, high, tie]).rows.map { String($0.account.uuidString.suffix(2)) }, ["34", "35", "33"])
+    }
+
+    func testOnlyRowsWithSeveralStepsCarryThem() throws {
+        let rows = SpendFirst(SpendFirstFixture.rows).rows
+        let burn = try XCTUnwrap(rows.first { $0.account.uuidString.hasSuffix("19") })
+        XCTAssertEqual(burn.steps.map(\.recommendation), ["1. Burn weekly first", "2. Spend 200 USD before Tue 00:00"])
+        let mimo = try XCTUnwrap(rows.first { $0.account.uuidString.hasSuffix("13") })
+        XCTAssertTrue(mimo.steps.isEmpty)
+        XCTAssertEqual(mimo.recommendation, "Behind pace; shift work here")
+    }
+
+    func testABoardWithOnlySpendFirstRowsIsListedNotAllClear() {
+        let healthy = DashboardAccount(personal, unpaced("Quiet", used: 10))
+        let spend = SpendFirst(SpendFirstFixture.rows)
+        let listed = PriorityBoard.make(accounts: [healthy], spendFirst: spend, now: now)
+        XCTAssertEqual(listed.summary, .listed)
+        XCTAssertTrue(listed.hasRows)
+        XCTAssertTrue(listed.showsClearRow, "nothing is running out")
+        XCTAssertEqual(listed.spendFirst.rows.count, 17)
+        XCTAssertEqual(PriorityBoard.make(accounts: [healthy], now: now).summary, .allClear)
+        XCTAssertEqual(PriorityBoard.make(accounts: [], spendFirst: spend, now: now).summary, .listed)
+    }
+
+    func testAFailedOrStaleAccountKeepsItsLastGoodReadingsDimmed() {
+        let accounts = [DashboardAccount(personal, unpaced("Credits", used: 80)), DashboardAccount(work, unpaced("Credits", used: 80))]
+        let broken = AccountHealth(providerID: personal.id, outcome: .failed(message: "Sign in again.", recovery: .reconnect, retryAt: nil))
+        let result = PriorityBoard.make(accounts: accounts, health: [broken], now: now)
+        XCTAssertEqual(result.attention.map(\.id), ["claude@1.Credits", "claude@2.Credits"])
+        XCTAssertEqual(result.attention.map(\.isDimmed), [true, false])
+        XCTAssertEqual(result.needsAttention.map(\.provider.id), [personal.id])
+        XCTAssertFalse(result.showsClearRow)
+
+        let stale = AccountHealth(providerID: work.id, outcome: .ok, isStale: true)
+        let dimmed = PriorityBoard.make(accounts: accounts, health: [stale], now: now)
+        XCTAssertEqual(dimmed.attention.map(\.isDimmed), [false, true])
+        XCTAssertTrue(dimmed.needsAttention.isEmpty)
+    }
+
+    func testAPooledReadingDimsOnlyWhenEveryAccountBehindItIsDim() {
+        let weekly = paced("Weekly", used: 75, left: 3.5 * day)
+        let family = DashboardAccount.unifying([DashboardAccount(personal, weekly), DashboardAccount(work, weekly)])
+        func dims(_ ids: [String]) -> Bool? {
+            let health = ids.map { AccountHealth(providerID: $0, outcome: .ok, isStale: true) }
+            return PriorityBoard.make(accounts: [family], health: health, now: now).attention.first?.isDimmed
+        }
+        XCTAssertEqual(dims([personal.id]), false)
+        XCTAssertEqual(dims([personal.id, work.id]), true)
+    }
+
+    func testAFailedAccountIsNotAWaitingSkeletonButAPushFeedOneStillIs() {
+        let accounts = [DashboardAccount(personal), DashboardAccount(work), DashboardAccount(chatGPT)]
+        let health = [
+            AccountHealth(providerID: personal.id, outcome: .failed(message: "No.", recovery: .retryOrWait, retryAt: nil)),
+            AccountHealth(providerID: work.id, outcome: .skipped(.pushFeedOnly, retryAt: nil)),
+        ]
+        let result = PriorityBoard.make(accounts: accounts, health: health, now: now)
+        XCTAssertEqual(result.waiting.map(\.id), [work.id, chatGPT.id])
+        XCTAssertEqual(result.needsAttention.map(\.provider.id), [personal.id])
+        XCTAssertEqual(result.notes.map(\.provider.id), [work.id])
+        XCTAssertEqual(result.summary, .unavailable)
+    }
+
+    func testARolledOverWindowIsNeverListedAsLowOrUsedUp() {
+        var rolled = unpaced("Credits", used: 100)
+        rolled.isRolledOver = true
+        var low = unpaced("Weekly", used: 95)
+        low.isRolledOver = true
+        let result = board(DashboardAccount(personal, rolled, low))
+        XCTAssertTrue(result.attention.isEmpty)
+        XCTAssertTrue(result.usedUp.isEmpty)
+
+        low.isRolledOver = false
+        XCTAssertEqual(board(DashboardAccount(personal, low)).attention.map(\.id), ["claude@1.Weekly"])
+    }
+
+    func testARolledOverReadingFadesWithAClockInsteadOfLookingUsedUp() {
+        var data = unpaced("Credits", used: 100)
+        XCTAssertFalse(data.dashboardRow().isRolledOver)
+        data.isRolledOver = true
+        let row = data.dashboardRow()
+        XCTAssertTrue(row.isRolledOver)
+        XCTAssertTrue(row.isFaded)
+        XCTAssertEqual(WidgetData.rolledOverTooltip, "This window reset after the last read; refresh to update")
     }
 }

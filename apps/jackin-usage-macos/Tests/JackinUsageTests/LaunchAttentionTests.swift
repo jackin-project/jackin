@@ -32,7 +32,7 @@ final class LaunchAttentionTests: XCTestCase {
 
     private func flagged(_ store: WidgetDataStore) -> [String] {
         let groups = [claude, chatGPT].map { ProviderMetrics(provider: $0, metrics: [weekly($0)]) }
-        let listed = store.priorityBoard(in: groups, now: now).notices.map(\.provider.id)
+        let listed = store.priorityBoard(in: groups, now: now).needsAttention.map(\.provider.id)
         let pages = [claude, chatGPT].map(\.id).filter { store.problem(for: $0) != nil || store.notice(for: $0) != nil }
         XCTAssertEqual(listed, pages, "Priority and the account pages agree")
         return pages

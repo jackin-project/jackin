@@ -14,10 +14,11 @@ struct DashboardRowModel: Equatable {
     let mark: Mark
     var showsClockTimes = false
     var paceMark: Double?
+    var isRolledOver = false
 
     var isFaded: Bool {
         guard case .bar(let fill, _, _, _, let isUsedUp) = mark else { return false }
-        return isUsedUp && fill == 0
+        return isRolledOver || (isUsedUp && fill == 0)
     }
 }
 
@@ -38,7 +39,8 @@ extension WidgetData {
                 isUsedUp: isSpent
             ),
             showsClockTimes: resetDisplayMode == .absolute,
-            paceMark: paceMark(now: now)
+            paceMark: paceMark(now: now),
+            isRolledOver: isRolledOver
         )
     }
 

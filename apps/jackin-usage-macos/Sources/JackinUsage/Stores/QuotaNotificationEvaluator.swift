@@ -7,6 +7,8 @@ import Foundation
 @MainActor
 final class QuotaNotificationEvaluator {
     private var notificationState: [String: NotificationState] = [:]
+    private var spendPrimed = false
+    private var spendFired: Set<SpendWindow> = []
     private let post: @MainActor (String, String, String, String) async -> Bool
 
     init(
@@ -34,7 +36,6 @@ final class QuotaNotificationEvaluator {
                 state: state,
                 severity: data.severity,
                 resetsAt: data.resetsAt,
-                unusedNearReset: PaceNotificationLogic.isUnusedNearReset(data, now: now),
                 previous: previous,
                 now: now
             )
@@ -68,6 +69,26 @@ final class QuotaNotificationEvaluator {
             nextState[key] = next
         }
         notificationState = nextState
+    }
+
+    func evaluateSpend(_ spend: SpendFirst, lead: TimeInterval, isOn: Bool, now: Date) async {
+        guard !spend.isEmpty else { return }
+        let eligible = spend.imminent(within: lead, now: now)
+        guard spendPrimed else {
+            spendPrimed = true
+            spendFired = Set(eligible.map(\.window))
+            return
+        }
+        spendFired.formIntersection(spend.rows.map(\.window))
+        guard isOn else { return }
+        for row in eligible where !spendFired.contains(row.window) {
+            let subtitle = [row.providerName, row.accountLabel].filter { !$0.isEmpty }.joined(separator: " ")
+            let delivered = await post(
+                "spend.\(row.account.uuidString)", PaceMilestone.useItOrLoseIt.notificationTitle,
+                subtitle, "\(row.spendable) · \(row.deadline)"
+            )
+            if delivered { spendFired.insert(row.window) }
+        }
     }
 
     private func deliver(

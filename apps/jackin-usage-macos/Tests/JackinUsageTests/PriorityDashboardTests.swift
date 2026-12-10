@@ -156,8 +156,10 @@ final class PriorityDashboardTests: QuietWindowTestCase {
                                                        line(claude, "Opus", used: 95, resetsIn: 3 * 86400)]),
             DashboardAccount(provider: chatGPT, lines: [line(chatGPT, "Weekly", used: 10, resetsIn: 6 * 3600)]),
             DashboardAccount(provider: grok, lines: []),
-        ], useItOrLoseIt: true, now: now) { $0.provider.id == grok.id ? .unavailable("Sign in again.") : .current }
-        XCTAssertEqual([board.attention.count, board.useItOrLoseIt.count, board.notices.count, board.usedUp.count], [1, 1, 1, 1])
+        ], spendFirst: SpendFirst(SpendFirstFixture.rows), health: [
+            AccountHealth(providerID: grok.id, outcome: .failed(message: "Sign in again.", recovery: .reconnect, retryAt: nil))
+        ], now: now)
+        XCTAssertEqual([board.spendFirst.rows.count, board.attention.count, board.needsAttention.count, board.usedUp.count], [17, 1, 1, 1])
 
         let (window, host) = show(PriorityBoardList(board: board, now: now).frame(width: PanelMetrics.width - 2 * PanelMetrics.margin))
         defer { window.close() }
@@ -167,7 +169,7 @@ final class PriorityDashboardTests: QuietWindowTestCase {
             }
         }
         try await waitUntil { headings(in: host).count >= 4 }
-        XCTAssertEqual(headings(in: host), ["Running Out", "Use It or Lose It", "Needs Attention", "Used Up"])
+        XCTAssertEqual(headings(in: host), ["Spend First", "Running Out", "Needs Attention", "Used Up"])
     }
 
     func testSkeletonRowsAreTheHeightOfTheRowsThatReplaceThem() {

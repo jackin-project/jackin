@@ -203,6 +203,9 @@ extension DashboardLiveLayoutTests {
             snapshots: snapshots, defaults: defaults
         )
         app.popover.dashboardTab = .allUsage
+        app.layout.setMenuBar(
+            [personal.cardID + ".weekly", work.cardID + ".weekly"], shown: true, in: app.dataStore.accounts(in: app.layout.displayGroups)
+        )
         return (app, personal.cardID, work.cardID, other.cardID)
     }
 
@@ -254,11 +257,12 @@ extension DashboardLiveLayoutTests {
         XCTAssertEqual(try frame("Customize Menu Bar"), customize)
         XCTAssertEqual(popover.dashboardTab, .allUsage)
 
+        app.dataStore.spendFirst = SpendFirst(SpendFirstFixture.rows)
         popover.dashboardTab = .priority
-        try await waitUntil { self.control("Copy Priority Screenshot", in: host) != nil }
+        try await waitUntil { self.control("Copy Priority", in: host) != nil }
         XCTAssertNil(control("Customize Menu Bar", in: host))
         XCTAssertNil(control("Done", in: host))
-        XCTAssertLessThan(try frame("Copy Priority Screenshot").maxX, gear.minX)
+        XCTAssertLessThan(try frame("Copy Priority").maxX, gear.minX)
         popover.dashboardTab = .allUsage
         try await waitUntil { self.control("Customize Menu Bar", in: host) != nil }
         try press("Customize Menu Bar", in: host, role: .button)

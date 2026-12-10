@@ -29,16 +29,10 @@ extension LayoutStore {
         }
         let available = Set(candidates.map(\.id))
         if state.menuBarAllLimitsByDefault.contains(account.id) { return available }
-        let preferred: [String] = switch account.provider.kind {
-        case .claude, .codex, .muse, .zai: ["session", "weekly"]
-        case .opencode: ["session", "weekly", "monthly"]
-        case .openrouter: ["balance"]
-        case .grok, .kimi, .minimax, .mimo, .antigravity, .openaiPlatform, .googleCloudBilling, .other: []
+        let ordered = registry.descriptors(for: account.id).compactMap { descriptor in
+            candidates.first { $0.id == descriptor.id }
         }
-        let matches = candidates.filter { preferred.contains($0.descriptor.key) }
-        if !matches.isEmpty { return Set(matches.map(\.id)) }
-        guard let first = registry.descriptors(for: account.id).first(where: { available.contains($0.id) }) else { return [] }
-        return [first.id]
+        return MenuBarDefault.pick(from: ordered).map { [$0.id] } ?? []
     }
 
     @discardableResult

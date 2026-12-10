@@ -96,7 +96,7 @@ struct SettingsScreen: View {
             Toggle("Show Priority Only", isOn: $layout.menuBarPriorityOnly)
         }
         Section {
-            ForEach(ProviderKind.unifiable, id: \.self) { kind in
+            ForEach(layout.unifiableKinds, id: \.self) { kind in
                 Toggle(isOn: Binding(
                     get: { layout.unifiesAccounts(of: kind) },
                     set: { unifies in withAnimation(Motion.spring) { _ = layout.setUnifiesAccounts(unifies, of: kind) } }
@@ -131,7 +131,7 @@ struct SettingsScreen: View {
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.severityColor(.warning))
             }
-            alertRow("Use It or Lose It", info: "Over 50% left a day before its reset", priority: $dataStore.showsUseItOrLoseIt, notify: $useItOrLoseIt) {
+            alertRow("Use It or Lose It", info: "A spend deadline is close", priority: $dataStore.showsUseItOrLoseIt, notify: $useItOrLoseIt) {
                 Image(systemName: "hourglass.tophalf.filled")
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.severityColor(.normal))

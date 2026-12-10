@@ -17,7 +17,8 @@ struct PriorityDashboardView: View {
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
                 onShowAllUsage: { popover.dashboardTab = .allUsage },
-                onFixAccount: { popover.openAccounts($0) },
+                runner: popover.terminalRunner,
+                onRefresh: { providerID in Task { await dataStore.refresh(providerID: providerID, force: true) } },
                 onHide: { layout.setMetrics($0, shown: false) }
             )
         }
@@ -30,8 +31,11 @@ struct PriorityBoardList: View {
     var onToggleMeterStyle: (() -> Void)?
     var onToggleResetDisplay: (() -> Void)?
     var onShowAllUsage: (() -> Void)?
-    var onFixAccount: ((String) -> Void)?
+    var runner: (any TerminalActionRunning)?
+    var onRefresh: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
+
+    @State private var expandedSpend: Set<String> = []
 
     private static let green = Color(nsColor: .systemGreen)
     private static let gaugeSide: CGFloat = 32
@@ -60,11 +64,11 @@ struct PriorityBoardList: View {
             accountNotices
         case .allClear, .listed:
             VStack(alignment: .leading, spacing: PanelMetrics.margin) {
+                if !board.spendFirst.isEmpty { spendFirstSection }
                 if !board.attention.isEmpty || board.showsClearRow {
                     section("Running Out", board.attention, showsClearRow: board.attention.isEmpty, row: limitRow)
                 }
-                if !board.useItOrLoseIt.isEmpty { section("Use It or Lose It", board.useItOrLoseIt, row: limitRow) }
-                if !board.notices.isEmpty { accountNotices }
+                if !board.needsAttention.isEmpty || !board.notes.isEmpty { accountNotices }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -79,47 +83,175 @@ struct PriorityBoardList: View {
         }
     }
 
-    private var accountNotices: some View {
+    private var spendFirstSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 2) {
-                sectionLabel("Needs Attention")
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.notice)
-                    .padding(.bottom, 2)
-                    .accessibilityHidden(true)
-            }
-            ForEach(board.notices) { notice in
-                noticeRow(notice)
+            sectionLabel("Spend First")
+            ForEach(board.spendFirst.rows) { row in
+                spendRow(row)
                     .padding(.horizontal, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func noticeRow(_ notice: PriorityBoard.AccountNotice) -> some View {
-        HStack(spacing: 8) {
-            ProviderIcon(id: notice.provider.icon, side: 15, inset: 0.04)
-                .frame(width: 16)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(notice.provider.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                if let account = notice.provider.labelBesideName {
-                    Text(account)
+    private func spendRow(_ row: SpendFirstRow) -> some View {
+        let isExpanded = expandedSpend.contains(row.id)
+        let owner = Provider(id: row.id, kind: .other, accountLabel: row.accountLabel)
+        return VStack(alignment: .leading, spacing: 0) {
+            toggling(onToggleSpend(row.id)) {
+                HStack(spacing: 10) {
+                    Text("\(row.rank)")
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .frame(width: Self.gaugeSide, height: Self.gaugeSide)
+                        .background(Theme.controlFill, in: Circle())
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.spendable)
+                            .font(.system(size: 13, weight: .medium))
+                        HStack(spacing: 4) {
+                            Text(row.providerName)
+                            if !row.accountLabel.isEmpty {
+                                Text("·")
+                                Text(row.accountLabel)
+                                    .accountNameStyle(of: owner)
+                            }
+                        }
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .accountNameStyle(of: notice.provider)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(row.run)
+                            .font(.system(size: 13, weight: .medium))
+                        Text(row.deadline)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .lineLimit(1)
+                    .fixedSize()
                 }
+                .frame(height: 46)
+                .contentShape(Rectangle())
             }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            if let onFixAccount {
-                Button("Fix") { onFixAccount(notice.provider.id) }
-                    .controlSize(.small)
+            if isExpanded { spendDetail(row) }
+        }
+    }
+
+    private func onToggleSpend(_ id: String) -> () -> Void {
+        {
+            withAnimation(Motion.spring) {
+                if expandedSpend.contains(id) { expandedSpend.remove(id) } else { expandedSpend.insert(id) }
             }
         }
-        .frame(height: 28)
-        .accessibilityValue(notice.message)
+    }
+
+    private func spendDetail(_ row: SpendFirstRow) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(row.recommendation)
+                .font(.system(size: 13))
+            if row.steps.count > 1 {
+                ForEach(row.steps.indices, id: \.self) { index in
+                    let step = row.steps[index]
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(step.recommendation)
+                            .font(.system(size: 13))
+                        Text("\(step.spendable) · \(step.deadline)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.leading, Self.gaugeSide + 10)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var accountNotices: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !board.needsAttention.isEmpty {
+                HStack(spacing: 2) {
+                    sectionLabel("Needs Attention")
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.notice)
+                        .padding(.bottom, 2)
+                        .accessibilityHidden(true)
+                }
+            }
+            ForEach(board.needsAttention + board.notes) { entry in
+                noticeRow(entry)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func noticeRow(_ entry: PriorityBoard.AccountEntry) -> some View {
+        let (provider, attention) = (entry.provider, entry.attention)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                ProviderIcon(id: provider.icon, side: 15, inset: 0.04)
+                    .frame(width: 16)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(provider.displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                    if let account = provider.labelBesideName {
+                        Text(account)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .accountNameStyle(of: provider)
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                actionButton(attention)
+            }
+            .frame(minHeight: 28)
+            ForEach(attention.lines(now: now), id: \.self) { line in
+                Text(line)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 24)
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private func actionButton(_ attention: AccountAttention) -> some View {
+        if let title = attention.actionTitle {
+            switch attention.action {
+            case .terminal(let action)?:
+                if let runner {
+                    Button(title) { perform(action, on: runner) }
+                        .controlSize(.small)
+                        .disabled(!runner.isAvailable)
+                }
+            case .refresh(let providerID)?:
+                if let onRefresh {
+                    Button(title) { onRefresh(providerID) }
+                        .controlSize(.small)
+                }
+            case nil:
+                EmptyView()
+            }
+        }
+    }
+
+    private func perform(_ action: TerminalAction, on runner: any TerminalActionRunning) {
+        Task { @MainActor in
+            do {
+                try await runner.run(action)
+            } catch {
+                AppLog.warn(.lifecycle, "terminal action failed: \(error)")
+            }
+        }
     }
 
     private func section(
@@ -130,6 +262,7 @@ struct PriorityBoardList: View {
             if showsClearRow { clearRow }
             ForEach(items) { item in
                 row(item)
+                    .opacity(item.isDimmed ? 0.5 : 1)
                     .padding(.horizontal, 4)
                     .contentShape(Rectangle())
                     .contextMenu { metricMenu(item.line.metricIDs) }
@@ -166,8 +299,7 @@ struct PriorityBoardList: View {
     }
 
     private func callout(_ item: PriorityItem) -> (text: String, color: Color)? {
-        if let text = item.runOutText(now: now) { return (text, Theme.severityTextColor(.warning)) }
-        return item.resetsInText(now: now).map { ($0, Theme.severityTextColor(.normal)) }
+        item.runOutText(now: now).map { ($0, Theme.severityTextColor(.warning)) }
     }
 
     private func limitRow(_ item: PriorityItem) -> some View {

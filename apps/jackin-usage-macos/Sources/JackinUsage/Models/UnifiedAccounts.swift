@@ -4,10 +4,6 @@
 
 import Foundation
 
-extension ProviderKind {
-    static let unifiable: [ProviderKind] = [.claude, .codex]
-}
-
 extension WidgetDataStore {
     func plan(of account: DashboardAccount) -> String? {
         let plans = Set(account.accountIDs.compactMap(plan(for:)))
@@ -69,6 +65,12 @@ extension DashboardLine {
 
 extension WidgetData {
     static func pooling(_ readings: [WidgetData]) -> WidgetData {
+        var pooled = pooledReading(readings)
+        pooled.isRolledOver = readings.allSatisfy(\.isRolledOver)
+        return pooled
+    }
+
+    private static func pooledReading(_ readings: [WidgetData]) -> WidgetData {
         var data = readings[0]
         data.periodDurationMs = nil
         data.startsOnFirstUse = false

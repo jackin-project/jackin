@@ -35,7 +35,7 @@ extension WidgetDataStore {
         let selected = Set(accounts.flatMap { layout.menuBarIDs(for: $0) })
         return MenuBarContentBuilder.items(accounts: accounts, selected: selected, limit: layout.menuBarLimit) { line in
             !layout.menuBarPriorityOnly ||
-                PriorityItem.Reason(line, now: now, burningFast: burningFast, useItOrLoseIt: showsUseItOrLoseIt) != nil
+                PriorityItem.Reason(line, now: now, burningFast: burningFast) != nil
         }
     }
 }

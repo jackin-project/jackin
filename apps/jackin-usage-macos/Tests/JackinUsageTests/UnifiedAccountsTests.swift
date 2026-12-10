@@ -142,10 +142,9 @@ final class UnifiedAccountsTests: QuietWindowTestCase {
     }
 
     func testEachAccountStillSaysWhenItNeedsTheUser() {
-        let board = PriorityBoard.make(accounts: robins.accounts, now: now) { account in
-            account.id == "claude@3" ? .unavailable("Sign in again.") : .current
-        }
-        XCTAssertEqual(board.notices.map(\.provider.id), ["claude@3"])
+        let health = [AccountHealth(providerID: "claude@3", outcome: .failed(message: "Sign in again.", recovery: .reconnect, retryAt: nil))]
+        let board = PriorityBoard.make(accounts: robins.accounts, health: health, now: now)
+        XCTAssertEqual(board.needsAttention.map(\.provider.id), ["claude@3"])
     }
 
     func testAnAccountOverItsCapDoesNotUseUpAnotherAccountsRoom() {
@@ -259,10 +258,40 @@ final class UnifiedAccountsTests: QuietWindowTestCase {
         XCTAssertNil(plans(Array(repeating: nil, count: 5)), "no plan, no badge")
     }
 
-    func testOnlyClaudeAndChatGPTCanBeUnified() {
+    func testASavedChoiceIsKeptForAnyProviderTheRegistryStillHasAndDroppedOtherwise() {
         let defaults = isolatedDefaults()
-        LayoutPersistence(defaults: defaults).save(LayoutState(unifiedProviderKinds: [.claude, .grok]))
-        XCTAssertEqual(LayoutStore(registry: .mock, defaults: defaults).state.unifiedProviderKinds, [.claude],
-                       "a provider saved by an earlier build stops unifying")
+        LayoutPersistence(defaults: defaults).save(LayoutState(unifiedProviderKinds: [.claude, .grok, .kimi]))
+        XCTAssertEqual(LayoutStore(registry: .mock, defaults: defaults).state.unifiedProviderKinds, [.claude, .grok],
+                       "kimi has no account here any more")
+    }
+
+    private func registry(_ counts: [(ProviderKind, Int)]) -> WidgetRegistry {
+        let providers = counts.flatMap { kind, count in (1...count).map { Provider(id: "\(kind.rawValue)@\($0)", kind: kind, accountLabel: "A\($0)") } }
+        return WidgetRegistry(providers: providers, descriptors: providers.map { $0.percent("weekly", "Weekly") })
+    }
+
+    func testEveryProviderWithAtLeastTwoAccountsCanBeUnifiedInDashboardOrder() {
+        let layout = LayoutStore(registry: registry([(.claude, 1), (.grok, 2), (.kimi, 2), (.codex, 1), (.other, 3)]), defaults: isolatedDefaults())
+        XCTAssertEqual(layout.unifiableKinds, [.grok, .kimi, .other])
+        XCTAssertEqual(LayoutStore(registry: registry([(.claude, 1), (.codex, 1)]), defaults: isolatedDefaults()).unifiableKinds, [])
+    }
+
+    func testUnifyingAProviderOtherThanClaudeAndChatGPTMergesItsAccounts() {
+        let layout = LayoutStore(registry: registry([(.claude, 1), (.grok, 2)]), defaults: isolatedDefaults())
+        XCTAssertTrue(layout.setUnifiesAccounts(true, of: .grok))
+        let families = DashboardFamily.make(groups: layout.displayGroups) { DashboardLine(descriptor: $0, data: $0.sample) }
+        XCTAssertEqual(families.map(\.isUnified), [false, true])
+        XCTAssertEqual(families.last?.accounts.first?.members.map(\.id), ["grok@1", "grok@2"])
+        XCTAssertEqual(DashboardAccount.unifiedID(for: .grok), "grok.unified")
+    }
+
+    func testAProviderDroppingToOneAccountKeepsItsChoiceButIsNotOfferedOrMerged() {
+        let defaults = isolatedDefaults()
+        LayoutStore(registry: registry([(.grok, 2)]), defaults: defaults).setUnifiesAccounts(true, of: .grok)
+        let layout = LayoutStore(registry: registry([(.grok, 1)]), defaults: defaults)
+        XCTAssertTrue(layout.unifiesAccounts(of: .grok))
+        XCTAssertEqual(layout.unifiableKinds, [])
+        let families = DashboardFamily.make(groups: layout.displayGroups) { DashboardLine(descriptor: $0, data: $0.sample) }
+        XCTAssertEqual(families.map(\.isUnified), [false])
     }
 }

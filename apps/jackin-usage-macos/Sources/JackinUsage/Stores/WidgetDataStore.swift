@@ -21,6 +21,8 @@ final class WidgetDataStore {
     private static let priorityBurningFastKey = "priorityBurningFast"
     private static let priorityUseItOrLoseItKey = "priorityUseItOrLoseIt"
     private static let paceMarksKey = "paceMarks"
+    static let spendLeadHoursKey = "jackinusage.alerts.spendLeadHours"
+    static let defaultSpendLeadHours = 24
 
     var snapshots: [String: ProviderSnapshot] = [:] {
         didSet { latchBurningFast() }
@@ -28,6 +30,8 @@ final class WidgetDataStore {
     private var inFlight: [String: Task<Result<ProviderSnapshot, RefreshFailure>, Never>] = [:]
     var refreshingProviderIDs: Set<String> { Set(inFlight.keys) }
     var lastRefreshAt: Date?
+    var spendFirst = SpendFirst.empty
+    var accountHealth: [String: AccountHealth] = [:]
 
     private(set) var failures: [String: RefreshFailure] = [:]
 
@@ -53,6 +57,12 @@ final class WidgetDataStore {
     var showsUseItOrLoseIt: Bool {
         didSet { defaults.set(showsUseItOrLoseIt, forKey: Self.priorityUseItOrLoseItKey) }
     }
+
+    var spendLeadHours: Int {
+        didSet { defaults.set(spendLeadHours, forKey: Self.spendLeadHoursKey) }
+    }
+
+    var spendLead: TimeInterval { TimeInterval(spendLeadHours) * 3600 }
 
     var showsPaceMarks: Bool {
         didSet { defaults.set(showsPaceMarks, forKey: Self.paceMarksKey) }
@@ -84,6 +94,7 @@ final class WidgetDataStore {
         self.showsBurningFast = defaults.bool(forKey: Self.priorityBurningFastKey, default: true)
         self.showsUseItOrLoseIt = defaults.bool(forKey: Self.priorityUseItOrLoseItKey, default: true)
         self.showsPaceMarks = defaults.bool(forKey: Self.paceMarksKey, default: false)
+        self.spendLeadHours = defaults.object(forKey: Self.spendLeadHoursKey) as? Int ?? Self.defaultSpendLeadHours
         self.snapshots = cache.load(for: registry.providers)
     }
 
@@ -99,6 +110,7 @@ final class WidgetDataStore {
         snapshots = next
         if removed { cache.save(next) }
         failures = failures.filter { ids.contains($0.key) }
+        accountHealth = accountHealth.filter { ids.contains($0.key) }
     }
 
     func refreshAll(force: Bool = false) async {
@@ -258,6 +270,12 @@ final class WidgetDataStore {
 
     func problem(for providerID: String) -> String? {
         notice(for: providerID) ?? (failures[providerID] == nil ? nil : stalenessHint(for: providerID))
+    }
+
+    func health(for providerID: String) -> AccountHealth? {
+        if let reported = accountHealth[providerID] { return reported }
+        guard let message = problem(for: providerID) else { return nil }
+        return AccountHealth(providerID: providerID, outcome: .failed(message: message, recovery: .retryOrWait, retryAt: nil))
     }
 
     func stalenessHint(for providerID: String) -> String? {

@@ -10,17 +10,16 @@ struct PriorityItem: Identifiable {
         case burningFast(runway: TimeInterval)
         case usedUp(resetsAt: Date?)
         case emptyBalance
-        case useItOrLoseIt(resetsAt: Date)
 
-        enum Section { case runningOut, usedUp, useItOrLoseIt }
+        enum Section { case runningOut, usedUp }
 
-        init?(_ line: DashboardLine, now: Date, burningFast: BurningFast?, useItOrLoseIt: Bool) {
+        init?(_ line: DashboardLine, now: Date, burningFast: BurningFast?) {
             let data = line.data
             if line.descriptor.balance(in: data)?.number == 0 {
                 self = .emptyBalance
                 return
             }
-            guard data.hasData, data.isBounded else { return nil }
+            guard data.hasData, data.isBounded, !data.isRolledOver else { return nil }
             if data.isSpent {
                 self = .usedUp(resetsAt: data.resetsAt)
                 return
@@ -33,14 +32,13 @@ struct PriorityItem: Identifiable {
                 self = .burningFast(runway: runway)
                 return
             }
-            guard useItOrLoseIt, PaceNotificationLogic.isUnusedNearReset(data, now: now), let resetsAt = data.resetsAt else { return nil }
-            self = .useItOrLoseIt(resetsAt: resetsAt)
+            return nil
         }
 
         var severity: WidgetData.MeterSeverity {
             switch self {
             case .low(let severity, _, _): severity
-            case .burningFast, .useItOrLoseIt: .normal
+            case .burningFast: .normal
             case .usedUp, .emptyBalance: .critical
             }
         }
@@ -49,7 +47,6 @@ struct PriorityItem: Identifiable {
             switch self {
             case .low, .burningFast: .runningOut
             case .usedUp, .emptyBalance: .usedUp
-            case .useItOrLoseIt: .useItOrLoseIt
             }
         }
 
@@ -59,7 +56,6 @@ struct PriorityItem: Identifiable {
             case .low(_, let remaining, nil): (1, remaining)
             case .usedUp(let resetsAt): (2, resetsAt?.timeIntervalSinceReferenceDate ?? .infinity)
             case .emptyBalance: (2, .infinity)
-            case .useItOrLoseIt(let resetsAt): (3, resetsAt.timeIntervalSinceReferenceDate)
             }
         }
     }
@@ -67,6 +63,7 @@ struct PriorityItem: Identifiable {
     let provider: Provider
     let line: DashboardLine
     let reason: Reason
+    var isDimmed = false
     var id: String { line.id }
     var data: WidgetData { line.data }
 
@@ -75,12 +72,6 @@ struct PriorityItem: Identifiable {
               runway < resetsAt.timeIntervalSince(now), let duration = Formatters.duration(from: now, to: now.addingTimeInterval(runway))
         else { return nil }
         return String(localized: "Out in \(duration)")
-    }
-
-    func resetsInText(now: Date) -> String? {
-        guard case .useItOrLoseIt(let resetsAt) = reason, let duration = Formatters.duration(from: now, to: resetsAt)
-        else { return nil }
-        return String(localized: "Resets in \(duration)")
     }
 
     func usedUpNote(now: Date) -> String? {
@@ -99,51 +90,54 @@ struct PriorityBoard {
     }
 
     enum ReadStatus {
-        case waiting, current, unavailable(String)
+        case waiting, current
     }
 
-    struct AccountNotice: Identifiable {
+    struct AccountEntry: Identifiable, Equatable {
         let provider: Provider
-        let message: String
-        var id: String { provider.id }
+        let attention: AccountAttention
+        var id: String { attention.id }
     }
 
+    let spendFirst: SpendFirst
     let attention: [PriorityItem]
     let usedUp: [PriorityItem]
-    let useItOrLoseIt: [PriorityItem]
-    let notices: [AccountNotice]
+    let needsAttention: [AccountEntry]
+    let notes: [AccountEntry]
     let waiting: [Provider]
     let summary: Summary
     let showsClearRow: Bool
 
     static func make(
-        accounts: [DashboardAccount], burningFast: BurningFast? = nil,
-        useItOrLoseIt: Bool = false, now: Date,
+        accounts: [DashboardAccount], burningFast: BurningFast? = nil, spendFirst: SpendFirst = .empty,
+        health: [AccountHealth] = [], now: Date,
         status: (DashboardAccount) -> ReadStatus = { $0.lines.contains(where: \.data.hasData) ? .current : .waiting }
     ) -> PriorityBoard {
         let lines = accounts.flatMap { account in account.lines.map { (account.provider, $0) } }
+        let dimmed = Set(health.filter(\.dimsReadings).map(\.providerID))
         let ranked = lines.compactMap { provider, line in
-            PriorityItem.Reason(line, now: now, burningFast: burningFast, useItOrLoseIt: useItOrLoseIt).map {
-                PriorityItem(provider: provider, line: line, reason: $0)
+            PriorityItem.Reason(line, now: now, burningFast: burningFast).map { reason in
+                let owners = line.members.isEmpty ? [provider.id] : line.members.map(\.provider.id)
+                return PriorityItem(provider: provider, line: line, reason: reason, isDimmed: owners.allSatisfy(dimmed.contains))
             }
         }.enumerated().sorted { lhs, rhs in
             let (left, right) = (lhs.element.reason.rank, rhs.element.reason.rank)
             return (left.tier, left.closeness, lhs.offset) < (right.tier, right.closeness, rhs.offset)
         }.map(\.element)
 
+        let healthByID = Dictionary(health.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
         var waiting: [Provider] = []
-        var notices: [AccountNotice] = []
+        var entries: [AccountEntry] = []
         for account in accounts.flatMap({ $0.members.isEmpty ? [$0] : $0.members }) {
-            switch status(account) {
-            case .waiting: waiting.append(account.provider)
-            case .unavailable(let message): notices.append(AccountNotice(provider: account.provider, message: message))
-            case .current: break
-            }
+            let attention = healthByID[account.id].flatMap { AccountAttention.make($0, now: now) }
+            if let attention { entries.append(AccountEntry(provider: account.provider, attention: attention)) }
+            if case .waiting = status(account), attention?.countsAsAttention != true { waiting.append(account.provider) }
         }
+        let needsAttention = entries.filter(\.attention.countsAsAttention)
         let awaitingUsage = accounts.isEmpty || !waiting.isEmpty
-        let summary: Summary = if !ranked.isEmpty {
+        let summary: Summary = if !ranked.isEmpty || !spendFirst.isEmpty {
             .listed
-        } else if !notices.isEmpty {
+        } else if !needsAttention.isEmpty {
             .unavailable
         } else if awaitingUsage {
             .waitingForUsage
@@ -154,11 +148,10 @@ struct PriorityBoard {
         }
         let runningOut = ranked.filter { $0.reason.section == .runningOut }
         return PriorityBoard(
-            attention: runningOut,
-            usedUp: ranked.filter { $0.reason.section == .usedUp },
-            useItOrLoseIt: ranked.filter { $0.reason.section == .useItOrLoseIt },
-            notices: notices, waiting: waiting, summary: summary,
-            showsClearRow: !awaitingUsage && notices.isEmpty && runningOut.isEmpty
+            spendFirst: spendFirst, attention: runningOut, usedUp: ranked.filter { $0.reason.section == .usedUp },
+            needsAttention: needsAttention, notes: entries.filter { !$0.attention.countsAsAttention },
+            waiting: waiting, summary: summary,
+            showsClearRow: !awaitingUsage && needsAttention.isEmpty && runningOut.isEmpty
         )
     }
 
@@ -168,14 +161,14 @@ struct PriorityBoard {
 extension WidgetDataStore {
     func priorityBoard(in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
         let accounts = accounts(in: groups)
+        let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
+        let health = members.compactMap { health(for: $0.id) }.map { hidingEmails ? $0.hidingMessage : $0 }
+        let spend = showsUseItOrLoseIt ? (hidingEmails ? spendFirst.hidingAccounts() : spendFirst) : .empty
         return PriorityBoard.make(
             accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
-            useItOrLoseIt: showsUseItOrLoseIt, now: now
+            spendFirst: spend, health: health, now: now
         ) { account in
-            if let message = self.problem(for: account.id) {
-                return .unavailable(hidingEmails ? String(localized: "Current usage unavailable.") : message)
-            }
-            return self.snapshots[account.id] == nil ? .waiting : .current
+            self.snapshots[account.id] == nil ? .waiting : .current
         }
     }
 }

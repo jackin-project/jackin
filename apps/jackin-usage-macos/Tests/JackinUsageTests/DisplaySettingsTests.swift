@@ -35,7 +35,7 @@ final class DisplaySettingsTests: QuietWindowTestCase {
         let tabs: [(SettingsTab, [String])] = [
             (.alerts, [
                 "When a limit turns into a priority", "When a limit turns critically low", "Will run out before it resets",
-                "Over 50% left a day before its reset",
+                "A spend deadline is close",
             ]),
             (.advanced, [
                 "Hide usage and account names from screen recordings", "Share additional anonymous usage stats that tell the team where to improve.",
@@ -65,9 +65,14 @@ final class DisplaySettingsTests: QuietWindowTestCase {
         XCTAssertTrue(LayoutStore(registry: container.layout.registry, defaults: defaults).menuBarPriorityOnly)
     }
 
-    func testUnifyAccountsHasASwitchForClaudeAndChatGPTThatTheProviderMenuSharesAndThatIsSaved() async throws {
+    func testUnifyAccountsHasASwitchForEachProviderWithTwoAccountsThatTheProviderMenuSharesAndThatIsSaved() async throws {
         let defaults = isolatedDefaults()
-        let (container, window, host) = showSettings(.display, defaults: defaults)
+        let accounts = [
+            Account(kind: .claude, label: "Personal"), Account(kind: .claude, label: "Work"),
+            Account(kind: .codex, label: "Home"), Account(kind: .codex, label: "Office"), Account(kind: .grok, label: "Solo"),
+        ]
+        let seeded = await containerWith(accounts: accounts, defaults: defaults)
+        let (container, window, host) = showSettings(.display, defaults: defaults, container: seeded)
         defer { window.close() }
         func unifySwitches() -> [(label: String, isOn: Bool, node: NSObject)] {
             let all = accessibilityNodes(in: host)
@@ -80,7 +85,7 @@ final class DisplaySettingsTests: QuietWindowTestCase {
             }
         }
         try await waitUntil { unifySwitches().count == 2 }
-        XCTAssertEqual(unifySwitches().map(\.label), ["Claude", "ChatGPT"])
+        XCTAssertEqual(unifySwitches().map(\.label), ["Claude", "Codex"])
         XCTAssertEqual(unifySwitches().map(\.isOn), [false, false], "both start off")
 
         container.layout.setUnifiesAccounts(true, of: .claude)
@@ -157,11 +162,11 @@ final class DisplaySettingsTests: QuietWindowTestCase {
     }
 
     private func showSettings(
-        _ tab: SettingsTab, defaults: UserDefaults? = nil, notifications: AppNotifications = .shared
+        _ tab: SettingsTab, defaults: UserDefaults? = nil, notifications: AppNotifications = .shared, container: AppContainer? = nil
     ) -> (AppContainer, NSWindow, NSView) {
         useAccessibilityTree()
         let defaults = defaults ?? isolatedDefaults()
-        let container = makeContainer(defaults: defaults)
+        let container = container ?? makeContainer(defaults: defaults)
         container.popover.screen = .settings
         container.popover.settingsTab = tab
         let settings = SettingsScreen(notifications: notifications)

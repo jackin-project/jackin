@@ -32,7 +32,7 @@ extension PaceMilestone {
         case .critical: return String(localized: "\(limits.critical)% or less left for this window.")
         case .warning: return String(localized: "\(limits.warning)% or less left for this window.")
         case .burningFast: return String(localized: "May run out before the limit resets.")
-        case .useItOrLoseIt: return String(localized: "Over 50% left, resets in under 24 hours.")
+        case .useItOrLoseIt: return String(localized: "Spend it before its deadline.")
         }
     }
 }
@@ -55,7 +55,6 @@ enum PaceNotificationLogic {
         state: WidgetData.MeterState,
         severity: WidgetData.MeterSeverity,
         resetsAt: Date?,
-        unusedNearReset: Bool,
         previous: NotificationState,
         now: Date
     ) -> Transition {
@@ -70,7 +69,7 @@ enum PaceNotificationLogic {
             next.primed = true
             next.wasRunningOut = isRunningOut
             next.previousSeverity = severity
-            next.firedMilestones = unusedNearReset ? [.useItOrLoseIt] : []
+            next.firedMilestones = []
             return Transition(fire: [], newState: next)
         }
 
@@ -91,8 +90,6 @@ enum PaceNotificationLogic {
         if severity == .normal { next.firedMilestones.remove(.warning) }
         next.previousSeverity = severity
 
-        if unusedNearReset { candidate(.useItOrLoseIt) }
-
         return Transition(fire: fire, newState: next)
     }
 
@@ -105,15 +102,6 @@ enum PaceNotificationLogic {
         }
         next.resetsAt = resetsAt ?? previous.resetsAt
         return next
-    }
-
-    static let useItOrLoseItLead: TimeInterval = 24 * 60 * 60
-
-    static func isUnusedNearReset(_ data: WidgetData, now: Date) -> Bool {
-        guard data.hasData, data.kind != .dollars, let resetsAt = data.resetsAt,
-              let periodDurationMs = data.periodDurationMs, periodDurationMs > MetricPeriod.dayMs else { return false }
-        let untilReset = resetsAt.timeIntervalSince(now)
-        return untilReset > 0 && untilReset <= useItOrLoseItLead && Int((data.remainingFraction * 100).rounded()) > 50
     }
 
     static let resetWindowJitterTolerance: TimeInterval = 1

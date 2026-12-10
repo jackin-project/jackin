@@ -9,7 +9,6 @@ import XCTest
 final class QuotaNotificationEvaluatorTests: XCTestCase {
     private let day: TimeInterval = 24 * 60 * 60
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
-    private var reset: Date { start.addingTimeInterval(day + 3600) }
 
     private static let provider = Provider(id: "test", kind: .claude)
 
@@ -30,10 +29,6 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
 
     private func session(used: Double) -> WidgetData {
         limit("Session", used: used, resetsAt: start.addingTimeInterval(0.7 * day))
-    }
-
-    private func weekly(used: Double, resetsAt: Date? = nil, periodMs: Int? = MetricPeriod.weekMs) -> WidgetData {
-        limit("Weekly", used: used, resetsAt: resetsAt ?? reset, periodMs: periodMs)
     }
 
     private func evaluate(_ readings: [(provider: Provider, data: WidgetData)], at now: Date? = nil) async {
@@ -146,50 +141,137 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.count, 2, "failed delivery should retry on the next tick")
     }
 
-    func testFiresAtTwentyFourHoursWithOverHalfLeft() {
-        let atLead = reset.addingTimeInterval(-day)
-        XCTAssertTrue(PaceNotificationLogic.isUnusedNearReset(weekly(used: 49), now: atLead))
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 49), now: atLead.addingTimeInterval(-1)),
-                       "more than 24 hours before the reset")
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 50), now: atLead),
-                       "exactly half left is not over half")
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 49), now: reset),
-                       "the window already reset")
+    private let spendNow = SpendFirstFixture.generatedAt
+    private var spendLead: TimeInterval { day }
+    private var rankOne: SpendFirstRow { SpendFirstFixture.rows[0] }
+
+    private func spendRow(
+        rank: Int = 1, deadlineIn seconds: TimeInterval, account: UUID = UUID(), label: String = "user6@example.com"
+    ) -> SpendFirstRow {
+        SpendFirstRow(
+            rank: rank, parallelCount: 1, account: account, providerName: "Claude", accountLabel: label, spendable: "Weekly 45% used",
+            deadline: "in 15h 28m · 23:59", deadlineAt: spendNow.addingTimeInterval(seconds), run: "now", recommendation: "1. Burn weekly first"
+        )
     }
 
-    func testSkipsSessionAndDailyWindows() {
-        let soon = reset.addingTimeInterval(-3600)
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 10, periodMs: MetricPeriod.sessionMs), now: soon))
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 10, periodMs: MetricPeriod.dayMs), now: soon))
-        XCTAssertFalse(PaceNotificationLogic.isUnusedNearReset(weekly(used: 10, periodMs: nil), now: soon))
-        XCTAssertTrue(PaceNotificationLogic.isUnusedNearReset(weekly(used: 10, periodMs: MetricPeriod.monthMs), now: soon))
+    private func spend(_ rows: SpendFirstRow..., at now: Date? = nil, isOn: Bool = true, lead: TimeInterval? = nil) async {
+        await evaluator.evaluateSpend(SpendFirst(rows), lead: lead ?? spendLead, isOn: isOn, now: now ?? spendNow)
     }
 
-    func testFiresOncePerWindowAndReArmsOnTheNextWindow() async {
-        on = [.useItOrLoseIt]
-        await evaluate(weekly(used: 20))
-        XCTAssertTrue(posts.isEmpty, "more than 24 hours before the reset")
-
-        await evaluate(weekly(used: 20), at: reset.addingTimeInterval(-day))
-        XCTAssertEqual(posts.map(\.idPrefix), ["test.useItOrLoseIt"])
-        XCTAssertEqual(posts.first?.title, "Use It or Lose It")
-        XCTAssertEqual(posts.first?.subtitle, "Claude Weekly")
-        XCTAssertEqual(posts.first?.body, "Over 50% left, resets in under 24 hours.")
-
-        await evaluate(weekly(used: 30), at: reset.addingTimeInterval(-3600))
-        XCTAssertEqual(posts.count, 1, "once per reset window")
-
-        let nextReset = reset.addingTimeInterval(7 * day)
-        await evaluate(weekly(used: 0, resetsAt: nextReset), at: reset.addingTimeInterval(60))
-        XCTAssertEqual(posts.count, 1)
-        await evaluate(weekly(used: 40, resetsAt: nextReset), at: nextReset.addingTimeInterval(-3600))
-        XCTAssertEqual(posts.count, 2, "a new window re-arms it")
-    }
-
-    func testColdStartInsideTheLastDayPrimesWithoutFiring() async {
-        on = [.useItOrLoseIt]
-        await evaluate(weekly(used: 20), at: reset.addingTimeInterval(-3600))
-        await evaluate(weekly(used: 20), at: reset.addingTimeInterval(-1800))
+    func testASpendEntryAlreadyInsideTheWindowIsSilentAtLaunch() async {
+        await spend(spendRow(deadlineIn: 3600))
+        await spend(spendRow(deadlineIn: 3600))
         XCTAssertTrue(posts.isEmpty)
+    }
+
+    func testSpendAlertFiresWhenTheDeadlineEntersTheLeadWindow() async {
+        let row = spendRow(deadlineIn: 90_000)
+        await spend(row)
+        XCTAssertTrue(posts.isEmpty)
+
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts.first?.idPrefix, "spend.\(row.account.uuidString)")
+        XCTAssertEqual(posts.first?.title, "Use It or Lose It")
+        XCTAssertEqual(posts.first?.subtitle, "Claude user6@example.com")
+        XCTAssertEqual(posts.first?.body, "Weekly 45% used · in 15h 28m · 23:59")
+    }
+
+    func testTheSpendBoundaryIsInclusive() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-day - 1))
+        XCTAssertTrue(posts.isEmpty)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.count, 1)
+    }
+
+    func testOnlyRankOneSpendEntriesFire() async {
+        let first = spendRow(deadlineIn: 200_000)
+        let second = spendRow(rank: 2, deadlineIn: 200_000)
+        await spend(first, second)
+        await spend(first, second, at: first.deadlineAt.addingTimeInterval(-3600))
+        XCTAssertEqual(posts.map(\.idPrefix), ["spend.\(first.account.uuidString)"])
+    }
+
+    func testASpendWindowFiresOnceAndAgainForANewDeadline() async {
+        let account = UUID()
+        let row = spendRow(deadlineIn: 200_000, account: account)
+        await spend(row)
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside)
+        await spend(row, at: inside.addingTimeInterval(60))
+        XCTAssertEqual(posts.count, 1)
+
+        let next = spendRow(deadlineIn: 200_000 + 7 * day, account: account)
+        await spend(next, at: inside.addingTimeInterval(120))
+        XCTAssertEqual(posts.count, 1, "outside the window")
+        await spend(next, at: next.deadlineAt.addingTimeInterval(-3600))
+        XCTAssertEqual(posts.count, 2)
+    }
+
+    func testASwitchedOffSpendAlertIsNotConsumed() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside, isOn: false)
+        XCTAssertTrue(posts.isEmpty)
+        await spend(row, at: inside, isOn: true)
+        XCTAssertEqual(posts.count, 1)
+    }
+
+    func testAnUndeliveredSpendAlertRetriesNextPass() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        delivers = false
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside)
+        await spend(row, at: inside)
+        XCTAssertEqual(posts.count, 2)
+        delivers = true
+        await spend(row, at: inside)
+        await spend(row, at: inside)
+        XCTAssertEqual(posts.count, 3)
+    }
+
+    func testAPastSpendDeadlineNeverFires() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(1))
+        XCTAssertTrue(posts.isEmpty)
+    }
+
+    func testTheSpendLeadFollowsTheSetting() async {
+        let row = spendRow(deadlineIn: 13 * 3600)
+        await spend(row, lead: 6 * 3600)
+        await spend(row, lead: 6 * 3600)
+        XCTAssertTrue(posts.isEmpty)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-5 * 3600), lead: 6 * 3600)
+        XCTAssertEqual(posts.count, 1)
+    }
+
+    func testAnEmptyFirstPassDoesNotConsumeTheLaunchBaseline() async {
+        await evaluator.evaluateSpend(.empty, lead: spendLead, isOn: true, now: spendNow)
+        await spend(spendRow(deadlineIn: 3600))
+        await spend(spendRow(deadlineIn: 3600))
+        XCTAssertTrue(posts.isEmpty, "the first entries seen prime silently")
+    }
+
+    func testTheSpendLeadDefaultsToADayAndSurvivesARelaunch() {
+        let defaults = isolatedDefaults()
+        let store = WidgetDataStore.forTesting([], defaults: defaults)
+        XCTAssertEqual(store.spendLead, day)
+        store.spendLeadHours = 6
+        XCTAssertEqual(WidgetDataStore.forTesting([], defaults: defaults).spendLead, 6 * 3600)
+    }
+
+    func testTheFixtureLeadRowFiresAtTheDefaultThreshold() async {
+        let row = rankOne
+        XCTAssertEqual(row.deadlineAt.timeIntervalSince(spendNow), 50_247)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-2 * day))
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts.first?.subtitle, "Claude user6@example.com")
+        XCTAssertEqual(posts.first?.body, "Weekly 53% used · in 13h 57m · 23:59")
     }
 }

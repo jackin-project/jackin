@@ -10,7 +10,6 @@ struct PopoverFooter: View {
     @Environment(PopoverState.self) private var popover
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(LayoutStore.self) private var layout
-    @Environment(\.colorScheme) private var colorScheme
     let screen: PopoverScreen
 
     @ViewBuilder
@@ -22,7 +21,7 @@ struct PopoverFooter: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
                         if !layout.displayGroups.isEmpty { customizeButton }
-                    } else if liveBoard.hasRows {
+                    } else if !liveBoard.spendFirst.isEmpty {
                         copyPriorityButton
                     }
                     optionsMenu
@@ -54,9 +53,8 @@ struct PopoverFooter: View {
 
     private var copyPriorityButton: some View {
         Button {
-            guard ShareCardRenderer.copy(PriorityShareCard(
-                board: liveBoard, now: Date(), appearance: colorScheme, blursAccountNames: container.hideFromScreenShare.isEnabled
-            ), named: "priority") else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(liveBoard.spendFirst.copyText, forType: .string)
             popover.shareNotice.present()
         } label: {
             Image(systemName: "doc.on.doc")
@@ -66,7 +64,7 @@ struct PopoverFooter: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Copy Priority Screenshot")
+        .accessibilityLabel("Copy Priority")
     }
 
     private var customizeButton: some View {

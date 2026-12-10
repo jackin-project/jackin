@@ -78,6 +78,7 @@ final class PopoverState {
     var popoverShown = false
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
+    @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalActionRunner()
 
     @discardableResult
     func back() -> Bool {

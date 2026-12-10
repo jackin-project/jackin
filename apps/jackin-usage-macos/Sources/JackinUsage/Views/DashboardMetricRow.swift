@@ -31,6 +31,7 @@ struct DashboardMetricRow: View {
                         .frame(width: DashboardGrid.valueWidth, alignment: .trailing)
                     resetText(reset, isUsedUp: isUsedUp)
                         .frame(width: model.showsClockTimes ? DashboardGrid.clockResetWidth : DashboardGrid.resetWidth, alignment: .trailing)
+                        .overlay(alignment: .leading) { rolledOverGlyph }
                 }
                 .opacity(model.isFaded ? 0.5 : 1)
             case .value(let text, let detail, let severity):
@@ -71,6 +72,16 @@ struct DashboardMetricRow: View {
                 .lineLimit(1)
                 .allowsTightening(true)
                 .minimumScaleFactor(0.75)
+        }
+    }
+
+    @ViewBuilder
+    private var rolledOverGlyph: some View {
+        if model.isRolledOver {
+            Image(systemName: "clock")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .hoverTooltip(WidgetData.rolledOverTooltip)
         }
     }
 

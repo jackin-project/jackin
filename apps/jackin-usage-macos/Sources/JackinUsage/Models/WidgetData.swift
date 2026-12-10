@@ -7,6 +7,7 @@ import Foundation
 struct WidgetData: Hashable {
     static let noDataValue = "—"
     static let noDataDetail = String(localized: "No data")
+    static let rolledOverTooltip = String(localized: "This window reset after the last read; refresh to update")
 
     var title: String
     let kind: MetricKind
@@ -26,6 +27,7 @@ struct WidgetData: Hashable {
     var values: [MetricValue] = []
     var startsOnFirstUse = false
     var showsPaceMarks = true
+    var isRolledOver = false
 
     var isBounded: Bool { limit != nil }
 

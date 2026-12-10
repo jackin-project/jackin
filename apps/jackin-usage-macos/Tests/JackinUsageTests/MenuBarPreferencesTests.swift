@@ -52,6 +52,7 @@ final class MenuBarPreferencesTests: XCTestCase {
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
         data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 70), .percent("Weekly", 96)])
         data.snapshots["codex"] = ProviderSnapshot(provider: MockData.codex, plan: nil, lines: [.percent("Session", 10)])
+        XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: true, in: data.accounts(in: initial.displayGroups)))
         XCTAssertTrue(initial.setMenuBar(["claude.weekly"], shown: false, in: data.accounts(in: initial.displayGroups)))
         let layout = LayoutStore(registry: .mock, defaults: defaults)
         XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
@@ -66,26 +67,17 @@ final class MenuBarPreferencesTests: XCTestCase {
         XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
     }
 
-    func testPriorityOnlyKeepsDashboardOrderAcrossSpentAndTimeBasedReadings() {
+    func testPriorityOnlyKeepsDashboardOrderAcrossSpentAndRunningOutReadings() {
         let defaults = isolatedDefaults()
         let layout = LayoutStore(registry: .mock, defaults: defaults)
         let data = WidgetDataStore.forTesting([], registry: .mock, defaults: defaults)
-        let now = Date()
-        data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [
-            .percent("Session", 100),
-            .progress(label: "Weekly", used: 15, limit: 100, format: .percent,
-                      resetsAt: now.addingTimeInterval(25 * 3600), periodDurationMs: MetricPeriod.weekMs)
-        ])
+        data.snapshots["claude"] = ProviderSnapshot(provider: MockData.claude, plan: nil, lines: [.percent("Session", 100), .percent("Weekly", 80)])
         data.snapshots["codex"] = ProviderSnapshot(provider: MockData.codex, plan: nil, lines: [.percent("Session", 91)])
         layout.setMenuBar(["claude.weekly"], shown: true, in: data.accounts(in: layout.displayGroups))
         layout.menuBarPriorityOnly = true
-        func ids(_ offset: TimeInterval) -> [String] {
-            data.menuBarItems(using: layout, now: now.addingTimeInterval(offset)).map(\.id)
-        }
-        XCTAssertEqual(ids(0), ["claude.session", "codex.session"])
-        XCTAssertEqual(ids(7200), ["claude.session", "claude.weekly", "codex.session"])
-        data.showsUseItOrLoseIt = false
-        XCTAssertEqual(ids(7200), ["claude.session", "codex.session"])
+        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "claude.weekly", "codex.session"])
+        data.priorityLimits.warning = 15
+        XCTAssertEqual(data.menuBarItems(using: layout).map(\.id), ["claude.session", "codex.session"])
     }
 
     func testHidingAReadingKeepsItsMenuBarChoiceForUndoAndUnhide() {
