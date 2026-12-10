@@ -546,7 +546,7 @@ fn spend_plan_covers_branch2_blocker_cleared_buffer_multistep_stale_and_reset_nu
 
 fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
     let p_b2_now = find_plan(plans, "b2-now")?;
-    assert_eq!(p_b2_now.phases.len(), 3);
+    assert_eq!(p_b2_now.phases.len(), 4);
     assert_phase(
         &p_b2_now.phases[0],
         &phase(
@@ -561,6 +561,17 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
     assert_phase(
         &p_b2_now.phases[1],
         &phase(
+            ScheduleActionKind::Burn,
+            SCHEDULE_NOW,
+            Some(sat(2 * DAY)),
+            Some(2.08),
+            None,
+            "Burn weekly to cap at ~2.1%/h before Sat 08:30",
+        ),
+    );
+    assert_phase(
+        &p_b2_now.phases[2],
+        &phase(
             ScheduleActionKind::RedeemReset,
             SCHEDULE_NOW,
             Some(sat(2 * DAY)),
@@ -570,7 +581,7 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
         ),
     );
     assert_phase(
-        &p_b2_now.phases[2],
+        &p_b2_now.phases[3],
         &phase(
             ScheduleActionKind::Burn,
             SCHEDULE_NOW,
@@ -636,9 +647,9 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
             ScheduleActionKind::Burn,
             SCHEDULE_NOW,
             Some(sat(3 * HOUR)),
-            Some(70.0),
+            Some(33.33),
             None,
-            "Burn weekly at ~70.0%/h until Today 11:30",
+            "Burn weekly at ~33.3%/h until Today 11:30",
         ),
     );
 
@@ -1297,22 +1308,34 @@ fn spend_plan_preserves_distinct_reset_numbers_for_same_expiry_and_multipool() -
 
     let plans = spend_plan(&view);
     let p_pair = find_plan(&plans, "same-expiry-pair")?;
-    let pair_resets: Vec<Option<usize>> = p_pair
+    let pair_sequence: Vec<(ScheduleActionKind, Option<usize>)> = p_pair
         .phases
         .iter()
-        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
-        .map(|phase| phase.reset_number)
+        .map(|phase| (phase.kind, phase.reset_number))
         .collect();
-    assert_eq!(pair_resets, vec![Some(3), Some(4)]);
+    assert_eq!(
+        pair_sequence,
+        vec![
+            (ScheduleActionKind::RedeemReset, Some(3)),
+            (ScheduleActionKind::Burn, None),
+            (ScheduleActionKind::RedeemReset, Some(4)),
+            (ScheduleActionKind::Burn, None),
+        ]
+    );
 
     let p_single = find_plan(&plans, "single-only")?;
-    let single_resets: Vec<Option<usize>> = p_single
+    let single_sequence: Vec<(ScheduleActionKind, Option<usize>)> = p_single
         .phases
         .iter()
-        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
-        .map(|phase| phase.reset_number)
+        .map(|phase| (phase.kind, phase.reset_number))
         .collect();
-    assert_eq!(single_resets, vec![Some(3)]);
+    assert_eq!(
+        single_sequence,
+        vec![
+            (ScheduleActionKind::RedeemReset, Some(3)),
+            (ScheduleActionKind::Burn, None),
+        ]
+    );
 
     let p_ag = find_plan(&plans, "ag-shared-bucket")?;
     let mut ag_resets: Vec<Option<usize>> = p_ag
@@ -1323,6 +1346,67 @@ fn spend_plan_preserves_distinct_reset_numbers_for_same_expiry_and_multipool() -
         .collect();
     ag_resets.sort();
     assert_eq!(ag_resets, vec![Some(1), Some(2)]);
+
+    Ok(())
+}
+
+#[test]
+fn spend_plan_recomputes_post_redemption_burn_pace_after_blocker_clear() -> super::Result<()> {
+    let blocker_cleared = s_account(
+        32,
+        "blocker-cleared",
+        vec![s_reset("full", sat(2 * HOUR), 0)],
+        vec![
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(5 * HOUR))
+            },
+            s_meter("Weekly", Role::Overall, 0.99, sat(3 * HOUR)),
+        ],
+    );
+    let unblocked_colliding = s_account(
+        33,
+        "unblocked-colliding",
+        vec![s_reset("weekly", sat(2 * HOUR), 0)],
+        vec![s_meter("Weekly", Role::Overall, 0.99, sat(3 * HOUR))],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![blocker_cleared, unblocked_colliding],
+    )]);
+    let plans = spend_plan(&view);
+
+    let p_cleared = find_plan(&plans, "blocker-cleared")?;
+    assert_eq!(p_cleared.phases.len(), 2);
+    assert_eq!(p_cleared.phases[0].kind, ScheduleActionKind::RedeemReset);
+    assert_eq!(p_cleared.phases[0].reset_number, Some(1));
+    assert_eq!(p_cleared.phases[1].kind, ScheduleActionKind::Burn);
+    assert_eq!(p_cleared.phases[1].target_pct_per_hour, Some(33.33));
+    assert!(
+        p_cleared.phases[1].summary.contains("~33.3%/h"),
+        "{}",
+        p_cleared.phases[1].summary
+    );
+    assert!(
+        !p_cleared.phases[1].summary.contains("~0.5%/h"),
+        "{}",
+        p_cleared.phases[1].summary
+    );
+
+    let p_colliding = find_plan(&plans, "unblocked-colliding")?;
+    assert_eq!(p_colliding.phases.len(), 3);
+    assert_eq!(p_colliding.phases[0].kind, ScheduleActionKind::Burn);
+    assert_eq!(p_colliding.phases[0].target_pct_per_hour, Some(0.5));
+    assert!(
+        p_colliding.phases[0].summary.contains("~0.5%/h"),
+        "{}",
+        p_colliding.phases[0].summary
+    );
+    assert_eq!(p_colliding.phases[1].kind, ScheduleActionKind::RedeemReset);
+    assert_eq!(p_colliding.phases[1].reset_number, Some(1));
+    assert_eq!(p_colliding.phases[2].kind, ScheduleActionKind::Burn);
 
     Ok(())
 }
