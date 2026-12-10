@@ -929,6 +929,22 @@ let t = x / 2 // trailing
     }
 
     #[test]
+    fn a_sh_file_with_an_unsupported_shebang_is_a_comments_violation() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("scripts/tool.sh", "#!/usr/bin/env python3\nx=1\n")?;
+        fixture.write("scripts/ok.sh", "#!/bin/bash\nx=1\n")?;
+        assert_eq!(
+            check_messages(&fixture)?,
+            [(
+                Some(1),
+                "unsupported shebang: use one of the six allowed shell shebangs or delete line 1"
+                    .to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn the_unsupported_shebang_message_names_the_remedy() -> TestResult {
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write("scripts/tool", "#!/usr/bin/env -P /x/sh swift\n")?;

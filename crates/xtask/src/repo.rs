@@ -398,10 +398,20 @@ fn relative(path: &Path, root: &Path) -> Result<PathBuf, CiError> {
             root.display()
         ))
     })?;
-    let parts: Vec<_> = stripped
+    let parts = stripped
         .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
+        .map(|part| {
+            part.as_os_str()
+                .to_str()
+                .ok_or_else(|| CiError::NotUtf8Path {
+                    path: path
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .escape_ascii()
+                        .to_string(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(PathBuf::from(parts.join("/")))
 }
 
@@ -447,6 +457,12 @@ fn shebang_kind(bytes: &[u8]) -> Option<FileKind> {
     )
 }
 
+fn tracked_path(entry: &[u8]) -> Result<&str, CiError> {
+    std::str::from_utf8(entry).map_err(|_| CiError::NotUtf8Path {
+        path: entry.escape_ascii().to_string(),
+    })
+}
+
 fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
     let output = capture(
         without_git_env(&mut Command::new("git"))
@@ -466,10 +482,11 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
     }
     let mut files = Vec::new();
     for entry in output.stdout.split(|&byte| byte == 0) {
-        let Ok(path) = std::str::from_utf8(entry) else {
+        if entry.is_empty() {
             continue;
-        };
-        if path.is_empty() || is_skipped(path) {
+        }
+        let path = tracked_path(entry)?;
+        if is_skipped(path) {
             continue;
         }
         let absolute = root.join(path);
@@ -478,6 +495,7 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
         }
         let bytes = normalize(&fs::read(&absolute)?);
         let kind = match FileKind::of(path) {
+            Some(FileKind::Shell) => shebang_kind(&bytes).unwrap_or(FileKind::Shell),
             Some(kind) => kind,
             None => match shebang_kind(&bytes) {
                 Some(kind) => kind,
@@ -500,9 +518,31 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileKind, Repo, RepoFile};
+    use super::{FileKind, Repo, RepoFile, tracked_path};
     use crate::checks::{Check, CommentsCheck, ErrorsCheck};
+    use crate::ci::CiError;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_tracked_path_that_is_not_utf8_is_an_error_naming_it_escaped() {
+        for (raw, escaped) in [
+            (&b"scripts/a\xff.swift"[..], "scripts/a\\xff.swift"),
+            (&b"scripts/a\xff.sh"[..], "scripts/a\\xff.sh"),
+            (&b"scripts/tool\xff"[..], "scripts/tool\\xff"),
+        ] {
+            let entry = OsStr::from_bytes(raw).as_bytes();
+            match tracked_path(entry) {
+                Err(CiError::NotUtf8Path { path }) => assert_eq!(path, escaped),
+                other => panic!("{escaped}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            tracked_path(b"scripts/a.swift").ok(),
+            Some("scripts/a.swift")
+        );
+    }
 
     #[test]
     fn comments_check_exempts_only_the_classified_sqlx_vendor_source() {

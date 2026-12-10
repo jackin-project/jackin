@@ -26,7 +26,11 @@ impl Check for CommentsCheck {
                     self.step(),
                     file.path(),
                     1,
-                    UNSUPPORTED_SHEBANG_MESSAGE,
+                    if file.path().extension().is_some_and(|ext| ext == "sh") {
+                        UNSUPPORTED_SH_SHEBANG_MESSAGE
+                    } else {
+                        UNSUPPORTED_SHEBANG_MESSAGE
+                    },
                 ));
             }
             let (found, uncertain, bare_slash) = match file.kind() {
@@ -74,6 +78,9 @@ const BARE_SLASH_MESSAGE: &str =
     "Swift: put spaces around / (division) or write a regex literal as #/…/#";
 
 const UNSUPPORTED_SHEBANG_MESSAGE: &str = "unsupported shebang: give the file a known extension";
+
+const UNSUPPORTED_SH_SHEBANG_MESSAGE: &str =
+    "unsupported shebang: use one of the six allowed shell shebangs or delete line 1";
 
 const COPYRIGHT_HOLDERS: [&str; 2] = ["Alexey Zhokhov", "Robin Ebers"];
 
