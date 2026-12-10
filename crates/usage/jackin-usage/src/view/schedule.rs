@@ -208,9 +208,9 @@ fn emit_step_unit(
                         } if n == name && r == resets_at && e == reset_expires_at
                     )
             });
-            let reset_number = partner.and_then(|j| {
+            let reset_numbers = partner.map_or_else(Vec::new, |j| {
                 consumed[j] = true;
-                steps[j].reset_number
+                steps[j].reset_numbers.clone()
             });
             emit_capped_branch1(
                 view,
@@ -219,7 +219,7 @@ fn emit_step_unit(
                 name,
                 *resets_at,
                 *reset_expires_at,
-                reset_number,
+                &reset_numbers,
                 phases,
             )
         }
@@ -257,16 +257,13 @@ fn emit_step_unit(
                 }
                 _ => view.now,
             };
-            let action = reset_action(view, step.deadline_at, step.reset_number);
-            phases.push(SchedulePhase {
-                kind: ScheduleActionKind::RedeemReset,
+            emit_reset_step_phases(
+                view,
+                &step.reset_numbers,
                 starts_at,
-                ends_at: Some(step.deadline_at),
-                target_pct_per_hour: None,
-                reset_number: step.reset_number,
-                summary: action.clone(),
-            });
-            action
+                step.deadline_at,
+                phases,
+            )
         }
         StepPace::ExpiringBalance => {
             let date = deadline_date(view, step.deadline_at);
@@ -292,13 +289,14 @@ fn emit_capped_branch1(
     name: &str,
     resets_at: Timestamp,
     reset_expires_at: Timestamp,
-    reset_number: Option<usize>,
+    reset_numbers: &[usize],
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
     let rate = candidate_metrics(view, step, route).1;
     let rate_text = format_rate(rate);
     let clock = deadline_date(view, resets_at);
     let date = deadline_date(view, reset_expires_at);
+    let reset_number = reset_numbers.first().copied();
     let reset_tag = reset_label(reset_number);
 
     phases.push(SchedulePhase {
@@ -325,6 +323,15 @@ fn emit_capped_branch1(
         reset_number,
         summary: format!("Redeem {reset_tag} at cap before {date}"),
     });
+    if reset_numbers.len() > 1 {
+        emit_extra_resets(
+            view,
+            &reset_numbers[1..],
+            resets_at,
+            reset_expires_at,
+            phases,
+        );
+    }
     phases.push(SchedulePhase {
         kind: ScheduleActionKind::Burn,
         starts_at: resets_at,
@@ -380,10 +387,11 @@ fn emit_capped_branch2(
                 && other.deadline_at == resets_at
                 && same_pool(other)
         });
-        let reset_number = claim_idx.and_then(|j| {
+        let reset_numbers = claim_idx.map_or_else(Vec::new, |j| {
             consumed[j] = true;
-            steps[j].reset_number
+            steps[j].reset_numbers.clone()
         });
+        let reset_number = reset_numbers.first().copied();
         if let Some(k) = quota_idx {
             consumed[k] = true;
         }
@@ -411,6 +419,15 @@ fn emit_capped_branch2(
             reset_number,
             summary: format!("Redeem {reset_tag} before {date}"),
         });
+        if reset_numbers.len() > 1 {
+            emit_extra_resets(
+                view,
+                &reset_numbers[1..],
+                burn_start,
+                reset_expires_at,
+                phases,
+            );
+        }
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: burn_start,
@@ -439,16 +456,26 @@ fn emit_capped_branch2(
         let date = deadline_date(view, reset_expires_at);
         let burn_end = resets_at.max(reset_expires_at);
         let until = deadline_date(view, burn_end);
-        let reset_tag = reset_label(step.reset_number);
+        let reset_number = step.reset_numbers.first().copied();
+        let reset_tag = reset_label(reset_number);
 
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::RedeemReset,
             starts_at: burn_start,
             ends_at: Some(reset_expires_at),
             target_pct_per_hour: None,
-            reset_number: step.reset_number,
+            reset_number,
             summary: format!("Redeem {reset_tag} before {date}"),
         });
+        if step.reset_numbers.len() > 1 {
+            emit_extra_resets(
+                view,
+                &step.reset_numbers[1..],
+                burn_start,
+                reset_expires_at,
+                phases,
+            );
+        }
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: burn_start,
@@ -463,16 +490,13 @@ fn emit_capped_branch2(
         );
     }
 
-    let action = reset_action(view, step.deadline_at, step.reset_number);
-    phases.push(SchedulePhase {
-        kind: ScheduleActionKind::RedeemReset,
-        starts_at: burn_start.max(view.now),
-        ends_at: Some(step.deadline_at),
-        target_pct_per_hour: None,
-        reset_number: step.reset_number,
-        summary: action.clone(),
-    });
-    action
+    emit_reset_step_phases(
+        view,
+        &step.reset_numbers,
+        burn_start.max(view.now),
+        step.deadline_at,
+        phases,
+    )
 }
 
 #[expect(clippy::too_many_arguments, reason = "active quota phase emitter")]
@@ -510,16 +534,20 @@ fn emit_active_quota(
             let until = deadline_date(view, resets_at);
             let req = candidate_metrics(view, step, route).1;
             let rate_text = format_rate(req);
-            let reset_tag = reset_label(step.reset_number);
+            let reset_number = step.reset_numbers.first().copied();
+            let reset_tag = reset_label(reset_number);
 
             phases.push(SchedulePhase {
                 kind: ScheduleActionKind::RedeemReset,
                 starts_at: view.now,
                 ends_at: Some(clear_at),
                 target_pct_per_hour: None,
-                reset_number: step.reset_number,
+                reset_number,
                 summary: format!("Redeem {reset_tag} before {date}"),
             });
+            if step.reset_numbers.len() > 1 {
+                emit_extra_resets(view, &step.reset_numbers[1..], view.now, clear_at, phases);
+            }
             phases.push(SchedulePhase {
                 kind: ScheduleActionKind::Burn,
                 starts_at: view.now,
@@ -534,16 +562,13 @@ fn emit_active_quota(
             );
         }
 
-        let action = reset_action(view, step.deadline_at, step.reset_number);
-        phases.push(SchedulePhase {
-            kind: ScheduleActionKind::RedeemReset,
-            starts_at: view.now,
-            ends_at: Some(step.deadline_at),
-            target_pct_per_hour: None,
-            reset_number: step.reset_number,
-            summary: action.clone(),
-        });
-        return action;
+        return emit_reset_step_phases(
+            view,
+            &step.reset_numbers,
+            view.now,
+            step.deadline_at,
+            phases,
+        );
     }
 
     let req = candidate_metrics(view, step, route).1;
@@ -560,7 +585,8 @@ fn emit_active_quota(
         let effective = resets_at.min(reset_expires_at);
         let clock = deadline_date(view, effective);
         let reset_date = deadline_date(view, reset_expires_at);
-        let reset_tag = reset_label(reset_step.reset_number);
+        let reset_number = reset_step.reset_numbers.first().copied();
+        let reset_tag = reset_label(reset_number);
 
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
@@ -575,9 +601,18 @@ fn emit_active_quota(
             starts_at: view.now,
             ends_at: Some(reset_expires_at),
             target_pct_per_hour: None,
-            reset_number: reset_step.reset_number,
+            reset_number,
             summary: format!("Redeem {reset_tag} before {reset_date}"),
         });
+        if reset_step.reset_numbers.len() > 1 {
+            emit_extra_resets(
+                view,
+                &reset_step.reset_numbers[1..],
+                view.now,
+                reset_expires_at,
+                phases,
+            );
+        }
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: view.now,
@@ -611,6 +646,49 @@ fn find_partner(
     predicate: impl Fn(&Step) -> bool,
 ) -> Option<usize> {
     (start..steps.len()).find(|&idx| !consumed[idx] && predicate(&steps[idx]))
+}
+
+fn emit_extra_resets(
+    view: &UsageView,
+    extra_numbers: &[usize],
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+    phases: &mut Vec<SchedulePhase>,
+) {
+    for &number in extra_numbers {
+        let summary = reset_action(view, ends_at, Some(number));
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::RedeemReset,
+            starts_at,
+            ends_at: Some(ends_at),
+            target_pct_per_hour: None,
+            reset_number: Some(number),
+            summary,
+        });
+    }
+}
+
+fn emit_reset_step_phases(
+    view: &UsageView,
+    reset_numbers: &[usize],
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+    phases: &mut Vec<SchedulePhase>,
+) -> String {
+    let first = reset_numbers.first().copied();
+    let action = reset_action(view, ends_at, first);
+    phases.push(SchedulePhase {
+        kind: ScheduleActionKind::RedeemReset,
+        starts_at,
+        ends_at: Some(ends_at),
+        target_pct_per_hour: None,
+        reset_number: first,
+        summary: action.clone(),
+    });
+    if reset_numbers.len() > 1 {
+        emit_extra_resets(view, &reset_numbers[1..], starts_at, ends_at, phases);
+    }
+    action
 }
 
 fn format_rate(rate: Option<f64>) -> String {

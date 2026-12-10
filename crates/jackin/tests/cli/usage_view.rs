@@ -389,13 +389,22 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "route": "running_client",
             "urgency": "urgent_now",
             "current_action": "Redeem reset #1 before Wed 04:37",
-            "phases": [{
-                "kind": "redeem_reset",
-                "starts_at": USAGE_VIEW_NOW,
-                "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                "reset_number": 1,
-                "summary": "Redeem reset #1 before Wed 04:37"
-            }]
+            "phases": [
+                {
+                    "kind": "redeem_reset",
+                    "starts_at": USAGE_VIEW_NOW,
+                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                    "reset_number": 1,
+                    "summary": "Redeem reset #1 before Wed 04:37"
+                },
+                {
+                    "kind": "redeem_reset",
+                    "starts_at": USAGE_VIEW_NOW,
+                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                    "reset_number": 1,
+                    "summary": "Redeem reset #1 before Wed 04:37"
+                }
+            ]
         },
         {
             "rank": 2,

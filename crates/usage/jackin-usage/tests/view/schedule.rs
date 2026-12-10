@@ -7,6 +7,7 @@ use jackin_usage::view::{
     AccountQuota, AccountSpendPlan, Ctx, Currency, Meter, MeterTree, Note, ProviderGroup,
     ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase, SpendRoute, Unit,
     UrgencyTier, UsageView, UsedFraction, render, spend_plan, spend_plan_lines,
+    spend_priority_rows,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use uuid::Uuid;
@@ -545,7 +546,7 @@ fn spend_plan_covers_branch2_blocker_cleared_buffer_multistep_stale_and_reset_nu
 
 fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
     let p_b2_now = find_plan(plans, "b2-now")?;
-    assert_eq!(p_b2_now.phases.len(), 2);
+    assert_eq!(p_b2_now.phases.len(), 3);
     assert_phase(
         &p_b2_now.phases[0],
         &phase(
@@ -559,6 +560,17 @@ fn assert_edge_case_branches(plans: &[AccountSpendPlan]) -> super::Result<()> {
     );
     assert_phase(
         &p_b2_now.phases[1],
+        &phase(
+            ScheduleActionKind::RedeemReset,
+            SCHEDULE_NOW,
+            Some(sat(2 * DAY)),
+            None,
+            Some(4),
+            "Redeem reset #4 before Sat 08:30",
+        ),
+    );
+    assert_phase(
+        &p_b2_now.phases[2],
         &phase(
             ScheduleActionKind::Burn,
             SCHEDULE_NOW,
@@ -1213,6 +1225,104 @@ fn spend_plan_breaks_equal_wait_deadline_ties_by_urgency() -> super::Result<()> 
         "{}",
         p_claude.current_action
     );
+
+    Ok(())
+}
+
+#[test]
+fn spend_plan_preserves_distinct_reset_numbers_for_same_expiry_and_multipool() -> super::Result<()>
+{
+    let same_expiry_pair = s_account(
+        29,
+        "same-expiry-pair",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Queued, 1, sat(DAY), 0),
+            s_credit("weekly", ResetStatus::Queued, 1, sat(DAY), 1),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * DAY), 2),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * DAY), 3),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(5 * DAY))],
+    );
+    let single_only = s_account(
+        30,
+        "single-only",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Queued, 1, sat(DAY), 0),
+            s_credit("weekly", ResetStatus::Queued, 1, sat(DAY), 1),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * DAY), 2),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(5 * DAY))],
+    );
+    let mut ag_shared_bucket = s_account(
+        31,
+        "ag-shared-bucket",
+        vec![Note::Resets(vec![
+            s_credit("full", ResetStatus::Ready, 1, sat(5 * DAY), 0),
+            s_credit("full", ResetStatus::Ready, 1, sat(5 * DAY), 1),
+        ])],
+        Vec::new(),
+    );
+    ag_shared_bucket.meter_trees = vec![
+        MeterTree {
+            root: Meter {
+                key: "gemini-weekly".to_owned(),
+                ..s_meter("Weekly", Role::Scoped, 1.0, sat(DAY))
+            },
+            children: Vec::new(),
+        },
+        MeterTree {
+            root: Meter {
+                key: "3p-weekly".to_owned(),
+                ..s_meter("Claude Weekly", Role::Scoped, 1.0, sat(DAY))
+            },
+            children: Vec::new(),
+        },
+    ];
+
+    let view = s_view(vec![
+        s_group(UsageProvider::Claude, vec![same_expiry_pair, single_only]),
+        s_group(UsageProvider::Antigravity, vec![ag_shared_bucket]),
+    ]);
+    let priority_rows = spend_priority_rows(&view);
+    let pair_priority = priority_rows
+        .iter()
+        .find(|row| row.account == "same-expiry-pair")
+        .ok_or("missing same-expiry-pair priority row")?;
+    assert!(
+        pair_priority
+            .steps
+            .iter()
+            .any(|step| step.spendable == "2 ready weekly resets")
+    );
+
+    let plans = spend_plan(&view);
+    let p_pair = find_plan(&plans, "same-expiry-pair")?;
+    let pair_resets: Vec<Option<usize>> = p_pair
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .map(|phase| phase.reset_number)
+        .collect();
+    assert_eq!(pair_resets, vec![Some(3), Some(4)]);
+
+    let p_single = find_plan(&plans, "single-only")?;
+    let single_resets: Vec<Option<usize>> = p_single
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .map(|phase| phase.reset_number)
+        .collect();
+    assert_eq!(single_resets, vec![Some(3)]);
+
+    let p_ag = find_plan(&plans, "ag-shared-bucket")?;
+    let mut ag_resets: Vec<Option<usize>> = p_ag
+        .phases
+        .iter()
+        .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .map(|phase| phase.reset_number)
+        .collect();
+    ag_resets.sort();
+    assert_eq!(ag_resets, vec![Some(1), Some(2)]);
 
     Ok(())
 }

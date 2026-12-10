@@ -152,7 +152,7 @@ pub(super) struct Step {
     deadline_tone_override: Option<Tone>,
     plan: String,
     plan_tone: Tone,
-    pub(super) reset_number: Option<usize>,
+    pub(super) reset_numbers: Vec<usize>,
     pub(super) pace: StepPace,
 }
 
@@ -173,12 +173,57 @@ struct Quota<'a> {
     used: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ReadyReset<'a> {
     kind: &'a str,
     expires_at: Timestamp,
-    count: u128,
-    pub(super) first_number: usize,
+    credits: Vec<(usize, u128)>,
+}
+
+impl ReadyReset<'_> {
+    fn count(&self) -> u128 {
+        self.credits.iter().map(|(_, count)| *count).sum()
+    }
+
+    fn take(&mut self, mut amount: u128) -> Self {
+        let mut taken = Vec::new();
+        while amount > 0 && !self.credits.is_empty() {
+            let (number, avail) = &mut self.credits[0];
+            if *avail <= amount {
+                amount -= *avail;
+                taken.push(self.credits.remove(0));
+            } else {
+                *avail -= amount;
+                taken.push((*number, amount));
+                amount = 0;
+            }
+        }
+        Self {
+            kind: self.kind,
+            expires_at: self.expires_at,
+            credits: taken,
+        }
+    }
+
+    fn merge_credits(&mut self, other: Self) {
+        for (number, count) in other.credits {
+            if let Some(entry) = self.credits.iter_mut().find(|(n, _)| *n == number) {
+                entry.1 += count;
+            } else {
+                self.credits.push((number, count));
+            }
+        }
+        self.credits.sort_by_key(|(number, _)| *number);
+    }
+
+    fn expanded_numbers(&self) -> Vec<usize> {
+        let mut numbers = Vec::new();
+        for &(number, count) in &self.credits {
+            let repeats = usize::try_from(count).unwrap_or(1).min(64);
+            numbers.extend(std::iter::repeat_n(number, repeats));
+        }
+        numbers
+    }
 }
 
 impl Quota<'_> {
@@ -395,67 +440,61 @@ fn allocate_reset_bucket<'b>(
     quotas: &[Quota<'_>],
     order: &[usize],
     blockers: &[Vec<&Meter>],
-    reset: ReadyReset<'b>,
-    remaining: &mut u128,
+    bucket: &mut ReadyReset<'b>,
     per_pool: &mut [Vec<ReadyReset<'b>>],
 ) {
     for &pool_idx in order {
-        if *remaining == 0 {
+        if bucket.count() == 0 {
             break;
         }
         if quotas[pool_idx].used >= 1.0 - EPSILON
             && per_pool[pool_idx].is_empty()
-            && reset_matches_meter(reset.kind, quotas[pool_idx].meter)
+            && reset_matches_meter(bucket.kind, quotas[pool_idx].meter)
         {
-            *remaining -= 1;
-            per_pool[pool_idx].push(ReadyReset { count: 1, ..reset });
+            per_pool[pool_idx].push(bucket.take(1));
         }
     }
     for &pool_idx in order {
-        if *remaining == 0 {
+        if bucket.count() == 0 {
             break;
         }
         let quota = &quotas[pool_idx];
         let pool_blockers = &blockers[pool_idx];
         if !pool_blockers.is_empty()
-            && reset_matches_meter(reset.kind, quota.meter)
-            && reset.expires_at <= quota.resets_at
+            && reset_matches_meter(bucket.kind, quota.meter)
+            && bucket.expires_at <= quota.resets_at
             && pool_blockers
                 .iter()
-                .any(|other| reset_matches_meter(reset.kind, other))
+                .any(|other| reset_matches_meter(bucket.kind, other))
             && !pool_resets_clear_all(quota, pool_blockers, &per_pool[pool_idx])
         {
-            *remaining -= 1;
-            per_pool[pool_idx].push(ReadyReset { count: 1, ..reset });
+            per_pool[pool_idx].push(bucket.take(1));
         }
     }
     for &pool_idx in order {
-        if *remaining == 0 {
+        if bucket.count() == 0 {
             break;
         }
-        if per_pool[pool_idx].is_empty() && reset_matches_meter(reset.kind, quotas[pool_idx].meter)
+        if per_pool[pool_idx].is_empty() && reset_matches_meter(bucket.kind, quotas[pool_idx].meter)
         {
-            *remaining -= 1;
-            per_pool[pool_idx].push(ReadyReset { count: 1, ..reset });
+            per_pool[pool_idx].push(bucket.take(1));
         }
     }
-    if *remaining > 0
+    let extra = bucket.count();
+    if extra > 0
         && let Some(first_match) = order
             .iter()
             .copied()
-            .find(|&pool_idx| reset_matches_meter(reset.kind, quotas[pool_idx].meter))
+            .find(|&pool_idx| reset_matches_meter(bucket.kind, quotas[pool_idx].meter))
     {
-        let extra = std::mem::take(remaining);
+        let rest = bucket.take(extra);
         if let Some(existing) = per_pool[first_match]
             .iter_mut()
-            .find(|entry| entry.expires_at == reset.expires_at && entry.kind == reset.kind)
+            .find(|entry| entry.expires_at == rest.expires_at && entry.kind == rest.kind)
         {
-            existing.count += extra;
+            existing.merge_credits(rest);
         } else {
-            per_pool[first_match].push(ReadyReset {
-                count: extra,
-                ..reset
-            });
+            per_pool[first_match].push(rest);
         }
     }
 }
@@ -504,15 +543,14 @@ fn claim_pool_resets<'b>(
     });
     let (wildcard, specific): (Vec<usize>, Vec<usize>) =
         (0..resets.len()).partition(|&idx| is_wildcard_reset(resets[idx].kind));
-    let mut remaining: Vec<u128> = resets.iter().map(|reset| reset.count).collect();
+    let mut pool_resets_buf = resets.to_vec();
     let mut per_pool = vec![Vec::new(); quotas.len()];
     for reset_idx in specific {
         allocate_reset_bucket(
             quotas,
             &order,
             &blockers,
-            resets[reset_idx],
-            &mut remaining[reset_idx],
+            &mut pool_resets_buf[reset_idx],
             &mut per_pool,
         );
     }
@@ -521,23 +559,16 @@ fn claim_pool_resets<'b>(
             quotas,
             &order,
             &blockers,
-            resets[reset_idx],
-            &mut remaining[reset_idx],
+            &mut pool_resets_buf[reset_idx],
             &mut per_pool,
         );
     }
     for pool_resets in &mut per_pool {
         pool_resets.sort_by_key(|reset| (reset.expires_at, reset.kind));
     }
-    let unmatched = resets
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &reset)| {
-            (remaining[idx] > 0).then_some(ReadyReset {
-                count: remaining[idx],
-                ..reset
-            })
-        })
+    let unmatched = pool_resets_buf
+        .into_iter()
+        .filter(|bucket| bucket.count() > 0)
         .collect();
     (order, per_pool, unmatched)
 }
@@ -1009,29 +1040,26 @@ fn balance_remaining(amount: f64, unit: Unit, approx: Option<(f64, Currency)>) -
 }
 
 fn ready_resets(account: &AccountQuota, now: Timestamp) -> Vec<ReadyReset<'_>> {
-    let mut by_bucket: BTreeMap<(Timestamp, &str), (u128, usize)> = BTreeMap::new();
+    let mut by_bucket: BTreeMap<(Timestamp, &str), BTreeMap<usize, u128>> = BTreeMap::new();
     for credit in reset_credits(account) {
         if credit.status == ResetStatus::Ready
             && credit.remaining > 0
             && in_spend_horizon(credit.expires_at, now)
         {
-            let number = credit.number();
             by_bucket
                 .entry((credit.expires_at, credit.kind.as_str()))
-                .and_modify(|(count, first_number)| {
-                    *count += u128::from(credit.remaining);
-                    *first_number = (*first_number).min(number);
-                })
-                .or_insert((u128::from(credit.remaining), number));
+                .or_default()
+                .entry(credit.number())
+                .and_modify(|count| *count += u128::from(credit.remaining))
+                .or_insert(u128::from(credit.remaining));
         }
     }
     by_bucket
         .into_iter()
-        .map(|((expires_at, kind), (count, first_number))| ReadyReset {
+        .map(|((expires_at, kind), numbers)| ReadyReset {
             kind,
             expires_at,
-            count,
-            first_number,
+            credits: numbers.into_iter().collect(),
         })
         .collect()
 }
@@ -1142,7 +1170,7 @@ fn blocker_clearing_reset<'b>(
                     .all(|other| reset_matches_meter(reset.kind, other))
         })
         .min_by_key(|(_, reset)| reset.expires_at)
-        .map(|(idx, &reset)| (idx, reset))
+        .map(|(idx, reset)| (idx, reset.clone()))
 }
 
 fn max_blocker_reset_before(
@@ -1626,7 +1654,7 @@ fn quota_steps(
     resets: &[ReadyReset<'_>],
 ) -> Vec<Step> {
     let name = quota_name(account, quota.meter);
-    let pool_resets: Vec<_> = matching_resets(resets, quota.meter).copied().collect();
+    let pool_resets: Vec<_> = matching_resets(resets, quota.meter).cloned().collect();
     if quota.used >= 1.0 - EPSILON
         && let Some((earliest_idx, _)) = pool_resets
             .iter()
@@ -1765,7 +1793,7 @@ fn quota_step(
         deadline_tone_override: None,
         plan,
         plan_tone,
-        reset_number: None,
+        reset_numbers: Vec::new(),
         pace,
     }
 }
@@ -1800,7 +1828,7 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>, plan: String) -> Step {
         deadline_tone_override: Some(tone),
         plan,
         plan_tone: tone,
-        reset_number: None,
+        reset_numbers: Vec::new(),
         pace: StepPace::ExpiringBalance,
     }
 }
@@ -1812,16 +1840,18 @@ fn reset_step(
     deadline_tone_override: Option<Tone>,
     pace: StepPace,
 ) -> Step {
+    let count = reset.count();
     let kind = if reset.kind == "reset" {
         "limit"
     } else {
         reset.kind
     };
-    let noun = if reset.count == 1 { "reset" } else { "resets" };
-    let plain_label = format!("{} ready {kind} {noun}", reset.count);
+    let noun = if count == 1 { "reset" } else { "resets" };
+    let plain_label = format!("{count} ready {kind} {noun}");
+    let reset_numbers = reset.expanded_numbers();
     Step {
         kind: SpendKind::ResetCredit,
-        remaining: Remaining::Count(reset.count),
+        remaining: Remaining::Count(count),
         spendable_spans: vec![Span::new(&plain_label, spendable_tone)],
         plain_label,
         deadline_at: reset.expires_at,
@@ -1829,7 +1859,7 @@ fn reset_step(
         deadline_tone_override,
         plan,
         plan_tone,
-        reset_number: Some(reset.first_number),
+        reset_numbers,
         pace,
     }
 }
