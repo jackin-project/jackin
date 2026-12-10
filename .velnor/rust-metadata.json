@@ -3127,6 +3127,16 @@
               "doctest": false,
               "source": "crates/usage/jackin-usage-client/tests/errors.rs",
               "requires_features": false
+            },
+            {
+              "name": "values",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/values.rs",
+              "requires_features": false
             }
           ]
         },
@@ -3364,5 +3374,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "0c1fc7416bde82f12bbab2166171641c3a4afc11cbacff99c1a0ed00b3600097",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "9543fbbe1fd678a0509df4a2a8c65269834f24ea8aa2d9236cdd9e84057330b1"
+  "layout": "d27b86e4cdddd67e5af7a9fd2630ba149d99d1883faa78b9f1e870303c618bcf"
 }
