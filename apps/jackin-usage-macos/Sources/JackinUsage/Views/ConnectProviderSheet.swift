@@ -6,6 +6,7 @@ import SwiftUI
 struct ConnectProviderSheet: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accountConcealment) private var accountConcealment
 
     @State private var failure: String?
 
@@ -38,7 +39,7 @@ struct ConnectProviderSheet: View {
     @ViewBuilder
     private var footer: some View {
         if let failure {
-            Text(failure)
+            Text(container.scrubber(under: accountConcealment).scrub(failure))
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.notice)
         } else if !runner.isAvailable {

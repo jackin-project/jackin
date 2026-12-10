@@ -9,6 +9,7 @@ struct AccountDetailView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(AccountDetailsStore.self) private var details
+    @Environment(\.accountConcealment) private var accountConcealment
     let providerID: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
@@ -16,12 +17,13 @@ struct AccountDetailView: View {
     @State private var failure: String?
 
     private var accountUUID: UUID? { container.account(cardID: providerID)?.id }
+    private var scrubber: AccountScrubber { container.scrubber(under: accountConcealment) }
 
     var body: some View {
         if layout.provider(id: providerID) != nil {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
                 caption
-                if let attention = dataStore.health(for: providerID).flatMap({ AccountAttention.make($0, now: Date()) }) {
+                if let attention = dataStore.health(for: providerID).flatMap({ AccountAttention.make($0.scrubbing(scrubber), now: Date()) }) {
                     ProblemCard(
                         attention: attention,
                         runner: container.terminalRunner,
@@ -32,7 +34,7 @@ struct AccountDetailView: View {
                 metricsCard
                 historySection
                 detailsSection
-                AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure)
+                AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure, scrubber: scrubber)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .task(id: providerID) {
@@ -80,12 +82,13 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
+        let lines = accountUUID.map { details.lines(for: $0, scrubber: scrubber) } ?? []
         switch accountUUID.flatMap({ details.phases[$0] }) {
-        case .loaded(let loaded)? where !loaded.lines.isEmpty:
+        case .loaded? where !lines.isEmpty:
             VStack(alignment: .leading, spacing: 0) {
                 SectionLabel("Details")
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(loaded.lines.enumerated()), id: \.offset) { _, line in
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -101,8 +104,8 @@ struct AccountDetailView: View {
                 SectionLabel("Details")
                 MotionAwareProgressView(controlSize: .mini)
             }
-        case .failed(let message)?:
-            Text(message)
+        case .failed?:
+            Text(accountUUID.flatMap { details.failure(for: $0, scrubber: scrubber) } ?? "")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.notice)
                 .padding(.horizontal, 4)

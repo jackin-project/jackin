@@ -102,6 +102,22 @@ final class AccountDetailsStoreTests: XCTestCase {
         XCTAssertEqual(store.phases[account], .failed("boom"))
     }
 
+    func testPrivacyModeScrubsLabelsAndAddressesOutOfTheFailureAndTheDetailLines() async {
+        struct Leaky: LocalizedError { var errorDescription: String? { "jackin could not read Müller@x.com (Work) in the network" } }
+        let failing = makeStore { _ in throw Leaky() }
+        await failing.load(account)
+        let privacy = AccountConcealment.accounts.scrubber(labels: ["work"])
+        XCTAssertEqual(failing.failure(for: account, scrubber: privacy), "jackin could not read \(AccountConcealment.mask) (\(AccountConcealment.mask)) in the network")
+        XCTAssertEqual(failing.failure(for: account, scrubber: .off), "jackin could not read Müller@x.com (Work) in the network")
+        XCTAssertNil(failing.failure(for: UUID(), scrubber: privacy), "an account with no failed load has no error text")
+
+        let loaded = makeStore { id in input(id, lines: ["Signed in as me@x.com", "Work plan"]) }
+        await loaded.load(account)
+        XCTAssertNil(loaded.failure(for: account, scrubber: privacy))
+        XCTAssertEqual(loaded.lines(for: account, scrubber: privacy), ["Signed in as \(AccountConcealment.mask)", "\(AccountConcealment.mask) plan"])
+        XCTAssertEqual(loaded.lines(for: account, scrubber: .off), ["Signed in as me@x.com", "Work plan"])
+    }
+
     func testALoadThatFinishesAfterPruneDoesNotReinsertTheAccount() async {
         let gate = Gate()
         let store = makeStore { id in

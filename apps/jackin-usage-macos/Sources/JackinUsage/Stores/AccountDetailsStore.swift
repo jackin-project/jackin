@@ -29,6 +29,15 @@ final class AccountDetailsStore {
         if case .loaded(let details)? = phases[account] { details } else { nil }
     }
 
+    /// The text the account page shows for a failed load, scrubbed of the labels and addresses it may carry.
+    func failure(for account: UUID, scrubber: AccountScrubber) -> String? {
+        if case .failed(let message)? = phases[account] { scrubber.scrub(message) } else { nil }
+    }
+
+    func lines(for account: UUID, scrubber: AccountScrubber) -> [String] {
+        details(for: account)?.lines.map(scrubber.scrub) ?? []
+    }
+
     func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {
         details(for: account)?.history.map { JackinHistoryMapper.rows(for: provider, history: $0) } ?? []
     }

@@ -7,6 +7,7 @@ struct AccountActionsCard: View {
     let providerID: String
     let runner: any TerminalActionRunning
     @Binding var failure: String?
+    let scrubber: AccountScrubber
 
     @State private var isRenaming = false
     @State private var label = ""
@@ -26,7 +27,7 @@ struct AccountActionsCard: View {
             }
             .cardSurface()
             if let failure {
-                Text(failure)
+                Text(scrubber.scrub(failure))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.notice)
                     .padding(.horizontal, 4)
