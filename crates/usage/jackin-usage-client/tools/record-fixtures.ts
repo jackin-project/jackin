@@ -31,29 +31,54 @@ numbered in first-seen order. The detail line of a reset grant keeps its
 "Reset N · kind · " prefix and the rest becomes text-N.
 
 Numbers: a number survives only under a key that src/wire.rs declares numeric, inside the
-domain of that key (a finite value, at most 12 significant digits; timestamps between 2020
-and 2100; percentages 0..=100; fractions 0..=1; amounts and counts non-negative, below
-10^12). An out-of-domain number is replaced by the lowest value of its domain; a number
-anywhere else is dropped. Booleans survive only under a bool key, null only under an
-Option key. Fields this tool knows that wire.rs does not declare keep their own kind.
+domain of that key and within the digit cap of that domain. The caps follow what jackin
+emits (crates/usage/jackin-usage/src/export.rs):
+  required_pct_per_hour, pace_ratio   round2 there: at most 2 decimals, below 10^6
+                                      (8 significant digits)
+  timestamps                          integers between 2020 and 2100 (10 digits)
+  rank, parallel_count, account_count, summary counts, the remaining of a reset grant,
+  the schema number                   integers below 10^4 (4 digits)
+  observedDays, expectedDays          integers up to 3660 (4 digits)
+  exponent                            an integer from -18 to 18 (2 digits)
+  percentages 0..=100, fractions 0..=1, amounts, usd, token counts, durations and every
+  other count                         non-negative and below 10^12, 12 significant digits;
+                                      jackin copies these from the provider or computes them
+                                      unrounded (utilization is used / limit)
+An out-of-domain number is rounded to its cap or replaced by the lowest value of its domain;
+a number anywhere else is dropped. Booleans survive only under a bool key, null only under an
+Option key. A recording logs how many numbers it rewrote or dropped, never their values.
+
+Residual bound: a number inside its domain and its cap is kept as it is. A quantity in the
+last group can therefore still carry up to 12 significant digits, a timestamp 10, and a
+spend-pace figure 8. The tool cannot tell such a quantity from an identifier of that length,
+so a reviewer reads the numeric diff of a regeneration.
+
+Extra fields: fields this tool knows that wire.rs does not declare keep their own kind:
+oldest_reset_at and period_start are timestamps (the caps above), auto_renew and
+claw_enabled are booleans, the rest are text.
 
 Extra vocabulary of the derived fixtures: evolved.json and refresh.json hold constructed
 values (a future enum value, an added field) that no real jackin emits. They are allowed
 only in the file of that name; every other file, and every other value of those files,
-follows the rule above.
+follows the rule above. evolved.json alone also allows the constructed numbers nested and
+shiny_new_field (counts, at most 12 digits, only in that file); a number of that name
+anywhere else is outside the schema.
 
-  --check                 apply the same rules to every file under tests/fixtures and
-                          fail on any scalar outside them; needs no reference data
+  --check                 apply the same rules to every file under tests/fixtures, each
+                          literal against its own position, and fail on any scalar outside
+                          them and on any duplicate key; needs no reference data
   --allow-profile-change  accept a recording whose shape (account count, accounts per
-                          provider, spend rows, reset grants) differs from the committed
-                          snapshot.json
+                          provider and spend rows of snapshot.json, reset grants of
+                          details.json) differs from the committed fixtures, or when
+                          there is no committed snapshot.json with accounts to compare to
 
 Regenerating the fixtures:
   1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
      providers (4 claude, 3 codex, 3 openai-platform), 17 spend rows, 13 reset grants,
      3 accounts with history. tests/decode.rs, tests/values.rs and tests/drift.rs pin it.
   2. JACKIN_BIN=<path to jackin> bun tools/record-fixtures.ts
-  3. The tool refuses to replace the profile when its shape changes. Change the profile
+  3. The tool refuses to write when the shape of the recording differs from the committed
+     fixtures, and when no committed snapshot.json with accounts exists. Change the profile
      only on purpose: update the pinned counts in tests/*.rs, then pass
      --allow-profile-change.
   4. Review the diff, run cargo nextest -p jackin-usage-client, commit.
@@ -148,32 +173,68 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   clears: ["seven_day", "seven_day_overage_included"],
 };
 
-type DomainName = "timestamp" | "percent" | "fraction" | "amount" | "count" | "days" | "exponent";
+type DomainName =
+  | "timestamp"
+  | "percent"
+  | "fraction"
+  | "amount"
+  | "count"
+  | "small"
+  | "days"
+  | "exponent"
+  | "round2";
 
-type Domain = { readonly min: number; readonly max: number; readonly integer: boolean };
-
-const DOMAINS: Readonly<Record<DomainName, Domain>> = {
-  timestamp: { min: 1_577_836_800, max: 4_102_444_800, integer: true },
-  percent: { min: 0, max: 100, integer: false },
-  fraction: { min: 0, max: 1, integer: false },
-  amount: { min: 0, max: 999_999_999_999, integer: false },
-  count: { min: 0, max: 999_999_999_999, integer: true },
-  days: { min: 0, max: 3660, integer: true },
-  exponent: { min: -18, max: 18, integer: true },
+type Domain = {
+  readonly min: number;
+  readonly max: number;
+  readonly integer: boolean;
+  readonly digits: number;
+  readonly decimals?: number;
 };
 
-const NUMERIC_TYPES: ReadonlySet<string> = new Set([
-  "f64",
-  "i32",
-  "i64",
-  "u32",
-  "u64",
-  "OneOrMany",
-  "Num",
-]);
+const DOMAINS: Readonly<Record<DomainName, Domain>> = {
+  timestamp: { min: 1_577_836_800, max: 4_102_444_800, integer: true, digits: 10 },
+  percent: { min: 0, max: 100, integer: false, digits: 12 },
+  fraction: { min: 0, max: 1, integer: false, digits: 12 },
+  amount: { min: 0, max: 999_999_999_999, integer: false, digits: 12 },
+  count: { min: 0, max: 999_999_999_999, integer: true, digits: 12 },
+  small: { min: 0, max: 9999, integer: true, digits: 4 },
+  days: { min: 0, max: 3660, integer: true, digits: 4 },
+  exponent: { min: -18, max: 18, integer: true, digits: 2 },
+  round2: { min: 0, max: 999_999.99, integer: false, digits: 8, decimals: 2 },
+};
+
+type Primitive = { readonly integer: boolean };
+
+const INTEGER: Primitive = { integer: true };
+const FLOAT: Primitive = { integer: false };
+
+const PRIMITIVES: Readonly<Record<string, Primitive>> = {
+  u8: INTEGER,
+  u16: INTEGER,
+  u32: INTEGER,
+  u64: INTEGER,
+  u128: INTEGER,
+  usize: INTEGER,
+  i8: INTEGER,
+  i16: INTEGER,
+  i32: INTEGER,
+  i64: INTEGER,
+  i128: INTEGER,
+  isize: INTEGER,
+  f32: FLOAT,
+  f64: FLOAT,
+};
+
+const NUMBER_WRAPPERS: Readonly<Record<string, Primitive>> = {
+  Num: FLOAT,
+  OneOrMany: INTEGER,
+};
+
+const PLAIN_TYPES: ReadonlySet<string> = new Set(["String", "bool", "Uuid"]);
 
 const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
-  schema: "count",
+  schema: "small",
   generated_at: "timestamp",
   fetched_at: "timestamp",
   expires_at: "timestamp",
@@ -189,21 +250,21 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   remaining_ms: "count",
   boost_permille: "count",
   window_seconds: "count",
-  remaining: "count",
-  rank: "count",
-  parallel_count: "count",
-  account_count: "count",
-  total: "count",
-  refreshed: "count",
-  skipped: "count",
-  failed: "count",
-  hubs_failed: "count",
+  remaining: "small",
+  rank: "small",
+  parallel_count: "small",
+  account_count: "small",
+  total: "small",
+  refreshed: "small",
+  skipped: "small",
+  failed: "small",
+  hubs_failed: "small",
   observedDays: "days",
   expectedDays: "days",
   exponent: "exponent",
   usd: "amount",
-  required_pct_per_hour: "amount",
-  pace_ratio: "amount",
+  required_pct_per_hour: "round2",
+  pace_ratio: "round2",
 };
 
 type ExtraKind = "text" | "bool" | DomainName;
@@ -325,7 +386,6 @@ const UUID_SUFFIX = /^(.+)\/([0-9a-f-]{36})$/i;
 const NUMERIC = /^-?\d+(?:\.\d+)?(?:[eE][-+]?\d{1,3})?$/;
 const RESET_LINE = /^Reset ([1-9]\d{0,3}) · ([a-z_]+) · ([\s\S]+)$/;
 const RESET_LINE_PLACEHOLDER = /^Reset [1-9]\d{0,3} · ([a-z_]+) · text-[1-9]\d{0,3}$/;
-const MAX_SIGNIFICANT_DIGITS = 12;
 const PERIOD = /^(?:today|yesterday|last\d{1,3})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -432,6 +492,7 @@ type Fields = Map<string, TypeExpr>;
 
 export type Schema = {
   readonly records: ReadonlyMap<string, Fields>;
+  readonly wrapped: ReadonlyMap<string, readonly TypeExpr[]>;
   readonly root: TypeExpr;
 };
 
@@ -552,7 +613,7 @@ export function parseWire(source: string): Schema {
     for (const [key, type] of fields) root.set(key, type);
   }
   records.set(ROOT, root);
-  return { records, root: { tag: "name", name: ROOT } };
+  return { records, wrapped: includes, root: { tag: "name", name: ROOT } };
 }
 
 function shapeOf(schema: Schema, expr: TypeExpr | undefined): Shape | undefined {
@@ -607,18 +668,39 @@ export function rulesFor(base: Rules, file: string): Rules {
   };
 }
 
-function numericName(type: TypeExpr): string | undefined {
-  if (type.tag !== "name") return numericName(type.of);
-  return type.name !== "Num" && NUMERIC_TYPES.has(type.name) ? type.name : undefined;
+function leafName(type: TypeExpr): string {
+  return type.tag === "name" ? type.name : leafName(type.of);
+}
+
+function numericPrimitive(name: string): Primitive | undefined {
+  return own(PRIMITIVES, name) ?? (name === "OneOrMany" ? own(NUMBER_WRAPPERS, name) : undefined);
+}
+
+function knownType(schema: Schema, name: string): boolean {
+  return (
+    Object.hasOwn(PRIMITIVES, name) ||
+    Object.hasOwn(NUMBER_WRAPPERS, name) ||
+    PLAIN_TYPES.has(name) ||
+    schema.records.has(name)
+  );
 }
 
 export function unclassifiedNumbers(schema: Schema): string[] {
   const missing: string[] = [];
   for (const [record, fields] of schema.records) {
     for (const [key, type] of fields) {
-      if (numericName(type) !== undefined && !Object.hasOwn(FIELD_DOMAINS, key)) {
+      const name = leafName(type);
+      if (!knownType(schema, name)) {
+        missing.push(`${record}.${key} (type ${name})`);
+      } else if (numericPrimitive(name) !== undefined && !Object.hasOwn(FIELD_DOMAINS, key)) {
         missing.push(`${record}.${key}`);
       }
+    }
+  }
+  for (const [record, types] of schema.wrapped) {
+    for (const type of types) {
+      const name = leafName(type);
+      if (!knownType(schema, name)) missing.push(`${record} (type ${name})`);
     }
   }
   return missing;
@@ -651,9 +733,13 @@ function slotOf(rules: Rules, expr: TypeExpr | undefined, leaf: string): Slot {
   const nullable = expr.nullable === true;
   if (expr.tag !== "name") return { domain: undefined, bool: false, nullable };
   if (expr.name === "Num") return { domain: DOMAINS.amount, bool: false, nullable };
-  const named = NUMERIC_TYPES.has(expr.name) ? own(FIELD_DOMAINS, leaf) : undefined;
+  const primitive = numericPrimitive(expr.name);
+  const named = primitive === undefined ? undefined : own(FIELD_DOMAINS, leaf);
   return {
-    domain: named === undefined ? undefined : DOMAINS[named],
+    domain:
+      primitive === undefined || named === undefined
+        ? undefined
+        : { ...DOMAINS[named], integer: DOMAINS[named].integer || primitive.integer },
     bool: expr.name === "bool",
     nullable,
   };
@@ -664,60 +750,201 @@ function significantDigits(text: string): number {
   return mantissa.replace(".", "").replace(/^0+/, "").length;
 }
 
-function inDomain(value: number, domain: Domain): boolean {
+function decimalPlaces(text: string): number {
+  const [mantissa = "", exponent = "0"] = text.replace(/^[-+]/, "").split(/[eE]/);
+  const fraction = mantissa.split(".")[1] ?? "";
+  return Math.max(0, fraction.length - Number(exponent));
+}
+
+function withinCap(text: string, domain: Domain): boolean {
+  return (
+    significantDigits(text) <= domain.digits &&
+    (domain.decimals === undefined || decimalPlaces(text) <= domain.decimals)
+  );
+}
+
+function inDomain(value: number, domain: Domain, raw?: string): boolean {
   return (
     Number.isFinite(value) &&
     value >= domain.min &&
     value <= domain.max &&
     (!domain.integer || Number.isInteger(value)) &&
-    significantDigits(String(value)) <= MAX_SIGNIFICANT_DIGITS
+    withinCap(String(value), domain) &&
+    (raw === undefined || withinCap(raw, domain))
   );
+}
+
+function roundToCap(value: number, domain: Domain): number {
+  if (!Number.isFinite(value)) return value;
+  const digits = Number(value.toPrecision(domain.digits));
+  return domain.decimals === undefined ? digits : Number(digits.toFixed(domain.decimals));
 }
 
 const DROP = Symbol("drop");
 
 type Scalar = number | boolean | null;
 
-type Visitor = {
-  readonly text: (text: string, role: Role) => string;
-  readonly scalar: (value: Scalar, slot: Slot) => Json | typeof DROP;
+type Site = {
+  readonly line: number;
+  readonly keyLine: number;
+  readonly raw: string | undefined;
 };
 
-function rewrite(doc: Json, rules: Rules, visit: Visitor): Json {
+type Sites = WeakMap<object, Map<string | number, Site>>;
+
+type Where = { readonly line: number | undefined; readonly raw: string | undefined };
+
+const NOWHERE: Where = { line: undefined, raw: undefined };
+
+type Visitor = {
+  readonly text: (text: string, role: Role, line: number | undefined) => string;
+  readonly scalar: (value: Scalar, slot: Slot, where: Where) => Json | typeof DROP;
+};
+
+function rewrite(doc: Json, rules: Rules, visit: Visitor, sites?: Sites): Json {
   const { schema } = rules;
   const walk = (
     v: Json,
     expr: TypeExpr | undefined,
     trail: readonly string[],
+    where: Where,
   ): Json | typeof DROP => {
     const leaf = trail[trail.length - 1] ?? "";
     const shape = shapeOf(schema, expr);
-    if (typeof v === "string") return visit.text(v, valueRole(expr, trail, leaf));
+    if (typeof v === "string") return visit.text(v, valueRole(expr, trail, leaf), where.line);
     if (Array.isArray(v)) {
       const item = shape?.tag === "list" ? shape.of : shape?.tag === "scalar" ? expr : undefined;
+      const at = sites?.get(v);
       return v
-        .map((entry) => walk(entry, item, trail))
+        .map((entry, index) => walk(entry, item, trail, whereOf(at?.get(index))))
         .filter((entry): entry is Json => entry !== DROP);
     }
-    if (!isObject(v)) return visit.scalar(v, slotOf(rules, expr, leaf));
+    if (!isObject(v)) return visit.scalar(v, slotOf(rules, expr, leaf), where);
     const out: JsonObject = {};
+    const at = sites?.get(v);
     for (const [key, child] of Object.entries(v)) {
       const known = shape?.tag === "record" ? shape.fields.get(key) : undefined;
       const mapped = shape?.tag === "map";
+      const site = at?.get(key);
       const name =
         shape?.tag === "record" && known !== undefined
           ? key
-          : visit.text(key, {
-              tag: "key",
-              kind: mapped ? mapKeyKind(shape, schema, leaf) : "field",
-            });
-      const value = walk(child, mapped ? shape.of : known, mapped ? trail : [...trail, key]);
+          : visit.text(
+              key,
+              { tag: "key", kind: mapped ? mapKeyKind(shape, schema, leaf) : "field" },
+              site?.keyLine,
+            );
+      const value = walk(
+        child,
+        mapped ? shape.of : known,
+        mapped ? trail : [...trail, key],
+        whereOf(site),
+      );
       if (value !== DROP) out[name] = value;
     }
     return out;
   };
-  const result = walk(doc, schema.root, []);
+  const result = walk(doc, schema.root, [], NOWHERE);
   return result === DROP ? null : result;
+}
+
+function whereOf(site: Site | undefined): Where {
+  return site === undefined ? NOWHERE : { line: site.line, raw: site.raw };
+}
+
+type Located = {
+  readonly doc: Json;
+  readonly sites: Sites;
+  readonly duplicates: readonly number[];
+};
+
+function parseLocated(text: string): Located {
+  const sites: Sites = new WeakMap();
+  const duplicates: number[] = [];
+  let at = 0;
+  let line = 1;
+  let raw: string | undefined;
+  const skip = (): void => {
+    while (at < text.length) {
+      const c = text[at];
+      if (c === "\n") line += 1;
+      else if (c !== " " && c !== "\t" && c !== "\r") return;
+      at += 1;
+    }
+  };
+  const token = (): string => {
+    const start = at;
+    if (text[at] === '"') {
+      at += 1;
+      while (at < text.length && text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
+      at += 1;
+    } else {
+      while (at < text.length && !",]} \t\r\n".includes(text[at] ?? "")) at += 1;
+    }
+    return text.slice(start, at);
+  };
+  const entries = (close: string, each: (index: number) => void): void => {
+    skip();
+    if (text[at] === close) {
+      at += 1;
+      return;
+    }
+    for (let index = 0; ; index += 1) {
+      skip();
+      each(index);
+      skip();
+      at += 1;
+      if (text[at - 1] === close) return;
+    }
+  };
+  const value = (): Json => {
+    skip();
+    const open = text[at];
+    if (open === "{") {
+      at += 1;
+      const out: JsonObject = {};
+      const map = new Map<string | number, Site>();
+      sites.set(out, map);
+      entries("}", () => {
+        const keyLine = line;
+        const key = JSON.parse(token()) as string;
+        skip();
+        at += 1;
+        skip();
+        const valueLine = line;
+        const child = value();
+        if (map.has(key)) duplicates.push(keyLine);
+        map.set(key, { line: valueLine, keyLine, raw });
+        Object.defineProperty(out, key, {
+          value: child,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      });
+      raw = undefined;
+      return out;
+    }
+    if (open === "[") {
+      at += 1;
+      const out: Json[] = [];
+      const map = new Map<string | number, Site>();
+      sites.set(out, map);
+      entries("]", (index) => {
+        const valueLine = line;
+        out.push(value());
+        map.set(index, { line: valueLine, keyLine: valueLine, raw });
+      });
+      raw = undefined;
+      return out;
+    }
+    const literal = token();
+    const parsed = JSON.parse(literal) as Json;
+    raw = typeof parsed === "number" ? literal : undefined;
+    return parsed;
+  };
+  const doc = value();
+  return { doc, sites, duplicates };
 }
 
 function valueRole(expr: TypeExpr | undefined, trail: readonly string[], leaf: string): Role {
@@ -739,11 +966,7 @@ function resourceBase(text: string): { base: string; uuid: string | undefined } 
 }
 
 function numericText(text: string): boolean {
-  return (
-    NUMERIC.test(text) &&
-    significantDigits(text) <= MAX_SIGNIFICANT_DIGITS &&
-    inDomain(Number(text), DOMAINS.amount)
-  );
+  return NUMERIC.test(text) && inDomain(Number(text), DOMAINS.amount, text);
 }
 
 function resetLine(text: string): { n: string; kind: string; rest: string } | undefined {
@@ -793,19 +1016,6 @@ function keeps(rules: Rules, role: Role, text: string): boolean {
   }
 }
 
-function everyRole(rules: Rules): Role[] {
-  const kinds: KeyKind[] = ["field", "metric", "resource", "period", "day", "data"];
-  return [
-    { tag: "label" },
-    { tag: "project" },
-    { tag: "num" },
-    { tag: "value", field: "" },
-    { tag: "value", field: "details" },
-    ...[...rules.vocab.keys(), ...UUID_FIELDS].map((f): Role => ({ tag: "value", field: f })),
-    ...kinds.map((kind): Role => ({ tag: "key", kind })),
-  ];
-}
-
 function violationKind(text: string): string {
   const normal = normalize(text);
   if (/\S@\S/u.test(normal)) return "real email";
@@ -818,6 +1028,8 @@ function violationKind(text: string): string {
 }
 
 export class Sanitizer {
+  rewritten = 0;
+  dropped = 0;
   private readonly counts = new Map<string, number>();
   private readonly issued = new Map<string, string>();
   private readonly taken = new Set<string>();
@@ -898,11 +1110,14 @@ export class Sanitizer {
 
   private scalar(value: Scalar, slot: Slot): Json | typeof DROP {
     if (typeof value === "number") {
-      if (slot.domain === undefined) return DROP;
-      const rounded = Number.isFinite(value)
-        ? Number(value.toPrecision(MAX_SIGNIFICANT_DIGITS))
-        : value;
-      return inDomain(rounded, slot.domain) ? rounded : slot.domain.min;
+      if (slot.domain === undefined) {
+        this.dropped += 1;
+        return DROP;
+      }
+      const rounded = roundToCap(value, slot.domain);
+      const kept = inDomain(rounded, slot.domain) ? rounded : slot.domain.min;
+      if (!Object.is(kept, value)) this.rewritten += 1;
+      return kept;
     }
     if (typeof value === "boolean") return slot.bool ? value : DROP;
     return slot.nullable ? value : DROP;
@@ -928,78 +1143,46 @@ function render(doc: Json): string {
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
-function indexOfLiteral(text: string, literal: string, from: number): number {
-  for (let at = text.indexOf(literal, from); at >= 0; at = text.indexOf(literal, at + 1)) {
-    const before = text[at - 1] ?? "";
-    const after = text[at + literal.length] ?? "";
-    if (!/[\w.+-]/.test(before) && !/[\w.+-]/.test(after)) return at;
-  }
-  return -1;
-}
-
-function lineLocator(text: string): (token: string | Scalar) => string {
-  let cursor = 0;
-  return (token) => {
-    const encoded = JSON.stringify(token);
-    const start =
-      typeof token === "string"
-        ? text.indexOf(encoded, cursor)
-        : indexOfLiteral(text, encoded, cursor);
-    if (start < 0) return "line unknown";
-    cursor = start + encoded.length;
-    return `line ${text.slice(0, start).split("\n").length}`;
-  };
-}
-
-function scalarKind(value: Scalar, slot: Slot): string | undefined {
+function scalarKind(value: Scalar, slot: Slot, raw: string | undefined): string | undefined {
   if (typeof value === "number") {
-    if (slot.domain === undefined) return "number outside the schema";
-    return inDomain(value, slot.domain) ? undefined : "number outside its domain";
+    const { domain } = slot;
+    if (domain === undefined) return "number outside the schema";
+    if (inDomain(value, domain, raw)) return undefined;
+    const text = raw ?? String(value);
+    return Number.isFinite(value) && !withinCap(text, domain)
+      ? "number with too many digits"
+      : "number outside its domain";
   }
   if (typeof value === "boolean") return slot.bool ? undefined : "boolean outside the schema";
   return slot.nullable ? undefined : "null outside the schema";
 }
 
-export function violations(name: string, doc: Json, text: string, rules: Rules): string[] {
+export function violations(name: string, text: string, rules: Rules): string[] {
+  if (parseJson(text) === undefined) return [`${name}: not valid JSON`];
+  const { doc, sites, duplicates } = parseLocated(text);
   const found = new Set<string>();
-  const locate = lineLocator(text);
+  for (const line of duplicates) found.add(`${name}: duplicate key at line ${line}`);
   if (field(doc, "schema") !== SCHEMA) found.add(`${name}: schema is not ${SCHEMA}`);
-  rewrite(doc, rules, {
-    text: (value, role) => {
-      const line = locate(value);
-      if (!keeps(rules, role, value)) found.add(`${name}: ${violationKind(value)} at ${line}`);
-      return value;
-    },
-    scalar: (value, slot) => {
-      const line = locate(value);
-      const kind = scalarKind(value, slot);
-      if (kind !== undefined) found.add(`${name}: ${kind} at ${line}`);
-      return value;
-    },
-  });
-  const roles = everyRole(rules);
-  const known = new Set([...rules.schema.records.values()].flatMap((fields) => [...fields.keys()]));
-  text.split("\n").forEach((rawLine, index) => {
-    for (const literal of rawLine.matchAll(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g)) {
-      if (!literal[0].startsWith('"')) {
-        if (
-          significantDigits(literal[0]) > MAX_SIGNIFICANT_DIGITS ||
-          !Number.isFinite(Number(literal[0]))
-        ) {
-          found.add(`${name}: number with too many digits at line ${index + 1}`);
+  const at = (line: number | undefined): string =>
+    line === undefined ? "line unknown" : `line ${line}`;
+  rewrite(
+    doc,
+    rules,
+    {
+      text: (value, role, line) => {
+        if (!keeps(rules, role, value)) {
+          found.add(`${name}: ${violationKind(value)} at ${at(line)}`);
         }
-        continue;
-      }
-      const value = parseJson(literal[0]);
-      if (
-        typeof value === "string" &&
-        !known.has(value) &&
-        !roles.some((role) => keeps(rules, role, value))
-      ) {
-        found.add(`${name}: ${violationKind(value)} at line ${index + 1}`);
-      }
-    }
-  });
+        return value;
+      },
+      scalar: (value, slot, where) => {
+        const kind = scalarKind(value, slot, where.raw);
+        if (kind !== undefined) found.add(`${name}: ${kind} at ${at(where.line)}`);
+        return value;
+      },
+    },
+    sites,
+  );
   return [...found];
 }
 
@@ -1045,12 +1228,7 @@ async function check(): Promise<number> {
   const found = [...tree.problems];
   for (const name of tree.files) {
     const text = await Bun.file(join(FIXTURES, name)).text();
-    const doc = parseJson(text);
-    if (doc === undefined) {
-      found.push(`${name}: not valid JSON`);
-    } else {
-      found.push(...violations(name, doc, text, rulesFor(rules, name)));
-    }
+    found.push(...violations(name, text, rulesFor(rules, name)));
   }
   for (const line of found) console.error(line);
   console.log(`checked ${tree.files.length} fixtures, ${found.length} violations`);
@@ -1179,7 +1357,14 @@ type ProfileShape = {
   readonly resetGrants: number;
 };
 
-function profileShape(snapshot: Json): ProfileShape {
+function resetGrants(details: Json): number {
+  return accountsOf(details).reduce(
+    (sum, account) => sum + list(field(account.usage, "resets")).length,
+    0,
+  );
+}
+
+function profileShape(snapshot: Json, details: Json): ProfileShape {
   const accounts = accountsOf(snapshot);
   const perProvider = new Map<string, number>();
   for (const account of accounts) {
@@ -1191,18 +1376,22 @@ function profileShape(snapshot: Json): ProfileShape {
     accounts: accounts.length,
     providers: [...perProvider].sort(([a], [b]) => a.localeCompare(b)),
     spendRows: list(field(snapshot, "spend_priority")).length,
-    resetGrants: accounts.reduce(
-      (sum, account) => sum + list(field(account.usage, "resets")).length,
-      0,
-    ),
+    resetGrants: resetGrants(details),
   };
 }
 
-async function committedShape(): Promise<ProfileShape | undefined> {
-  const path = join(FIXTURES, "snapshot.json");
+async function committedJson(name: string): Promise<Json> {
+  const path = join(FIXTURES, name);
   const stat = await lstatOrUndefined(path);
-  if (stat === undefined || !stat.isFile()) return undefined;
-  const shape = profileShape(parseJson(await Bun.file(path).text()) ?? null);
+  if (stat === undefined || !stat.isFile()) return null;
+  return parseJson(await Bun.file(path).text()) ?? null;
+}
+
+async function committedShape(): Promise<ProfileShape | undefined> {
+  const shape = profileShape(
+    await committedJson("snapshot.json"),
+    await committedJson("details.json"),
+  );
   return shape.accounts > 0 ? shape : undefined;
 }
 
@@ -1263,27 +1452,34 @@ async function record(allowProfileChange: boolean): Promise<number> {
     if (usage === undefined) throw new Error("usage was not captured");
     clean.set("evolved.json", deriveEvolved(usage));
     const rendered = new Map<string, string>([...clean].map(([name, doc]) => [name, render(doc)]));
-    const found = [...clean].flatMap(([name, doc]) =>
-      violations(name, doc, rendered.get(name) ?? "", rulesFor(rules, name)),
+    const found = [...rendered].flatMap(([name, text]) =>
+      violations(name, text, rulesFor(rules, name)),
     );
     if (found.length > 0) {
       for (const line of found) console.error(line);
       console.error(`${found.length} violations in sanitised fixtures, nothing written`);
       return 1;
     }
-    const before = await committedShape();
-    const after = profileShape(snapshot);
-    if (
-      before !== undefined &&
-      JSON.stringify(before) !== JSON.stringify(after) &&
-      !allowProfileChange
-    ) {
-      console.error(
-        `the recording has the shape ${JSON.stringify(after)} but the pinned profile has ${JSON.stringify(before)}; nothing written (see --help, --allow-profile-change)`,
-      );
-      return 1;
+    if (!allowProfileChange) {
+      const before = await committedShape();
+      const after = profileShape(snapshot, clean.get("details.json") ?? null);
+      if (before === undefined) {
+        console.error(
+          "there is no committed snapshot.json with accounts to compare the recording to; nothing written (see --help, --allow-profile-change)",
+        );
+        return 1;
+      }
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        console.error(
+          `the recording has the shape ${JSON.stringify(after)} but the pinned profile has ${JSON.stringify(before)}; nothing written (see --help, --allow-profile-change)`,
+        );
+        return 1;
+      }
     }
     await publish(rendered);
+    console.log(
+      `rewrote ${sanitizer.rewritten} out-of-domain numbers, dropped ${sanitizer.dropped} numbers outside the schema`,
+    );
     return 0;
   } catch (error) {
     if (error instanceof CaptureError) {

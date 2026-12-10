@@ -125,8 +125,11 @@ async function fakeBinary(document: unknown): Promise<string> {
   return fake;
 }
 
-async function record(document: unknown, args: string[] = []) {
-  const result = await run(args, { JACKIN_BIN: await fakeBinary(document) });
+const ALLOW = "--allow-profile-change";
+
+async function record(document: unknown, args: string[] = [], guarded = false) {
+  const flags = guarded || args.includes(ALLOW) ? args : [ALLOW, ...args];
+  const result = await run(flags, { JACKIN_BIN: await fakeBinary(document) });
   const read = async (name: string) =>
     result.code === 0 ? await Bun.file(join(fixtures, name)).json() : undefined;
   return { ...result, snapshot: await read("snapshot.json"), read };
@@ -167,14 +170,14 @@ test("check reports the line of each occurrence of a repeated leaked value", asy
   expect(stderr).toContain("leaky.json: real email at line 6");
 });
 
-test("check finds a value hidden behind a duplicate key in the raw text", async () => {
+test("check rejects a duplicate key and prints neither value", async () => {
   await writeFile(
     join(fixtures, "dup.json"),
     `{"schema": 3, "note": "${REAL_EMAIL}", "note": "harmless"}\n`,
   );
   const { stderr, stdout, code } = await run(["--check"]);
   expect(code).toBe(1);
-  expect(stderr).toContain("dup.json: real email at line 1");
+  expect(stderr).toContain("dup.json: duplicate key at line 1");
   expect(stderr + stdout).not.toContain(REAL_EMAIL);
 });
 
@@ -351,14 +354,18 @@ test("F5: check flags token shapes that evaded the regex and prints none", async
   }
 });
 
-test("F5: recording replaces token shapes", async () => {
-  for (const token of TOKEN_SHAPES) {
-    const { code, snapshot } = await record(documentWith({}, failed(token)));
-    expect(code).toBe(0);
-    expect(messageOf(snapshot)).toMatch(SHAPE.text);
-    expect(JSON.stringify(snapshot)).not.toContain(token);
-  }
-});
+test(
+  "F5: recording replaces token shapes",
+  async () => {
+    for (const token of TOKEN_SHAPES) {
+      const { code, snapshot } = await record(documentWith({}, failed(token)));
+      expect(code).toBe(0);
+      expect(messageOf(snapshot)).toMatch(SHAPE.text);
+      expect(JSON.stringify(snapshot)).not.toContain(token);
+    }
+  },
+  SLOW,
+);
 
 test("F6: a label of ok cannot corrupt free text, and case or accent variants are replaced", async () => {
   const messages = ["Book it, ok to retry", "JANE DOE PERSONAL", "Zoë"];
@@ -435,7 +442,7 @@ function withExtraAccount(): Doc {
 test("F9: recording refuses a changed account count unless the flag is given", async () => {
   expect((await record(documentWith())).code).toBe(0);
   const before = await readFile(join(fixtures, "snapshot.json"), "utf8");
-  const refused = await record(withExtraAccount());
+  const refused = await record(withExtraAccount(), [], true);
   expect(refused.code).toBe(1);
   expect(refused.stderr).toContain("--allow-profile-change");
   expect(await readFile(join(fixtures, "snapshot.json"), "utf8")).toBe(before);
@@ -717,14 +724,129 @@ test("F-A: check accepts values inside the domain of their keys", async () => {
   expect(code).toBe(0);
 });
 
-test("F-A: a number hidden behind a duplicate key is found in the raw text", async () => {
+const PACE = { required_pct_per_hour: 3.37, pace_ratio: 5.66 };
+
+function paced(fields: Doc): Doc {
+  return documentWith({ spend_priority: [{ ...spendRow("text-1"), ...fields }] });
+}
+
+test("F-3: every field keeps the digits jackin emits for it and no more", async () => {
+  expect(await checkDoc(paced(PACE))).toMatchObject({ code: 0, stderr: "" });
+  const bad: [string, Doc, string][] = [
+    ["a third decimal of a round2 field", paced({ ...PACE, pace_ratio: 5.661 }), "too many digits"],
+    ["a round2 field above its range", paced({ ...PACE, required_pct_per_hour: 1e7 }), "domain"],
+    ["a five digit rank", paced({ rank: 12_345 }), "too many digits"],
+    ["a long fraction", credits({ utilization: 0.1 + 0.2 }), "too many digits"],
+    ["a long timestamp", credits({ resets_at: 1_796_870_234.5 }), "too many digits"],
+  ];
+  for (const [what, doc, kind] of bad) {
+    const { stderr, code } = await checkDoc(doc);
+    expect([what, code]).toEqual([what, 1]);
+    expect([what, stderr]).toEqual([what, expect.stringContaining(kind)]);
+  }
+});
+
+test("F-3: recording rounds a round2 field to 2 decimals and a ratio to 12 digits", async () => {
+  const { snapshot } = await record(paced({ required_pct_per_hour: 3.14159, pace_ratio: 5.6666 }));
+  expect(snapshot.spend_priority[0]).toMatchObject({ required_pct_per_hour: 3.14, pace_ratio: 5.67 });
+  const { reading } = await recordedCredits({ utilization: 1 / 3, remaining_percent: 100 / 3 });
+  expect(reading).toMatchObject({ utilization: 0.333333333333, remaining_percent: 33.3333333333 });
+});
+
+test("F-4: check rejects any duplicate key, with the line of the second one", async () => {
+  const text = [
+    "{",
+    '  "schema": 3,',
+    '  "generated_at": 1796871752,',
+    '  "summary": {',
+    '    "total": 1,',
+    '    "failed": 0,',
+    '    "total": 1',
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+  await writeFile(join(fixtures, "dup.json"), text);
+  const { stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("dup.json: duplicate key at line 7");
+});
+
+test("F-4: a literal is checked against its own position, not against any role", async () => {
+  const text = [
+    "{",
+    '  "schema": 3,',
+    '  "generated_at": 1796871752,',
+    '  "accounts": [',
+    '    { "account": { "id": "00000000-0000-4000-8000-000000000001", "provider": "claude", "label": "default" },',
+    '      "outcome": { "state": "ok" },',
+    '      "usage": { "resources": { "credits": { "kind": "amount", "unit": "full" } } } }',
+    "  ]",
+    "}",
+    "",
+  ].join("\n");
+  await writeFile(join(fixtures, "wrong-place.json"), text);
+  const { stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("wrong-place.json: string outside the allowlist at line 7");
+});
+
+test("F-6: a number written in exponent notation is reported at its own line", async () => {
+  const text = [
+    "{",
+    '  "schema": 3,',
+    '  "generated_at": 1796871752,',
+    '  "summary": {',
+    '    "total": 1E999,',
+    '    "failed": 2.5e10',
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+  await writeFile(join(fixtures, "exp.json"), text);
+  const { stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("exp.json: number outside its domain at line 5");
+  expect(stderr).toContain("exp.json: number outside its domain at line 6");
+  expect(stderr).not.toContain("line unknown");
+});
+
+test("F-6: a recording logs how many numbers it rewrote and dropped, never which", async () => {
+  const { stdout, code } = await record(
+    credits({ remaining_percent: 150, used: CARD, region: CARD, rank: 5 }),
+  );
+  expect(code).toBe(0);
+  expect(stdout).toContain("rewrote 10 out-of-domain numbers, dropped 10 numbers outside the schema");
+  for (const value of [CARD_TEXT, "150"]) expect(stdout).not.toContain(value);
+  const clean = await record(credits({ remaining_percent: 40 }));
+  expect(clean.stdout).toContain("rewrote 0 out-of-domain numbers, dropped 0 numbers");
+});
+
+test("F-6: --help names the extra fields, the evolved.json numbers, the caps and the residual bound", async () => {
+  const { stdout, code } = await run(["--help"]);
+  expect(code).toBe(0);
+  for (const phrase of [
+    "oldest_reset_at and period_start are timestamps",
+    "nested and",
+    "shiny_new_field",
+    "round2",
+    "Residual bound",
+    "up to 12 significant digits",
+    "duplicate key",
+    "details.json",
+  ]) {
+    expect(stdout).toContain(phrase);
+  }
+});
+
+test("F-A: a number hidden behind a duplicate key is refused as a duplicate", async () => {
   await writeFile(
     join(fixtures, "dup.json"),
     `{"schema": 3, "generated_at": 1796871752, "region": ${CARD_TEXT}, "region": 1}\n`,
   );
   const { stderr, stdout, code } = await run(["--check"]);
   expect(code).toBe(1);
-  expect(stderr).toContain("dup.json: number with too many digits at line 1");
+  expect(stderr).toContain("dup.json: duplicate key at line 1");
   expect(stderr + stdout).not.toContain(CARD_TEXT);
 });
 
@@ -890,7 +1012,7 @@ test(
       await mkdir(fixtures, { recursive: true });
       expect((await record(profile("same"))).code).toBe(0);
       const before = await readFile(join(fixtures, "snapshot.json"), "utf8");
-      const refused = await record(profile(change));
+      const refused = await record(profile(change), [], true);
       expect([change, refused.code]).toEqual([change, 1]);
       expect(refused.stderr).toContain("--allow-profile-change");
       expect(await readFile(join(fixtures, "snapshot.json"), "utf8")).toBe(before);
@@ -1060,3 +1182,154 @@ test("F-J: the generated required job waits for the job that runs check:reposito
   required.needs = [required.needs ?? []].flat().filter((name) => name !== job);
   expect(requiredWaitsFor(dropped, "check:repository-steps")).toBe(false);
 });
+
+const PRIMITIVES = [
+  "u8", "u16", "u32", "u64", "u128", "usize",
+  "i8", "i16", "i32", "i64", "i128", "isize",
+  "f32", "f64",
+];
+
+function summaryField(wire: string, declaration: string): string {
+  return wire.replace("pub(crate) struct Summary {", `pub(crate) struct Summary {\n    ${declaration}`);
+}
+
+test("F-5: every integer and float primitive is classified, bare or wrapped", async () => {
+  const wire = await Bun.file(WIRE).text();
+  for (const primitive of PRIMITIVES) {
+    for (const wrapped of [primitive, `Option<${primitive}>`, `Vec<${primitive}>`, `Option<Vec<${primitive}>>`]) {
+      const named = summaryField(wire, `pub(crate) total_again: ${wrapped},`);
+      expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(named))]).toEqual([
+        wrapped,
+        ["Summary.total_again"],
+      ]);
+      const covered = summaryField(wire, `pub(crate) rank: ${wrapped},`);
+      expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(covered))]).toEqual([wrapped, []]);
+    }
+  }
+});
+
+test("F-5: an unclassified numeric type fails the load", async () => {
+  const wire = await Bun.file(WIRE).text();
+  for (const type of ["NonZeroU32", "Decimal", "Duration", "(u32, u32)"]) {
+    const grown = summaryField(wire, `pub(crate) total_again: Option<${type}>,`);
+    expect(() => tool.buildRules(grown, "")).toThrow(`Summary.total_again (type ${type})`);
+  }
+  const wrapped = wire.replace("Number(f64),", "Number(NonZeroU32),");
+  expect(() => tool.buildRules(wrapped, "")).toThrow("Num (type NonZeroU32)");
+});
+
+test("F-5: a scratch wire.rs with a u16 key checks like any other number", async () => {
+  const wire = await Bun.file(WIRE).text();
+  await writeFile(join(root, "src", "wire.rs"), wire.replace("pub(crate) total: u32,", "pub(crate) total: u16,"));
+  const doc = { schema: 3, generated_at: GENERATED, summary: { total: 3 } };
+  expect(await checkDoc(doc)).toMatchObject({ code: 0, stderr: "" });
+  await writeFile(
+    join(root, "src", "wire.rs"),
+    wire.replace("pub(crate) total: u32,", "pub(crate) total: NonZeroU32,"),
+  );
+  const refused = await run(["--check"]);
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("Summary.total (type NonZeroU32)");
+});
+
+const COMMITTED = join(import.meta.dir, "..", "tests", "fixtures");
+const REAL_FILES = ["snapshot", "details", "usage", "empty", "refresh-empty", "refresh", "evolved"];
+
+type Pristine = Record<string, unknown>;
+
+async function realFixtures(): Promise<Pristine> {
+  const out: Pristine = {};
+  for (const name of REAL_FILES) out[name] = await Bun.file(join(COMMITTED, `${name}.json`)).json();
+  return out;
+}
+
+async function replayBinary(input: Pristine): Promise<string> {
+  const data = join(root, "replay");
+  await mkdir(data, { recursive: true });
+  for (const [name, doc] of Object.entries(input)) {
+    await writeFile(join(data, `${name}.json`), JSON.stringify(doc));
+  }
+  const fake = join(root, "fake-jackin");
+  const script = [
+    "#!/bin/sh",
+    `d='${data}'`,
+    'case "$HOME" in *jackin-empty-*) home=empty ;; *) home=real ;; esac',
+    'case "$2" in',
+    '  snapshot) cat "$d/snapshot.json" ;;',
+    '  details) cat "$d/details.json" ;;',
+    '  refresh) cat "$d/refresh-empty.json" ;;',
+    '  *) if [ "$home" = empty ]; then cat "$d/empty.json"; else cat "$d/usage.json"; fi ;;',
+    "esac",
+    "",
+  ].join("\n");
+  await writeFile(fake, script);
+  await chmod(fake, 0o755);
+  return fake;
+}
+
+async function seedCommitted(): Promise<void> {
+  for (const name of REAL_FILES) await copyFile(join(COMMITTED, `${name}.json`), join(fixtures, `${name}.json`));
+}
+
+async function replay(input: Pristine, args: string[] = []) {
+  return run(args, { JACKIN_BIN: await replayBinary(input) });
+}
+
+async function fixtureBytes(): Promise<string[]> {
+  return Promise.all(REAL_FILES.map((name) => readFile(join(fixtures, `${name}.json`), "utf8")));
+}
+
+test("the committed fixtures replay byte-identically and pass the check", async () => {
+  await seedCommitted();
+  const before = await fixtureBytes();
+  const { code, stderr, stdout } = await replay(await realFixtures());
+  expect([code, stderr]).toEqual([0, ""]);
+  expect(stdout).toContain("rewrote 0 out-of-domain numbers, dropped 0 numbers");
+  expect(await fixtureBytes()).toEqual(before);
+});
+
+test(
+  "F-2: the profile guard counts the reset grants of details.json in the real layout",
+  async () => {
+    await seedCommitted();
+    const before = await fixtureBytes();
+    const input = await realFixtures();
+    const details = structuredClone(input.details) as { accounts: { usage?: { resets?: unknown[] } }[] };
+    const holder = details.accounts.find((account) => (account.usage?.resets?.length ?? 0) > 0);
+    expect(holder?.usage?.resets?.length).toBeGreaterThan(0);
+    holder?.usage?.resets?.pop();
+    const refused = await replay({ ...input, details });
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain('"resetGrants":12');
+    expect(refused.stderr).toContain("--allow-profile-change");
+    expect(await fixtureBytes()).toEqual(before);
+    const allowed = await replay({ ...input, details }, [ALLOW]);
+    expect(allowed.code).toBe(0);
+  },
+  SLOW,
+);
+
+test(
+  "F-2: a missing or empty committed baseline is refused unless the flag is given",
+  async () => {
+    const input = await realFixtures();
+    const missing = await replay(input);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("--allow-profile-change");
+    expect(await readdir(fixtures)).toEqual([]);
+    await writeFile(
+      join(fixtures, "snapshot.json"),
+      `${JSON.stringify({ schema: 3, generated_at: GENERATED, accounts: [] })}\n`,
+    );
+    const empty = await replay(input);
+    expect(empty.code).toBe(1);
+    expect(empty.stderr).toContain("--allow-profile-change");
+    expect(await readdir(fixtures)).toEqual(["snapshot.json"]);
+    const allowed = await replay(input, [ALLOW]);
+    expect(allowed.code).toBe(0);
+    await rm(join(fixtures, "snapshot.json"));
+    await rm(join(fixtures, "details.json"));
+    expect((await replay(input)).code).toBe(1);
+  },
+  SLOW,
+);
