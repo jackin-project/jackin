@@ -2960,6 +2960,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jackin-usage-client"
+version = "0.1.0"
+dependencies = [
+ "jackin-usage",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "jackin-usage-provider-claude"
 version = "0.1.0"
 dependencies = [

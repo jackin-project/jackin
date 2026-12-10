@@ -1,0 +1,3689 @@
+{
+  "schema": 3,
+  "generated_at": 1796871752,
+  "accounts": [
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "provider": "codex",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10737664,
+                  "inputTokens": 229949,
+                  "outputTokens": 5134,
+                  "tokens": 10972747,
+                  "turns": 12
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 8
+                  },
+                  "gpt-6-luna": {
+                    "turns": 6
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 11780224,
+                  "inputTokens": 634770,
+                  "outputTokens": 13566,
+                  "tokens": 12428560,
+                  "turns": 21
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 15
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 16
+                  },
+                  "gpt-6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5178496,
+                  "inputTokens": 235087,
+                  "outputTokens": 5948,
+                  "tokens": 5419531,
+                  "turns": 36
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 6
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10461952,
+                  "inputTokens": 117032,
+                  "outputTokens": 8477,
+                  "tokens": 10587461,
+                  "turns": 13
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 30
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 117067392,
+                  "inputTokens": 2037665,
+                  "outputTokens": 244841,
+                  "tokens": 119349898,
+                  "turns": 32
+                }
+              },
+              "2026-11-16": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 6
+                  },
+                  "gpt-6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 62
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 4055823616,
+                  "inputTokens": 74593804,
+                  "outputTokens": 10755896,
+                  "tokens": 4141173316,
+                  "turns": 71
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 20
+                  },
+                  "gpt-6-luna": {
+                    "turns": 66
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 42
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 134
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5258263552,
+                  "inputTokens": 127401246,
+                  "outputTokens": 12539860,
+                  "tokens": 5398204658,
+                  "turns": 262
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 20
+                  }
+                },
+                "totals": {
+                  "turns": 20
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 4
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 37
+                  }
+                },
+                "totals": {
+                  "turns": 41
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 24
+                  }
+                },
+                "totals": {
+                  "turns": 24
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3659520,
+                  "inputTokens": 367076,
+                  "outputTokens": 38877,
+                  "tokens": 4065473,
+                  "turns": 10
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 31
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 18
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 12450304,
+                  "inputTokens": 1268845,
+                  "outputTokens": 131413,
+                  "tokens": 13850562,
+                  "turns": 59
+                }
+              },
+              "2026-11-23": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 354176,
+                  "inputTokens": 59352,
+                  "outputTokens": 6779,
+                  "tokens": 420307,
+                  "turns": 2
+                }
+              },
+              "2026-11-24": {
+                "totals": {
+                  "turns": 0
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 8
+                  }
+                },
+                "totals": {
+                  "turns": 8
+                }
+              },
+              "2026-11-26": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "turns": 6
+                }
+              },
+              "2026-11-27": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "turns": 2
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 38
+                  },
+                  "gpt-6-astra": {
+                    "turns": 11
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 7
+                  },
+                  "gpt-6-luna": {
+                    "turns": 12
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 49
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 15
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 289
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5163858560,
+                  "inputTokens": 111384591,
+                  "outputTokens": 9878122,
+                  "tokens": 5285121273,
+                  "turns": 424
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 217
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 327
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3870224640,
+                  "inputTokens": 64763386,
+                  "outputTokens": 7139854,
+                  "tokens": 3942127880,
+                  "turns": 559
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 80
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 9
+                  },
+                  "gpt-6-luna": {
+                    "turns": 25
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 93
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1477185152,
+                  "inputTokens": 24188304,
+                  "outputTokens": 2807377,
+                  "tokens": 1504180833,
+                  "turns": 218
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 40
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 1
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 55
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 39
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1018626176,
+                  "inputTokens": 32857681,
+                  "outputTokens": 4354719,
+                  "tokens": 1055838576,
+                  "turns": 135
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 7
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 45
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 16
+                  },
+                  "gpt-6-luna": {
+                    "turns": 22
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 32
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 278
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 13256967424,
+                  "inputTokens": 235855641,
+                  "outputTokens": 37323990,
+                  "tokens": 13530147055,
+                  "turns": 400
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 11
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 13
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 21
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 98
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 42
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1579714688,
+                  "inputTokens": 27895977,
+                  "outputTokens": 3257403,
+                  "tokens": 1610868068,
+                  "turns": 185
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 125
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 144
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 147438976,
+                  "inputTokens": 14264351,
+                  "outputTokens": 1472086,
+                  "tokens": 163175413,
+                  "turns": 282
+                }
+              },
+              "2026-12-05": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 263
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 77587328,
+                  "inputTokens": 8805674,
+                  "outputTokens": 1048795,
+                  "tokens": 87441797,
+                  "turns": 273
+                }
+              },
+              "2026-12-06": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 236
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 14
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 70875520,
+                  "inputTokens": 7902085,
+                  "outputTokens": 945667,
+                  "tokens": 79723272,
+                  "turns": 250
+                }
+              },
+              "2026-12-07": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 9
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 16
+                  },
+                  "gpt-6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 3
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 153528832,
+                  "inputTokens": 5409127,
+                  "outputTokens": 290119,
+                  "tokens": 159228078,
+                  "turns": 59
+                }
+              },
+              "2026-12-08": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 19
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 3
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 51
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 242420608,
+                  "inputTokens": 6707467,
+                  "outputTokens": 327646,
+                  "tokens": 249455721,
+                  "turns": 73
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 3
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 29
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2044179328,
+                  "inputTokens": 25237223,
+                  "outputTokens": 3164420,
+                  "tokens": 2072580971,
+                  "turns": 35
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 47
+                },
+                "gpt-5.6-sol": {
+                  "turns": 1111
+                },
+                "gpt-6-astra": {
+                  "turns": 11
+                },
+                "gpt-6-chat-pro": {
+                  "turns": 294
+                },
+                "gpt-6-luna": {
+                  "turns": 144
+                },
+                "gpt-6.1-sol": {
+                  "turns": 949
+                },
+                "gpt-6.1-terra": {
+                  "turns": 168
+                },
+                "gpt-6.2-sol": {
+                  "turns": 788
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 38588384128,
+                "inputTokens": 772216333,
+                "outputTokens": 95760989,
+                "tokens": 39456361450,
+                "turns": 3512
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 1
+                },
+                "gpt-5.6-sol": {
+                  "turns": 2
+                },
+                "gpt-6.1-sol": {
+                  "turns": 3
+                },
+                "gpt-6.2-sol": {
+                  "turns": 29
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 2044179328,
+                "inputTokens": 25237223,
+                "outputTokens": 3164420,
+                "tokens": 2072580971,
+                "turns": 35
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1797113965,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1798264252,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 10168,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 406.72
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1797113965,
+              1798264252
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888371,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Plan · Pro 200",
+        "Weekly · 100%",
+        "Used · 100%",
+        "Limit · 100%",
+        "Remaining · 0%",
+        "Reset · 4h 36m",
+        "Credits · 10168 credits",
+        "Limit resets · 2 resets",
+        "Ready · expires 2026-12-12 22:19 UTC",
+        "Ready · expires 2026-12-26 05:50 UTC",
+        "Today · Unavailable",
+        "1 of 1 days observed",
+        "Yesterday · 2072580971 tokens",
+        "1 of 1 days observed",
+        "2044179328 cached input tokens",
+        "25237223 input tokens",
+        "3164420 output tokens",
+        "2072580971 tokens",
+        "35 turns",
+        "gpt-5.6-luna",
+        "1 turns",
+        "gpt-5.6-sol",
+        "2 turns",
+        "gpt-6.1-sol",
+        "3 turns",
+        "gpt-6.2-sol",
+        "29 turns",
+        "Last 30 days · 39456361450 tokens",
+        "30 of 30 days observed",
+        "38588384128 cached input tokens",
+        "772216333 input tokens",
+        "95760989 output tokens",
+        "39456361450 tokens",
+        "3512 turns",
+        "gpt-5.6-luna",
+        "47 turns",
+        "gpt-5.6-sol",
+        "1111 turns",
+        "gpt-6-astra",
+        "11 turns",
+        "gpt-6-chat-pro",
+        "294 turns",
+        "gpt-6-luna",
+        "144 turns",
+        "gpt-6.1-sol",
+        "949 turns",
+        "gpt-6.1-terra",
+        "168 turns",
+        "gpt-6.2-sol",
+        "788 turns",
+        "Reset 1 · full · Ready · expires 2026-12-12T22:19:25Z",
+        "Reset 2 · full · Ready · expires 2026-12-26T05:50:52Z",
+        "counts · 2026-11-11 · cacheReadTokens 10737664.0 · inputTokens 229949.0 · outputTokens 5134.0 · tokens 10972747.0 · turns 12.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6-luna · turns 2.0",
+        "  gpt-6.1-terra · turns 5.0",
+        "counts · 2026-11-12 · cacheReadTokens 11780224.0 · inputTokens 634770.0 · outputTokens 13566.0 · tokens 12428560.0 · turns 21.0",
+        "  gpt-6-chat-pro · turns 8.0",
+        "  gpt-6-luna · turns 6.0",
+        "  gpt-6.1-terra · turns 7.0",
+        "counts · 2026-11-13 · cacheReadTokens 5178496.0 · inputTokens 235087.0 · outputTokens 5948.0 · tokens 5419531.0 · turns 36.0",
+        "  gpt-5.6-luna · turns 15.0",
+        "  gpt-6-chat-pro · turns 16.0",
+        "  gpt-6-luna · turns 2.0",
+        "  gpt-6.1-terra · turns 3.0",
+        "counts · 2026-11-14 · cacheReadTokens 10461952.0 · inputTokens 117032.0 · outputTokens 8477.0 · tokens 10587461.0 · turns 13.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-6-chat-pro · turns 6.0",
+        "  gpt-6.1-sol · turns 6.0",
+        "counts · 2026-11-15 · cacheReadTokens 117067392.0 · inputTokens 2037665.0 · outputTokens 244841.0 · tokens 119349898.0 · turns 32.0",
+        "  gpt-5.6-luna · turns 2.0",
+        "  gpt-6.1-sol · turns 30.0",
+        "counts · 2026-11-16 · cacheReadTokens 4055823616.0 · inputTokens 74593804.0 · outputTokens 10755896.0 · tokens 4141173316.0 · turns 71.0",
+        "  gpt-6-chat-pro · turns 6.0",
+        "  gpt-6-luna · turns 3.0",
+        "  gpt-6.1-sol · turns 62.0",
+        "counts · 2026-11-17 · cacheReadTokens 5258263552.0 · inputTokens 127401246.0 · outputTokens 12539860.0 · tokens 5398204658.0 · turns 262.0",
+        "  gpt-6-chat-pro · turns 20.0",
+        "  gpt-6-luna · turns 66.0",
+        "  gpt-6.1-sol · turns 42.0",
+        "  gpt-6.1-terra · turns 134.0",
+        "counts · 2026-11-18 · turns 20.0",
+        "  gpt-6-chat-pro · turns 20.0",
+        "counts · 2026-11-19 · turns 41.0",
+        "  gpt-5.6-luna · turns 4.0",
+        "  gpt-6-chat-pro · turns 37.0",
+        "counts · 2026-11-20 · turns 24.0",
+        "  gpt-6-chat-pro · turns 24.0",
+        "counts · 2026-11-21 · cacheReadTokens 3659520.0 · inputTokens 367076.0 · outputTokens 38877.0 · tokens 4065473.0 · turns 10.0",
+        "  gpt-5.6-sol · turns 10.0",
+        "counts · 2026-11-22 · cacheReadTokens 12450304.0 · inputTokens 1268845.0 · outputTokens 131413.0 · tokens 13850562.0 · turns 59.0",
+        "  gpt-5.6-sol · turns 31.0",
+        "  gpt-6-chat-pro · turns 18.0",
+        "  gpt-6.2-sol · turns 10.0",
+        "counts · 2026-11-23 · cacheReadTokens 354176.0 · inputTokens 59352.0 · outputTokens 6779.0 · tokens 420307.0 · turns 2.0",
+        "  gpt-5.6-sol · turns 2.0",
+        "counts · 2026-11-24 · turns 0.0",
+        "counts · 2026-11-25 · turns 8.0",
+        "  gpt-6-chat-pro · turns 8.0",
+        "counts · 2026-11-26 · turns 6.0",
+        "  gpt-6-chat-pro · turns 6.0",
+        "counts · 2026-11-27 · turns 2.0",
+        "  gpt-6-chat-pro · turns 2.0",
+        "counts · 2026-11-28 · cacheReadTokens 5163858560.0 · inputTokens 111384591.0 · outputTokens 9878122.0 · tokens 5285121273.0 · turns 424.0",
+        "  gpt-5.6-luna · turns 3.0",
+        "  gpt-5.6-sol · turns 38.0",
+        "  gpt-6-astra · turns 11.0",
+        "  gpt-6-chat-pro · turns 7.0",
+        "  gpt-6-luna · turns 12.0",
+        "  gpt-6.1-sol · turns 49.0",
+        "  gpt-6.1-terra · turns 15.0",
+        "  gpt-6.2-sol · turns 289.0",
+        "counts · 2026-11-29 · cacheReadTokens 3870224640.0 · inputTokens 64763386.0 · outputTokens 7139854.0 · tokens 3942127880.0 · turns 559.0",
+        "  gpt-5.6-sol · turns 217.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6-luna · turns 2.0",
+        "  gpt-6.1-sol · turns 327.0",
+        "  gpt-6.1-terra · turns 1.0",
+        "  gpt-6.2-sol · turns 7.0",
+        "counts · 2026-11-30 · cacheReadTokens 1477185152.0 · inputTokens 24188304.0 · outputTokens 2807377.0 · tokens 1504180833.0 · turns 218.0",
+        "  gpt-5.6-sol · turns 80.0",
+        "  gpt-6-chat-pro · turns 9.0",
+        "  gpt-6-luna · turns 25.0",
+        "  gpt-6.1-sol · turns 93.0",
+        "  gpt-6.2-sol · turns 11.0",
+        "counts · 2026-12-01 · cacheReadTokens 1018626176.0 · inputTokens 32857681.0 · outputTokens 4354719.0 · tokens 1055838576.0 · turns 135.0",
+        "  gpt-5.6-sol · turns 40.0",
+        "  gpt-6-chat-pro · turns 1.0",
+        "  gpt-6.1-sol · turns 55.0",
+        "  gpt-6.2-sol · turns 39.0",
+        "counts · 2026-12-02 · cacheReadTokens 13256967424.0 · inputTokens 235855641.0 · outputTokens 37323990.0 · tokens 13530147055.0 · turns 400.0",
+        "  gpt-5.6-luna · turns 7.0",
+        "  gpt-5.6-sol · turns 45.0",
+        "  gpt-6-chat-pro · turns 16.0",
+        "  gpt-6-luna · turns 22.0",
+        "  gpt-6.1-sol · turns 32.0",
+        "  gpt-6.2-sol · turns 278.0",
+        "counts · 2026-12-03 · cacheReadTokens 1579714688.0 · inputTokens 27895977.0 · outputTokens 3257403.0 · tokens 1610868068.0 · turns 185.0",
+        "  gpt-5.6-luna · turns 11.0",
+        "  gpt-5.6-sol · turns 13.0",
+        "  gpt-6-chat-pro · turns 21.0",
+        "  gpt-6.1-sol · turns 98.0",
+        "  gpt-6.2-sol · turns 42.0",
+        "counts · 2026-12-04 · cacheReadTokens 147438976.0 · inputTokens 14264351.0 · outputTokens 1472086.0 · tokens 163175413.0 · turns 282.0",
+        "  gpt-5.6-sol · turns 125.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6-luna · turns 3.0",
+        "  gpt-6.1-sol · turns 144.0",
+        "  gpt-6.2-sol · turns 5.0",
+        "counts · 2026-12-05 · cacheReadTokens 77587328.0 · inputTokens 8805674.0 · outputTokens 1048795.0 · tokens 87441797.0 · turns 273.0",
+        "  gpt-5.6-sol · turns 263.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6.1-sol · turns 5.0",
+        "counts · 2026-12-06 · cacheReadTokens 70875520.0 · inputTokens 7902085.0 · outputTokens 945667.0 · tokens 79723272.0 · turns 250.0",
+        "  gpt-5.6-sol · turns 236.0",
+        "  gpt-6-chat-pro · turns 14.0",
+        "counts · 2026-12-07 · cacheReadTokens 153528832.0 · inputTokens 5409127.0 · outputTokens 290119.0 · tokens 159228078.0 · turns 59.0",
+        "  gpt-5.6-luna · turns 3.0",
+        "  gpt-5.6-sol · turns 9.0",
+        "  gpt-6-chat-pro · turns 16.0",
+        "  gpt-6-luna · turns 1.0",
+        "  gpt-6.1-terra · turns 3.0",
+        "  gpt-6.2-sol · turns 27.0",
+        "counts · 2026-12-08 · cacheReadTokens 242420608.0 · inputTokens 6707467.0 · outputTokens 327646.0 · tokens 249455721.0 · turns 73.0",
+        "  gpt-6-chat-pro · turns 19.0",
+        "  gpt-6.1-sol · turns 3.0",
+        "  gpt-6.2-sol · turns 51.0",
+        "counts · 2026-12-09 · cacheReadTokens 2044179328.0 · inputTokens 25237223.0 · outputTokens 3164420.0 · tokens 2072580971.0 · turns 35.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-5.6-sol · turns 2.0",
+        "  gpt-6.1-sol · turns 3.0",
+        "  gpt-6.2-sol · turns 29.0"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "provider": "claude",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870233,
+      "expires_at": 1796870833,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [
+          {
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1796940000,
+            "givesBackWeekly": false,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "extraUsage": {
+            "kind": "consumption",
+            "limit": 50,
+            "remaining": 50,
+            "unit": "sgd",
+            "used": 0,
+            "utilization": 0
+          },
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 48583,
+            "expires_at": 1825977600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "Prepaid credits",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000003": {
+            "available": 20000,
+            "expires_at": 1799082000,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "account-11",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 3,
+            "expires_at": [
+              1796940000,
+              1804579140,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 34,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 66,
+            "utilization": 0.66,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:13Z",
+        "Plan · Ultra",
+        "Weekly · 66%",
+        "Used · 66%",
+        "Limit · 100%",
+        "Remaining · 34%",
+        "Reset · 1d 3h",
+        "Fable · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Reset · 1d 3h",
+        "Extra usage · 0 sgd",
+        "Used · 0 sgd",
+        "Limit · 50 sgd",
+        "Remaining · 50 sgd",
+        "Limit resets · 3 resets",
+        "Ready · expires 2026-12-10 22:00 UTC",
+        "Ready · expires 2027-03-09 07:59 UTC",
+        "Ready · expires 2027-03-09 07:59 UTC",
+        "Prepaid credits · 485.83 sgd",
+        "Expires 2027-11-12 00:00 UTC",
+        "account-11 · 200 usd",
+        "Expires 2027-01-04 17:00 UTC",
+        "Reset 1 · weekly · Ready · expires 2026-12-10T22:00:00Z",
+        "Reset 2 · fable · Ready · expires 2027-03-09T07:59:00Z",
+        "Reset 3 · fable · Ready · expires 2027-03-09T07:59:00Z"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "provider": "claude",
+        "label": "user2@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [
+          {
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1796940000,
+            "givesBackWeekly": false,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 28986,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "Prepaid credits",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000005": {
+            "available": 20000,
+            "expires_at": 1799168400,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "account-12",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1796940000,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 1,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 99,
+            "utilization": 0.99,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Plan · Ultra",
+        "Weekly · 99%",
+        "Used · 99%",
+        "Limit · 100%",
+        "Remaining · 1%",
+        "Reset · 3d 15h",
+        "Fable · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Reset · 3d 15h",
+        "Limit resets · 2 resets",
+        "Ready · expires 2026-12-10 22:00 UTC",
+        "Ready · expires 2027-03-09 07:59 UTC",
+        "Prepaid credits · 289.86 sgd",
+        "account-12 · 200 usd",
+        "Expires 2027-01-05 17:00 UTC",
+        "Reset 1 · weekly · Ready · expires 2026-12-10T22:00:00Z",
+        "Reset 2 · fable · Ready · expires 2027-03-09T07:59:00Z"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "provider": "codex",
+        "label": "user3@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 7
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 7
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 4277120,
+                  "inputTokens": 27296091,
+                  "outputTokens": 329039,
+                  "tokens": 31902250,
+                  "turns": 24
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3596160,
+                  "inputTokens": 29978318,
+                  "outputTokens": 285190,
+                  "tokens": 33859668,
+                  "turns": 6
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 678656,
+                  "inputTokens": 9004104,
+                  "outputTokens": 100474,
+                  "tokens": 9783234,
+                  "turns": 3
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "gpt-6.1-sol": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3204096,
+                  "inputTokens": 16631969,
+                  "outputTokens": 171385,
+                  "tokens": 20007450,
+                  "turns": 1
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "gpt-6-chat-pro": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2226688,
+                  "inputTokens": 12175831,
+                  "outputTokens": 149655,
+                  "tokens": 14552174,
+                  "turns": 9
+                }
+              },
+              "2026-11-16": {
+                "totals": {
+                  "cacheReadTokens": 0,
+                  "inputTokens": 357908,
+                  "outputTokens": 4750,
+                  "tokens": 362658,
+                  "turns": 0
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "gpt-6-luna": {
+                    "turns": 69
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 25
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 91
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1315435648,
+                  "inputTokens": 33776166,
+                  "outputTokens": 4265643,
+                  "tokens": 1353477457,
+                  "turns": 185
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 4
+                  },
+                  "gpt-6-luna": {
+                    "turns": 12
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 13
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 34
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 168686464,
+                  "inputTokens": 6791719,
+                  "outputTokens": 773529,
+                  "tokens": 176251712,
+                  "turns": 67
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 5
+                  },
+                  "gpt-6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 101783168,
+                  "inputTokens": 6703397,
+                  "outputTokens": 540438,
+                  "tokens": 109027003,
+                  "turns": 15
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6-astra": {
+                    "turns": 23
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 424656384,
+                  "inputTokens": 3710189,
+                  "outputTokens": 518429,
+                  "tokens": 428885002,
+                  "turns": 25
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6-astra": {
+                    "turns": 44
+                  },
+                  "gpt-6-luna": {
+                    "turns": 7
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 801397504,
+                  "inputTokens": 13466132,
+                  "outputTokens": 992859,
+                  "tokens": 815856495,
+                  "turns": 58
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6-astra": {
+                    "turns": 37
+                  },
+                  "gpt-6-luna": {
+                    "turns": 5
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 13
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 14
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 913743488,
+                  "inputTokens": 12681574,
+                  "outputTokens": 1571365,
+                  "tokens": 927996427,
+                  "turns": 71
+                }
+              },
+              "2026-11-23": {
+                "totals": {
+                  "cacheReadTokens": 3956224,
+                  "inputTokens": 203767,
+                  "outputTokens": 9847,
+                  "tokens": 4169838,
+                  "turns": 0
+                }
+              },
+              "2026-11-24": {
+                "totals": {
+                  "cacheReadTokens": 11904896,
+                  "inputTokens": 1524529,
+                  "outputTokens": 59245,
+                  "tokens": 13488670,
+                  "turns": 0
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 3
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 15
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5619712,
+                  "inputTokens": 634034,
+                  "outputTokens": 19318,
+                  "tokens": 6273064,
+                  "turns": 18
+                }
+              },
+              "2026-11-26": {},
+              "2026-11-27": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 788736,
+                  "inputTokens": 74077,
+                  "outputTokens": 3174,
+                  "tokens": 865987,
+                  "turns": 10
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 5
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 135
+                  },
+                  "gpt-6-astra": {
+                    "turns": 21
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  },
+                  "gpt-6-luna": {
+                    "turns": 9
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 205
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 66
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 135
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5392941824,
+                  "inputTokens": 86337951,
+                  "outputTokens": 11036711,
+                  "tokens": 5490316486,
+                  "turns": 581
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 78
+                  },
+                  "gpt-6-astra": {
+                    "turns": 71
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 12
+                  },
+                  "gpt-6-luna": {
+                    "turns": 97
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 104
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 378
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 377
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 26764787200,
+                  "inputTokens": 252466937,
+                  "outputTokens": 36610012,
+                  "tokens": 27053864149,
+                  "turns": 1117
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 28
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 8
+                  },
+                  "gpt-6-luna": {
+                    "turns": 26
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 64
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 139
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 101
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5309505408,
+                  "inputTokens": 57762620,
+                  "outputTokens": 9453188,
+                  "tokens": 5376721216,
+                  "turns": 366
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 34
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 8
+                  },
+                  "gpt-6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 42
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 114
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3331747072,
+                  "inputTokens": 89176227,
+                  "outputTokens": 9782475,
+                  "tokens": 3430705774,
+                  "turns": 200
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 21
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 70
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 19
+                  },
+                  "gpt-6-luna": {
+                    "turns": 49
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 87
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 62
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 1199
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 15671035776,
+                  "inputTokens": 221558472,
+                  "outputTokens": 36503164,
+                  "tokens": 15929097412,
+                  "turns": 1507
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 146
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 11
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 185
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 221731712,
+                  "inputTokens": 20231329,
+                  "outputTokens": 1881628,
+                  "tokens": 243844669,
+                  "turns": 342
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 89
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 99
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 129603840,
+                  "inputTokens": 11826846,
+                  "outputTokens": 940897,
+                  "tokens": 142371583,
+                  "turns": 188
+                }
+              },
+              "2026-12-05": {},
+              "2026-12-06": {},
+              "2026-12-07": {},
+              "2026-12-08": {
+                "by_model": {
+                  "gpt-6.2-sol": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 161898496,
+                  "inputTokens": 4080943,
+                  "outputTokens": 345819,
+                  "tokens": 166325258,
+                  "turns": 3
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2095569024,
+                  "inputTokens": 38384167,
+                  "outputTokens": 3323048,
+                  "tokens": 2137276239,
+                  "turns": 2
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 43
+                },
+                "gpt-5.6-sol": {
+                  "turns": 580
+                },
+                "gpt-6-astra": {
+                  "turns": 205
+                },
+                "gpt-6-chat-pro": {
+                  "turns": 82
+                },
+                "gpt-6-luna": {
+                  "turns": 279
+                },
+                "gpt-6.1-sol": {
+                  "turns": 859
+                },
+                "gpt-6.1-terra": {
+                  "turns": 771
+                },
+                "gpt-6.2-sol": {
+                  "turns": 1979
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 62840775296,
+                "inputTokens": 956835297,
+                "outputTokens": 119671282,
+                "tokens": 63917281875,
+                "turns": 4798
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 1
+                },
+                "gpt-6.2-sol": {
+                  "turns": 1
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 2095569024,
+                "inputTokens": 38384167,
+                "outputTokens": 3323048,
+                "tokens": 2137276239,
+                "turns": 2
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1798265781,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 31821,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 1272.84
+          },
+          "rateLimitResets": {
+            "available": 1,
+            "expires_at": [
+              1798265781
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888695,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Plan · Pro 200",
+        "Weekly · 100%",
+        "Used · 100%",
+        "Limit · 100%",
+        "Remaining · 0%",
+        "Reset · 4h 42m",
+        "Credits · 31821 credits",
+        "Limit resets · 1 resets",
+        "Ready · expires 2026-12-26 06:16 UTC",
+        "Today · Unavailable",
+        "1 of 1 days observed",
+        "Yesterday · 2137276239 tokens",
+        "1 of 1 days observed",
+        "2095569024 cached input tokens",
+        "38384167 input tokens",
+        "3323048 output tokens",
+        "2137276239 tokens",
+        "2 turns",
+        "gpt-5.6-luna",
+        "1 turns",
+        "gpt-6.2-sol",
+        "1 turns",
+        "Last 30 days · 63917281875 tokens",
+        "30 of 30 days observed",
+        "62840775296 cached input tokens",
+        "956835297 input tokens",
+        "119671282 output tokens",
+        "63917281875 tokens",
+        "4798 turns",
+        "gpt-5.6-luna",
+        "43 turns",
+        "gpt-5.6-sol",
+        "580 turns",
+        "gpt-6-astra",
+        "205 turns",
+        "gpt-6-chat-pro",
+        "82 turns",
+        "gpt-6-luna",
+        "279 turns",
+        "gpt-6.1-sol",
+        "859 turns",
+        "gpt-6.1-terra",
+        "771 turns",
+        "gpt-6.2-sol",
+        "1979 turns",
+        "Reset 1 · full · Ready · expires 2026-12-26T06:16:21Z",
+        "counts · 2026-11-11 · cacheReadTokens 4277120.0 · inputTokens 27296091.0 · outputTokens 329039.0 · tokens 31902250.0 · turns 24.0",
+        "  gpt-5.6-luna · turns 7.0",
+        "  gpt-6-chat-pro · turns 7.0",
+        "  gpt-6.1-sol · turns 10.0",
+        "counts · 2026-11-12 · cacheReadTokens 3596160.0 · inputTokens 29978318.0 · outputTokens 285190.0 · tokens 33859668.0 · turns 6.0",
+        "  gpt-6-chat-pro · turns 2.0",
+        "  gpt-6.1-sol · turns 4.0",
+        "counts · 2026-11-13 · cacheReadTokens 678656.0 · inputTokens 9004104.0 · outputTokens 100474.0 · tokens 9783234.0 · turns 3.0",
+        "  gpt-6-chat-pro · turns 3.0",
+        "counts · 2026-11-14 · cacheReadTokens 3204096.0 · inputTokens 16631969.0 · outputTokens 171385.0 · tokens 20007450.0 · turns 1.0",
+        "  gpt-6.1-sol · turns 1.0",
+        "counts · 2026-11-15 · cacheReadTokens 2226688.0 · inputTokens 12175831.0 · outputTokens 149655.0 · tokens 14552174.0 · turns 9.0",
+        "  gpt-6-chat-pro · turns 2.0",
+        "  gpt-6.1-sol · turns 7.0",
+        "counts · 2026-11-16 · cacheReadTokens 0.0 · inputTokens 357908.0 · outputTokens 4750.0 · tokens 362658.0 · turns 0.0",
+        "counts · 2026-11-17 · cacheReadTokens 1315435648.0 · inputTokens 33776166.0 · outputTokens 4265643.0 · tokens 1353477457.0 · turns 185.0",
+        "  gpt-6-luna · turns 69.0",
+        "  gpt-6.1-sol · turns 25.0",
+        "  gpt-6.1-terra · turns 91.0",
+        "counts · 2026-11-18 · cacheReadTokens 168686464.0 · inputTokens 6791719.0 · outputTokens 773529.0 · tokens 176251712.0 · turns 67.0",
+        "  gpt-6-astra · turns 4.0",
+        "  gpt-6-luna · turns 12.0",
+        "  gpt-6.1-sol · turns 13.0",
+        "  gpt-6.1-terra · turns 34.0",
+        "  gpt-6.2-sol · turns 4.0",
+        "counts · 2026-11-19 · cacheReadTokens 101783168.0 · inputTokens 6703397.0 · outputTokens 540438.0 · tokens 109027003.0 · turns 15.0",
+        "  gpt-6-astra · turns 5.0",
+        "  gpt-6-luna · turns 3.0",
+        "  gpt-6.1-terra · turns 1.0",
+        "  gpt-6.2-sol · turns 6.0",
+        "counts · 2026-11-20 · cacheReadTokens 424656384.0 · inputTokens 3710189.0 · outputTokens 518429.0 · tokens 428885002.0 · turns 25.0",
+        "  gpt-5.6-luna · turns 2.0",
+        "  gpt-6-astra · turns 23.0",
+        "counts · 2026-11-21 · cacheReadTokens 801397504.0 · inputTokens 13466132.0 · outputTokens 992859.0 · tokens 815856495.0 · turns 58.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-6-astra · turns 44.0",
+        "  gpt-6-luna · turns 7.0",
+        "  gpt-6.2-sol · turns 6.0",
+        "counts · 2026-11-22 · cacheReadTokens 913743488.0 · inputTokens 12681574.0 · outputTokens 1571365.0 · tokens 927996427.0 · turns 71.0",
+        "  gpt-5.6-luna · turns 2.0",
+        "  gpt-6-astra · turns 37.0",
+        "  gpt-6-luna · turns 5.0",
+        "  gpt-6.1-sol · turns 13.0",
+        "  gpt-6.2-sol · turns 14.0",
+        "counts · 2026-11-23 · cacheReadTokens 3956224.0 · inputTokens 203767.0 · outputTokens 9847.0 · tokens 4169838.0 · turns 0.0",
+        "counts · 2026-11-24 · cacheReadTokens 11904896.0 · inputTokens 1524529.0 · outputTokens 59245.0 · tokens 13488670.0 · turns 0.0",
+        "counts · 2026-11-25 · cacheReadTokens 5619712.0 · inputTokens 634034.0 · outputTokens 19318.0 · tokens 6273064.0 · turns 18.0",
+        "  gpt-5.6-luna · turns 3.0",
+        "  gpt-6.2-sol · turns 15.0",
+        "counts · 2026-11-27 · cacheReadTokens 788736.0 · inputTokens 74077.0 · outputTokens 3174.0 · tokens 865987.0 · turns 10.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6.2-sol · turns 4.0",
+        "counts · 2026-11-28 · cacheReadTokens 5392941824.0 · inputTokens 86337951.0 · outputTokens 11036711.0 · tokens 5490316486.0 · turns 581.0",
+        "  gpt-5.6-luna · turns 5.0",
+        "  gpt-5.6-sol · turns 135.0",
+        "  gpt-6-astra · turns 21.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "  gpt-6-luna · turns 9.0",
+        "  gpt-6.1-sol · turns 205.0",
+        "  gpt-6.1-terra · turns 66.0",
+        "  gpt-6.2-sol · turns 135.0",
+        "counts · 2026-11-29 · cacheReadTokens 26764787200.0 · inputTokens 252466937.0 · outputTokens 36610012.0 · tokens 27053864149.0 · turns 1117.0",
+        "  gpt-5.6-sol · turns 78.0",
+        "  gpt-6-astra · turns 71.0",
+        "  gpt-6-chat-pro · turns 12.0",
+        "  gpt-6-luna · turns 97.0",
+        "  gpt-6.1-sol · turns 104.0",
+        "  gpt-6.1-terra · turns 378.0",
+        "  gpt-6.2-sol · turns 377.0",
+        "counts · 2026-11-30 · cacheReadTokens 5309505408.0 · inputTokens 57762620.0 · outputTokens 9453188.0 · tokens 5376721216.0 · turns 366.0",
+        "  gpt-5.6-sol · turns 28.0",
+        "  gpt-6-chat-pro · turns 8.0",
+        "  gpt-6-luna · turns 26.0",
+        "  gpt-6.1-sol · turns 64.0",
+        "  gpt-6.1-terra · turns 139.0",
+        "  gpt-6.2-sol · turns 101.0",
+        "counts · 2026-12-01 · cacheReadTokens 3331747072.0 · inputTokens 89176227.0 · outputTokens 9782475.0 · tokens 3430705774.0 · turns 200.0",
+        "  gpt-5.6-sol · turns 34.0",
+        "  gpt-6-chat-pro · turns 8.0",
+        "  gpt-6-luna · turns 2.0",
+        "  gpt-6.1-sol · turns 42.0",
+        "  gpt-6.2-sol · turns 114.0",
+        "counts · 2026-12-02 · cacheReadTokens 15671035776.0 · inputTokens 221558472.0 · outputTokens 36503164.0 · tokens 15929097412.0 · turns 1507.0",
+        "  gpt-5.6-luna · turns 21.0",
+        "  gpt-5.6-sol · turns 70.0",
+        "  gpt-6-chat-pro · turns 19.0",
+        "  gpt-6-luna · turns 49.0",
+        "  gpt-6.1-sol · turns 87.0",
+        "  gpt-6.1-terra · turns 62.0",
+        "  gpt-6.2-sol · turns 1199.0",
+        "counts · 2026-12-03 · cacheReadTokens 221731712.0 · inputTokens 20231329.0 · outputTokens 1881628.0 · tokens 243844669.0 · turns 342.0",
+        "  gpt-5.6-sol · turns 146.0",
+        "  gpt-6-chat-pro · turns 11.0",
+        "  gpt-6.1-sol · turns 185.0",
+        "counts · 2026-12-04 · cacheReadTokens 129603840.0 · inputTokens 11826846.0 · outputTokens 940897.0 · tokens 142371583.0 · turns 188.0",
+        "  gpt-5.6-sol · turns 89.0",
+        "  gpt-6.1-sol · turns 99.0",
+        "counts · 2026-12-08 · cacheReadTokens 161898496.0 · inputTokens 4080943.0 · outputTokens 345819.0 · tokens 166325258.0 · turns 3.0",
+        "  gpt-6.2-sol · turns 3.0",
+        "counts · 2026-12-09 · cacheReadTokens 2095569024.0 · inputTokens 38384167.0 · outputTokens 3323048.0 · tokens 2137276239.0 · turns 2.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-6.2-sol · turns 1.0"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "provider": "muse",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870233,
+      "expires_at": 1796870833,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Muse Code Max",
+        "resources": {
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 87,
+            "resets_at": 1797206400,
+            "unit": "percent",
+            "used": 13,
+            "utilization": 0.13,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:13Z",
+        "Plan · Muse Code Max",
+        "Session · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Weekly · 13%",
+        "Used · 13%",
+        "Limit · 100%",
+        "Remaining · 87%",
+        "Reset · 3d 20h"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000008",
+        "provider": "opencode",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Go Plus",
+        "resources": {
+          "monthly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 94,
+            "resets_at": 1799392536,
+            "unit": "percent",
+            "used": 6,
+            "utilization": 0.06,
+            "window_seconds": 2592000
+          },
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 86,
+            "resets_at": 1796880609,
+            "unit": "percent",
+            "used": 14,
+            "utilization": 0.14,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 88,
+            "resets_at": 1797206400,
+            "unit": "percent",
+            "used": 12,
+            "utilization": 0.12,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Plan · Go Plus",
+        "Session · 14%",
+        "Used · 14%",
+        "Limit · 100%",
+        "Remaining · 86%",
+        "Reset · 2h 27m",
+        "Weekly · 12%",
+        "Used · 12%",
+        "Limit · 100%",
+        "Remaining · 88%",
+        "Reset · 3d 20h",
+        "Monthly · 6%",
+        "Used · 6%",
+        "Limit · 100%",
+        "Remaining · 94%",
+        "Reset · 29d 4h"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "provider": "grok",
+        "label": "account-1"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "SuperGrok Heavy",
+        "resources": {
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99,
+            "resets_at": 1797342424,
+            "unit": "percent",
+            "used": 1,
+            "utilization": 0.01,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Plan · SuperGrok Heavy",
+        "Weekly · 1%",
+        "Used · 1%",
+        "Limit · 100%",
+        "Remaining · 99%",
+        "Reset · 5d 10h"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000010",
+        "provider": "kimi",
+        "label": "account-2"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "key",
+        "region": "global",
+        "resources": {
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796884404,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99.55,
+            "resets_at": 1797258804,
+            "unit": "percent",
+            "used": 0.45,
+            "utilization": 0.0045000000000000005,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:14Z",
+        "Region · Global",
+        "Session · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Reset · 3h 30m",
+        "Weekly · <1%",
+        "Used · <1%",
+        "Limit · 100%",
+        "Remaining · >99%",
+        "Reset · 4d 11h",
+        "Authentication · key"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "provider": "zai",
+        "label": "account-3"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "GLM Coding Max",
+        "resets": [
+          {
+            "expiresAt": 1797955199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1797955199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": false
+          },
+          {
+            "expiresAt": 1798387199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": false
+          }
+        ],
+        "resources": {
+          "rateLimitResets": {
+            "available": 3,
+            "expires_at": [
+              1797955199,
+              1797955199,
+              1798387199
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99,
+            "resets_at": 1796880601,
+            "unit": "percent",
+            "used": 1,
+            "utilization": 0.01,
+            "window_seconds": 18000
+          },
+          "webSearches": {
+            "kind": "consumption",
+            "limit": 4000,
+            "remaining": 3975,
+            "resets_at": 1798823289,
+            "unit": "searches",
+            "used": 25,
+            "utilization": 0.00625,
+            "window_seconds": 2592000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 83,
+            "resets_at": 1797176991,
+            "unit": "percent",
+            "used": 17,
+            "utilization": 0.17,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:15Z",
+        "Plan · GLM Coding Max",
+        "Session · 1%",
+        "Used · 1%",
+        "Limit · 100%",
+        "Remaining · 99%",
+        "Reset · 2h 27m",
+        "Weekly · 17%",
+        "Used · 17%",
+        "Limit · 100%",
+        "Remaining · 83%",
+        "Reset · 3d 12h",
+        "Limit resets · 3 resets",
+        "Ready · expires 2026-12-22 15:59 UTC",
+        "Unavailable · expires 2026-12-22 15:59 UTC",
+        "Unavailable · expires 2026-12-27 15:59 UTC",
+        "Web searches · 25 searches",
+        "Used · 25 searches",
+        "Limit · 4000 searches",
+        "Remaining · 3975 searches",
+        "Reset · 22d 14h",
+        "Reset 1 · weekly · Ready · expires 2026-12-22T15:59:59Z",
+        "Reset 2 · weekly · Unavailable · expires 2026-12-22T15:59:59Z",
+        "Reset 3 · weekly · Unavailable · expires 2026-12-27T15:59:59Z"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000012",
+        "provider": "minimax",
+        "label": "account-4"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "key",
+        "region": "global",
+        "resources": {
+          "general/interval": {
+            "base_remaining_percent": 99,
+            "kind": "consumption",
+            "limit": 0,
+            "model": "general",
+            "remaining_ms": 10367253,
+            "remaining_percent": 99,
+            "resets_at": 1796880602,
+            "starts_at": 1796862602,
+            "status": "limited",
+            "unit": "count",
+            "window": "interval"
+          },
+          "general/weekly": {
+            "base_remaining_percent": 99,
+            "kind": "consumption",
+            "limit": 0,
+            "model": "general",
+            "remaining_ms": 579159230,
+            "remaining_percent": 99,
+            "resets_at": 1797449394,
+            "starts_at": 1796844594,
+            "status": "limited",
+            "unit": "count",
+            "window": "weekly"
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:15Z",
+        "Region · Global",
+        "general interval · 1%",
+        "Used · 1%",
+        "Limit · 100%",
+        "Remaining · 99%",
+        "Reset · 2h 27m",
+        "general weekly · 1%",
+        "Used · 1%",
+        "Limit · 100%",
+        "Remaining · 99%",
+        "Reset · 6d 16h",
+        "Authentication · key"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000013",
+        "provider": "mimo",
+        "label": "account-5"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "key",
+        "auto_renew": true,
+        "claw_enabled": false,
+        "period_start": 1794407234,
+        "plan": "max",
+        "region": "sgp",
+        "resources": {
+          "tokenPlan": {
+            "kind": "consumption",
+            "limit": 82000000000,
+            "remaining": 37512927596,
+            "resets_at": 1797033599,
+            "starts_at": 1794407234,
+            "unit": "credits",
+            "used": 44487072404,
+            "utilization": 0.5425252732195122
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:15Z",
+        "Region · Singapore",
+        "Automatic renewal · On",
+        "MiMo Claw · Off",
+        "Plan · max",
+        "Token Plan · 44487072404 credits",
+        "Used · 44487072404 credits",
+        "Limit · 82000000000 credits",
+        "Remaining · 37512927596 credits",
+        "Reset · 1d 20h",
+        "Authentication · key",
+        "Period started · 2026-11-11T14:27:14Z"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000014",
+        "provider": "openrouter",
+        "label": "account-6"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "key_type": "standard",
+        "period_spend": {
+          "thisMonth": {
+            "byokSpend": "0",
+            "spend": "0.00000176"
+          },
+          "thisWeek": {
+            "byokSpend": "0",
+            "spend": "0"
+          },
+          "today": {
+            "byokSpend": "0",
+            "spend": "0"
+          }
+        },
+        "plan": "Pay-as-you-go",
+        "resources": {
+          "freeRequests": {
+            "kind": "consumption",
+            "limit": 1000,
+            "remaining": 1000,
+            "resets_at": 1796947200,
+            "unit": "requests",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 86400
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:15Z",
+        "Key type · standard",
+        "Workspace balance and activity history require a management key.",
+        "Plan · Pay-as-you-go",
+        "Free requests · 0 requests",
+        "Used · 0 requests",
+        "Limit · 1000 requests",
+        "Remaining · 1000 requests",
+        "Reset · 20h 57m",
+        "Today · 0 usd",
+        "0 USD BYOK spend",
+        "0 USD spent",
+        "This week · 0 usd",
+        "0 USD BYOK spend",
+        "0 USD spent",
+        "This month · 0.00000176 usd",
+        "0 USD BYOK spend",
+        "0.00000176 USD spent"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000015",
+        "provider": "antigravity",
+        "label": "user4@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "past_reset",
+      "stale": true,
+      "fetched_at": 1796870236,
+      "expires_at": 1796870836,
+      "oldest_reset_at": 1796871217,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Google AI Ultra",
+        "project": "project-1",
+        "resources": {
+          "3p-5h": {
+            "kind": "quota",
+            "label": "Claude Session",
+            "remaining_fraction": 1,
+            "unit": "percent",
+            "window_seconds": 18000
+          },
+          "3p-weekly": {
+            "kind": "quota",
+            "label": "Claude Weekly",
+            "remaining_fraction": 0.7430134,
+            "resets_at": 1797454423,
+            "unit": "percent",
+            "window_seconds": 604800
+          },
+          "gemini-5h": {
+            "kind": "quota",
+            "label": "Session",
+            "remaining_fraction": 0.94072556,
+            "resets_at": 1796871217,
+            "rolled_over": true,
+            "unit": "percent",
+            "window_seconds": 18000
+          },
+          "gemini-weekly": {
+            "kind": "quota",
+            "label": "Weekly",
+            "remaining_fraction": 0.78803486,
+            "resets_at": 1797192631,
+            "unit": "percent",
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:16Z",
+        "Plan · Google AI Ultra",
+        "Session · 6%",
+        "Used · 6%",
+        "Limit · 100%",
+        "Remaining · 94%",
+        "Reset · Imminent",
+        "Weekly · 21%",
+        "Used · 21%",
+        "Limit · 100%",
+        "Remaining · 79%",
+        "Reset · 3d 17h",
+        "Claude Session · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Claude Weekly · 26%",
+        "Used · 26%",
+        "Limit · 100%",
+        "Remaining · 74%",
+        "Reset · 6d 17h"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000016",
+        "provider": "claude",
+        "label": "user5@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870237,
+      "expires_at": 1796870837,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1797426000,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000017": {
+            "available": 20000,
+            "expires_at": 1797267600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "account-13",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 0,
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 86,
+            "resets_at": 1797425999,
+            "unit": "percent",
+            "used": 14,
+            "utilization": 0.14,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:17Z",
+        "Plan · Ultra",
+        "Weekly · 14%",
+        "Used · 14%",
+        "Limit · 100%",
+        "Remaining · 86%",
+        "Reset · 6d 9h",
+        "Fable · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Reset · 6d 9h",
+        "Limit resets · 0 resets",
+        "account-13 · 200 usd",
+        "Expires 2026-12-14 17:00 UTC"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000018",
+        "provider": "codex",
+        "label": "user2@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870238,
+      "expires_at": 1796870838,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 206
+                  },
+                  "gpt-6-astra": {
+                    "turns": 62
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 122383872,
+                  "inputTokens": 3275553,
+                  "outputTokens": 410542,
+                  "tokens": 126069967,
+                  "turns": 268
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 17586560,
+                  "inputTokens": 1550661,
+                  "outputTokens": 98116,
+                  "tokens": 19235337,
+                  "turns": 27
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 242
+                  },
+                  "gpt-6-astra": {
+                    "turns": 47
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 125801088,
+                  "inputTokens": 3280108,
+                  "outputTokens": 325854,
+                  "tokens": 129407050,
+                  "turns": 289
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7670016,
+                  "inputTokens": 387262,
+                  "outputTokens": 82118,
+                  "tokens": 8139396,
+                  "turns": 6
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 20
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10871040,
+                  "inputTokens": 705402,
+                  "outputTokens": 66358,
+                  "tokens": 11642800,
+                  "turns": 20
+                }
+              },
+              "2026-11-16": {
+                "by_model": {
+                  "gpt-6-astra": {
+                    "turns": 44
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 53418368,
+                  "inputTokens": 1906754,
+                  "outputTokens": 257484,
+                  "tokens": 55582606,
+                  "turns": 44
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 219
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 57
+                  },
+                  "gpt-6-astra": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 153732864,
+                  "inputTokens": 6980175,
+                  "outputTokens": 774571,
+                  "tokens": 161487610,
+                  "turns": 303
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 11
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 63
+                  },
+                  "gpt-6-astra": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 58465280,
+                  "inputTokens": 3736859,
+                  "outputTokens": 310749,
+                  "tokens": 62512888,
+                  "turns": 85
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 107
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 60
+                  },
+                  "gpt-6-astra": {
+                    "turns": 10
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 66018432,
+                  "inputTokens": 4025847,
+                  "outputTokens": 290783,
+                  "tokens": 70335062,
+                  "turns": 178
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 359
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 34
+                  },
+                  "gpt-6-astra": {
+                    "turns": 26
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 136042624,
+                  "inputTokens": 5009438,
+                  "outputTokens": 349345,
+                  "tokens": 141401407,
+                  "turns": 421
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 23
+                  },
+                  "gpt-6-astra": {
+                    "turns": 1
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 26834688,
+                  "inputTokens": 2357404,
+                  "outputTokens": 262596,
+                  "tokens": 29454688,
+                  "turns": 29
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 11
+                  },
+                  "gpt-6-astra": {
+                    "turns": 78
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1155984000,
+                  "inputTokens": 9625587,
+                  "outputTokens": 2004892,
+                  "tokens": 1167614479,
+                  "turns": 92
+                }
+              },
+              "2026-11-23": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 104
+                  },
+                  "gpt-6-astra": {
+                    "turns": 25
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 123249664,
+                  "inputTokens": 10957030,
+                  "outputTokens": 1062071,
+                  "tokens": 135268765,
+                  "turns": 131
+                }
+              },
+              "2026-11-24": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 35
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 28588672,
+                  "inputTokens": 2166255,
+                  "outputTokens": 236391,
+                  "tokens": 30991318,
+                  "turns": 35
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 43
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 33
+                  },
+                  "gpt-6-astra": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 41979008,
+                  "inputTokens": 2835037,
+                  "outputTokens": 310816,
+                  "tokens": 45124861,
+                  "turns": 86
+                }
+              },
+              "2026-11-26": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 3
+                  },
+                  "gpt-6-astra": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7970944,
+                  "inputTokens": 734629,
+                  "outputTokens": 45115,
+                  "tokens": 8750688,
+                  "turns": 6
+                }
+              },
+              "2026-11-27": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 19323392,
+                  "inputTokens": 1328656,
+                  "outputTokens": 157496,
+                  "tokens": 20809544,
+                  "turns": 11
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 67
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 3
+                  },
+                  "gpt-6-luna": {
+                    "turns": 4
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 68
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 28
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 621574784,
+                  "inputTokens": 22791888,
+                  "outputTokens": 2418916,
+                  "tokens": 646785588,
+                  "turns": 171
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 162
+                  },
+                  "gpt-6-luna": {
+                    "turns": 56
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 217
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 30
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 68
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3435895808,
+                  "inputTokens": 70632303,
+                  "outputTokens": 9911017,
+                  "tokens": 3516439128,
+                  "turns": 535
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 154
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 26
+                  },
+                  "gpt-6-astra": {
+                    "turns": 22
+                  },
+                  "gpt-6-luna": {
+                    "turns": 20
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 18
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 47
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 29
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1327611136,
+                  "inputTokens": 24463268,
+                  "outputTokens": 3489941,
+                  "tokens": 1355564345,
+                  "turns": 316
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 14
+                  },
+                  "gpt-6-astra": {
+                    "turns": 12
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 13
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 35
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3203659904,
+                  "inputTokens": 76277147,
+                  "outputTokens": 10475513,
+                  "tokens": 3290412564,
+                  "turns": 74
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 8
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 153
+                  },
+                  "gpt-6-astra": {
+                    "turns": 11
+                  },
+                  "gpt-6-luna": {
+                    "turns": 7
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 124
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 249
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10933307776,
+                  "inputTokens": 214183745,
+                  "outputTokens": 29457114,
+                  "tokens": 11176948635,
+                  "turns": 553
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 190
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 84
+                  },
+                  "gpt-6-astra": {
+                    "turns": 9
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 4
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 86
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 40
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2192796544,
+                  "inputTokens": 41173346,
+                  "outputTokens": 4182831,
+                  "tokens": 2238152721,
+                  "turns": 413
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 25
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 1
+                  },
+                  "gpt-6-astra": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7828864,
+                  "inputTokens": 432437,
+                  "outputTokens": 13416,
+                  "tokens": 8274717,
+                  "turns": 32
+                }
+              },
+              "2026-12-05": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 17
+                  },
+                  "gpt-6-astra": {
+                    "turns": 12
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 31226368,
+                  "inputTokens": 1726853,
+                  "outputTokens": 196148,
+                  "tokens": 33149369,
+                  "turns": 29
+                }
+              },
+              "2026-12-06": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 10
+                  },
+                  "gpt-6-astra": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10448256,
+                  "inputTokens": 809915,
+                  "outputTokens": 92572,
+                  "tokens": 11350743,
+                  "turns": 12
+                }
+              },
+              "2026-12-07": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 2
+                  },
+                  "gpt-5.6-sol": {
+                    "turns": 86
+                  },
+                  "gpt-6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 174
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 855389696,
+                  "inputTokens": 14000758,
+                  "outputTokens": 1785604,
+                  "tokens": 871176058,
+                  "turns": 264
+                }
+              },
+              "2026-12-08": {
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 22
+                  },
+                  "gpt-6-astra": {
+                    "turns": 10
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 9
+                  },
+                  "gpt-6.2-astra": {
+                    "turns": 1
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 156
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 664278784,
+                  "inputTokens": 7297518,
+                  "outputTokens": 1172167,
+                  "tokens": 672748469,
+                  "turns": 198
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "gpt-5.6-luna": {
+                    "turns": 1
+                  },
+                  "gpt-6-astra": {
+                    "turns": 2
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 9
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1239858816,
+                  "inputTokens": 17512297,
+                  "outputTokens": 3235579,
+                  "tokens": 1260606692,
+                  "turns": 17
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 1570
+                },
+                "gpt-5.6-sol": {
+                  "turns": 1076
+                },
+                "gpt-6-astra": {
+                  "turns": 483
+                },
+                "gpt-6-chat-pro": {
+                  "turns": 17
+                },
+                "gpt-6-luna": {
+                  "turns": 88
+                },
+                "gpt-6.1-sol": {
+                  "turns": 544
+                },
+                "gpt-6.1-terra": {
+                  "turns": 80
+                },
+                "gpt-6.2-astra": {
+                  "turns": 1
+                },
+                "gpt-6.2-sol": {
+                  "turns": 786
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 26679797248,
+                "inputTokens": 552164132,
+                "outputTokens": 73476115,
+                "tokens": 27305437495,
+                "turns": 4645
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "gpt-5.6-luna": {
+                  "turns": 1
+                },
+                "gpt-6-astra": {
+                  "turns": 2
+                },
+                "gpt-6.1-sol": {
+                  "turns": 9
+                },
+                "gpt-6.2-sol": {
+                  "turns": 5
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 1239858816,
+                "inputTokens": 17512297,
+                "outputTokens": 3235579,
+                "tokens": 1260606692,
+                "turns": 17
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1797115427,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1798265915,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 37488,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 1499.52
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1797115427,
+              1798265915
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888586,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:18Z",
+        "Plan · Pro 200",
+        "Weekly · 100%",
+        "Used · 100%",
+        "Limit · 100%",
+        "Remaining · 0%",
+        "Reset · 4h 40m",
+        "Credits · 37488 credits",
+        "Limit resets · 2 resets",
+        "Ready · expires 2026-12-12 22:43 UTC",
+        "Ready · expires 2026-12-26 06:18 UTC",
+        "Today · Unavailable",
+        "1 of 1 days observed",
+        "Yesterday · 1260606692 tokens",
+        "1 of 1 days observed",
+        "1239858816 cached input tokens",
+        "17512297 input tokens",
+        "3235579 output tokens",
+        "1260606692 tokens",
+        "17 turns",
+        "gpt-5.6-luna",
+        "1 turns",
+        "gpt-6-astra",
+        "2 turns",
+        "gpt-6.1-sol",
+        "9 turns",
+        "gpt-6.2-sol",
+        "5 turns",
+        "Last 30 days · 27305437495 tokens",
+        "30 of 30 days observed",
+        "26679797248 cached input tokens",
+        "552164132 input tokens",
+        "73476115 output tokens",
+        "27305437495 tokens",
+        "4645 turns",
+        "gpt-5.6-luna",
+        "1570 turns",
+        "gpt-5.6-sol",
+        "1076 turns",
+        "gpt-6-astra",
+        "483 turns",
+        "gpt-6-chat-pro",
+        "17 turns",
+        "gpt-6-luna",
+        "88 turns",
+        "gpt-6.1-sol",
+        "544 turns",
+        "gpt-6.1-terra",
+        "80 turns",
+        "gpt-6.2-astra",
+        "1 turns",
+        "gpt-6.2-sol",
+        "786 turns",
+        "Reset 1 · full · Ready · expires 2026-12-12T22:43:47Z",
+        "Reset 2 · full · Ready · expires 2026-12-26T06:18:35Z",
+        "counts · 2026-11-11 · cacheReadTokens 122383872.0 · inputTokens 3275553.0 · outputTokens 410542.0 · tokens 126069967.0 · turns 268.0",
+        "  gpt-5.6-luna · turns 206.0",
+        "  gpt-6-astra · turns 62.0",
+        "counts · 2026-11-12 · cacheReadTokens 17586560.0 · inputTokens 1550661.0 · outputTokens 98116.0 · tokens 19235337.0 · turns 27.0",
+        "  gpt-6-astra · turns 27.0",
+        "counts · 2026-11-13 · cacheReadTokens 125801088.0 · inputTokens 3280108.0 · outputTokens 325854.0 · tokens 129407050.0 · turns 289.0",
+        "  gpt-5.6-luna · turns 242.0",
+        "  gpt-6-astra · turns 47.0",
+        "counts · 2026-11-14 · cacheReadTokens 7670016.0 · inputTokens 387262.0 · outputTokens 82118.0 · tokens 8139396.0 · turns 6.0",
+        "  gpt-6-astra · turns 6.0",
+        "counts · 2026-11-15 · cacheReadTokens 10871040.0 · inputTokens 705402.0 · outputTokens 66358.0 · tokens 11642800.0 · turns 20.0",
+        "  gpt-6-astra · turns 20.0",
+        "counts · 2026-11-16 · cacheReadTokens 53418368.0 · inputTokens 1906754.0 · outputTokens 257484.0 · tokens 55582606.0 · turns 44.0",
+        "  gpt-6-astra · turns 44.0",
+        "counts · 2026-11-17 · cacheReadTokens 153732864.0 · inputTokens 6980175.0 · outputTokens 774571.0 · tokens 161487610.0 · turns 303.0",
+        "  gpt-5.6-luna · turns 219.0",
+        "  gpt-5.6-sol · turns 57.0",
+        "  gpt-6-astra · turns 27.0",
+        "counts · 2026-11-18 · cacheReadTokens 58465280.0 · inputTokens 3736859.0 · outputTokens 310749.0 · tokens 62512888.0 · turns 85.0",
+        "  gpt-5.6-luna · turns 11.0",
+        "  gpt-5.6-sol · turns 63.0",
+        "  gpt-6-astra · turns 11.0",
+        "counts · 2026-11-19 · cacheReadTokens 66018432.0 · inputTokens 4025847.0 · outputTokens 290783.0 · tokens 70335062.0 · turns 178.0",
+        "  gpt-5.6-luna · turns 107.0",
+        "  gpt-5.6-sol · turns 60.0",
+        "  gpt-6-astra · turns 10.0",
+        "  gpt-6-chat-pro · turns 1.0",
+        "counts · 2026-11-20 · cacheReadTokens 136042624.0 · inputTokens 5009438.0 · outputTokens 349345.0 · tokens 141401407.0 · turns 421.0",
+        "  gpt-5.6-luna · turns 359.0",
+        "  gpt-5.6-sol · turns 34.0",
+        "  gpt-6-astra · turns 26.0",
+        "  gpt-6-chat-pro · turns 2.0",
+        "counts · 2026-11-21 · cacheReadTokens 26834688.0 · inputTokens 2357404.0 · outputTokens 262596.0 · tokens 29454688.0 · turns 29.0",
+        "  gpt-5.6-sol · turns 23.0",
+        "  gpt-6-astra · turns 1.0",
+        "  gpt-6-chat-pro · turns 5.0",
+        "counts · 2026-11-22 · cacheReadTokens 1155984000.0 · inputTokens 9625587.0 · outputTokens 2004892.0 · tokens 1167614479.0 · turns 92.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-5.6-sol · turns 11.0",
+        "  gpt-6-astra · turns 78.0",
+        "  gpt-6.2-sol · turns 2.0",
+        "counts · 2026-11-23 · cacheReadTokens 123249664.0 · inputTokens 10957030.0 · outputTokens 1062071.0 · tokens 135268765.0 · turns 131.0",
+        "  gpt-5.6-sol · turns 104.0",
+        "  gpt-6-astra · turns 25.0",
+        "  gpt-6-chat-pro · turns 2.0",
+        "counts · 2026-11-24 · cacheReadTokens 28588672.0 · inputTokens 2166255.0 · outputTokens 236391.0 · tokens 30991318.0 · turns 35.0",
+        "  gpt-5.6-sol · turns 35.0",
+        "counts · 2026-11-25 · cacheReadTokens 41979008.0 · inputTokens 2835037.0 · outputTokens 310816.0 · tokens 45124861.0 · turns 86.0",
+        "  gpt-5.6-luna · turns 43.0",
+        "  gpt-5.6-sol · turns 33.0",
+        "  gpt-6-astra · turns 10.0",
+        "counts · 2026-11-26 · cacheReadTokens 7970944.0 · inputTokens 734629.0 · outputTokens 45115.0 · tokens 8750688.0 · turns 6.0",
+        "  gpt-5.6-sol · turns 3.0",
+        "  gpt-6-astra · turns 3.0",
+        "counts · 2026-11-27 · cacheReadTokens 19323392.0 · inputTokens 1328656.0 · outputTokens 157496.0 · tokens 20809544.0 · turns 11.0",
+        "  gpt-5.6-sol · turns 11.0",
+        "counts · 2026-11-28 · cacheReadTokens 621574784.0 · inputTokens 22791888.0 · outputTokens 2418916.0 · tokens 646785588.0 · turns 171.0",
+        "  gpt-5.6-sol · turns 67.0",
+        "  gpt-6-chat-pro · turns 3.0",
+        "  gpt-6-luna · turns 4.0",
+        "  gpt-6.1-sol · turns 68.0",
+        "  gpt-6.1-terra · turns 1.0",
+        "  gpt-6.2-sol · turns 28.0",
+        "counts · 2026-11-29 · cacheReadTokens 3435895808.0 · inputTokens 70632303.0 · outputTokens 9911017.0 · tokens 3516439128.0 · turns 535.0",
+        "  gpt-5.6-luna · turns 2.0",
+        "  gpt-5.6-sol · turns 162.0",
+        "  gpt-6-luna · turns 56.0",
+        "  gpt-6.1-sol · turns 217.0",
+        "  gpt-6.1-terra · turns 30.0",
+        "  gpt-6.2-sol · turns 68.0",
+        "counts · 2026-11-30 · cacheReadTokens 1327611136.0 · inputTokens 24463268.0 · outputTokens 3489941.0 · tokens 1355564345.0 · turns 316.0",
+        "  gpt-5.6-luna · turns 154.0",
+        "  gpt-5.6-sol · turns 26.0",
+        "  gpt-6-astra · turns 22.0",
+        "  gpt-6-luna · turns 20.0",
+        "  gpt-6.1-sol · turns 18.0",
+        "  gpt-6.1-terra · turns 47.0",
+        "  gpt-6.2-sol · turns 29.0",
+        "counts · 2026-12-01 · cacheReadTokens 3203659904.0 · inputTokens 76277147.0 · outputTokens 10475513.0 · tokens 3290412564.0 · turns 74.0",
+        "  gpt-5.6-sol · turns 14.0",
+        "  gpt-6-astra · turns 12.0",
+        "  gpt-6.1-sol · turns 13.0",
+        "  gpt-6.2-sol · turns 35.0",
+        "counts · 2026-12-02 · cacheReadTokens 10933307776.0 · inputTokens 214183745.0 · outputTokens 29457114.0 · tokens 11176948635.0 · turns 553.0",
+        "  gpt-5.6-luna · turns 8.0",
+        "  gpt-5.6-sol · turns 153.0",
+        "  gpt-6-astra · turns 11.0",
+        "  gpt-6-luna · turns 7.0",
+        "  gpt-6.1-sol · turns 124.0",
+        "  gpt-6.1-terra · turns 1.0",
+        "  gpt-6.2-sol · turns 249.0",
+        "counts · 2026-12-03 · cacheReadTokens 2192796544.0 · inputTokens 41173346.0 · outputTokens 4182831.0 · tokens 2238152721.0 · turns 413.0",
+        "  gpt-5.6-luna · turns 190.0",
+        "  gpt-5.6-sol · turns 84.0",
+        "  gpt-6-astra · turns 9.0",
+        "  gpt-6-chat-pro · turns 4.0",
+        "  gpt-6.1-sol · turns 86.0",
+        "  gpt-6.2-sol · turns 40.0",
+        "counts · 2026-12-04 · cacheReadTokens 7828864.0 · inputTokens 432437.0 · outputTokens 13416.0 · tokens 8274717.0 · turns 32.0",
+        "  gpt-5.6-luna · turns 25.0",
+        "  gpt-5.6-sol · turns 1.0",
+        "  gpt-6-astra · turns 6.0",
+        "counts · 2026-12-05 · cacheReadTokens 31226368.0 · inputTokens 1726853.0 · outputTokens 196148.0 · tokens 33149369.0 · turns 29.0",
+        "  gpt-5.6-sol · turns 17.0",
+        "  gpt-6-astra · turns 12.0",
+        "counts · 2026-12-06 · cacheReadTokens 10448256.0 · inputTokens 809915.0 · outputTokens 92572.0 · tokens 11350743.0 · turns 12.0",
+        "  gpt-5.6-sol · turns 10.0",
+        "  gpt-6-astra · turns 2.0",
+        "counts · 2026-12-07 · cacheReadTokens 855389696.0 · inputTokens 14000758.0 · outputTokens 1785604.0 · tokens 871176058.0 · turns 264.0",
+        "  gpt-5.6-luna · turns 2.0",
+        "  gpt-5.6-sol · turns 86.0",
+        "  gpt-6-luna · turns 1.0",
+        "  gpt-6.1-terra · turns 1.0",
+        "  gpt-6.2-sol · turns 174.0",
+        "counts · 2026-12-08 · cacheReadTokens 664278784.0 · inputTokens 7297518.0 · outputTokens 1172167.0 · tokens 672748469.0 · turns 198.0",
+        "  gpt-5.6-sol · turns 22.0",
+        "  gpt-6-astra · turns 10.0",
+        "  gpt-6.1-sol · turns 9.0",
+        "  gpt-6.2-astra · turns 1.0",
+        "  gpt-6.2-sol · turns 156.0",
+        "counts · 2026-12-09 · cacheReadTokens 1239858816.0 · inputTokens 17512297.0 · outputTokens 3235579.0 · tokens 1260606692.0 · turns 17.0",
+        "  gpt-5.6-luna · turns 1.0",
+        "  gpt-6-astra · turns 2.0",
+        "  gpt-6.1-sol · turns 9.0",
+        "  gpt-6.2-sol · turns 5.0"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000019",
+        "provider": "claude",
+        "label": "user6@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870237,
+      "expires_at": 1796870837,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796922000,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000020": {
+            "available": 20000,
+            "expires_at": 1797267600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "account-14",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 0,
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 47,
+            "resets_at": 1796921999,
+            "unit": "percent",
+            "used": 53,
+            "utilization": 0.53,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-10T02:37:17Z",
+        "Plan · Ultra",
+        "Weekly · 53%",
+        "Used · 53%",
+        "Limit · 100%",
+        "Remaining · 47%",
+        "Reset · 13h 57m",
+        "Fable · 0%",
+        "Used · 0%",
+        "Limit · 100%",
+        "Remaining · 100%",
+        "Reset · 13h 57m",
+        "Limit resets · 0 resets",
+        "account-14 · 200 usd",
+        "Expires 2026-12-14 17:00 UTC"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "provider": "openai-platform",
+        "label": "account-7"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796855834,
+      "expires_at": 1796942234,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 20000,
+            "currency": "USD",
+            "expires_at": 1797489688,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "API credit balance",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-09T22:37:14Z",
+        "API credit balance · 200 USD",
+        "Expires 2026-12-17 06:41 UTC"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000022",
+        "provider": "openai-platform",
+        "label": "account-8"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796812386,
+      "expires_at": 1796898786,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 20000,
+            "currency": "USD",
+            "expires_at": 1799075035,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "API credit balance",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-09T10:33:06Z",
+        "API credit balance · 200 USD",
+        "Expires 2027-01-04 15:03 UTC"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000023",
+        "provider": "google-cloud-billing",
+        "label": "account-9"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": true,
+      "fetched_at": 1796835908,
+      "expires_at": 1796922308,
+      "outcome": {
+        "state": "failed",
+        "kind": "limitation",
+        "message": "the browser did not capture the billing data",
+        "retry_at": 1796860651,
+        "recovery": "retry_or_wait"
+      },
+      "usage": {
+        "resources": {
+          "cloudCredits": {
+            "available": 38483,
+            "currency": "SGD",
+            "expires_at": 1801930122,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "Welcome credit",
+            "unit": "sgd"
+          },
+          "freeTrial": {
+            "kind": "offer",
+            "label": "Free trial upgrade",
+            "state": "eligible"
+          }
+        }
+      },
+      "details": [
+        "the browser did not capture the billing data · retry 2026-12-09T23:57:31Z",
+        "Updated 2026-12-09T17:05:08Z",
+        "Welcome credit · 384.83 SGD",
+        "Expires 2027-02-06 16:08 UTC",
+        "Free trial upgrade · State · eligible",
+        "State · eligible"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000024",
+        "provider": "openai-platform",
+        "label": "account-10"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796800557,
+      "expires_at": 1796886957,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 13609,
+            "currency": "USD",
+            "expires_at": 1799386149,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "API credit balance",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "Updated 2026-12-09T07:15:57Z",
+        "API credit balance · 136.09 USD",
+        "Expires 2027-01-08 05:29 UTC"
+      ]
+    }
+  ]
+}

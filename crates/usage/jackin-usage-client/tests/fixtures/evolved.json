@@ -1,0 +1,677 @@
+{
+  "schema": 3,
+  "generated_at": 1796871752,
+  "accounts": [
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "provider": "codex",
+        "label": "user1@example.com"
+      },
+      "acquisition": "satellite_uplink",
+      "freshness": "quantum",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "failed",
+        "kind": "cosmic_ray",
+        "message": "a kind this client has never seen",
+        "retry_at": 1796871812,
+        "recovery": "pray"
+      },
+      "usage": {
+        "plan": "Pro 200",
+        "resources": {
+          "credits": {
+            "available": 10168,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 406.72
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1797113965,
+              1798264252
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888371,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "shiny_new_field": 1
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "provider": "claude",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870233,
+      "expires_at": 1796870833,
+      "outcome": {
+        "state": "skipped",
+        "reason": "solar_eclipse"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resources": {
+          "extraUsage": {
+            "kind": "consumption",
+            "limit": 50,
+            "remaining": 50,
+            "unit": "sgd",
+            "used": 0,
+            "utilization": 0
+          },
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 48583,
+            "expires_at": 1825977600,
+            "exponent": 2,
+            "kind": "balance",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000003": {
+            "available": 20000,
+            "expires_at": 1799082000,
+            "exponent": 2,
+            "kind": "balance",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 3,
+            "expires_at": [
+              1796940000,
+              1804579140,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 34,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 66,
+            "utilization": 0.66,
+            "window_seconds": 604800
+          }
+        }
+      }
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "provider": "claude",
+        "label": "user2@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 28986,
+            "exponent": 2,
+            "kind": "balance",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000005": {
+            "available": 20000,
+            "expires_at": 1799168400,
+            "exponent": 2,
+            "kind": "balance",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1796940000,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 1,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 99,
+            "utilization": 0.99,
+            "window_seconds": 604800
+          },
+          "telemetry": {
+            "kind": "telemetry",
+            "unit": "count",
+            "used": 3
+          },
+          "wallet": {
+            "kind": "amount",
+            "unit": "usd",
+            "amount": "12.50",
+            "currency": "USD"
+          },
+          "cap": {
+            "kind": "quota",
+            "unit": "count",
+            "used": "1234.5",
+            "limit": "2000",
+            "expires_at": 1796900000,
+            "status": "galactic",
+            "rolled_over": true,
+            "new_measure": "later"
+          }
+        }
+      }
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "provider": "codex",
+        "label": "user3@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Pro 200",
+        "resources": {
+          "credits": {
+            "available": 31821,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 1272.84
+          },
+          "rateLimitResets": {
+            "available": 1,
+            "expires_at": [
+              1798265781
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888695,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      }
+    }
+  ],
+  "spend_priority": [
+    {
+      "rank": 1,
+      "parallel_count": 1,
+      "account_id": "00000000-0000-4000-8000-000000000019",
+      "kind": "teleport",
+      "provider": "Claude",
+      "account": "user6@example.com",
+      "spendable": "Weekly 53% used",
+      "deadline": "in 13h 57m · 23:59",
+      "deadline_at": 1796921999,
+      "run": "now",
+      "recommendation": "1. Burn weekly first",
+      "steps": [
+        {
+          "kind": "wormhole",
+          "spendable": "Weekly 53% used",
+          "deadline": "in 13h 57m · 23:59",
+          "deadline_at": 1796921999,
+          "recommendation": "1. Burn weekly first"
+        },
+        {
+          "kind": "expiring_balance",
+          "spendable": "200 USD · Prepaid · person-1",
+          "deadline": "15 Dec (in 4d 13h)",
+          "deadline_at": 1797267600,
+          "recommendation": "2. Spend 200 USD before Tue 00:00"
+        }
+      ]
+    },
+    {
+      "rank": 2,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000004",
+      "kind": "reset_credit",
+      "provider": "Claude",
+      "account": "user2@example.com",
+      "spendable": "Weekly 99% used",
+      "deadline": "in 18h 57m · Fri 05:00",
+      "deadline_at": 1796940000,
+      "run": "parallel (2)",
+      "recommendation": "1. Burn weekly before Fri 05:00",
+      "steps": [
+        {
+          "kind": "quota_window",
+          "spendable": "Weekly 99% used",
+          "deadline": "in 3d 15h · Mon 02:00",
+          "deadline_at": 1797188400,
+          "recommendation": "1. Burn weekly before Fri 05:00"
+        },
+        {
+          "kind": "reset_credit",
+          "spendable": "1 ready weekly reset",
+          "deadline": "in 18h 57m · Fri 05:00",
+          "deadline_at": 1796940000,
+          "recommendation": "2. Claim & burn before expiry"
+        },
+        {
+          "kind": "expiring_balance",
+          "spendable": "200 USD · Prepaid · person-2",
+          "deadline": "6 Jan 2027 (in 26d 13h)",
+          "deadline_at": 1799168400,
+          "recommendation": "3. Spend 200 USD before 6 Jan 2027"
+        }
+      ]
+    },
+    {
+      "rank": 2,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000002",
+      "kind": "reset_credit",
+      "provider": "Claude",
+      "account": "user1@example.com",
+      "spendable": "Weekly 66% used",
+      "deadline": "in 18h 57m · Fri 05:00",
+      "deadline_at": 1796940000,
+      "run": "parallel (2)",
+      "recommendation": "1. Burn weekly before Fri 05:00",
+      "steps": [
+        {
+          "kind": "quota_window",
+          "spendable": "Weekly 66% used",
+          "deadline": "in 1d 3h · Fri 14:00",
+          "deadline_at": 1796972400,
+          "recommendation": "1. Burn weekly before Fri 05:00"
+        },
+        {
+          "kind": "reset_credit",
+          "spendable": "1 ready weekly reset",
+          "deadline": "in 18h 57m · Fri 05:00",
+          "deadline_at": 1796940000,
+          "recommendation": "2. Claim & burn before expiry"
+        },
+        {
+          "kind": "expiring_balance",
+          "spendable": "200 USD · Prepaid · person-3",
+          "deadline": "5 Jan 2027 (in 25d 13h)",
+          "deadline_at": 1799082000,
+          "recommendation": "3. Spend 200 USD before 5 Jan 2027"
+        }
+      ]
+    },
+    {
+      "rank": 3,
+      "parallel_count": 3,
+      "account_id": "00000000-0000-4000-8000-000000000013",
+      "kind": "quota_window",
+      "provider": "MiMo",
+      "account": "default",
+      "spendable": "Token Plan 54% used",
+      "deadline": "in 1d 20h · Sat 06:59",
+      "deadline_at": 1797033599,
+      "run": "parallel (3)",
+      "recommendation": "Behind pace; shift work here"
+    },
+    {
+      "rank": 3,
+      "parallel_count": 3,
+      "account_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "reset_credit",
+      "provider": "OpenAI",
+      "account": "user1@example.com",
+      "spendable": "1 ready full reset",
+      "deadline": "13 Dec (in 2d 19h)",
+      "deadline_at": 1797113965,
+      "run": "parallel (3)",
+      "recommendation": "Redeem before expiry"
+    },
+    {
+      "rank": 3,
+      "parallel_count": 3,
+      "account_id": "00000000-0000-4000-8000-000000000018",
+      "kind": "reset_credit",
+      "provider": "OpenAI",
+      "account": "user2@example.com",
+      "spendable": "1 ready full reset",
+      "deadline": "13 Dec (in 2d 19h)",
+      "deadline_at": 1797115427,
+      "run": "parallel (3)",
+      "recommendation": "Redeem before expiry"
+    },
+    {
+      "rank": 4,
+      "parallel_count": 5,
+      "account_id": "00000000-0000-4000-8000-000000000011",
+      "kind": "quota_window",
+      "provider": "Z.AI",
+      "account": "default",
+      "spendable": "Weekly 17% used",
+      "deadline": "in 3d 12h · Sun 22:49",
+      "deadline_at": 1797176991,
+      "run": "parallel (5)",
+      "recommendation": "1. Burn weekly first",
+      "steps": [
+        {
+          "kind": "quota_window",
+          "spendable": "Weekly 17% used",
+          "deadline": "in 3d 12h · Sun 22:49",
+          "deadline_at": 1797176991,
+          "recommendation": "1. Burn weekly first"
+        },
+        {
+          "kind": "reset_credit",
+          "spendable": "1 ready weekly reset",
+          "deadline": "22 Dec (in 12d 12h)",
+          "deadline_at": 1797955199,
+          "recommendation": "2. Reset buffer; claim at cap"
+        }
+      ]
+    },
+    {
+      "rank": 4,
+      "parallel_count": 5,
+      "account_id": "00000000-0000-4000-8000-000000000015",
+      "kind": "quota_window",
+      "provider": "Google AI",
+      "account": "user4@example.com",
+      "spendable": "Weekly 21% used",
+      "deadline": "in 3d 17h · Mon 03:10",
+      "deadline_at": 1797192631,
+      "run": "parallel (5)",
+      "recommendation": "Behind pace; shift work here",
+      "steps": [
+        {
+          "kind": "quota_window",
+          "spendable": "Weekly 21% used",
+          "deadline": "in 3d 17h · Mon 03:10",
+          "deadline_at": 1797192631,
+          "recommendation": "Behind pace; shift work here"
+        },
+        {
+          "kind": "quota_window",
+          "spendable": "Claude Weekly 26% used",
+          "deadline": "in 6d 17h · 17 Dec 03:53",
+          "deadline_at": 1797454423,
+          "recommendation": "On pace; keep steady"
+        }
+      ]
+    },
+    {
+      "rank": 4,
+      "parallel_count": 5,
+      "account_id": "00000000-0000-4000-8000-000000000008",
+      "kind": "quota_window",
+      "provider": "OpenCode",
+      "account": "user1@example.com",
+      "spendable": "Weekly 12% used",
+      "deadline": "in 3d 20h · Mon 07:00",
+      "deadline_at": 1797206400,
+      "run": "parallel (5)",
+      "recommendation": "Behind pace; shift work here"
+    },
+    {
+      "rank": 4,
+      "parallel_count": 5,
+      "account_id": "00000000-0000-4000-8000-000000000007",
+      "kind": "quota_window",
+      "provider": "Muse",
+      "account": "user1@example.com",
+      "spendable": "Weekly 13% used",
+      "deadline": "in 3d 20h · Mon 07:00",
+      "deadline_at": 1797206400,
+      "run": "parallel (5)",
+      "recommendation": "Behind pace; shift work here"
+    },
+    {
+      "rank": 4,
+      "parallel_count": 5,
+      "account_id": "00000000-0000-4000-8000-000000000010",
+      "kind": "quota_window",
+      "provider": "Kimi",
+      "account": "default",
+      "spendable": "Weekly <1% used",
+      "deadline": "in 4d 11h · Mon 21:33",
+      "deadline_at": 1797258804,
+      "run": "parallel (5)",
+      "recommendation": "Untouched; route work here"
+    },
+    {
+      "rank": 5,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000016",
+      "kind": "expiring_balance",
+      "provider": "Claude",
+      "account": "user5@example.com",
+      "spendable": "200 USD · Prepaid · person-4",
+      "deadline": "15 Dec (in 4d 13h)",
+      "deadline_at": 1797267600,
+      "run": "parallel (2)",
+      "recommendation": "1. Spend prepaid first",
+      "steps": [
+        {
+          "kind": "expiring_balance",
+          "spendable": "200 USD · Prepaid · person-4",
+          "deadline": "15 Dec (in 4d 13h)",
+          "deadline_at": 1797267600,
+          "recommendation": "1. Spend prepaid first"
+        },
+        {
+          "kind": "quota_window",
+          "spendable": "Weekly 14% used",
+          "deadline": "in 6d 9h · Wed 19:59",
+          "deadline_at": 1797425999,
+          "recommendation": "2. Burn weekly next"
+        }
+      ]
+    },
+    {
+      "rank": 5,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000009",
+      "kind": "quota_window",
+      "provider": "Grok",
+      "account": "default",
+      "spendable": "Weekly 1% used",
+      "deadline": "in 5d 10h · Tue 20:47",
+      "deadline_at": 1797342424,
+      "run": "parallel (2)",
+      "recommendation": "Untouched; route work here"
+    },
+    {
+      "rank": 6,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000012",
+      "kind": "quota_window",
+      "provider": "MiniMax",
+      "account": "default",
+      "spendable": "Weekly 1% used",
+      "deadline": "in 6d 16h · 17 Dec 02:29",
+      "deadline_at": 1797449394,
+      "run": "parallel (2)",
+      "recommendation": "On pace; keep steady"
+    },
+    {
+      "rank": 6,
+      "parallel_count": 2,
+      "account_id": "00000000-0000-4000-8000-000000000021",
+      "kind": "expiring_balance",
+      "provider": "OpenAI API",
+      "account": "person-5",
+      "spendable": "200 USD · API credit",
+      "deadline": "17 Dec (in 7d 3h)",
+      "deadline_at": 1797489688,
+      "run": "parallel (2)",
+      "recommendation": "Spend before 17 Dec; route API"
+    },
+    {
+      "rank": 7,
+      "parallel_count": 1,
+      "account_id": "00000000-0000-4000-8000-000000000022",
+      "kind": "expiring_balance",
+      "provider": "OpenAI API",
+      "account": "person-6",
+      "spendable": "200 USD · API credit",
+      "deadline": "4 Jan 2027 (in 25d 12h)",
+      "deadline_at": 1799075035,
+      "run": "next",
+      "recommendation": "Spend before 4 Jan 2027; route API"
+    },
+    {
+      "rank": 8,
+      "parallel_count": 1,
+      "account_id": "00000000-0000-4000-8000-000000000024",
+      "kind": "expiring_balance",
+      "provider": "OpenAI API",
+      "account": "person-2",
+      "spendable": "136.09 USD · API credit",
+      "deadline": "8 Jan 2027 (in 29d 2h)",
+      "deadline_at": 1799386149,
+      "run": "next",
+      "recommendation": "Spend before 8 Jan 2027; route API"
+    }
+  ],
+  "providers": [
+    {
+      "account_count": 4,
+      "id": "claude",
+      "name": "Claude",
+      "status": "paused"
+    },
+    {
+      "account_count": 3,
+      "id": "codex",
+      "name": "OpenAI",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "muse",
+      "name": "Muse",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "grok",
+      "name": "Grok",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "kimi",
+      "name": "Kimi",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "zai",
+      "name": "Z.AI",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "minimax",
+      "name": "MiniMax",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "mimo",
+      "name": "MiMo",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "antigravity",
+      "name": "Google AI",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "opencode",
+      "name": "OpenCode",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "status": "connected"
+    },
+    {
+      "account_count": 3,
+      "id": "openai-platform",
+      "name": "OpenAI API",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "google-cloud-billing",
+      "name": "Google Cloud",
+      "status": "connected"
+    }
+  ],
+  "future_top_level": {
+    "added": "later",
+    "nested": [
+      1,
+      2,
+      3
+    ]
+  }
+}
