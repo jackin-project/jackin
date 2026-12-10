@@ -56,7 +56,14 @@ struct JackinSettingsSection: View {
                 SettingsTitle("Binary", info: "Where the jackin command lives. Automatic searches your PATH and the usual install locations.")
             }
             LabeledContent("jackin Version") {
-                Text(connection.info?.version ?? String(localized: "Not detected")).foregroundStyle(.secondary)
+                if case .settingsInvalid = connection.detection {
+                    Text("Settings invalid").foregroundStyle(Theme.notice)
+                } else {
+                    Text(connection.info?.version ?? String(localized: "Not detected")).foregroundStyle(.secondary)
+                }
+            }
+            if case .settingsInvalid(let message) = connection.detection {
+                Text(message).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
             }
             LabeledContent("Schema") {
                 Text(connection.info.map { String($0.schema) } ?? String(localized: "Not detected")).foregroundStyle(.secondary)

@@ -80,7 +80,7 @@ final class AppContainer {
     }
 
     private func refreshPass() async {
-        await connection.refresh()
+        await connection.refresh(with: jackin.connection)
         let concealment = hideFromScreenShare.concealment
         let scrubber = self.scrubber(under: concealment)
         await syncAccounts()

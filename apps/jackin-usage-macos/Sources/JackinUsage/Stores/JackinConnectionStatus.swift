@@ -14,38 +14,55 @@ final class JackinConnectionStatus {
         case failed(String)
     }
 
-    private(set) var info: JackinConnectionInfo?
+    enum Detection: Equatable {
+        case unknown
+        case found(JackinConnectionInfo)
+        case notFound
+        /// The saved settings do not validate, so jackin was not run.
+        case settingsInvalid(String)
+    }
+
+    private(set) var detection = Detection.unknown
     private(set) var test = TestState.idle
 
+    var info: JackinConnectionInfo? {
+        if case .found(let info) = detection { info } else { nil }
+    }
+
     @ObservationIgnored private let provider: any JackinConnectionProviding
-    @ObservationIgnored private let isExecutableFile: @Sendable (String) -> Bool
+    @ObservationIgnored private let resolveExecutable: @Sendable (String) -> String?
 
     init(
         provider: any JackinConnectionProviding = NoJackinConnection(),
-        isExecutableFile: @escaping @Sendable (String) -> Bool = JackinConnectionSettings.isExecutableRegularFile
+        resolveExecutable: @escaping @Sendable (String) -> String? = ValidatedJackinConnection.resolveExecutable
     ) {
         self.provider = provider
-        self.isExecutableFile = isExecutableFile
+        self.resolveExecutable = resolveExecutable
     }
 
-    func refresh() async {
-        info = await provider.detected()
+    func refresh(with settings: JackinConnectionSettings) async {
+        switch ValidatedJackinConnection.validate(settings, resolveExecutable: resolveExecutable) {
+        case .success(let connection):
+            detection = await provider.detected(connection).map(Detection.found) ?? .notFound
+        case .failure(let failure):
+            detection = .settingsInvalid(failure.message)
+        }
     }
 
     func runTest(with settings: JackinConnectionSettings) async {
         guard test != .running else { return }
-        let checked: JackinConnectionSettings
-        switch settings.validated(isExecutableFile: isExecutableFile) {
+        let connection: ValidatedJackinConnection
+        switch ValidatedJackinConnection.validate(settings, resolveExecutable: resolveExecutable) {
         case .success(let valid):
-            checked = valid
+            connection = valid
         case .failure(let failure):
             test = .failed(failure.message)
             return
         }
         test = .running
-        switch await provider.test(checked) {
+        switch await provider.test(connection) {
         case .success(let found):
-            info = found
+            detection = .found(found)
             test = .passed(found)
         case .failure(let failure):
             test = .failed(failure.message)

@@ -50,7 +50,7 @@ struct SettingsScreen: View {
             if screen == .settings {
                 scrollPosition.scrollTo(edge: .top)
                 launchAtLogin.refreshStatus()
-                Task { await container.connection.refresh() }
+                Task { await container.connection.refresh(with: container.jackin.connection) }
                 if criticalAlert || warningAlert || burningFastAlert || useItOrLoseIt { checkNotificationPermission() }
             }
         }

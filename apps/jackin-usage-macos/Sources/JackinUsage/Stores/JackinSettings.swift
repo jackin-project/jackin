@@ -47,8 +47,8 @@ final class JackinSettings {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        binaryPath = JackinConnectionSettings.absolutePath(defaults.string(forKey: Self.binaryPathKey))
-        configDirectory = JackinConnectionSettings.absolutePath(defaults.string(forKey: Self.configDirectoryKey))
+        binaryPath = ValidatedJackinConnection.absolutePath(defaults.string(forKey: Self.binaryPathKey))
+        configDirectory = ValidatedJackinConnection.absolutePath(defaults.string(forKey: Self.configDirectoryKey))
         refreshInterval = (defaults.object(forKey: Self.refreshMinutesKey) as? Int).flatMap(RefreshInterval.init(rawValue:)) ?? .standard
     }
 
@@ -57,11 +57,10 @@ final class JackinSettings {
         return text
     }
 
+    /// Only a usable path is saved, and a blank entry saves "Automatic". Anything else, such as a half-typed path, leaves
+    /// the last saved value alone, so an edit in progress never erases a setting that worked.
     private static func persist(_ text: String?, forKey key: String, in defaults: UserDefaults) {
-        if let text, JackinConnectionSettings.absolutePath(text) != nil {
-            defaults.set(text, forKey: key)
-        } else {
-            defaults.removeObject(forKey: key)
-        }
+        guard let text = trimmed(text) else { return defaults.removeObject(forKey: key) }
+        if ValidatedJackinConnection.absolutePath(text) != nil { defaults.set(text, forKey: key) }
     }
 }
