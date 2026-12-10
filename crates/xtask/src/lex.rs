@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+mod swift;
+
+pub(crate) use swift::lex_swift;
+
 #[derive(Debug)]
 pub(crate) struct Cursor {
     chars: Vec<char>,
@@ -44,6 +48,10 @@ impl Cursor {
         count
     }
 
+    pub(crate) fn at(&self, index: usize) -> Option<char> {
+        self.chars.get(index).copied()
+    }
+
     pub(crate) fn line(&self) -> u32 {
         self.line
     }
@@ -65,6 +73,8 @@ impl Cursor {
 pub(crate) struct Lexed {
     pub(crate) tokens: Vec<Token>,
     pub(crate) comments: Vec<Comment>,
+    pub(crate) uncertain: Vec<u32>,
+    pub(crate) bare_slash: Vec<u32>,
 }
 
 #[derive(Debug)]
