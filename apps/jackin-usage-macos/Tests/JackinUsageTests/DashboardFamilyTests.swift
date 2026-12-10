@@ -37,7 +37,7 @@ final class DashboardFamilyTests: XCTestCase {
         }
         XCTAssertEqual(family([codex("Sunstory")]).accounts.map(\.name), ["Sunstory"])
         XCTAssertEqual(family([codex("Sunstory"), codex("sam@hey.com"), codex("Codex"), codex(nil)]).accounts.map(\.name),
-                       ["Sunstory", "sam@hey.com", "Codex", "ChatGPT"])
+                       ["Sunstory", "sam@hey.com", "Codex", "Codex"])
     }
 
     func testTheLimitResetsRowShowsOnlyWhileAResetIsAvailable() {

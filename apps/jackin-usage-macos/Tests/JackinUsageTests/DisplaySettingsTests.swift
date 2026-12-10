@@ -80,7 +80,7 @@ final class DisplaySettingsTests: QuietWindowTestCase {
             }
         }
         try await waitUntil { unifySwitches().count == 2 }
-        XCTAssertEqual(unifySwitches().map(\.label), ["Claude", "ChatGPT"])
+        XCTAssertEqual(unifySwitches().map(\.label), ["Claude", "Codex"])
         XCTAssertEqual(unifySwitches().map(\.isOn), [false, false], "both start off")
 
         container.layout.setUnifiesAccounts(true, of: .claude)
