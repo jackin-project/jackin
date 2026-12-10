@@ -119,12 +119,61 @@ final class AccountConcealmentTests: XCTestCase {
         XCTAssertEqual(scrubber.scrub("Tarot cards"), "Tarot cards", "a spaced script still matches whole words only")
     }
 
-    func testALabelLongerThanTwoHundredFiftySixScalarsIsMatchedByItsFirstTwoHundredFiftySix() {
+    func testALabelLongerThanTwoHundredFiftySixScalarsIsMaskedWholeAndNeverLeavesATail() {
         let label = String(repeating: "a", count: 300)
         let scrubber = AccountConcealment.accounts.scrubber(labels: [label])
-        XCTAssertEqual(LabelMatcher.maxLabelLength, 256)
-        XCTAssertEqual(scrubber.scrub("id \(label) end"), "id \(mask)\(String(repeating: "a", count: 44)) end")
-        XCTAssertEqual(scrubber.scrub("id \(String(repeating: "a", count: 255)) end"), "id \(String(repeating: "a", count: 255)) end")
+        XCTAssertEqual(scrubber.scrub("id \(label) end"), "id \(mask) end")
+        XCTAssertEqual(scrubber.scrub("id \(String(repeating: "a", count: 299)) end"), "id \(String(repeating: "a", count: 299)) end")
+        XCTAssertEqual(scrubber.scrub("id \(label)b end"), "id \(label)b end")
+        let long = String(repeating: "word ", count: 400) + "tail"
+        XCTAssertEqual(AccountConcealment.accounts.scrubber(labels: [long]).scrub("see \(long)!"), "see \(mask)!")
+    }
+
+    private func capped(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.prefix(AccountScrubber.maxLength))) + ScrubbedText.ellipsis
+    }
+
+    func testALabelOrAddressStraddlingTheCapIsHiddenWhole() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Quinta Prod", "Ledger"])
+        let tail = " " + String(repeating: "x", count: 100)
+        for secret in ["Quinta Prod", "robin.e+work@example.co.uk", "ledger"] {
+            for offset in [secret.unicodeScalars.count - 1, secret.unicodeScalars.count / 2, 3] {
+                let padding = String(repeating: " ", count: AccountScrubber.maxLength - offset)
+                XCTAssertEqual(scrubber.scrub(padding + secret + tail), capped(padding + mask + tail), "\(secret) at -\(offset)")
+            }
+        }
+        let email = "robin.e+work@example.co.uk"
+        let padding = String(repeating: " ", count: AccountScrubber.maxLength - 10)
+        XCTAssertEqual((padding + email + tail).replacingEmailAddresses(with: "[EMAIL]"), capped(padding + "[EMAIL]" + tail))
+    }
+
+    func testAMillionAdversarialScalarsAreScrubbedInLinearTime() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: [String(repeating: "a", count: 255) + "b", "work account", "山田"])
+        let inputs = [String(repeating: "a", count: 1_000_000), String(repeating: "a@", count: 500_000)]
+        let start = Date()
+        for input in inputs {
+            XCTAssertLessThanOrEqual(scrubber.scrub(input).unicodeScalars.count, AccountScrubber.maxLength + 1)
+            XCTAssertLessThanOrEqual(input.replacingEmailAddresses(with: "[EMAIL]").unicodeScalars.count, AccountScrubber.maxLength + 1)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30)
+    }
+
+    func testFormatCharactersSeparateTokensWhenTheBoundaryIsChecked() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["bob"])
+        XCTAssertEqual(scrubber.scrub("bob\u{200F}مرحبا"), "\(mask)مرحبا")
+        XCTAssertEqual(scrubber.scrub("foo\u{200B}bob"), "foo\u{200B}\(mask)")
+        XCTAssertEqual(scrubber.scrub("bob\u{AD}x"), "\(mask)x")
+        XCTAssertEqual(scrubber.scrub("x\u{200D}bob\u{2060}y"), "x\u{200D}\(mask)y")
+        XCTAssertEqual(scrubber.scrub("foobob bobx"), "foobob bobx")
+    }
+
+    func testALatinLabelNextToHanKanaOrThaiLettersIsItsOwnToken() {
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Taro"])
+        XCTAssertEqual(scrubber.scrub("社長Taroさん"), "社長\(mask)さん")
+        XCTAssertEqual(scrubber.scrub("Taro社長"), "\(mask)社長")
+        XCTAssertEqual(scrubber.scrub("タロTaroウ"), "タロ\(mask)ウ")
+        XCTAssertEqual(scrubber.scrub("บัญชีTaroหมด"), "บัญชี\(mask)หมด")
+        XCTAssertEqual(scrubber.scrub("Tarot Taro2 xTaro"), "Tarot Taro2 xTaro")
     }
 
     func testScanningATextWithEveryCompatibilityFormStaysFast() {

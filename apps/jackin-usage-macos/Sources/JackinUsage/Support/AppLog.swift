@@ -59,7 +59,7 @@ enum AppLog {
         scrubberLock.lock()
         let current = scrubber
         scrubberLock.unlock()
-        return current.scrub(LogRedaction.redactLogMessage(message))
+        return ScrubbedText.capped(current.masked(LogRedaction.redacting(Array(message.unicodeScalars))))
     }
 
     static func error(_ tag: LogTag, _ message: @autoclosure () -> String) { emit(.error, tag.rawValue, message) }
