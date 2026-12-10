@@ -58,8 +58,6 @@ struct SpendFirst: Equatable, Sendable {
         }
     }
 
-    /// Every row's text, and any label a row carries, scrubbed; the rows' own labels join the scrubber's so a
-    /// recommendation that names another row's account is covered too.
     func concealing(_ scrubber: AccountScrubber) -> SpendFirst {
         guard scrubber.concealment != .off else { return self }
         let scrubber = scrubber.adding(rows.map(\.accountLabel))
