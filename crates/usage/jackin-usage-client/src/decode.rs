@@ -275,8 +275,8 @@ fn ranges(wire: BTreeMap<String, wire::Range>) -> Decoded<BTreeMap<String, Usage
 
 fn history(wire: wire::History) -> Decoded<History> {
     Ok(History {
-        counts: ranges(wire.counts.map(|d| d.days).unwrap_or_default())?,
-        credits: ranges(wire.credits.map(|d| d.days).unwrap_or_default())?,
+        counts: ranges(wire.counts.map_or_default(|d| d.days))?,
+        credits: ranges(wire.credits.map_or_default(|d| d.days))?,
         ranges: ranges(wire.ranges)?,
     })
 }

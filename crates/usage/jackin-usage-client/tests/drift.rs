@@ -100,7 +100,7 @@ fn every_provider_id_decodes_and_matches_the_recorded_fixture() -> Result<(), Cl
         .collect();
     assert_eq!(decoded, expected);
     for id in &expected {
-        assert!(ProviderId::parse(id).is_ok(), "{id}");
+        ProviderId::parse(id)?;
     }
     let recorded: BTreeSet<_> = decode_snapshot(USAGE)?
         .accounts

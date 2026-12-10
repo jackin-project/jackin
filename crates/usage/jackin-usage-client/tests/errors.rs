@@ -89,8 +89,9 @@ const ID: &str = "00000000-0000-4000-8000-000000000001";
 const OK: &str = r#"{"state":"ok"}"#;
 
 #[test]
-fn a_minimal_account_decodes() {
-    assert!(decode_snapshot(one_account(ID, "claude", OK).as_bytes()).is_ok());
+fn a_minimal_account_decodes() -> Result<(), ClientError> {
+    decode_snapshot(one_account(ID, "claude", OK).as_bytes())?;
+    Ok(())
 }
 
 #[test]
@@ -168,4 +169,19 @@ fn a_reset_without_an_expiry_is_an_invalid_document() {
         r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"codex","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"full","remaining":1,"usable":true}}]}}}}]}}"#
     );
     assert!(invalid(decode_details(document.as_bytes())));
+}
+
+#[test]
+fn error_messages_escape_terminal_controls_from_outside_text() {
+    let failed = ClientError::Failed {
+        code: 2,
+        stderr: "bad\u{1b}[31m\nline".into(),
+    };
+    let message = failed.to_string();
+    assert!(!message.contains('\u{1b}') && !message.contains('\n'));
+    assert!(message.starts_with("jackin failed with exit code 2: bad"));
+    let timeout = ClientError::Timeout {
+        after: std::time::Duration::from_millis(1500),
+    };
+    assert_eq!(timeout.to_string(), "jackin did not finish within 1.500s");
 }
