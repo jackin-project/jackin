@@ -20,13 +20,13 @@ enum TerminalScriptRequest: Equatable, Sendable {
 
 protocol TerminalScriptProviding: Sendable {
     var isAvailable: Bool { get }
-    func script(for request: TerminalScriptRequest) throws(TerminalActionFailure) -> TerminalScript
+    func script(for request: TerminalScriptRequest, using connection: ValidatedJackinConnection) throws(TerminalActionFailure) -> TerminalScript
 }
 
 struct NoTerminalScripts: TerminalScriptProviding {
     var isAvailable: Bool { false }
 
-    func script(for request: TerminalScriptRequest) throws(TerminalActionFailure) -> TerminalScript {
+    func script(for request: TerminalScriptRequest, using connection: ValidatedJackinConnection) throws(TerminalActionFailure) -> TerminalScript {
         throw .notInstalled
     }
 }

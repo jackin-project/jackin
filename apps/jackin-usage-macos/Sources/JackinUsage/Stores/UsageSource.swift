@@ -4,15 +4,15 @@
 import Foundation
 
 protocol UsageSource: Sendable {
-    func accounts() async -> [Account]
-    func descriptors(for account: Account) async -> [WidgetDescriptor]
-    func snapshot(for account: Account) async -> Result<ProviderSnapshot, RefreshFailure>
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account]
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor]
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure>
 }
 
 struct EmptyUsageSource: UsageSource {
-    func accounts() async -> [Account] { [] }
-    func descriptors(for account: Account) async -> [WidgetDescriptor] { [] }
-    func snapshot(for account: Account) async -> Result<ProviderSnapshot, RefreshFailure> {
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { [] }
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
         .failure(RefreshFailure("No usage source is connected."))
     }
 }
@@ -31,15 +31,22 @@ final class SourceRuntime: ProviderRuntime {
     let widgetDescriptors: [WidgetDescriptor]
     let account: Account
     private let source: any UsageSource
+    private let connection: CurrentJackinConnection
 
-    init(account: Account, descriptors: [WidgetDescriptor], source: any UsageSource) {
+    init(account: Account, descriptors: [WidgetDescriptor], source: any UsageSource, connection: @escaping CurrentJackinConnection) {
         self.provider = account.provider
         self.widgetDescriptors = descriptors
         self.account = account
         self.source = source
+        self.connection = connection
     }
 
     func refresh() async -> Result<ProviderSnapshot, RefreshFailure> {
-        await source.snapshot(for: account)
+        switch connection() {
+        case .success(let connection):
+            await source.snapshot(for: account, using: connection)
+        case .failure(let failure):
+            .failure(RefreshFailure(message: failure.message, logMessage: "jackin settings are invalid"))
+        }
     }
 }

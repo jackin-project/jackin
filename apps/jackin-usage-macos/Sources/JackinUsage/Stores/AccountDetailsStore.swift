@@ -21,13 +21,17 @@ final class AccountDetailsStore {
 
     private var phases: [UUID: Phase] = [:]
     @ObservationIgnored private let source: any AccountDetailsProviding
+    @ObservationIgnored private let connection: CurrentJackinConnection
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var inFlight: Set<UUID> = []
     @ObservationIgnored private var tracked: Set<UUID>?
     @ObservationIgnored private var stale: Set<UUID> = []
 
-    init(source: any AccountDetailsProviding = NoAccountDetails(), now: @escaping () -> Date = Date.init) {
+    init(
+        source: any AccountDetailsProviding, connection: @escaping CurrentJackinConnection, now: @escaping () -> Date = Date.init
+    ) {
         self.source = source
+        self.connection = connection
         self.now = now
     }
 
@@ -67,7 +71,7 @@ final class AccountDetailsStore {
         let previous = phases[account]
         if details(for: account) == nil { write(.loading, for: account) }
         do {
-            let input = try await source.details(for: account)
+            let input = try await source.details(for: account, using: connection().get())
             write(.loaded(JackinDetails.make(input, now: now())), for: account)
         } catch is CancellationError {
             write(previous, for: account)

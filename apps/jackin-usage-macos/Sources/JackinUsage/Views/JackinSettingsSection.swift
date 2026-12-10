@@ -30,6 +30,9 @@ struct JackinSettingsSection: View {
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     @Environment(AppContainer.self) private var container
+    @State private var configDraft: String?
+    @State private var editFailure: String?
+    @FocusState private var editsConfig: Bool
 
     var body: some View {
         @Bindable var settings = container.jackin
@@ -42,14 +45,14 @@ struct JackinSettingsSection: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Button("Choose…") {
-                        chooseBinary { url in settings.binaryPath = url?.path ?? settings.binaryPath }
+                        chooseBinary { url in if let url { commitBinaryPath(url.path) } }
                     }
                     Button("Reveal") {
                         if let path = settings.binaryPath { reveal(URL(fileURLWithPath: path)) }
                     }
                     .disabled(settings.binaryPath == nil)
                     if settings.binaryPath != nil {
-                        Button("Automatic") { settings.binaryPath = nil }
+                        Button("Automatic") { commitBinaryPath(nil) }
                     }
                 }
             } label: {
@@ -70,20 +73,26 @@ struct JackinSettingsSection: View {
             }
             LabeledContent {
                 TextField("Config Directory", text: Binding(
-                    get: { settings.configDirectory ?? "" },
-                    set: { settings.configDirectory = $0 }
+                    get: { configDraft ?? settings.configDirectory ?? "" },
+                    set: { configDraft = $0 }
                 ), prompt: Text("Default"))
+                    .focused($editsConfig)
+                    .onSubmit(commitConfigDirectory)
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .textFieldStyle(.plain)
             } label: {
                 SettingsTitle("Config Directory", info: "Sets XDG_CONFIG_HOME for jackin. Leave empty to use the default.")
             }
+            if let editFailure {
+                Text(editFailure).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+            }
             Picker("Refresh Interval", selection: $settings.refreshInterval) {
                 ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             LabeledContent {
                 Button("Test Connection") {
+                    commitConfigDirectory()
                     Task { await connection.runTest(with: settings.connection) }
                 }
                 .disabled(connection.test == .running)
@@ -93,7 +102,30 @@ struct JackinSettingsSection: View {
         } header: {
             Text("Jackin")
         }
-        .onChange(of: settings.connection) { connection.resetTest() }
+        .onChange(of: editsConfig) { _, focused in
+            if !focused { commitConfigDirectory() }
+        }
+    }
+
+    private func commitBinaryPath(_ path: String?) {
+        commit { () throws(JackinConnectionFailure) in try container.jackin.commitBinaryPath(path) }
+    }
+
+    private func commitConfigDirectory() {
+        guard let draft = configDraft else { return }
+        if commit({ () throws(JackinConnectionFailure) in try container.jackin.commitConfigDirectory(draft) }) { configDraft = nil }
+    }
+
+    @discardableResult
+    private func commit(_ change: () throws(JackinConnectionFailure) -> Void) -> Bool {
+        do throws(JackinConnectionFailure) {
+            try change()
+            editFailure = nil
+            return true
+        } catch {
+            editFailure = error.message
+            return false
+        }
     }
 
     @ViewBuilder

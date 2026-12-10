@@ -8,66 +8,80 @@ struct JackinConnectionInfo: Equatable, Sendable {
     let schema: UInt32
 }
 
-/// What the user typed; nothing that runs jackin accepts it. `ValidatedJackinConnection.validate` turns it into
-/// something that can.
 struct JackinConnectionSettings: Equatable, Sendable {
     var binaryPath: String?
     var configDirectory: String?
 }
 
-struct JackinConnectionFailure: Error, Equatable, Sendable {
+struct JackinConnectionFailure: Error, LocalizedError, Equatable, Sendable {
     let message: String
+
+    var errorDescription: String? { message }
+
+    static let binaryNotExecutable = JackinConnectionFailure(
+        message: String(localized: "The jackin binary must be an absolute path to an executable file.")
+    )
+    static let binaryWritableByOthers = JackinConnectionFailure(
+        message: String(localized: "The jackin binary and its folder must not be writable by other users.")
+    )
+    static let configNotADirectory = JackinConnectionFailure(
+        message: String(localized: "The config directory must be an absolute path to an existing folder, without “..”.")
+    )
 }
 
-/// Connection settings that passed validation. `validate` is the only way to make one, so a function that takes
-/// this type cannot be handed a relative path, a missing binary or a `..` that was never checked.
+typealias CurrentJackinConnection = @MainActor () -> Result<ValidatedJackinConnection, JackinConnectionFailure>
+
 struct ValidatedJackinConnection: Equatable, Sendable {
-    /// The executable regular file that was checked, symlinks resolved; nil searches the usual locations.
     let binaryPath: String?
-    /// Absolute and standardized; nil uses jackin's default.
     let configDirectory: String?
+
+    static let automatic = ValidatedJackinConnection(binaryPath: nil, configDirectory: nil)
 
     private init(binaryPath: String?, configDirectory: String?) {
         self.binaryPath = binaryPath
         self.configDirectory = configDirectory
     }
 
-    static func validate(
-        _ settings: JackinConnectionSettings,
-        resolveExecutable: (String) -> String? = ValidatedJackinConnection.resolveExecutable
-    ) -> Result<ValidatedJackinConnection, JackinConnectionFailure> {
-        var binary: String?
-        if let text = settings.binaryPath {
-            guard let path = absolutePath(text), let resolved = resolveExecutable(path) else {
-                return .failure(JackinConnectionFailure(message: String(localized: "The jackin binary must be an absolute path to an executable file.")))
-            }
-            binary = resolved
+    static func validate(_ settings: JackinConnectionSettings) -> Result<ValidatedJackinConnection, JackinConnectionFailure> {
+        do throws(JackinConnectionFailure) {
+            var binary: String?
+            if let text = settings.binaryPath { binary = try binaryPath(text) }
+            var config: String?
+            if let text = settings.configDirectory { config = try configDirectory(text) }
+            return .success(ValidatedJackinConnection(binaryPath: binary, configDirectory: config))
+        } catch {
+            return .failure(error)
         }
-        var config: String?
-        if let text = settings.configDirectory {
-            guard let path = absolutePath(text) else {
-                return .failure(JackinConnectionFailure(message: String(localized: "The config directory must be an absolute path without “..”.")))
-            }
-            config = path
-        }
-        return .success(ValidatedJackinConnection(binaryPath: binary, configDirectory: config))
     }
 
-    /// The trimmed text as an absolute, standardized path; nil when it is blank, relative or climbs with `..`.
-    static func absolutePath(_ text: String?) -> String? {
-        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), trimmed.hasPrefix("/"),
-              !trimmed.split(separator: "/").contains("..")
-        else { return nil }
-        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
-    }
-
-    /// The real path of an executable regular file, or nil.
-    static func resolveExecutable(_ path: String) -> String? {
-        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+    static func binaryPath(_ text: String) throws(JackinConnectionFailure) -> String {
+        guard let url = resolved(text),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               FileManager.default.isExecutableFile(atPath: url.path)
-        else { return nil }
+        else { throw .binaryNotExecutable }
+        guard !isWritableByOthers(url), !isWritableByOthers(url.deletingLastPathComponent()) else {
+            throw .binaryWritableByOthers
+        }
         return url.path
+    }
+
+    static func configDirectory(_ text: String) throws(JackinConnectionFailure) -> String {
+        guard let url = resolved(text), (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            throw .configNotADirectory
+        }
+        return url.path
+    }
+
+    private static func resolved(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.split(separator: "/").contains("..") else { return nil }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private static func isWritableByOthers(_ url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return true }
+        return info.st_mode & mode_t(0o022) != 0
     }
 }
 

@@ -18,7 +18,6 @@ final class JackinConnectionStatus {
         case unknown
         case found(JackinConnectionInfo)
         case notFound
-        /// The saved settings do not validate, so jackin was not run.
         case settingsInvalid(String)
     }
 
@@ -30,29 +29,34 @@ final class JackinConnectionStatus {
     }
 
     @ObservationIgnored private let provider: any JackinConnectionProviding
-    @ObservationIgnored private let resolveExecutable: @Sendable (String) -> String?
+    @ObservationIgnored private var settings: JackinConnectionSettings?
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var settingsGeneration = 0
 
-    init(
-        provider: any JackinConnectionProviding = NoJackinConnection(),
-        resolveExecutable: @escaping @Sendable (String) -> String? = ValidatedJackinConnection.resolveExecutable
-    ) {
+    init(provider: any JackinConnectionProviding = NoJackinConnection()) {
         self.provider = provider
-        self.resolveExecutable = resolveExecutable
     }
 
     func refresh(with settings: JackinConnectionSettings) async {
-        switch ValidatedJackinConnection.validate(settings, resolveExecutable: resolveExecutable) {
+        adopt(settings)
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let next: Detection
+        switch ValidatedJackinConnection.validate(settings) {
         case .success(let connection):
-            detection = await provider.detected(connection).map(Detection.found) ?? .notFound
+            next = await provider.detected(connection).map(Detection.found) ?? .notFound
         case .failure(let failure):
-            detection = .settingsInvalid(failure.message)
+            next = .settingsInvalid(failure.message)
         }
+        guard generation == refreshGeneration else { return }
+        detection = next
     }
 
     func runTest(with settings: JackinConnectionSettings) async {
+        adopt(settings)
         guard test != .running else { return }
         let connection: ValidatedJackinConnection
-        switch ValidatedJackinConnection.validate(settings, resolveExecutable: resolveExecutable) {
+        switch ValidatedJackinConnection.validate(settings) {
         case .success(let valid):
             connection = valid
         case .failure(let failure):
@@ -60,8 +64,12 @@ final class JackinConnectionStatus {
             return
         }
         test = .running
-        switch await provider.test(connection) {
+        let generation = settingsGeneration
+        let result = await provider.test(connection)
+        guard generation == settingsGeneration else { return }
+        switch result {
         case .success(let found):
+            refreshGeneration += 1
             detection = .found(found)
             test = .passed(found)
         case .failure(let failure):
@@ -69,8 +77,10 @@ final class JackinConnectionStatus {
         }
     }
 
-    func resetTest() {
-        guard test != .running else { return }
+    private func adopt(_ settings: JackinConnectionSettings) {
+        guard settings != self.settings else { return }
+        self.settings = settings
+        settingsGeneration += 1
         test = .idle
     }
 }

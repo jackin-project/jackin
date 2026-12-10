@@ -24,31 +24,29 @@ final class JackinSettings {
     static let configDirectoryKey = "jackinusage.jackin.configDirectory"
     static let refreshMinutesKey = "jackinusage.jackin.refreshMinutes"
 
-    var binaryPath: String? {
-        didSet { Self.persist(binaryPath, forKey: Self.binaryPathKey, in: defaults) }
-    }
-
-    var configDirectory: String? {
-        didSet { Self.persist(configDirectory, forKey: Self.configDirectoryKey, in: defaults) }
-    }
+    private(set) var binaryPath: String?
+    private(set) var configDirectory: String?
 
     var refreshInterval: RefreshInterval {
         didSet { defaults.set(refreshInterval.rawValue, forKey: Self.refreshMinutesKey) }
     }
 
     var connection: JackinConnectionSettings {
-        JackinConnectionSettings(
-            binaryPath: Self.trimmed(binaryPath),
-            configDirectory: Self.trimmed(configDirectory)
-        )
+        JackinConnectionSettings(binaryPath: binaryPath, configDirectory: configDirectory)
+    }
+
+    var validated: Result<ValidatedJackinConnection, JackinConnectionFailure> {
+        ValidatedJackinConnection.validate(connection)
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let didCommit: @MainActor (JackinConnectionSettings) -> Void
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, didCommit: @escaping @MainActor (JackinConnectionSettings) -> Void = { _ in }) {
         self.defaults = defaults
-        binaryPath = ValidatedJackinConnection.absolutePath(defaults.string(forKey: Self.binaryPathKey))
-        configDirectory = ValidatedJackinConnection.absolutePath(defaults.string(forKey: Self.configDirectoryKey))
+        self.didCommit = didCommit
+        binaryPath = Self.trimmed(defaults.string(forKey: Self.binaryPathKey))
+        configDirectory = Self.trimmed(defaults.string(forKey: Self.configDirectoryKey))
         refreshInterval = (defaults.object(forKey: Self.refreshMinutesKey) as? Int).flatMap(RefreshInterval.init(rawValue:)) ?? .standard
     }
 
@@ -57,10 +55,22 @@ final class JackinSettings {
         return text
     }
 
-    /// Only a usable path is saved, and a blank entry saves "Automatic". Anything else, such as a half-typed path, leaves
-    /// the last saved value alone, so an edit in progress never erases a setting that worked.
-    private static func persist(_ text: String?, forKey key: String, in defaults: UserDefaults) {
-        guard let text = trimmed(text) else { return defaults.removeObject(forKey: key) }
-        if ValidatedJackinConnection.absolutePath(text) != nil { defaults.set(text, forKey: key) }
+    func commitBinaryPath(_ text: String?) throws(JackinConnectionFailure) {
+        let value = Self.trimmed(text)
+        if let value { _ = try ValidatedJackinConnection.binaryPath(value) }
+        commit(value, to: \.binaryPath, key: Self.binaryPathKey)
+    }
+
+    func commitConfigDirectory(_ text: String?) throws(JackinConnectionFailure) {
+        let value = Self.trimmed(text)
+        if let value { _ = try ValidatedJackinConnection.configDirectory(value) }
+        commit(value, to: \.configDirectory, key: Self.configDirectoryKey)
+    }
+
+    private func commit(_ value: String?, to field: ReferenceWritableKeyPath<JackinSettings, String?>, key: String) {
+        guard self[keyPath: field] != value else { return }
+        self[keyPath: field] = value
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        didCommit(connection)
     }
 }

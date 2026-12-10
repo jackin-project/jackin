@@ -36,7 +36,7 @@ final class TerminalActionRunnerTests: XCTestCase {
         var fileName = "jackin-0f3a9c.command"
         var executable = "/usr/bin/true"
 
-        func script(for request: TerminalScriptRequest) throws(TerminalActionFailure) -> TerminalScript {
+        func script(for request: TerminalScriptRequest, using connection: ValidatedJackinConnection) throws(TerminalActionFailure) -> TerminalScript {
             guard isAvailable else { throw .notInstalled }
             let arguments: String
             switch request {
@@ -58,6 +58,7 @@ final class TerminalActionRunnerTests: XCTestCase {
     private func runner(scripts: StubScripts = StubScripts(), knownAccount: Bool = true) -> TerminalActionRunner {
         TerminalActionRunner(
             scripts: scripts,
+            connection: { .success(.automatic) },
             accountID: { [account, cardID] id in knownAccount && id == cardID ? account : nil },
             environment: TerminalActionRunner.Environment(
                 directory: directory,

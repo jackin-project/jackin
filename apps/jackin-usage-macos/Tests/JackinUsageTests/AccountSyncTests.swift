@@ -27,11 +27,13 @@ private struct GatedSource: UsageSource {
     let gate: Gate
     let gatedID: UUID
 
-    func accounts() async -> [Account] { await base.accounts() }
-    func descriptors(for account: Account) async -> [WidgetDescriptor] { await base.descriptors(for: account) }
-    func snapshot(for account: Account) async -> Result<ProviderSnapshot, RefreshFailure> {
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { await base.accounts(using: connection) }
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
+        await base.descriptors(for: account, using: connection)
+    }
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
         if account.id == gatedID { await gate.wait() }
-        return await base.snapshot(for: account)
+        return await base.snapshot(for: account, using: connection)
     }
 }
 

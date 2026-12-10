@@ -117,9 +117,13 @@ struct StubUsageSource: UsageSource {
         )
     }
 
-    func accounts() async -> [Account] { accountList }
-    func descriptors(for account: Account) async -> [WidgetDescriptor] { descriptorsByAccount(account) }
-    func snapshot(for account: Account) async -> Result<ProviderSnapshot, RefreshFailure> { snapshotForAccount(account) }
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { accountList }
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
+        descriptorsByAccount(account)
+    }
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
+        snapshotForAccount(account)
+    }
 }
 
 extension AppContainer {

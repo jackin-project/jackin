@@ -35,17 +35,20 @@ final class AppContainer {
     ) {
         self.source = source
         self.defaults = defaults
-        self.details = AccountDetailsStore(source: detailsSource)
+        let status = JackinConnectionStatus(provider: connection)
+        self.connection = status
+        let jackin = JackinSettings(defaults: defaults) { settings in Task { await status.refresh(with: settings) } }
+        self.jackin = jackin
+        let current: CurrentJackinConnection = { jackin.validated }
+        self.details = AccountDetailsStore(source: detailsSource, connection: current)
         let hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults) { AppNotifications.shared.removeDelivered() }
         self.hideFromScreenShare = hideFromScreenShare
-        self.jackin = JackinSettings(defaults: defaults)
-        self.connection = JackinConnectionStatus(provider: connection)
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
         self.dataStore = WidgetDataStore(
             registry: registry, providers: [], defaults: defaults, concealment: { hideFromScreenShare.concealment }
         )
-        let runner = TerminalActionRunner.live(scripts: scripts, accountID: { _ in nil })
+        let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil })
         self.terminalRunner = runner
         popover.terminalRunner = runner
         runner.accountID = { [weak self] cardID in self?.account(cardID: cardID)?.id }
@@ -110,15 +113,16 @@ final class AppContainer {
     }
 
     private func applyAccounts() async {
-        let current = await source.accounts()
+        guard case .success(let validated) = jackin.validated else { return }
+        let current = await source.accounts(using: validated)
         var next: [SourceRuntime] = []
         for account in current {
-            let descriptors = await source.descriptors(for: account)
+            let descriptors = await source.descriptors(for: account, using: validated)
             if let existing = runtimesByID[account.cardID],
                existing.account == account, existing.widgetDescriptors.map(\.id) == descriptors.map(\.id) {
                 next.append(existing)
             } else {
-                next.append(SourceRuntime(account: account, descriptors: descriptors, source: source))
+                next.append(SourceRuntime(account: account, descriptors: descriptors, source: source) { [jackin] in jackin.validated })
             }
         }
         let previous = dataStore.providersByID

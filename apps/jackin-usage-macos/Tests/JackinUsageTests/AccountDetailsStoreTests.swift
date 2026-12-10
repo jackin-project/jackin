@@ -29,7 +29,9 @@ private func input(_ account: UUID, lines: [String] = [], history: HistoryInput?
 private struct StubDetails: AccountDetailsProviding {
     let handler: @Sendable (UUID) async throws -> JackinDetailsInput
 
-    func details(for account: UUID) async throws -> JackinDetailsInput { try await handler(account) }
+    func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput {
+        try await handler(account)
+    }
 }
 
 @MainActor
@@ -38,7 +40,7 @@ final class AccountDetailsStoreTests: XCTestCase {
     private let account = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
 
     private func makeStore(_ handler: @escaping @Sendable (UUID) async throws -> JackinDetailsInput) -> AccountDetailsStore {
-        AccountDetailsStore(source: StubDetails(handler: handler), now: { [asOf] in asOf })
+        AccountDetailsStore(source: StubDetails(handler: handler), connection: { .success(.automatic) }, now: { [asOf] in asOf })
     }
 
     private func usage(_ concealment: AccountConcealment, labels: [String] = []) -> ConcealedUsage {

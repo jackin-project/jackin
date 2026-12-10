@@ -19,19 +19,27 @@ final class TerminalActionRunner: TerminalActionRunning {
     static let runDirectoryPrefix = "run-"
 
     private let scripts: any TerminalScriptProviding
+    private let connection: CurrentJackinConnection
     var accountID: (String) -> UUID?
     var didOpen: (TerminalAction) -> Void = { _ in }
     private let environment: Environment
 
-    init(scripts: any TerminalScriptProviding, accountID: @escaping (String) -> UUID?, environment: Environment) {
+    init(
+        scripts: any TerminalScriptProviding, connection: @escaping CurrentJackinConnection,
+        accountID: @escaping (String) -> UUID?, environment: Environment
+    ) {
         self.scripts = scripts
+        self.connection = connection
         self.accountID = accountID
         self.environment = environment
     }
 
-    static func live(scripts: any TerminalScriptProviding, accountID: @escaping (String) -> UUID?) -> TerminalActionRunner {
+    static func live(
+        scripts: any TerminalScriptProviding, connection: @escaping CurrentJackinConnection, accountID: @escaping (String) -> UUID?
+    ) -> TerminalActionRunner {
         TerminalActionRunner(
             scripts: scripts,
+            connection: connection,
             accountID: accountID,
             environment: Environment(
                 directory: FileManager.default.temporaryDirectory.appending(path: "jackin-usage-actions", directoryHint: .isDirectory),
@@ -95,7 +103,11 @@ final class TerminalActionRunner: TerminalActionRunning {
     }
 
     private func makeScript(for action: TerminalAction) throws(TerminalActionFailure) -> TerminalScript {
-        try scripts.script(for: try request(for: action))
+        let scriptRequest = try request(for: action)
+        switch connection() {
+        case .success(let connection): return try scripts.script(for: scriptRequest, using: connection)
+        case .failure(let failure): throw .script(failure.message)
+        }
     }
 
     private func request(for action: TerminalAction) throws(TerminalActionFailure) -> TerminalScriptRequest {

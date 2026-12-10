@@ -4,7 +4,7 @@
 import Foundation
 
 protocol AccountDetailsProviding: Sendable {
-    func details(for account: UUID) async throws -> JackinDetailsInput
+    func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput
 }
 
 struct AccountDetailsUnavailable: LocalizedError {
@@ -12,7 +12,7 @@ struct AccountDetailsUnavailable: LocalizedError {
 }
 
 struct NoAccountDetails: AccountDetailsProviding {
-    func details(for account: UUID) async throws -> JackinDetailsInput {
+    func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput {
         throw AccountDetailsUnavailable()
     }
 }
