@@ -223,35 +223,8 @@ struct PriorityBoardList: View {
         .padding(.bottom, 4)
     }
 
-    @ViewBuilder
     private func actionButton(_ attention: AccountAttention) -> some View {
-        if let title = attention.actionTitle {
-            switch attention.action {
-            case .terminal(let action)?:
-                if let runner {
-                    Button(title) { perform(action, on: runner) }
-                        .controlSize(.small)
-                        .disabled(!runner.isAvailable)
-                }
-            case .refresh(let providerID)?:
-                if let onRefresh {
-                    Button(title) { onRefresh(providerID) }
-                        .controlSize(.small)
-                }
-            case nil:
-                EmptyView()
-            }
-        }
-    }
-
-    private func perform(_ action: TerminalAction, on runner: any TerminalActionRunning) {
-        Task { @MainActor in
-            do {
-                try await runner.run(action)
-            } catch {
-                AppLog.warn(.lifecycle, "terminal action failed: \(error)")
-            }
-        }
+        AttentionActionButton(attention: attention, runner: runner, onRefresh: onRefresh)
     }
 
     private func section(
@@ -280,12 +253,7 @@ struct PriorityBoardList: View {
     }
 
     private func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
+        SectionLabel(title)
     }
 
     @ViewBuilder

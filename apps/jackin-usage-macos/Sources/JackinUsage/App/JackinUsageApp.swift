@@ -12,8 +12,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var singleInstanceLock: SingleInstanceLock.Token?
     private let makeSource: @MainActor () -> any UsageSource
 
-    init(makeSource: @escaping @MainActor () -> any UsageSource) {
+    private let makeScripts: @MainActor () -> any TerminalScriptProviding
+    private let makeDetails: @MainActor () -> any AccountDetailsProviding
+
+    init(
+        makeSource: @escaping @MainActor () -> any UsageSource,
+        makeScripts: @escaping @MainActor () -> any TerminalScriptProviding = { NoTerminalScripts() },
+        makeDetails: @escaping @MainActor () -> any AccountDetailsProviding = { NoAccountDetails() }
+    ) {
         self.makeSource = makeSource
+        self.makeScripts = makeScripts
+        self.makeDetails = makeDetails
         super.init()
     }
 
@@ -41,8 +50,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.disableRelaunchOnLogin()
         AppearanceSetting.applyCurrent()
-        let container = AppContainer(source: makeSource())
+        let container = AppContainer(source: makeSource(), scripts: makeScripts(), detailsSource: makeDetails())
         self.container = container
+        container.terminalRunner.sweep()
         container.startRefreshing()
         statusItemController = StatusItemController(container: container)
         let launchDurationMS = Int((ProcessInfo.processInfo.systemUptime - processStartedAt) * 1_000)

@@ -58,6 +58,7 @@ struct WidgetGroupedListView: View {
             refreshing: ids.contains(where: dataStore.refreshingProviderIDs.contains),
             notice: notice?.text,
             staleness: staleness?.text,
+            acquisition: ids.lazy.compactMap { dataStore.accountHealth[$0]?.acquisition }.first,
             onFix: { popover.openAccounts(notice?.id ?? staleness?.id ?? ids[0]) }
         )
     }
@@ -134,9 +135,11 @@ struct WidgetGroupedListView: View {
                 breakdown: dataStore.usageBreakdown(for: line.descriptor),
                 accountStatus: status,
                 snapshotDate: dataStore.snapshots[account.id]?.refreshedAt,
+                resets: resets(for: account.id),
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() }
             )
+            .task { if line.data.showsResetExpiries { await loadDetails(of: [account.id]) } }
             .opacity(reorderLift?.id == line.id ? 0 : 1)
             .highPriorityGesture(metricDragGesture(for: line, in: account))
             .contentShape(Rectangle())
@@ -151,12 +154,28 @@ struct WidgetGroupedListView: View {
         } else {
             DashboardUnifiedRow(
                 line: line,
+                resets: resets(for:),
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() }
             )
+            .task { if line.data.showsResetExpiries { await loadDetails(of: line.members.map(\.provider.id)) } }
             .contextMenu {
                 DashboardMenu(sections: [metricMenu(line, in: account)] + DashboardMenus.provider(family), perform: perform)
             }
+        }
+    }
+
+    private func resets(for providerID: String) -> ResetInventory {
+        guard let account = container.account(cardID: providerID) else { return ResetInventory() }
+        return ResetInventory(
+            grants: container.details.details(for: account.id)?.resets ?? [],
+            onRedeem: { number in popover.terminalRunner.start(.redeem(providerID: providerID, reset: number)) }
+        )
+    }
+
+    private func loadDetails(of providerIDs: [String]) async {
+        for providerID in providerIDs {
+            if let account = container.account(cardID: providerID) { await container.details.load(account.id) }
         }
     }
 

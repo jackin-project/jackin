@@ -15,7 +15,9 @@ extension RateLimitResetsDetail {
         }
     }
 
-    nonisolated static func content(count: Int, expiries: [Date], now: Date = Date()) -> Content {
+    nonisolated static func content(count: Int, expiries: [Date], grants: [ResetGrantRow] = [], now: Date = Date()) -> Content {
+        let inventory = entries(from: grants, now: now)
+        if !inventory.isEmpty { return .timeline(inventory) }
         let entries = entries(from: expiries, now: now)
         if !entries.isEmpty { return .timeline(entries) }
         if count > 0 { return .unknownExpiries(count: count) }
@@ -29,6 +31,7 @@ extension RateLimitResetsDetail {
         let severity: WidgetData.MeterSeverity
         let expiry: String
         let countdown: String?
+        var grant: ResetGrantRow?
 
         struct Key: Hashable {
             let date: Date
@@ -36,8 +39,26 @@ extension RateLimitResetsDetail {
         }
 
         var accessibilityLabel: String {
-            [String(localized: "Reset \(number)"), expiry, countdown.map { String(localized: "expires in \($0)") } ?? String(localized: "expiring")]
-                .joined(separator: ", ")
+            let remaining = grant?.status.word ?? countdown.map { String(localized: "expires in \($0)") } ?? String(localized: "expiring")
+            return [String(localized: "Reset \(number)"), grant?.kind, expiry, remaining].compactMap(\.self).joined(separator: ", ")
+        }
+    }
+
+    nonisolated static func entries(from grants: [ResetGrantRow], now: Date) -> [Entry] {
+        var seen: [Date: Int] = [:]
+        return grants.enumerated().map { index, grant in
+            let ordinal = seen[grant.expiresAt, default: 0]
+            seen[grant.expiresAt] = ordinal + 1
+            let relative = Formatters.whenLabel(at: grant.expiresAt, now: now)
+            return Entry(
+                id: index,
+                number: grant.number,
+                key: Entry.Key(date: grant.expiresAt, ordinal: ordinal),
+                severity: grant.status == .ready ? WidgetData.expirySeverity(secondsRemaining: grant.expiresAt.timeIntervalSince(now)) : .normal,
+                expiry: Formatters.dateAndTime(grant.expiresAt),
+                countdown: relative == Formatters.imminent ? nil : relative,
+                grant: grant
+            )
         }
     }
 

@@ -73,12 +73,13 @@ final class PopoverState {
         }
     }
     var isCustomizingMenuBar = false
+    var showsConnectSheet = false
 
     var settingsTab = SettingsTab.general
     var popoverShown = false
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
-    @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalActionRunner()
+    @ObservationIgnored var terminalRunner: any TerminalActionRunning = TerminalActionRunner.live(scripts: NoTerminalScripts(), accountID: { _ in nil })
 
     @discardableResult
     func back() -> Bool {

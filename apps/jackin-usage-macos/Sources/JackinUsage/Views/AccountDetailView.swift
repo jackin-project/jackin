@@ -5,22 +5,87 @@
 import SwiftUI
 
 struct AccountDetailView: View {
+    @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
+    @Environment(AccountDetailsStore.self) private var details
     let providerID: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
 
+    @State private var failure: String?
+
+    private var accountUUID: UUID? { container.account(cardID: providerID)?.id }
+
     var body: some View {
         if layout.provider(id: providerID) != nil {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
-                if let problem = dataStore.problem(for: providerID) {
-                    ProblemCard(message: problem)
+                caption
+                if let attention = dataStore.health(for: providerID).flatMap({ AccountAttention.make($0, now: Date()) }) {
+                    ProblemCard(
+                        attention: attention,
+                        runner: container.terminalRunner,
+                        onRefresh: { id in Task { await dataStore.refresh(providerID: id, force: true) } },
+                        onFailure: { failure = $0.message }
+                    )
                 }
                 metricsCard
+                detailsSection
+                AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: providerID) {
+                if let accountUUID { await details.load(accountUUID) }
+            }
         } else {
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var caption: some View {
+        let status = AccountStatus(acquisition: dataStore.health(for: providerID)?.acquisition)
+        let plan = dataStore.plan(for: providerID)
+        if plan != nil || status.isShowing {
+            HStack(spacing: 6) {
+                status.acquisitionGlyph
+                Spacer(minLength: DashboardGrid.columnGap)
+                if let plan { PlanBadge(plan: plan) }
+            }
+            .frame(height: DashboardGrid.captionHeight)
+            .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var detailsSection: some View {
+        switch accountUUID.flatMap({ details.phases[$0] }) {
+        case .loaded(let loaded)? where !loaded.lines.isEmpty:
+            VStack(alignment: .leading, spacing: 0) {
+                SectionLabel("Details")
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(loaded.lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(12)
+                .cardSurface()
+            }
+        case .loading?:
+            HStack(spacing: 6) {
+                SectionLabel("Details")
+                MotionAwareProgressView(controlSize: .mini)
+            }
+        case .failed(let message)?:
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.notice)
+                .padding(.horizontal, 4)
+        default:
             EmptyView()
         }
     }
@@ -70,17 +135,28 @@ struct AccountDetailView: View {
 }
 
 struct ProblemCard: View {
-    let message: String
+    let attention: AccountAttention
+    var runner: (any TerminalActionRunning)?
+    var onRefresh: ((String) -> Void)?
+    var onFailure: @MainActor (TerminalActionFailure) -> Void = { _ in }
 
     var body: some View {
-        Label {
-            Text(message)
-                .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.notice)
+        let lines = attention.lines(now: Date())
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: attention.countsAsAttention ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(attention.countsAsAttention ? Theme.notice : Color.secondary)
+                .font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                    Text(line)
+                        .font(.system(size: index == 0 ? 13 : 11))
+                        .foregroundStyle(index == 0 ? Color.primary : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            AttentionActionButton(attention: attention, runner: runner, onRefresh: onRefresh, onFailure: onFailure)
         }
-        .font(.system(size: 13))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .cardSurface()

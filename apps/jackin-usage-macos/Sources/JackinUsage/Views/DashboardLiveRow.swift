@@ -9,6 +9,7 @@ struct DashboardLiveRow: View {
     var breakdown: UsageBreakdown?
     var accountStatus = AccountStatus()
     var snapshotDate: Date?
+    var resets = ResetInventory()
     var onToggleMeterStyle: (() -> Void)?
     var onToggleResetDisplay: (() -> Void)?
 
@@ -76,7 +77,7 @@ struct DashboardLiveRow: View {
     }
 
     private var resetsDetail: some View {
-        RateLimitResetsDetail(data: line.data)
+        RateLimitResetsDetail(data: line.data, grants: resets.grants, onRedeem: resets.onRedeem)
             .padding(.vertical, 14)
     }
 }

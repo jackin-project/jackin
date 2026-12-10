@@ -6,6 +6,7 @@ import SwiftUI
 
 struct DashboardUnifiedRow: View {
     let line: DashboardLine
+    var resets: (String) -> ResetInventory = { _ in ResetInventory() }
     var onToggleMeterStyle: (() -> Void)?
     var onToggleResetDisplay: (() -> Void)?
 
@@ -28,7 +29,7 @@ struct DashboardUnifiedRow: View {
         .accessibilityHint("Show each account")
         .hoverDetail(hover) {
             if line.data.showsResetExpiries {
-                UnifiedResetsDetail(line: line)
+                UnifiedResetsDetail(line: line, resets: resets)
             } else {
                 UnifiedLimitDetail(line: line)
             }
@@ -70,6 +71,7 @@ struct UnifiedLimitDetail: View {
 
 struct UnifiedResetsDetail: View {
     let line: DashboardLine
+    var resets: (String) -> ResetInventory = { _ in ResetInventory() }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(line.members) { member in
@@ -81,7 +83,8 @@ struct UnifiedResetsDetail: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
                     .padding(.bottom, 8)
-                RateLimitResetsDetail(data: member.line.data)
+                let inventory = resets(member.provider.id)
+                RateLimitResetsDetail(data: member.line.data, grants: inventory.grants, onRedeem: inventory.onRedeem)
             }
         }
         .padding(.bottom, 14)
