@@ -28,5 +28,6 @@ final class HideFromScreenShareSetting {
         self.defaults = defaults
         self.onConceal = onConceal
         isEnabled = defaults.bool(forKey: Self.key)
+        if isEnabled { onConceal() }
     }
 }
