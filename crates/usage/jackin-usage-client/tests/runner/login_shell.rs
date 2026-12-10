@@ -19,7 +19,7 @@ async fn the_login_shell_runs_once_and_its_xdg_values_reach_later_children() {
         "shell",
         0o755,
         &format!(
-            "echo run >> '{}'\necho 'alias jackin=x'\necho '{}'\necho 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'",
+            "echo run >> '{}'\necho 'alias jackin=x'\necho '/rc/banner/not-jackin'\necho 'jackin_path={}'\necho 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'",
             runs.display(),
             found.display()
         ),

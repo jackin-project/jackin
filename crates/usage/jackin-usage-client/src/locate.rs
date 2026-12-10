@@ -13,8 +13,8 @@ use crate::run::{PROBE_TIMEOUT, Spec, run, sanitise};
 
 const BINARY: &str = "jackin";
 const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
-const SHELL_SCRIPT: &str =
-    "command -v jackin; echo \"xdg_config=$XDG_CONFIG_HOME\"; echo \"xdg_cache=$XDG_CACHE_HOME\"";
+const JACKIN_PREFIX: &str = "jackin_path=";
+const SHELL_SCRIPT: &str = "echo \"jackin_path=$(command -v jackin)\"; echo \"xdg_config=$XDG_CONFIG_HOME\"; echo \"xdg_cache=$XDG_CACHE_HOME\"";
 const SYSTEM_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const NOT_JACKIN_OUTPUT: usize = 200;
 
@@ -94,8 +94,8 @@ fn parse_probe(stdout: &str) -> ShellProbe {
             probe.xdg_config_home = absolute(value);
         } else if let Some(value) = line.strip_prefix("xdg_cache=") {
             probe.xdg_cache_home = absolute(value);
-        } else if probe.jackin.is_none() {
-            probe.jackin = absolute(line);
+        } else if let Some(value) = line.strip_prefix(JACKIN_PREFIX) {
+            probe.jackin = probe.jackin.take().or_else(|| absolute(value));
         }
     }
     probe
