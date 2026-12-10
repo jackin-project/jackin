@@ -34,13 +34,15 @@ struct JackinSettingsSection: View {
     @State private var editFailure: String?
     @FocusState private var editsConfig: Bool
 
+    private var concealed: ConcealedUsage { container.dataStore.concealed }
+
     var body: some View {
         @Bindable var settings = container.jackin
         let connection = container.connection
         Section {
             LabeledContent {
                 HStack(spacing: 8) {
-                    Text(settings.binaryPath ?? String(localized: "Automatic"))
+                    Text(settings.binaryPath.map(concealed.scrub) ?? String(localized: "Automatic"))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -66,14 +68,14 @@ struct JackinSettingsSection: View {
                 }
             }
             if case .settingsInvalid(let message) = connection.detection {
-                Text(message).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+                Text(concealed.scrub(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
             }
             LabeledContent("Schema") {
                 Text(connection.info.map { String($0.schema) } ?? String(localized: "Not detected")).foregroundStyle(.secondary)
             }
             LabeledContent {
                 TextField("Config Directory", text: Binding(
-                    get: { configDraft ?? settings.configDirectory ?? "" },
+                    get: { concealed.scrub(configDraft ?? settings.configDirectory ?? "") },
                     set: { configDraft = $0 }
                 ), prompt: Text("Default"))
                     .focused($editsConfig)
@@ -81,11 +83,12 @@ struct JackinSettingsSection: View {
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .textFieldStyle(.plain)
+                    .disabled(concealed.concealment != .off)
             } label: {
                 SettingsTitle("Config Directory", info: "Sets XDG_CONFIG_HOME for jackin. Leave empty to use the default.")
             }
             if let editFailure {
-                Text(editFailure).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+                Text(concealed.scrub(editFailure)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
             }
             Picker("Refresh Interval", selection: $settings.refreshInterval) {
                 ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -138,7 +141,7 @@ struct JackinSettingsSection: View {
         case .passed(let info):
             Text("Connected to jackin \(info.version)").foregroundStyle(.secondary)
         case .failed(let message):
-            Text(message).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
+            Text(concealed.scrub(message)).foregroundStyle(Theme.notice).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

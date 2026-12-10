@@ -306,6 +306,26 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(adapter.detectedWith, [.automatic])
     }
 
+    func testPrivacyModeMasksAnAccountNameInsideAConnectionPathAndTheFailureNamingIt() async throws {
+        let label = "Quillfeather"
+        let home = try directory(label, mode: 0o777)
+        let binary = try executable("jackin", in: home).path
+        let failureText = try XCTUnwrap(failure(JackinConnectionSettings(binaryPath: binary))?.message)
+        XCTAssertTrue(failureText.contains(label))
+
+        let defaults = isolatedDefaults()
+        let container = AppContainer(source: RecordingSource(accountList: [Account(kind: .claude, label: label)]), defaults: defaults)
+        await container.refreshNow()
+        let texts = [failureText, binary, home.path]
+        XCTAssertEqual(texts.map(container.dataStore.concealed.scrub), texts, "nothing is hidden while Privacy Mode is off")
+
+        container.hideFromScreenShare.isEnabled = true
+        for text in texts.map(container.dataStore.concealed.scrub) {
+            XCTAssertFalse(text.contains(label), text)
+            XCTAssertTrue(text.contains(AccountConcealment.mask), text)
+        }
+    }
+
     private func rejectedAction(_ action: () throws(TerminalActionFailure) -> Void) -> TerminalActionFailure? {
         do throws(TerminalActionFailure) {
             try action()
