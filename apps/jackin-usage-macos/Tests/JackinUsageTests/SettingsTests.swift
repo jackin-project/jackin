@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import XCTest
+@testable import JackinUsage
+
+@MainActor
+final class SettingsTests: XCTestCase {
+    func testTheJackinGroupStartsAutomaticWithASixMinuteRefresh() {
+        let settings = JackinSettings(defaults: isolatedDefaults())
+        XCTAssertNil(settings.binaryPath)
+        XCTAssertNil(settings.configDirectory)
+        XCTAssertEqual(settings.refreshInterval, .minutes6)
+        XCTAssertEqual(settings.connection, JackinConnectionSettings(binaryPath: nil, configDirectory: nil))
+    }
+
+    func testTheBinaryPathSurvivesARelaunchAndClearsBackToAutomatic() {
+        let defaults = isolatedDefaults()
+        let settings = JackinSettings(defaults: defaults)
+        settings.binaryPath = "/opt/jackin/bin/jackin"
+        XCTAssertEqual(JackinSettings(defaults: defaults).binaryPath, "/opt/jackin/bin/jackin")
+        XCTAssertEqual(defaults.string(forKey: "jackinusage.jackin.binaryPath"), "/opt/jackin/bin/jackin")
+
+        settings.binaryPath = nil
+        XCTAssertNil(JackinSettings(defaults: defaults).binaryPath)
+        XCTAssertNil(defaults.object(forKey: "jackinusage.jackin.binaryPath"))
+    }
+
+    func testTheConfigDirectorySurvivesARelaunchAndABlankEntryClearsIt() {
+        let defaults = isolatedDefaults()
+        let settings = JackinSettings(defaults: defaults)
+        settings.configDirectory = "/Users/me/My Config"
+        XCTAssertEqual(JackinSettings(defaults: defaults).configDirectory, "/Users/me/My Config")
+        XCTAssertEqual(defaults.string(forKey: "jackinusage.jackin.configDirectory"), "/Users/me/My Config")
+
+        settings.configDirectory = "  "
+        XCTAssertNil(defaults.object(forKey: "jackinusage.jackin.configDirectory"))
+        XCTAssertNil(JackinSettings(defaults: defaults).connection.configDirectory)
+    }
+
+    func testTheConnectionHandedToJackinIsTrimmed() {
+        let settings = JackinSettings(defaults: isolatedDefaults())
+        settings.binaryPath = " /usr/local/bin/jackin\n"
+        settings.configDirectory = "  /tmp/xdg "
+        XCTAssertEqual(settings.connection, JackinConnectionSettings(binaryPath: "/usr/local/bin/jackin", configDirectory: "/tmp/xdg"))
+    }
+
+    func testTheRefreshIntervalOffersSixTenFifteenAndThirtyMinutes() {
+        XCTAssertEqual(RefreshInterval.allCases.map(\.rawValue), [6, 10, 15, 30])
+        XCTAssertEqual(RefreshInterval.allCases.map(\.interval), [360, 600, 900, 1800])
+        XCTAssertEqual(RefreshInterval.allCases.map(\.label), ["6 min", "10 min", "15 min", "30 min"])
+    }
+
+    func testEachRefreshIntervalIsSavedAndRestored() {
+        let defaults = isolatedDefaults()
+        let settings = JackinSettings(defaults: defaults)
+        for interval in RefreshInterval.allCases {
+            settings.refreshInterval = interval
+            XCTAssertEqual(defaults.object(forKey: "jackinusage.jackin.refreshMinutes") as? Int, interval.rawValue)
+            XCTAssertEqual(JackinSettings(defaults: defaults).refreshInterval, interval)
+        }
+    }
+
+    func testASavedIntervalOutsideTheOffersFallsBackToSixMinutes() {
+        let defaults = isolatedDefaults()
+        defaults.set(7, forKey: "jackinusage.jackin.refreshMinutes")
+        XCTAssertEqual(JackinSettings(defaults: defaults).refreshInterval, .minutes6)
+        defaults.set("ten", forKey: "jackinusage.jackin.refreshMinutes")
+        XCTAssertEqual(JackinSettings(defaults: defaults).refreshInterval, .minutes6)
+    }
+
+    func testTheSpendFirstThresholdDefaultsToADayOffersTheDefaultAndIsSaved() {
+        let defaults = isolatedDefaults()
+        let store = WidgetDataStore.forTesting([], defaults: defaults)
+        XCTAssertEqual(store.spendLeadHours, 24)
+        XCTAssertTrue(WidgetDataStore.spendLeadOptions.contains(WidgetDataStore.defaultSpendLeadHours))
+        for hours in WidgetDataStore.spendLeadOptions {
+            store.spendLeadHours = hours
+            XCTAssertEqual(WidgetDataStore.forTesting([], defaults: defaults).spendLead, TimeInterval(hours) * 3600)
+        }
+        XCTAssertEqual(defaults.object(forKey: "jackinusage.alerts.spendLeadHours") as? Int, WidgetDataStore.spendLeadOptions.last)
+    }
+
+    func testWithoutAnAdapterNothingIsDetectedAndTheTestFailsWithAReason() async {
+        let status = JackinConnectionStatus()
+        await status.refresh()
+        XCTAssertNil(status.info)
+        await status.runTest(with: JackinConnectionSettings(binaryPath: nil, configDirectory: nil))
+        XCTAssertEqual(status.test, .failed("jackin is not connected."))
+        XCTAssertNil(status.info)
+    }
+
+    func testTheAdapterSuppliesTheDetectedVersionAndTheTestUsesTheChosenSettings() async {
+        let found = JackinConnectionInfo(version: "0.9.0", schema: 3)
+        let adapter = RecordingConnection(info: found)
+        let status = JackinConnectionStatus(provider: adapter)
+        await status.refresh()
+        XCTAssertEqual(status.info, found)
+
+        let chosen = JackinConnectionSettings(binaryPath: "/opt/jackin", configDirectory: "/tmp/xdg")
+        await status.runTest(with: chosen)
+        XCTAssertEqual(adapter.tested, [chosen])
+        XCTAssertEqual(status.test, .passed(found))
+
+        status.resetTest()
+        XCTAssertEqual(status.test, .idle)
+    }
+
+    func testAFailedTestKeepsTheLastDetectedInfoAndReportsTheMessage() async {
+        let found = JackinConnectionInfo(version: "0.9.0", schema: 3)
+        let adapter = RecordingConnection(info: found, failure: "No such file")
+        let status = JackinConnectionStatus(provider: adapter)
+        await status.refresh()
+        await status.runTest(with: JackinConnectionSettings(binaryPath: "/missing", configDirectory: nil))
+        XCTAssertEqual(status.test, .failed("No such file"))
+        XCTAssertEqual(status.info, found)
+    }
+}
+
+private final class RecordingConnection: JackinConnectionProviding, @unchecked Sendable {
+    private let info: JackinConnectionInfo
+    private let failure: String?
+    private let lock = NSLock()
+    private var calls: [JackinConnectionSettings] = []
+
+    init(info: JackinConnectionInfo, failure: String? = nil) {
+        self.info = info
+        self.failure = failure
+    }
+
+    var tested: [JackinConnectionSettings] { lock.withLock { calls } }
+
+    func detected() async -> JackinConnectionInfo? { info }
+
+    func test(_ settings: JackinConnectionSettings) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
+        lock.withLock { calls.append(settings) }
+        return failure.map { .failure(JackinConnectionFailure(message: $0)) } ?? .success(info)
+    }
+}

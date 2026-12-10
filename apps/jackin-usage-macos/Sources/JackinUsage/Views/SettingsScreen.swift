@@ -50,6 +50,7 @@ struct SettingsScreen: View {
             if screen == .settings {
                 scrollPosition.scrollTo(edge: .top)
                 launchAtLogin.refreshStatus()
+                Task { await container.connection.refresh() }
                 if criticalAlert || warningAlert || burningFastAlert || useItOrLoseIt { checkNotificationPermission() }
             }
         }
@@ -78,6 +79,7 @@ struct SettingsScreen: View {
                 .onChange(of: appearance) { AppearanceSetting.applyCurrent() }
             picker("Time Format", selection: $timeFormat, options: TimeFormatSetting.allCases.map { ($0, $0.label) })
         }
+        JackinSettingsSection()
     }
 
     @ViewBuilder
@@ -118,6 +120,7 @@ struct SettingsScreen: View {
         Section("Thresholds") {
             levelPicker("Warning", severity: .warning, selection: $dataStore.priorityLimits.warning, options: PriorityLimits.warningOptions)
             levelPicker("Critical", severity: .critical, selection: $dataStore.priorityLimits.critical, options: PriorityLimits.criticalOptions)
+            spendLeadPicker(selection: $dataStore.spendLeadHours)
         }
         Section {
             alertRow("Warning", info: "When a limit turns into a priority", priority: nil, notify: $warningAlert) {
@@ -205,6 +208,20 @@ struct SettingsScreen: View {
         }
     }
 
+    private func spendLeadPicker(selection: Binding<Int>) -> some View {
+        Picker(selection: selection) {
+            ForEach(WidgetDataStore.spendLeadOptions, id: \.self) { Text("\($0) h before deadline").tag($0) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "hourglass.tophalf.filled")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.severityColor(.normal))
+                    .frame(width: 8)
+                titled("Spend First", info: "How long before a spend deadline it counts as close")
+            }
+        }
+    }
+
     private func severityDot(_ severity: WidgetData.MeterSeverity) -> some View {
         Circle().fill(Theme.severityColor(severity)).frame(width: 8, height: 8)
     }
@@ -232,6 +249,24 @@ struct SettingsScreen: View {
     }
 
     private func titled(_ title: LocalizedStringResource, info: LocalizedStringResource) -> some View {
+        SettingsTitle(title, info: info)
+    }
+
+    private func checkNotificationPermission() {
+        Task { notificationsDenied = await !notifications.requestAuthorization() }
+    }
+}
+
+struct SettingsTitle: View {
+    let title: LocalizedStringResource
+    let info: LocalizedStringResource
+
+    init(_ title: LocalizedStringResource, info: LocalizedStringResource) {
+        self.title = title
+        self.info = info
+    }
+
+    var body: some View {
         HStack(spacing: 4) {
             Text(title)
             Image(systemName: "info.circle")
@@ -239,10 +274,6 @@ struct SettingsScreen: View {
                 .foregroundStyle(.secondary)
                 .hoverTooltip(String(localized: info))
         }
-    }
-
-    private func checkNotificationPermission() {
-        Task { notificationsDenied = await !notifications.requestAuthorization() }
     }
 }
 

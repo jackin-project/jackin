@@ -22,6 +22,7 @@ final class WidgetDataStore {
     private static let paceMarksKey = "paceMarks"
     static let spendLeadHoursKey = "jackinusage.alerts.spendLeadHours"
     static let defaultSpendLeadHours = 24
+    static let spendLeadOptions = [6, 12, 24, 48, 72]
 
     var snapshots: [String: ProviderSnapshot] = [:] {
         didSet { latchBurningFast() }

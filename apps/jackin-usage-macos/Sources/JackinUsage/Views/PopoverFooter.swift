@@ -115,7 +115,7 @@ struct PopoverFooter: View {
                 Label("Report an Issue…", systemImage: "ladybug")
             }
 
-            Button { AboutPanel.present() } label: {
+            Button { AboutPanel.present(info: container.connection.info) } label: {
                 Label("About Jackin Usage", systemImage: "info.circle")
             }
             Button(role: .destructive) { NSApplication.shared.terminate(nil) } label: {

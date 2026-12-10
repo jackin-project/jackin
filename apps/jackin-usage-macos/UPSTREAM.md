@@ -22,13 +22,15 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 | `ProviderKind` (13 upstream providers) | `ProviderKind` with `claude codex muse grok kimi zai minimax mimo antigravity opencode openrouter openaiPlatform googleCloudBilling other` |
 | `Account` (credentials, hub link, Antigravity profile) | `Account { id, kind, label }` |
 | `Support/HideFromScreenShareSetting` (SkyLight probe) | manual toggle, `isConcealing` equals `isEnabled` |
-| `Support/ProviderMarks` (SVG marks) | generated monogram marks |
+| `Support/ProviderMarks` (SVG marks) | generated monogram badges: two letters per kind, colour from an FNV-1a hash of the provider id, `registerArtwork` slot for owner-cleared artwork |
+| `Support/AboutPanel` (credits link to the author) | derivation notice, KeyboardShortcuts notice, app version, detected jackin version and schema |
+| app and menu-bar mark (OpenUsage icon) | `Support/JackinMark` (jackin monogram drawn in code, template image) |
 | `OpenUsageApp/AppEntry.swift` (`@main`) | not ported; the executable target belongs to the scaffold (#1434) |
 
 ## Counts
 
-- Sources: 104 kept (55 mechanical, 49 adapted), 115 removed, 20 new
-- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 10 new
+- Sources: 104 kept (55 mechanical, 49 adapted), 115 removed, 25 new
+- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 13 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -332,7 +334,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views. `UseItOrLoseItPriorityTests.swift` is deleted: the pace-based Use It or Lose It it covered is replaced by Spend First, covered by `CopyPriorityTests` and `QuotaNotificationEvaluatorTests`.
 
-## New files (30)
+## New files (38)
 
 Apache-2.0 (written for this port):
 
@@ -357,11 +359,19 @@ Apache-2.0 (written for this port):
 - `Sources/JackinUsage/Views/SectionLabel.swift`
 - `Tests/JackinUsageTests/AccountAcquisitionTests.swift`
 - `Tests/JackinUsageTests/AccountAttentionTests.swift`
+- `Sources/JackinUsage/Jackin/JackinConnection.swift`
+- `Sources/JackinUsage/Stores/JackinConnectionStatus.swift`
+- `Sources/JackinUsage/Stores/JackinSettings.swift`
+- `Sources/JackinUsage/Support/JackinMark.swift`
+- `Sources/JackinUsage/Views/JackinSettingsSection.swift`
+- `Tests/JackinUsageTests/AboutPanelTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 - `Tests/JackinUsageTests/CopyPriorityTests.swift`
 - `Tests/JackinUsageTests/MenuBarDefaultTests.swift`
 - `Tests/JackinUsageTests/ProviderConnectionRowTests.swift`
+- `Tests/JackinUsageTests/ProviderMarksTests.swift`
 - `Tests/JackinUsageTests/RateLimitResetsDetailTests.swift`
+- `Tests/JackinUsageTests/SettingsTests.swift`
 - `Tests/JackinUsageTests/SpendFirstFixture.swift`
 - `Tests/JackinUsageTests/TerminalActionRunnerTests.swift`
 - `Tests/JackinUsageTests/UsageHistoryMappingTests.swift`
@@ -380,3 +390,5 @@ Removed inside kept files, not as whole files:
 - provider and organization links in menus
 - the reset-claim UI in `RateLimitResetsDetail`, replaced by the Redeem in Terminal inventory
 - the update dot in the menu-bar strip
+- Settings: the Updates group, the Terminal Helper row and the telemetry switch; General gains the Jackin group, Alerts gains the Spend First threshold
+- the About credits link to the author, replaced by the derivation notice

@@ -29,7 +29,7 @@ enum MenuBarStripRenderer {
     }
 
     static var appIcon: NSImage {
-        ProviderMarks.image(for: "jackinusage", side: 18, inset: 0.08)
+        JackinMark.menuBar
     }
 
     nonisolated static func trimmedToVisibleContent(_ image: CGImage) -> CGImage? {

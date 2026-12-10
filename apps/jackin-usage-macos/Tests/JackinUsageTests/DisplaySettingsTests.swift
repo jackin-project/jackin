@@ -11,8 +11,8 @@ import XCTest
 final class DisplaySettingsTests: QuietWindowTestCase {
     func testGeneralAndAlertsListTheirHeadingsAndPickersInOrder() async throws {
         let tabs: [(SettingsTab, [String])] = [
-            (.general, [DashboardTab.priority.label, "Appearance", AppearanceSetting.system.label, TimeFormatSetting.auto.label, "Updates"]),
-            (.alerts, ["Thresholds", "30% left", "10% left", "Alerts"]),
+            (.general, [DashboardTab.priority.label, "Appearance", AppearanceSetting.system.label, TimeFormatSetting.auto.label, "Jackin", RefreshInterval.standard.label]),
+            (.alerts, ["Thresholds", "30% left", "10% left", "24 h before deadline", "Alerts"]),
         ]
         for (tab, expected) in tabs { try await assertHeadingsAndPickers(tab, expected) }
     }
@@ -33,13 +33,16 @@ final class DisplaySettingsTests: QuietWindowTestCase {
 
     func testEachAlertsAndAdvancedRowExplainsItselfInAnInfoTooltipInsteadOfASecondLineOrAFooterNote() async throws {
         let tabs: [(SettingsTab, [String])] = [
+            (.general, [
+                "Where the jackin command lives. Automatic searches your PATH and the usual install locations.",
+                "Sets XDG_CONFIG_HOME for jackin. Leave empty to use the default.",
+            ]),
             (.alerts, [
-                "When a limit turns into a priority", "When a limit turns critically low", "Will run out before it resets",
+                "How long before a spend deadline it counts as close", "When a limit turns into a priority", "When a limit turns critically low", "Will run out before it resets",
                 "A spend deadline is close",
             ]),
             (.advanced, [
-                "Hide usage and account names from screen recordings", "Share additional anonymous usage stats that tell the team where to improve.",
-                "Adds a global jackinusage command that prints the usage the app last fetched.", "How much detail Jackin Usage writes to the macOS log. Choose Debug while you reproduce a problem.",
+                "Hide usage and account names", "How much detail Jackin Usage writes to the macOS log. Choose Debug while you reproduce a problem.",
             ]),
         ]
         for (tab, explainers) in tabs { try await assertExplainedByInfoIcons(tab, explainers) }

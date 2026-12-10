@@ -14,6 +14,8 @@ final class AppContainer {
     let details: AccountDetailsStore
     let terminalRunner: TerminalActionRunner
     let hideFromScreenShare: HideFromScreenShareSetting
+    let jackin: JackinSettings
+    let connection: JackinConnectionStatus
     private(set) var accounts: [Account] = []
     private(set) var isRefreshingNow = false
     @ObservationIgnored private let source: any UsageSource
@@ -28,12 +30,15 @@ final class AppContainer {
         source: any UsageSource = EmptyUsageSource(),
         scripts: any TerminalScriptProviding = NoTerminalScripts(),
         detailsSource: any AccountDetailsProviding = NoAccountDetails(),
+        connection: any JackinConnectionProviding = NoJackinConnection(),
         defaults: UserDefaults = .standard
     ) {
         self.source = source
         self.defaults = defaults
         self.details = AccountDetailsStore(source: detailsSource)
         self.hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults)
+        self.jackin = JackinSettings(defaults: defaults)
+        self.connection = JackinConnectionStatus(provider: connection)
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
         self.dataStore = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
@@ -71,6 +76,7 @@ final class AppContainer {
     }
 
     private func refreshPass() async {
+        await connection.refresh()
         await syncAccounts()
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
@@ -78,11 +84,15 @@ final class AppContainer {
             data: dataStore.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout] id in layout.provider(id: id)?.fullName ?? id }
+            providerName: { [layout, conceals = hideFromScreenShare.isConcealing] id in
+                guard let provider = layout.provider(id: id) else { return id }
+                return conceals ? provider.displayName : provider.fullName
+            }
         )
         await quotaNotifications.evaluateSpend(
             dataStore.spendFirst, lead: dataStore.spendLead,
-            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date()
+            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date(),
+            concealsAccounts: hideFromScreenShare.isConcealing
         )
     }
 

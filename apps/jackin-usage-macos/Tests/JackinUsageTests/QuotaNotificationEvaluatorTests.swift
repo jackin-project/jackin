@@ -177,6 +177,16 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.first?.body, "Weekly 45% used · in 15h 28m · 23:59")
     }
 
+    func testPrivacyModeKeepsTheAccountLabelOutOfTheSpendNotification() async {
+        let row = spendRow(deadlineIn: 90_000)
+        await spend(row)
+        await evaluator.evaluateSpend(
+            SpendFirst([row]), lead: spendLead, isOn: true, now: row.deadlineAt.addingTimeInterval(-day), concealsAccounts: true
+        )
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts.first?.subtitle, "Claude")
+    }
+
     func testTheSpendBoundaryIsInclusive() async {
         let row = spendRow(deadlineIn: 200_000)
         await spend(row)
