@@ -11,6 +11,7 @@ members = [
   "crates/jackin-testkit",
   "crates/jackin-tui",
   "crates/usage/jackin-usage",
+  "crates/usage/jackin-usage-client",
   "crates/usage/jackin-usage-provider-claude",
   "crates/usage/jackin-usage-provider-codex",
   "crates/usage/jackin-usage-provider-core",
