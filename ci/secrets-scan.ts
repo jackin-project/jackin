@@ -109,10 +109,6 @@ function stringField(payload: unknown, ...keys: string[]): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/**
- * The default branch comes from `origin/HEAD` when the clone has it, else from the event payload.
- * Anything else throws: guessing a branch name would let a run read its policy from the wrong ref.
- */
 async function defaultBranch(payloadPath: string | undefined): Promise<string> {
   const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   if (head.code === 0 && head.stdout.trim().startsWith("origin/")) {
@@ -135,17 +131,6 @@ async function pushedFrom(payloadPath: string | undefined): Promise<string> {
   return before;
 }
 
-/**
- * Chooses where the scan policy and the ignore-gate base come from in a CI run, which is the
- * default mode. Every event reads them from a ref that the commits under scan do not control:
- * pull_request from its base branch, merge_group from the queue's base, a push to the default branch
- * from the commit it replaced (the payload `before`), and every other event (workflow_dispatch,
- * schedule, a push to another branch) from the default branch. Nothing here reads an environment
- * variable that a checked-out file can set except the event data the runner provides: a missing
- * event name, an unreadable payload or an undeterminable base throws, so the scan fails closed.
- * The `before` commit is trusted because only a writer of the default branch can set it; a force
- * push by such a writer is already outside what this scan can defend.
- */
 export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
   if (env.eventName === undefined || env.eventName === "") {
     throw new Error("this is a CI run (the default mode) but GITHUB_EVENT_NAME is not set, so the policy base is unknown; pass --local for a local run");
@@ -179,17 +164,9 @@ export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
 export interface PolicyRef {
   sha: string | null;
   description: string;
-  /** True when the base is the commit a push to the default branch replaced: the bootstrap fallback may read it. */
   replacedTip: boolean;
 }
 
-/**
- * CI is the default. A local run is an explicit `--local` argument, never inferred from the
- * environment: `GITHUB_ACTIONS`, `CI` and `GITHUB_EVENT_NAME` can be blanked by a mise `[env]`
- * entry or a root `.env` file, and `SECRETS_POLICY_REF` can be set by the same files, so none of
- * them may select where the policy comes from in a CI run. Only a local run reads
- * `SECRETS_POLICY_REF`.
- */
 export async function preparePolicyRef(local: boolean): Promise<PolicyRef> {
   const head = await mustGit(["rev-parse", "HEAD"]);
   if ((await mustGit(["rev-parse", "--is-shallow-repository"])) === "true") {
@@ -268,9 +245,7 @@ async function workingText(file: string): Promise<string | null> {
 }
 
 interface AppliedPolicy {
-  /** The text of each policy file exactly as the scans and the stale checks read it. */
   files: Record<PolicyFile, string>;
-  /** The ignore text of the `dir` scans of each tool; they differ only in the bootstrap fallback. */
   gitleaksDir: string;
   betterleaksDir: string;
   bootstrap: boolean;
@@ -282,15 +257,8 @@ async function sourceText(file: PolicyFile, ref: PolicyRef): Promise<string | nu
 
 const COMMIT_KEYED = /^[0-9a-f]{40}:[^:\s]+:[a-z0-9-]+:[1-9][0-9]*$/;
 
-/** The history ignore files; only these two take commit-keyed lines and only they are filtered. */
 const HISTORY_IGNORES = [".gitleaksignore", ".betterleaksignore"] as const;
 
-/**
- * Keeps comments and `<40-hex commit>:<file>:<rule>:<line>` lines and drops every other line. A bare
- * `<file>:<rule>:<line>` line would silence the same rule at the same line in every commit of a
- * history scan, so the scan never applies one, whichever file or ref it comes from. Dropping a line
- * only makes the scan stricter. Returns the commit-keyed entries apart so a caller can check them.
- */
 export function filterHistoryIgnore(text: string): { comments: string[]; keyed: string[]; dropped: number } {
   const comments: string[] = [];
   const keyed: string[] = [];
@@ -318,14 +286,6 @@ async function inBaseHistory(commit: string, base: string): Promise<boolean> {
   return (await git(["merge-base", "--is-ancestor", commit, base])).code === 0;
 }
 
-/**
- * The history ignore text the git scans apply: the base file, plus the commit-keyed entries of the
- * head commit's file whose commit is an ancestor of the base. A finding that already sits in the base
- * history can then be waived by a pull request, while a commit of the pull request itself is never an
- * ancestor of its base, so the pull request cannot waive its own findings. The ancestry is checked
- * here, not taken from the `secret-ignores` step. Only these two files take head entries: the dir
- * and Kingfisher waivers carry no commit id to check, so they stay base-only.
- */
 async function historyIgnore(file: PolicyFile, baseSide: string, ref: PolicyRef): Promise<string> {
   const base = filterHistoryIgnore(baseSide);
   const lines = [...base.comments, ...base.keyed];
@@ -572,6 +532,10 @@ export async function scan(local: boolean): Promise<number> {
       }
     }
 
+    const keptByHead = async (file: PolicyFile, keys: (text: string) => string[]): Promise<Set<string> | null> =>
+      sha === null ? null : new Set(keys((await commitText("HEAD", file)) ?? ""));
+    const headDirEntries = await keptByHead(".gitleaks-dir-ignore", (text) => entries(text).map(({ entry }) => entry));
+    const headBaseline = await keptByHead(".kingfisher-baseline.yml", (text) => baselineEntries(text).map(({ fingerprint }) => fingerprint));
     const dirEntries = applied.bootstrap ? [] : entries(applied.files[".gitleaks-dir-ignore"]);
     if (dirEntries.length > 0) {
       log("checking .gitleaks-dir-ignore against the current dir findings");
@@ -579,7 +543,7 @@ export async function scan(local: boolean): Promise<number> {
         ...(await leakFingerprints("gitleaks", tree, gitleaksConfig, empty, join(work, "gitleaks-dir.json"))),
         ...(await leakFingerprints("betterleaks", tree, gitleaksConfig, empty, join(work, "betterleaks-dir.json"))),
       ]);
-      for (const { line } of dirEntries.filter(({ entry }) => !found.has(entry))) {
+      for (const { line } of dirEntries.filter(({ entry }) => !found.has(entry) && (headDirEntries === null || headDirEntries.has(entry)))) {
         fail(`.gitleaks-dir-ignore:${line} matches no current dir finding; remove the entry`);
       }
     }
@@ -592,7 +556,7 @@ export async function scan(local: boolean): Promise<number> {
         ...(await kingfisherFingerprints(root, ["--git-history", "full", "--branch", head], join(work, "kingfisher-history.json"))),
       ]);
       for (const { line, fingerprint, label } of baseline) {
-        if (!found.has(fingerprint)) {
+        if (!found.has(fingerprint) && (headBaseline === null || headBaseline.has(fingerprint))) {
           fail(`.kingfisher-baseline.yml:${line} (${label}) matches no current finding; remove the entry`);
         }
       }

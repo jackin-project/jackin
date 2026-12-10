@@ -335,7 +335,7 @@ describe("scan", () => {
     expect(result.err).toContain("betterleaks git reported findings");
   }, 180_000);
 
-  test("the stale-entry checks read the applied base policy, not the copies in the head tree", async () => {
+  test("a stale base entry the head keeps fails at its base line, and one the head removes passes", async () => {
     const world = await scratchClone();
     const baseline = [
       "version: 2",
@@ -355,15 +355,24 @@ describe("scan", () => {
     await writeFile(join(world.clone, ".kingfisher-baseline.yml"), baseline);
     await commitAll(world.clone, "base policy with entries that match nothing");
     await pushBase(world);
+    await writeFile(join(world.clone, ".gitleaks-dir-ignore"), "# moved down\n# by two lines\n# note\nghost.ts:github-pat:1\n");
+    await writeFile(join(world.clone, ".kingfisher-baseline.yml"), `\n\n${baseline}`);
+    await commitAll(world.clone, "the head keeps them and shifts them");
+
+    const kept = await scan(world, PULL);
+    expect(kept.code).toBe(1);
+    expect(kept.err).toContain(".gitleaks-dir-ignore:2 matches no current dir finding");
+    expect(kept.err).toContain(".kingfisher-baseline.yml:6 (ghost.ts:betterleaks.github-pat) matches no current finding");
+
     await rm(join(world.clone, ".gitleaks-dir-ignore"));
     await rm(join(world.clone, ".kingfisher-baseline.yml"));
-    await commitAll(world.clone, "the head hides them");
+    await commitAll(world.clone, "the head removes them");
 
-    const result = await scan(world, PULL);
-    expect(result.code).toBe(1);
-    expect(result.err).toContain(".gitleaks-dir-ignore:2 matches no current dir finding");
-    expect(result.err).toContain(".kingfisher-baseline.yml:6 (ghost.ts:betterleaks.github-pat) matches no current finding");
-  }, 180_000);
+    const removed = await scan(world, PULL);
+    expect(removed.err).toContain("checking .gitleaks-dir-ignore");
+    expect(removed.err).toContain("checking .kingfisher-baseline.yml");
+    expect(removed.err).not.toContain("matches no current");
+  }, 240_000);
 
   test("the bootstrap fallback gives gitleaks dir the gitleaks ignore file only and betterleaks dir both", async () => {
     const world = await scratchClone();
@@ -501,6 +510,14 @@ describe("filterHistoryIgnore", () => {
 });
 
 describe("task parity", () => {
+  test("the scripts of ci/ carry no comments beyond the SPDX header", async () => {
+    for (const name of ["secrets-scan.ts", "secrets-scan.test.ts"]) {
+      const lines = (await readFile(join(import.meta.dir, name), "utf8")).split("\n");
+      const comments = lines.filter((line) => /^\s*(\/\/|\/\*|\*)/.test(line) && !line.includes("SPDX-"));
+      expect(comments, name).toEqual([]);
+    }
+  });
+
   test("every Bun command of mise.toml skips the env file, and no task selects local mode itself", async () => {
     const mise = await readFile(join(import.meta.dir, "..", "mise.toml"), "utf8");
     const bunLines = mise.split("\n").filter((line) => /\bbun\b/.test(line) && /(ci\/|test )/.test(line) && !line.trimStart().startsWith("description"));
