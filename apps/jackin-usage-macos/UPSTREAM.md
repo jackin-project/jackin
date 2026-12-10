@@ -28,7 +28,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 ## Counts
 
 - Sources: 104 kept (65 mechanical, 39 adapted), 115 removed, 4 new
-- Tests: 67 kept (34 mechanical, 33 adapted), 87 removed, 1 new
+- Tests: 67 kept (34 mechanical, 33 adapted), 87 removed, 2 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -333,11 +333,12 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views.
 
-## New files (5)
+## New files (6)
 
 Apache-2.0 (written for this port):
 
 - `Sources/JackinUsage/Stores/UsageSource.swift`
+- `Tests/JackinUsageTests/AccountNameConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 
 MIT (derived from upstream, carries both copyright lines; the catalog is JSON, so `REUSE.toml` carries them):

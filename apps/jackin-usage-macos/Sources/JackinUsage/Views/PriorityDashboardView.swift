@@ -32,6 +32,7 @@ struct PriorityBoardList: View {
     var onShowAllUsage: (() -> Void)?
     var onFixAccount: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     private static let green = Color(nsColor: .systemGreen)
     private static let gaugeSide: CGFloat = 32
@@ -209,7 +210,7 @@ struct PriorityBoardList: View {
 
     private func accountSubtitle(_ provider: Provider) -> some View {
         Text(provider.accountName)
-            .accessibilityLabel(provider.fullName)
+            .accessibilityLabel(provider.accessibleName(concealing: concealsAccountNames))
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .accountNameStyle(of: provider)
@@ -281,7 +282,7 @@ struct PriorityBoardList: View {
                 .padding(.horizontal, 4)
                 .accessibilityElement()
                 .accessibilityLabel("Waiting for Usage")
-                .accessibilityValue(provider.fullName)
+                .accessibilityValue(provider.accessibleName(concealing: concealsAccountNames))
             }
         }
     }
