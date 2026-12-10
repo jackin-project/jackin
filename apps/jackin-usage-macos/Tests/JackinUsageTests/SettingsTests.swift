@@ -93,7 +93,7 @@ final class SettingsTests: XCTestCase {
     func testTheAdapterSuppliesTheDetectedVersionAndTheTestUsesTheChosenSettings() async {
         let found = JackinConnectionInfo(version: "0.9.0", schema: 3)
         let adapter = RecordingConnection(info: found)
-        let status = JackinConnectionStatus(provider: adapter)
+        let status = JackinConnectionStatus(provider: adapter, isExecutableFile: { _ in true })
         await status.refresh()
         XCTAssertEqual(status.info, found)
 
@@ -106,10 +106,65 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(status.test, .idle)
     }
 
+    func testTheTestRejectsPathsThatAreNotAbsoluteBeforeAskingJackin() async {
+        let message = "The jackin binary must be an absolute path to an executable file."
+        let configMessage = "The config directory must be an absolute path."
+        for (settings, expected) in [
+            (JackinConnectionSettings(binaryPath: "jackin", configDirectory: nil), message),
+            (JackinConnectionSettings(binaryPath: "", configDirectory: nil), message),
+            (JackinConnectionSettings(binaryPath: "../bin/jackin", configDirectory: nil), message),
+            (JackinConnectionSettings(binaryPath: nil, configDirectory: "config"), configMessage),
+            (JackinConnectionSettings(binaryPath: nil, configDirectory: ""), configMessage),
+        ] {
+            let adapter = RecordingConnection(info: JackinConnectionInfo(version: "0.9.0", schema: 3))
+            let status = JackinConnectionStatus(provider: adapter, isExecutableFile: { _ in true })
+            await status.runTest(with: settings)
+            XCTAssertEqual(status.test, .failed(expected), "\(settings)")
+            XCTAssertTrue(adapter.tested.isEmpty, "jackin was asked to run with \(settings)")
+        }
+    }
+
+    func testTheTestNeedsTheBinaryToBeAnExecutableRegularFile() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let plain = folder.appendingPathComponent("plain")
+        let runnable = folder.appendingPathComponent("runnable")
+        for url in [plain, runnable] { try Data("#!/bin/sh\n".utf8).write(to: url) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: plain.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runnable.path)
+
+        for rejected in [plain.path, folder.path, folder.appendingPathComponent("missing").path] {
+            let adapter = RecordingConnection(info: JackinConnectionInfo(version: "0.9.0", schema: 3))
+            let status = JackinConnectionStatus(provider: adapter)
+            await status.runTest(with: JackinConnectionSettings(binaryPath: rejected, configDirectory: nil))
+            guard case .failed = status.test else { return XCTFail("\(rejected) was accepted") }
+            XCTAssertTrue(adapter.tested.isEmpty, rejected)
+        }
+        let adapter = RecordingConnection(info: JackinConnectionInfo(version: "0.9.0", schema: 3))
+        let status = JackinConnectionStatus(provider: adapter)
+        await status.runTest(with: JackinConnectionSettings(binaryPath: runnable.path, configDirectory: folder.path))
+        XCTAssertEqual(adapter.tested.count, 1)
+    }
+
+    func testARelativeSavedPathIsDroppedAtLaunchAndNeverSaved() {
+        let defaults = isolatedDefaults()
+        defaults.set("bin/jackin", forKey: "jackinusage.jackin.binaryPath")
+        defaults.set("config", forKey: "jackinusage.jackin.configDirectory")
+        let settings = JackinSettings(defaults: defaults)
+        XCTAssertNil(settings.binaryPath)
+        XCTAssertNil(settings.configDirectory)
+
+        settings.binaryPath = "relative/jackin"
+        settings.configDirectory = "~/config"
+        XCTAssertNil(defaults.object(forKey: "jackinusage.jackin.binaryPath"))
+        XCTAssertNil(defaults.object(forKey: "jackinusage.jackin.configDirectory"))
+    }
+
     func testAFailedTestKeepsTheLastDetectedInfoAndReportsTheMessage() async {
         let found = JackinConnectionInfo(version: "0.9.0", schema: 3)
         let adapter = RecordingConnection(info: found, failure: "No such file")
-        let status = JackinConnectionStatus(provider: adapter)
+        let status = JackinConnectionStatus(provider: adapter, isExecutableFile: { _ in true })
         await status.refresh()
         await status.runTest(with: JackinConnectionSettings(binaryPath: "/missing", configDirectory: nil))
         XCTAssertEqual(status.test, .failed("No such file"))

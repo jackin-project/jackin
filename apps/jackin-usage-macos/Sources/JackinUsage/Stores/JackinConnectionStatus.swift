@@ -18,9 +18,14 @@ final class JackinConnectionStatus {
     private(set) var test = TestState.idle
 
     @ObservationIgnored private let provider: any JackinConnectionProviding
+    @ObservationIgnored private let isExecutableFile: @Sendable (String) -> Bool
 
-    init(provider: any JackinConnectionProviding = NoJackinConnection()) {
+    init(
+        provider: any JackinConnectionProviding = NoJackinConnection(),
+        isExecutableFile: @escaping @Sendable (String) -> Bool = JackinConnectionSettings.isExecutableRegularFile
+    ) {
         self.provider = provider
+        self.isExecutableFile = isExecutableFile
     }
 
     func refresh() async {
@@ -29,8 +34,16 @@ final class JackinConnectionStatus {
 
     func runTest(with settings: JackinConnectionSettings) async {
         guard test != .running else { return }
+        let checked: JackinConnectionSettings
+        switch settings.validated(isExecutableFile: isExecutableFile) {
+        case .success(let valid):
+            checked = valid
+        case .failure(let failure):
+            test = .failed(failure.message)
+            return
+        }
         test = .running
-        switch await provider.test(settings) {
+        switch await provider.test(checked) {
         case .success(let found):
             info = found
             test = .passed(found)

@@ -47,8 +47,8 @@ final class JackinSettings {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        binaryPath = defaults.string(forKey: Self.binaryPathKey)
-        configDirectory = defaults.string(forKey: Self.configDirectoryKey)
+        binaryPath = JackinConnectionSettings.absolutePath(defaults.string(forKey: Self.binaryPathKey))
+        configDirectory = JackinConnectionSettings.absolutePath(defaults.string(forKey: Self.configDirectoryKey))
         refreshInterval = (defaults.object(forKey: Self.refreshMinutesKey) as? Int).flatMap(RefreshInterval.init(rawValue:)) ?? .standard
     }
 
@@ -58,7 +58,7 @@ final class JackinSettings {
     }
 
     private static func persist(_ text: String?, forKey key: String, in defaults: UserDefaults) {
-        if let text, trimmed(text) != nil {
+        if let text, JackinConnectionSettings.absolutePath(text) != nil {
             defaults.set(text, forKey: key)
         } else {
             defaults.removeObject(forKey: key)

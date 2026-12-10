@@ -208,6 +208,8 @@
     "System Settings" : {},
     "Test Connection" : {},
     "Testing…" : {},
+    "The config directory must be an absolute path." : {},
+    "The jackin binary must be an absolute path to an executable file." : {},
     "The Terminal action folder is not private to this user." : {},
     "Theme" : {},
     "This account is no longer connected." : {},
