@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::process::{Pid, test_kill_process};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -128,7 +128,7 @@ async fn timeout_sweeps_descendants_that_outlive_a_leader_that_exited_on_sigint(
 }
 
 #[tokio::test]
-async fn a_leader_that_already_exited_is_never_signalled_through_its_group() {
+async fn timeout_sweeps_a_grandchild_holding_stdout_after_the_leader_already_exited() {
     let dir = tempfile::tempdir().expect("tempdir");
     let program = script(
         dir.path(),
@@ -152,13 +152,6 @@ async fn a_leader_that_already_exited_is_never_signalled_through_its_group() {
     .expect("bounded");
     assert!(matches!(result, Err(ClientError::Timeout { .. })));
     let child = recorded_pid(dir.path(), "child").await;
-    let pid = Pid::from_raw(child).expect("pid");
-    sleep(Duration::from_millis(300)).await;
-    assert!(
-        !matches!(test_kill_process(pid), Err(Errno::SRCH)),
-        "the leader was reaped, so its group must not be signalled"
-    );
-    kill_process(pid, Signal::KILL).expect("clean up the straggler");
     assert!(gone(child).await);
 }
 
