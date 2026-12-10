@@ -16,18 +16,18 @@
      [yellow]in 2d 15h[/][dim] · [/][dim]Fri 13:59[/] · [yellow]Behind pace; shift work here[/]
 [bold]  3  [/]Google AI · personal@example.com #a0000013 · Weekly <1% used
      in 3d 20h[dim] · [/][dim]Sat 19:05[/] · Untouched; route work here
-[bold]  3  [/]OpenAI · work@example.com · Weekly 1% used
+[bold]  4  [/]OpenAI · work@example.com · Weekly 1% used
      in 4d 6h[dim] · [/][dim]Sun 05:12[/] · Untouched; route work here
-[bold]  3  [/]OpenAI · home@example.com · Weekly 2% used
+[bold]  4  [/]OpenAI · home@example.com · Weekly 2% used
      in 4d 12h[dim] · [/][dim]Sun 11:35[/] · 1. Burn weekly first
      [dim]└─ [/]1 ready full reset · in 7d 7h[dim] · [/][dim]2 Dec[/] · [dim]2. Reset buffer; claim at cap[/]
 [bold]  4  [/]Z.AI · default · Weekly 0% used
      in 5d 0h[dim] · [/][dim]Sun 22:49[/] · Untouched; route work here
 [bold]  4  [/]Claude · work2@example.com · Weekly 2% used
      in 5d 3h[dim] · [/][dim]Mon 02:00[/] · Untouched; route work here
-[bold]  4  [/]OpenCode · work@example.com · Weekly 8% used
+[bold]  5  [/]OpenCode · work@example.com · Weekly 8% used
      in 5d 8h[dim] · [/][dim]Mon 07:00[/] · On pace; keep steady
-[bold]  4  [/]Kimi · default · Weekly <1% used
+[bold]  5  [/]Kimi · default · Weekly <1% used
      in 5d 22h[dim] · [/][dim]Mon 21:33[/] · On pace; keep steady
 
 [bold]Subscriptions (13)[/]

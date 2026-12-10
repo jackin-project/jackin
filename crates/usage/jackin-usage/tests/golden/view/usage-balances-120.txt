@@ -14,26 +14,32 @@ CAPTURE     OpenAI API · acct-a
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 Browser  1 account awaiting capture · jackin usage capture 00000000-0000-0000-0000-000000000000
 
-Spend first (10)
-┌───┬────────────┬───────────────────┬────────────────────────────┬────────┬───────────┬───────────────────────────────┐
-│ # │ Provider   │ Account           │ Spendable                  │     In │ Date      │ Plan                          │
-├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 1 │ MiniMax    │ default           │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now   │
-├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 2 │ OpenAI API │ acct-a            │ 200 USD · API credit       │  1d 0h │ Wed 22:37 │ Use or lose; drain today      │
-├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 3 │ Claude     │ work@example.com  │ Weekly  █░░░░░░░   9% used │ 2d 15h │ Fri 13:59 │ Behind pace; shift work here  │
-├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 4 │ Google AI  │ person… #a0000013 │ Weekly  █░░░░░░░  <1% used │ 3d 20h │ Sat 19:05 │ Untouched; route work here    │
-│ 4 │ OpenAI     │ work@example.com  │ Weekly  █░░░░░░░   1% used │  4d 6h │ Sun 05:12 │ Untouched; route work here    │
-│ 4 │ OpenAI     │ home@example.com  │ Weekly  █░░░░░░░   2% used │ 4d 12h │ Sun 11:35 │ 1. Burn weekly first          │
-│   │            │                   │ └─ 1 ready full reset      │  7d 7h │ 2 Dec     │ 2. Reset buffer; claim at cap │
-├───┼────────────┼───────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 5 │ Z.AI       │ default           │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here    │
-│ 5 │ Claude     │ work2@example.com │ Weekly  █░░░░░░░   2% used │  5d 3h │ Mon 02:00 │ Untouched; route work here    │
-│ 5 │ OpenCode   │ work@example.com  │ Weekly  █░░░░░░░   8% used │  5d 8h │ Mon 07:00 │ On pace; keep steady          │
-│ 5 │ Kimi       │ default           │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady          │
-└───┴────────────┴───────────────────┴────────────────────────────┴────────┴───────────┴───────────────────────────────┘
+Spend first (9)
+┌───┬───────────┬────────────────────┬────────────────────────────┬────────┬───────────┬───────────────────────────────┐
+│ # │ Provider  │ Account            │ Spendable                  │     In │ Date      │ Plan                          │
+├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 1 │ MiniMax   │ default            │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now   │
+├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 2 │ Claude    │ work@example.com   │ Weekly  █░░░░░░░   9% used │ 2d 15h │ Fri 13:59 │ Behind pace; shift work here  │
+├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 3 │ Google AI │ persona… #a0000013 │ Weekly  █░░░░░░░  <1% used │ 3d 20h │ Sat 19:05 │ Untouched; route work here    │
+├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 4 │ OpenAI    │ work@example.com   │ Weekly  █░░░░░░░   1% used │  4d 6h │ Sun 05:12 │ Untouched; route work here    │
+│ 4 │ OpenAI    │ home@example.com   │ Weekly  █░░░░░░░   2% used │ 4d 12h │ Sun 11:35 │ 1. Burn weekly first          │
+│   │           │                    │ └─ 1 ready full reset      │  7d 7h │ 2 Dec     │ 2. Reset buffer; claim at cap │
+│ 4 │ Z.AI      │ default            │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here    │
+│ 4 │ Claude    │ work2@example.com  │ Weekly  █░░░░░░░   2% used │  5d 3h │ Mon 02:00 │ Untouched; route work here    │
+├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
+│ 5 │ OpenCode  │ work@example.com   │ Weekly  █░░░░░░░   8% used │  5d 8h │ Mon 07:00 │ On pace; keep steady          │
+│ 5 │ Kimi      │ default            │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady          │
+└───┴───────────┴────────────────────┴────────────────────────────┴────────┴───────────┴───────────────────────────────┘
+
+Other clients (1)
+┌───┬────────────┬─────────┬──────────────────────┬───────┬───────────┬────────────────────────────────────┐
+│ # │ Provider   │ Account │ Spendable            │    In │ Date      │ Plan                               │
+├───┼────────────┼─────────┼──────────────────────┼───────┼───────────┼────────────────────────────────────┤
+│ 6 │ OpenAI API │ acct-a  │ 200 USD · API credit │ 1d 0h │ Wed 22:37 │ [API key] Use or lose; drain today │
+└───┴────────────┴─────────┴──────────────────────┴───────┴───────────┴────────────────────────────────────┘
 
 Subscriptions (13)
 ┌───────────┬────────────────────────┬───────────────────┬────────────────┬─────────┬──────────────────┬───────────────┐
