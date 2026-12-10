@@ -3,7 +3,7 @@
 
 use super::Check;
 use crate::ci::CiStep;
-use crate::lex::{Cursor, lex_rust};
+use crate::lex::{Cursor, Lexed, lex_rust, lex_swift};
 use crate::repo::{FileKind, Repo};
 use crate::violation::{Violation, sorted};
 
@@ -22,7 +22,8 @@ impl Check for CommentsCheck {
                 continue;
             }
             let found = match file.kind() {
-                FileKind::Rust => rust_comments(file.text()),
+                FileKind::Rust => lexed_comments(lex_rust(file.text())),
+                FileKind::Swift => lexed_comments(lex_swift(file.text())),
                 FileKind::Toml => toml_comments(file.text()),
                 FileKind::Shell => shell_comments(file.text()),
                 FileKind::Dockerfile => dockerfile_comments(file.text()),
@@ -63,12 +64,16 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
                 header
             }
         }
-        FileKind::Rust | FileKind::Toml => header,
+        FileKind::Rust | FileKind::Swift | FileKind::Toml => header,
     }
 }
 
 fn is_spdx_header(kind: FileKind, text: &str) -> bool {
-    let marker = if kind == FileKind::Rust { "//" } else { "#" };
+    let marker = if matches!(kind, FileKind::Rust | FileKind::Swift) {
+        "//"
+    } else {
+        "#"
+    };
     let Some(body) = text.strip_prefix(marker) else {
         return false;
     };
@@ -87,8 +92,8 @@ fn is_directive(text: &str) -> bool {
     })
 }
 
-fn rust_comments(text: &str) -> Vec<Found> {
-    lex_rust(text)
+fn lexed_comments(lexed: Lexed) -> Vec<Found> {
+    lexed
         .comments
         .into_iter()
         .map(|comment| Found {

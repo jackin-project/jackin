@@ -137,6 +137,15 @@ pub(crate) fn lex_rust(text: &str) -> Lexed {
     lexer.out
 }
 
+pub(crate) fn lex_swift(text: &str) -> Lexed {
+    let mut lexer = Lexer {
+        cur: Cursor::new(text),
+        out: Lexed::default(),
+    };
+    lexer.swift_code(false);
+    lexer.out
+}
+
 struct Lexer {
     cur: Cursor,
     out: Lexed,
@@ -304,5 +313,69 @@ impl Lexer {
             }
             _ => self.push(Tok::Ident(word), line),
         }
+    }
+
+    fn swift_code(&mut self, interpolation: bool) {
+        let mut depth = 0u32;
+        while let Some(c) = self.cur.peek(0) {
+            let line = self.cur.line();
+            match c {
+                '/' if self.cur.peek(1) == Some('/') => self.line_comment(line),
+                '/' if self.cur.peek(1) == Some('*') => self.block_comment(line),
+                '#' | '"' if self.swift_string(line) => {}
+                ')' if interpolation && depth == 0 => {
+                    self.cur.bump();
+                    return;
+                }
+                c if c.is_whitespace() => {
+                    self.cur.bump();
+                }
+                c => {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    self.cur.bump();
+                    self.push(Tok::Other, line);
+                }
+            }
+        }
+    }
+
+    fn swift_string(&mut self, line: u32) -> bool {
+        let hashes = self.cur.run_of('#');
+        if self.cur.peek(hashes) != Some('"') {
+            return false;
+        }
+        let multiline =
+            self.cur.peek(hashes + 1) == Some('"') && self.cur.peek(hashes + 2) == Some('"');
+        let quotes = if multiline { 3 } else { 1 };
+        self.cur.skip(hashes + quotes);
+        loop {
+            match self.cur.peek(0) {
+                None => break,
+                Some('\n') if !multiline => break,
+                Some('"')
+                    if (0..quotes).all(|k| self.cur.peek(k) == Some('"'))
+                        && (quotes..quotes + hashes).all(|k| self.cur.peek(k) == Some('#')) =>
+                {
+                    self.cur.skip(quotes + hashes);
+                    break;
+                }
+                Some('\\') if (1..=hashes).all(|k| self.cur.peek(k) == Some('#')) => {
+                    let interpolated = self.cur.peek(hashes + 1) == Some('(');
+                    self.cur.skip(hashes + 2);
+                    if interpolated {
+                        self.swift_code(true);
+                    }
+                }
+                Some(_) => {
+                    self.cur.bump();
+                }
+            }
+        }
+        self.push(Tok::Other, line);
+        true
     }
 }
