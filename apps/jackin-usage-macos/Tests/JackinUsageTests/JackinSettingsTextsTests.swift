@@ -220,6 +220,11 @@ final class JackinSettingsTextsTests: XCTestCase {
             ("x\u{200B}-~/../bob/x", "x\u{200B}-~/../bob/x"),
             ("-\u{0301}~/../bob/x", "-\u{0301}~/../bob/x"),
             ("~/../bob/x", "~/x"),
+            ("x;~/../bob/x", "x;~/x"),
+            ("x;~/../alice/x", "x;~/../\(mask)/x"),
+            ("x|~/../alice/x", "x|~/../\(mask)/x"),
+            ("x&~/../alice/x", "x&~/../\(mask)/x"),
+            ("x>~/../alice/x", "x>~/../\(mask)/x"),
         ]
         for (text, expected) in cases {
             XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
@@ -234,6 +239,22 @@ final class JackinSettingsTextsTests: XCTestCase {
             XCTAssertEqual(HomeDirectoryMask.masked("~/../../home/alice", home: "/Users/bob"), "~/../../home/\(mask)")
         }
         XCTAssertEqual(HomeDirectoryMask.masked("/home/zed/x", home: "/home/zed"), "~/x")
+    }
+
+    func testARelativeHomeRootAndDefaultIgnorableScalarsInsideARootCannotHideAName() {
+        let cases: [(String, String)] = [
+            ("home/alice/x", "home/\(mask)/x"),
+            ("Home/alice", "Home/\(mask)"),
+            ("(home/alice", "(home/\(mask)"),
+            ("Users/alice", "Users/\(mask)"),
+            ("Users\u{FE0F}/alice", "Users\u{FE0F}/\(mask)"),
+            ("Users\u{034F}/alice", "Users\u{034F}/\(mask)"),
+            ("/Users\u{FE0F}/alice", "/Users\u{FE0F}/\(mask)"),
+            ("/Users/bo\u{FE0F}b/x", "~/x"),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(HomeDirectoryMask.masked(text, home: home), expected, text)
+        }
     }
 
     func testInvisibleScalarsInsideUsersAndANameFollowingATildeInsideAComponentCannotHideAName() {

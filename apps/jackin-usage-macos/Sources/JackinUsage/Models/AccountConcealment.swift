@@ -119,7 +119,10 @@ enum ScrubbedText {
     }
 
     static func isFormat(_ scalar: Unicode.Scalar) -> Bool {
-        scalar.properties.generalCategory == .format
+        switch scalar.value {
+        case 0xFE00...0xFE0F, 0xE0100...0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0: true
+        default: scalar.properties.generalCategory == .format
+        }
     }
 
     static func isWord(_ scalar: Unicode.Scalar) -> Bool {

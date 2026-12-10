@@ -31,7 +31,8 @@ private struct PathMasker {
     private static let maskScalars = Array(AccountConcealment.mask.unicodeScalars)
     private static let usersKey = Array("users".unicodeScalars)
     private static let homeKey = Array("home".unicodeScalars)
-    private static let tildeOpeners = Set("([{<\"'`\u{201C}\u{2018}".unicodeScalars)
+    private static let rootKeys = [usersKey, homeKey]
+    private static let wordStarts = Set(";|&<>()=:[{\"'`\u{201C}\u{2018}".unicodeScalars)
     private static let lineBreaks = Set("\n\r\u{0B}\u{0C}\u{85}\u{2028}\u{2029}".unicodeScalars)
     private static let quotes = Set("\"'`|".unicodeScalars)
     private static let brackets = Set(")]}>".unicodeScalars)
@@ -65,7 +66,7 @@ private struct PathMasker {
             if let previous {
                 starts[index] = previous.properties.isWhitespace || (previous != "/" && !ScrubbedText.isWord(previous))
                 wordOrDot[index] = previous == "." || ScrubbedText.isWord(previous)
-                boundaries[index] = previous.properties.isWhitespace || previous == "=" || previous == ":" || Self.tildeOpeners.contains(previous)
+                boundaries[index] = previous.properties.isWhitespace || Self.wordStarts.contains(previous)
             }
             if !ScrubbedText.isMark(scalar), !ScrubbedText.isFormat(scalar) { previous = scalar }
         }
@@ -130,7 +131,7 @@ private struct PathMasker {
         homeIsBlocked = false
         stack.removeAll(keepingCapacity: true)
         var nameEnd = start + 1
-        while nameEnd < count, !endsTildeName(at: nameEnd) { nameEnd += 1 }
+        while nameEnd < count, !Self.endsName(pool[nameEnd]) { nameEnd += 1 }
         output.append("~")
         if nameEnd == start + 1 {
             stack = homeKeys.map { Entry(key: $0, isUsers: Self.isUsersRoot($0)) }
@@ -226,32 +227,34 @@ private struct PathMasker {
         guard tokenStarts[start] else { return nil }
         let stop = nextEnd[start]
         guard stop < count, stop > start, pool[stop] == "/" else { return nil }
+        return Self.rootKeys.contains { matches($0, from: start, to: stop) } ? stop : nil
+    }
+
+    private func matches(_ key: [Unicode.Scalar], from start: Int, to stop: Int) -> Bool {
         var matched = 0
         var cursor = nextNonFormat[start]
         while cursor < stop {
-            guard matchUsers(pool[cursor], matched: &matched) else { return nil }
+            guard matchKey(key, pool[cursor], matched: &matched) else { return false }
             cursor = nextNonFormat[cursor + 1]
         }
-        return matched == Self.usersKey.count && cursor == stop ? stop : nil
+        return matched == key.count
     }
 
-    private func matchUsers(_ scalar: Unicode.Scalar, matched: inout Int) -> Bool {
+    private func matchKey(_ key: [Unicode.Scalar], _ scalar: Unicode.Scalar, matched: inout Int) -> Bool {
         if scalar.isASCII {
             let folded = ("A"..."Z").contains(scalar) ? Unicode.Scalar(UInt8(truncatingIfNeeded: scalar.value + 32)) : scalar
-            guard matched < Self.usersKey.count, Self.usersKey[matched] == folded else { return false }
+            guard matched < key.count, key[matched] == folded else { return false }
             matched += 1
             return true
         }
         for folded in String(scalar).folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping.unicodeScalars {
-            guard matched < Self.usersKey.count, Self.usersKey[matched] == folded else { return false }
+            guard matched < key.count, key[matched] == folded else { return false }
             matched += 1
         }
         return true
     }
 
     private static func isUsersRoot(_ key: [Unicode.Scalar]) -> Bool { key == usersKey || key == homeKey }
-
-    private func endsTildeName(at index: Int) -> Bool { Self.endsName(pool[index]) }
 
     private static func endsName(_ scalar: Unicode.Scalar) -> Bool {
         scalar == "/" || scalar.properties.isWhitespace || Self.quotes.contains(scalar) || Self.brackets.contains(scalar) || Self.separators.contains(scalar)
