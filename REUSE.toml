@@ -16,3 +16,9 @@ path = "vendor/sqlx-sqlite/**"
 precedence = "closest"
 SPDX-FileCopyrightText = ["Copyright (C) SQLx Contributors", "Portions of this work Copyright (C) LaunchBadge, LLC"]
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = "apps/jackin-usage-macos/Sources/JackinUsage/Resources/Localizable.xcstrings"
+precedence = "closest"
+SPDX-FileCopyrightText = ["2026 Robin Ebers", "2026 Alexey Zhokhov"]
+SPDX-License-Identifier = "MIT"

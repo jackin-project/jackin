@@ -337,14 +337,14 @@ Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry,
 
 Apache-2.0 (written for this port):
 
-- `Sources/JackinUsage/Models/ProviderKind.swift`
-- `Sources/JackinUsage/Resources/Localizable.xcstrings`
 - `Sources/JackinUsage/Stores/UsageSource.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
 
-MIT (derived from upstream `Support/ProviderParse.swift`, carries both copyright lines):
+MIT (derived from upstream, carries both copyright lines; the catalog is JSON, so `REUSE.toml` carries them):
 
-- `Sources/JackinUsage/Support/NumberParse.swift`
+- `Sources/JackinUsage/Models/ProviderKind.swift` (upstream `ProviderKind`)
+- `Sources/JackinUsage/Resources/Localizable.xcstrings` (upstream `Localizable.xcstrings`)
+- `Sources/JackinUsage/Support/NumberParse.swift` (upstream `Support/ProviderParse.swift`)
 
 `Resources/` is a `.copy` resource of the `JackinUsage` target (the scaffold manifest of #1434), so `Localizable.xcstrings` ships uncompiled in the module resource bundle; `String(localized:)` falls back to the English key until the app bundle build compiles the catalog (#1434).
 
