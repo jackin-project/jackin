@@ -159,20 +159,21 @@ struct PriorityBoard {
 }
 
 extension WidgetDataStore {
-    func priorityCopyText(concealingAccounts: Bool) -> String {
-        (concealingAccounts ? spendFirst.concealingAccounts() : spendFirst).copyText
+    /// Every account label the app knows, for scrubbing prose that may name one.
+    private var accountLabels: [String] { providersByID.values.compactMap(\.provider.accountLabel) }
+
+    func priorityCopyText(concealment: AccountConcealment) -> String {
+        spendFirst.concealing(concealment.scrubber(labels: accountLabels)).copyText
     }
 
-    func priorityBoard(
-        in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false, concealingAccounts: Bool = false
-    ) -> PriorityBoard {
+    func priorityBoard(in groups: [ProviderMetrics], now: Date, concealment: AccountConcealment = .off) -> PriorityBoard {
         let accounts = accounts(in: groups)
         let members = accounts.flatMap { $0.members.isEmpty ? [$0] : $0.members }
-        let health = members.compactMap { health(for: $0.id) }.map { hidingEmails ? $0.hidingMessage : $0 }
-        let spend = concealingAccounts ? spendFirst.concealingAccounts() : hidingEmails ? spendFirst.hidingAccounts() : spendFirst
+        let scrubber = concealment.scrubber(labels: accountLabels + (accounts + members).compactMap(\.provider.accountLabel))
         return PriorityBoard.make(
-            accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
-            spendFirst: spend, health: health, now: now
+            accounts: concealment == .emails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
+            spendFirst: spendFirst.concealing(scrubber),
+            health: members.compactMap { health(for: $0.id) }.map { $0.scrubbing(scrubber) }, now: now
         ) { account in
             self.snapshots[account.id] == nil ? .waiting : .current
         }

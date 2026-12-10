@@ -5,7 +5,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    @Entry var concealsAccountNames = false
+    @Entry var accountConcealment = AccountConcealment.off
 }
 
 extension View {
@@ -20,10 +20,10 @@ extension View {
 
 private struct AccountNameConcealment: ViewModifier {
     let isNamed: Bool
-    @Environment(\.concealsAccountNames) private var concealsAccountNames
+    @Environment(\.accountConcealment) private var accountConcealment
 
     func body(content: Content) -> some View {
-        let conceals = isNamed && concealsAccountNames
+        let conceals = isNamed && accountConcealment.blursNames
         content
             .blur(radius: conceals ? 4 : 0)
             .accessibilityHidden(conceals)

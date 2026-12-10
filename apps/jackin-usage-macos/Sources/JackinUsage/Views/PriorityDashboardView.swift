@@ -8,12 +8,12 @@ struct PriorityDashboardView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverState.self) private var popover
-    @Environment(\.concealsAccountNames) private var concealsAccountNames
+    @Environment(\.accountConcealment) private var accountConcealment
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             PriorityBoardList(
-                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date, concealingAccounts: concealsAccountNames),
+                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date, concealment: accountConcealment),
                 now: context.date,
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
@@ -35,7 +35,7 @@ struct PriorityBoardList: View {
     var runner: (any TerminalActionRunning)?
     var onRefresh: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
-    @Environment(\.concealsAccountNames) private var concealsAccountNames
+    @Environment(\.accountConcealment) private var accountConcealment
 
     @State private var expandedSpend: Set<String> = []
 
@@ -352,7 +352,7 @@ struct PriorityBoardList: View {
 
     private func accountSubtitle(_ provider: Provider) -> some View {
         Text(provider.accountName)
-            .accessibilityLabel(provider.accessibleName(concealing: concealsAccountNames))
+            .accessibilityLabel(provider.accessibleName(under: accountConcealment))
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .accountNameStyle(of: provider)
@@ -424,7 +424,7 @@ struct PriorityBoardList: View {
                 .padding(.horizontal, 4)
                 .accessibilityElement()
                 .accessibilityLabel("Waiting for Usage")
-                .accessibilityValue(provider.accessibleName(concealing: concealsAccountNames))
+                .accessibilityValue(provider.accessibleName(under: accountConcealment))
             }
         }
     }

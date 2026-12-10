@@ -58,27 +58,28 @@ struct SpendFirst: Equatable, Sendable {
         }
     }
 
-    func hidingAccounts() -> SpendFirst {
-        SpendFirst(rows.map { $0.scrubbingAccount(whenLabel: { $0.contains("@") }) })
-    }
-
-    func concealingAccounts() -> SpendFirst {
-        SpendFirst(rows.map { $0.scrubbingAccount(whenLabel: { _ in true }) })
+    /// Every row's text, and any label a row carries, scrubbed; the rows' own labels join the scrubber's so a
+    /// recommendation that names another row's account is covered too.
+    func concealing(_ scrubber: AccountScrubber) -> SpendFirst {
+        guard scrubber.concealment != .off else { return self }
+        let scrubber = scrubber.adding(rows.map(\.accountLabel))
+        return SpendFirst(rows.map { $0.concealing(scrubber) })
     }
 }
 
 extension SpendFirstRow {
-    fileprivate func scrubbingAccount(whenLabel hides: (String) -> Bool) -> SpendFirstRow {
-        guard !accountLabel.isEmpty, hides(accountLabel) else { return self }
-        let secrets = [accountLabel, String(accountLabel.prefix { $0 != "@" })].filter { !$0.isEmpty }
-        func scrubbed(_ text: String) -> String {
-            secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "•••") }
-        }
-        return SpendFirstRow(
-            rank: rank, parallelCount: parallelCount, account: account, providerName: providerName, accountLabel: "",
-            spendable: scrubbed(spendable), deadline: deadline, deadlineAt: deadlineAt, run: run,
-            recommendation: scrubbed(recommendation),
-            steps: steps.map { Step(spendable: scrubbed($0.spendable), deadline: $0.deadline, deadlineAt: $0.deadlineAt, recommendation: scrubbed($0.recommendation)) }
+    fileprivate func concealing(_ scrubber: AccountScrubber) -> SpendFirstRow {
+        SpendFirstRow(
+            rank: rank, parallelCount: parallelCount, account: account, providerName: providerName,
+            accountLabel: scrubber.hides(accountLabel) ? "" : accountLabel,
+            spendable: scrubber.scrub(spendable), deadline: scrubber.scrub(deadline), deadlineAt: deadlineAt,
+            run: scrubber.scrub(run), recommendation: scrubber.scrub(recommendation),
+            steps: steps.map {
+                Step(
+                    spendable: scrubber.scrub($0.spendable), deadline: scrubber.scrub($0.deadline), deadlineAt: $0.deadlineAt,
+                    recommendation: scrubber.scrub($0.recommendation)
+                )
+            }
         )
     }
 }

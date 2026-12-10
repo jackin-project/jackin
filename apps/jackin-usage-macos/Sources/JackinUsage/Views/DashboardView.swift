@@ -35,7 +35,7 @@ struct DashboardView: View {
                 }
             }
             .coordinateSpace(name: ReorderSpace.name)
-            .environment(\.concealsAccountNames, container.hideFromScreenShare.isConcealing)
+            .environment(\.accountConcealment, container.hideFromScreenShare.concealment)
             .background(
                 PopoverKeyReader { key in
                     switch key {
