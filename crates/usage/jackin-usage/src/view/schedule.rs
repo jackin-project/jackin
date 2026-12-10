@@ -289,15 +289,8 @@ fn emit_capped_branch1(
     let first = resets.first().copied();
     let first_deadline = first.map_or(reset_expires_at, |(deadline, _)| deadline);
     let reset_number = first.map(|(_, num)| num);
-    let same_first = resets
-        .iter()
-        .take_while(|&&(deadline, _)| deadline == first_deadline)
-        .count();
-    let rate = if same_first > 1 {
-        chained_burn_rate(route, 100.0 * same_first as f64, resets_at, first_deadline)
-    } else {
-        candidate_metrics(view, step, route).1
-    };
+    let rate = suffix_chained_burn_rate(route, resets, resets_at, 0, false)
+        .or_else(|| candidate_metrics(view, step, route).1);
     let rate_text = format_rate(rate);
     let clock = deadline_date(view, resets_at);
     let date = deadline_date(view, first_deadline);
@@ -327,12 +320,8 @@ fn emit_capped_branch1(
         reset_number,
         summary: format!("Redeem {reset_tag} at cap before {date}"),
     });
-    for &(deadline_k, num_k) in resets.iter().skip(1) {
-        let windows = resets
-            .iter()
-            .filter(|&&(deadline, _)| deadline <= deadline_k)
-            .count();
-        let rate_k = chained_burn_rate(route, 100.0 * windows as f64, resets_at, deadline_k);
+    for (idx, &(deadline_k, num_k)) in resets.iter().enumerate().skip(1) {
+        let rate_k = suffix_chained_burn_rate(route, resets, resets_at, idx, false);
         emit_chained_burn_and_redeem(view, name, num_k, resets_at, deadline_k, rate_k, phases);
     }
     phases.push(SchedulePhase {
@@ -484,32 +473,15 @@ fn emit_branch2_resets_and_burn(
         reset_number,
         summary: format!("Redeem {reset_tag} before {date}"),
     });
-    for &(deadline_k, num_k) in resets.iter().skip(1) {
-        let (chained_start, burns_needed) = if deadline_k <= resets_at {
-            let count = resets
-                .iter()
-                .filter(|&&(deadline, _)| deadline <= deadline_k)
-                .count()
-                .saturating_sub(1);
-            (burn_start, count)
-        } else {
-            let count = resets
-                .iter()
-                .filter(|&&(deadline, _)| deadline > resets_at && deadline <= deadline_k)
-                .count();
-            (post_start, count)
-        };
-        let chained_rate = chained_burn_rate(
-            route,
-            100.0 * burns_needed as f64,
-            chained_start,
-            deadline_k,
-        );
+    let split = resets.partition_point(|&(deadline, _)| deadline <= resets_at);
+    let (pre_resets, post_resets) = resets.split_at(split);
+    for (idx, &(deadline_k, num_k)) in pre_resets.iter().enumerate().skip(1) {
+        let chained_rate = suffix_chained_burn_rate(route, pre_resets, burn_start, idx, true);
         emit_chained_burn_and_redeem(
             view,
             name,
             num_k,
-            chained_start,
+            burn_start,
             deadline_k,
             chained_rate,
             phases,
@@ -526,10 +498,19 @@ fn emit_branch2_resets_and_burn(
         reset_number: None,
         summary: format!("Burn {name} at {rate_text} until {until}"),
     });
-    if resets
-        .last()
-        .is_some_and(|&(last_deadline, _)| last_deadline > resets_at)
-    {
+    for (idx, &(deadline_k, num_k)) in post_resets.iter().enumerate() {
+        let chained_rate = suffix_chained_burn_rate(route, post_resets, post_start, idx, false);
+        emit_chained_burn_and_redeem(
+            view,
+            name,
+            num_k,
+            post_start,
+            deadline_k,
+            chained_rate,
+            phases,
+        );
+    }
+    if !post_resets.is_empty() {
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: post_start,
@@ -770,6 +751,27 @@ fn collect_pool_resets(
     }
     resets.sort_by_key(|&(deadline, num)| (deadline, num));
     resets
+}
+
+fn suffix_chained_burn_rate(
+    route: SpendRoute,
+    resets: &[(Timestamp, usize)],
+    start: Timestamp,
+    from_idx: usize,
+    free_first: bool,
+) -> Option<f64> {
+    let free = usize::from(free_first);
+    resets[from_idx..]
+        .iter()
+        .filter_map(|&(deadline_j, _)| {
+            let count = resets
+                .iter()
+                .filter(|&&(deadline, _)| deadline <= deadline_j)
+                .count()
+                .saturating_sub(free);
+            chained_burn_rate(route, 100.0 * count as f64, start, deadline_j)
+        })
+        .max_by(f64::total_cmp)
 }
 
 fn chained_burn_rate(

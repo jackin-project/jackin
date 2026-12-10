@@ -1704,3 +1704,65 @@ fn spend_plan_interleaves_burns_across_separate_capped_reset_buckets() -> super:
 
     Ok(())
 }
+
+#[test]
+fn spend_plan_uses_suffix_bottleneck_rate_across_later_capped_buckets() -> super::Result<()> {
+    let b1_bottleneck = s_account(
+        42,
+        "b1-bottleneck",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(4 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(HOUR))],
+    );
+    let b2_bottleneck = s_account(
+        43,
+        "b2-bottleneck",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 1),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(4 * HOUR), 2),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(5 * HOUR))],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![b1_bottleneck, b2_bottleneck],
+    )]);
+    let plans = spend_plan(&view);
+
+    let p_b1_bot = find_plan(&plans, "b1-bottleneck")?;
+    assert!(
+        p_b1_bot.current_action.contains("~66.7%/h"),
+        "{}",
+        p_b1_bot.current_action
+    );
+    assert_eq!(
+        chained_phase_tuples(p_b1_bot),
+        vec![
+            (ScheduleActionKind::Wait, SCHEDULE_NOW, None, None),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(66.67), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(1)),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(66.67), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(2)),
+            (ScheduleActionKind::Burn, sat(HOUR), None, None),
+        ]
+    );
+
+    let p_b2_bot = find_plan(&plans, "b2-bottleneck")?;
+    assert_eq!(
+        chained_phase_tuples(p_b2_bot),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(3)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+        ]
+    );
+
+    Ok(())
+}
