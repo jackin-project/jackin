@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::ffi::OsString;
+use std::future::pending;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -9,13 +10,13 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
-use crate::locate::{ClientConfig, Install, login_shell_xdg};
+use crate::locate::{ClientConfig, Install, require_absolute, xdg_env};
 use crate::{
     AccountDetails, AccountId, ClientError, ProviderId, Snapshot, decode_details, decode_snapshot,
 };
@@ -24,7 +25,14 @@ pub(crate) const STDOUT_CAP: usize = 16 * 1024 * 1024;
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
+const DRAIN_IDLE: Duration = Duration::from_millis(100);
 const CHUNK: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Group,
+    Leader,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Spec {
@@ -34,6 +42,7 @@ pub(crate) struct Spec {
     pub(crate) timeout: Duration,
     pub(crate) grace: Duration,
     pub(crate) stdout_cap: usize,
+    pub(crate) reach: Reach,
 }
 
 impl Spec {
@@ -45,6 +54,7 @@ impl Spec {
             timeout,
             grace: GRACE,
             stdout_cap: STDOUT_CAP,
+            reach: Reach::Group,
         }
     }
 }
@@ -72,22 +82,29 @@ enum Stop {
 #[derive(Debug)]
 struct Group {
     pgid: Pid,
-    armed: bool,
+    reach: Reach,
 }
 
 impl Group {
     fn signal(&self, signal: Signal) -> bool {
-        kill_process_group(self.pgid, signal).is_ok()
+        match self.reach {
+            Reach::Group => kill_process_group(self.pgid, signal),
+            Reach::Leader => kill_process(self.pgid, signal),
+        }
+        .is_ok()
     }
 
-    fn alive(&self) -> bool {
-        !matches!(test_kill_process_group(self.pgid), Err(Errno::SRCH))
+    fn lingering(&self) -> bool {
+        match self.reach {
+            Reach::Group => !matches!(test_kill_process_group(self.pgid), Err(Errno::SRCH)),
+            Reach::Leader => false,
+        }
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if self.armed {
+        if self.lingering() {
             self.signal(Signal::KILL);
         }
     }
@@ -114,68 +131,80 @@ fn internal(detail: &str, error: &io::Error) -> ClientError {
     }
 }
 
-async fn read_limited<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Result<Vec<u8>, Fault> {
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; CHUNK];
-    loop {
-        let read = reader.read(&mut chunk).await.map_err(Fault::Io)?;
-        if read == 0 {
-            return Ok(buffer);
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        if buffer.len() > cap {
-            return Err(Fault::Overflow);
-        }
-    }
-}
-
-async fn read_truncated<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Result<Vec<u8>, Fault> {
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; CHUNK];
-    loop {
-        let read = reader.read(&mut chunk).await.map_err(Fault::Io)?;
-        if read == 0 {
-            return Ok(buffer);
-        }
-        let room = cap.saturating_sub(buffer.len()).min(read);
-        buffer.extend_from_slice(&chunk[..room]);
-    }
-}
-
-async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> {
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+async fn collect(
+    child: &mut Child,
+    stdout_cap: usize,
+    drain: Option<Duration>,
+) -> Result<Output, Fault> {
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Fault::Io(io::Error::other("child pipes are missing")));
     };
-    let (stdout, stderr, status) = tokio::try_join!(
-        read_limited(stdout, stdout_cap),
-        read_truncated(stderr, STDERR_CAP),
-        async { child.wait().await.map_err(Fault::Io) },
-    )?;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut out_chunk = [0_u8; CHUNK];
+    let mut err_chunk = [0_u8; CHUNK];
+    let (mut out_open, mut err_open) = (true, true);
+    let mut status = None;
+    loop {
+        if let Some(status) = status
+            && !out_open
+            && !err_open
+        {
+            return Ok(Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        let idle = drain.filter(|_| status.is_some());
+        tokio::select! {
+            read = out.read(&mut out_chunk), if out_open => {
+                let read = read.map_err(Fault::Io)?;
+                if read == 0 {
+                    out_open = false;
+                } else {
+                    stdout.extend_from_slice(&out_chunk[..read]);
+                    if stdout.len() > stdout_cap {
+                        return Err(Fault::Overflow);
+                    }
+                }
+            }
+            read = err.read(&mut err_chunk), if err_open => {
+                let read = read.map_err(Fault::Io)?;
+                if read == 0 {
+                    err_open = false;
+                } else {
+                    let room = STDERR_CAP.saturating_sub(stderr.len()).min(read);
+                    stderr.extend_from_slice(&err_chunk[..room]);
+                }
+            }
+            waited = child.wait(), if status.is_none() => {
+                status = Some(waited.map_err(Fault::Io)?);
+            }
+            () = async {
+                match idle {
+                    Some(idle) => sleep(idle).await,
+                    None => pending().await,
+                }
+            } => {
+                if let Some(status) = status {
+                    return Ok(Output { status, stdout, stderr });
+                }
+            }
+        }
+    }
 }
 
-async fn terminate(child: &mut Child, group: &mut Group, grace: Duration) {
-    if !matches!(child.try_wait(), Ok(None)) {
-        group.armed = false;
-        if !group.alive() {
-            return;
-        }
+async fn terminate(child: &mut Child, group: &Group, grace: Duration) {
+    let mut reaped = !matches!(child.try_wait(), Ok(None));
+    if reaped && !group.lingering() {
+        return;
     }
     group.signal(Signal::INT);
     let deadline = Instant::now() + grace;
-    let mut reaped = false;
     loop {
-        if !reaped && !matches!(child.try_wait(), Ok(None)) {
-            reaped = true;
-            group.armed = false;
-        }
-        if reaped && !group.alive() {
+        reaped = reaped || !matches!(child.try_wait(), Ok(None));
+        if reaped && !group.lingering() {
             return;
         }
         if Instant::now() >= deadline {
@@ -186,7 +215,6 @@ async fn terminate(child: &mut Child, group: &mut Group, grace: Duration) {
     group.signal(Signal::KILL);
     if !reaped {
         drop(child.wait().await);
-        group.armed = false;
     }
 }
 
@@ -214,9 +242,13 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         .ok_or_else(|| ClientError::Internal {
             detail: "the child has no process id".to_owned(),
         })?;
-    let mut group = Group { pgid, armed: true };
+    let group = Group {
+        pgid,
+        reach: spec.reach,
+    };
+    let drain = (spec.reach == Reach::Leader).then_some(DRAIN_IDLE);
     let stop = {
-        let finished = collect(&mut child, spec.stdout_cap);
+        let finished = collect(&mut child, spec.stdout_cap, drain);
         tokio::select! {
             result = finished => Stop::Finished(result),
             () = cancel.cancelled() => Stop::Cancelled,
@@ -224,12 +256,9 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         }
     };
     match stop {
-        Stop::Finished(Ok(output)) => {
-            group.armed = false;
-            Ok(output)
-        }
+        Stop::Finished(Ok(output)) => Ok(output),
         Stop::Finished(Err(fault)) => {
-            terminate(&mut child, &mut group, spec.grace).await;
+            terminate(&mut child, &group, spec.grace).await;
             Err(match fault {
                 Fault::Overflow => ClientError::OutputTooLarge {
                     limit: spec.stdout_cap,
@@ -238,11 +267,11 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
             })
         }
         Stop::Cancelled => {
-            terminate(&mut child, &mut group, spec.grace).await;
+            terminate(&mut child, &group, spec.grace).await;
             Err(ClientError::Cancelled)
         }
         Stop::TimedOut => {
-            terminate(&mut child, &mut group, spec.grace).await;
+            terminate(&mut child, &group, spec.grace).await;
             Err(ClientError::Timeout {
                 after: spec.timeout,
             })
@@ -316,22 +345,11 @@ pub(crate) fn spec(
     args: Vec<String>,
     timeout: Duration,
 ) -> Spec {
-    let (login_config, login_cache) = login_shell_xdg();
     let mut spec = Spec::new(install.path.clone(), args, timeout);
-    for (key, value) in [
-        (
-            "XDG_CONFIG_HOME",
-            config.xdg_config_home.clone().or(login_config),
-        ),
-        (
-            "XDG_CACHE_HOME",
-            config.xdg_cache_home.clone().or(login_cache),
-        ),
-    ] {
-        if let Some(value) = value {
-            spec.env.push((key, value.into_os_string()));
-        }
-    }
+    spec.env = xdg_env(install, config)
+        .into_iter()
+        .map(|(key, value)| (key, value.into_os_string()))
+        .collect();
     spec
 }
 
@@ -343,6 +361,8 @@ async fn invoke<T>(
     cancel: &CancellationToken,
     decode: impl FnOnce(&[u8]) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
+    config.validate()?;
+    require_absolute("the jackin install path", &install.path)?;
     let output = run(&spec(install, config, args, timeout), cancel).await?;
     classify(output.status, &output.stdout, &output.stderr, decode)
 }
@@ -415,5 +435,7 @@ pub async fn read_details(
     .await
 }
 
+#[cfg(test)]
+mod exit_codes;
 #[cfg(test)]
 mod tests;

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::locate::Install;
+use crate::locate::{ClientConfig, Install, require_absolute, xdg_env};
 use crate::{AccountId, ClientError, ProviderId};
 
 const MAX_LABEL_CHARS: usize = 80;
@@ -125,20 +126,30 @@ fn account_command(verb: &str, account: AccountId) -> Vec<String> {
     ]
 }
 
+fn printable<'a>(path: &'a Path, what: &str) -> Result<&'a str, ClientError> {
+    path.to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+        .ok_or_else(|| invalid(format!("the {what} is not printable text")))
+}
+
 pub fn terminal_script(
     install: &Install,
+    config: &ClientConfig,
     action: &TerminalAction,
 ) -> Result<TerminalScript, ClientError> {
-    let path = install
-        .path
-        .to_str()
-        .filter(|path| !path.chars().any(char::is_control))
-        .ok_or_else(|| invalid("the jackin path is not printable text"))?;
+    config.validate()?;
+    require_absolute("the jackin install path", &install.path)?;
+    let mut env = String::new();
+    for (key, value) in xdg_env(install, config) {
+        let value = printable(&value, "XDG directory")?;
+        env.push_str(&format!("{key}={} ", quote(value)));
+    }
+    let path = printable(&install.path, "jackin path")?;
     let (verb, words) = arguments(action);
-    let display_command = format!("{} {}", quote(path), words.join(" "));
+    let command = format!("{} {}", quote(path), words.join(" "));
     Ok(TerminalScript {
         file_name: format!("jackin-usage-{verb}-{}.command", Uuid::new_v4().simple()),
-        body: format!("#!/bin/sh\nrm -f -- \"$0\"\nexec {display_command}\n"),
-        display_command,
+        body: format!("#!/bin/sh\nrm -f -- \"$0\"\n{env}exec {command}\n"),
+        display_command: format!("{env}{command}"),
     })
 }

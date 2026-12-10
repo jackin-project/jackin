@@ -37,6 +37,13 @@ fn seconds(duration: &Duration) -> String {
 pub enum ClientError {
     #[error("jackin is not installed; searched {}", paths(.searched))]
     NotInstalled { searched: Vec<PathBuf> },
+    #[error("the jackin binary override {} does not exist", plain(.path.display()))]
+    OverrideMissing { path: PathBuf },
+    #[error("{setting} must be an absolute path: {}", plain(.path.display()))]
+    InvalidConfig {
+        setting: &'static str,
+        path: PathBuf,
+    },
     #[error("{} is not executable: {}", plain(.path.display()), plain(.reason))]
     NotExecutable { path: PathBuf, reason: String },
     #[error("{} is not jackin: {}", plain(.path.display()), plain(.output))]
@@ -53,6 +60,8 @@ pub enum ClientError {
     Failed { code: i32, stderr: String },
     #[error("jackin did not finish within {}", seconds(.after))]
     Timeout { after: Duration },
+    #[error("the login shell did not finish within {}", seconds(.after))]
+    LoginShellTimeout { after: Duration },
     #[error("the jackin request was cancelled")]
     Cancelled,
     #[error("jackin output exceeded {limit} bytes")]

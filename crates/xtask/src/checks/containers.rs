@@ -19,6 +19,7 @@ pub const COMPUTED_COMMAND_DIRS: &[&str] = &[
     "crates/xtask",
     "crates/jackin-session/src/host.rs",
     "crates/jackin/tests/process/main.rs",
+    "crates/usage/jackin-usage-client/src/run.rs",
 ];
 
 #[derive(Clone, Copy, Debug, Default)]

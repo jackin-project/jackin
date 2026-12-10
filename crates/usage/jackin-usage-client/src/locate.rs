@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
-use crate::ClientError;
-use crate::run::{PROBE_TIMEOUT, Spec, run, sanitise};
+use crate::run::{PROBE_TIMEOUT, Reach, Spec, read_overview, run, sanitise};
+use crate::{ClientError, SUPPORTED_SCHEMA};
 
 const BINARY: &str = "jackin";
-const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+const SHELL_TIMEOUT: Duration = Duration::from_secs(2);
+const SHELL_GRACE: Duration = Duration::from_secs(1);
+const SHELL_BOUND: Duration = Duration::from_secs(3);
 const JACKIN_PREFIX: &str = "jackin_path=";
 const SHELL_SCRIPT: &str = "echo \"jackin_path=$(command -v jackin)\"; echo \"xdg_config=$XDG_CONFIG_HOME\"; echo \"xdg_cache=$XDG_CACHE_HOME\"";
 const SYSTEM_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
@@ -25,6 +29,32 @@ pub struct ClientConfig {
     pub xdg_cache_home: Option<PathBuf>,
 }
 
+pub(crate) fn require_absolute(setting: &'static str, path: &Path) -> Result<(), ClientError> {
+    if path.is_absolute() {
+        Ok(())
+    } else {
+        Err(ClientError::InvalidConfig {
+            setting,
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl ClientConfig {
+    pub(crate) fn validate(&self) -> Result<(), ClientError> {
+        for (setting, path) in [
+            ("the binary override", &self.binary_override),
+            ("the XDG config home", &self.xdg_config_home),
+            ("the XDG cache home", &self.xdg_cache_home),
+        ] {
+            if let Some(path) = path {
+                require_absolute(setting, path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallSource {
     Override,
@@ -33,12 +63,41 @@ pub enum InstallSource {
     LoginShell,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoginEnv {
+    pub xdg_config_home: Option<PathBuf>,
+    pub xdg_cache_home: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
     pub path: PathBuf,
     pub version: String,
     pub commit: Option<String>,
     pub source: InstallSource,
+    pub login: LoginEnv,
+}
+
+pub(crate) fn xdg_env(install: &Install, config: &ClientConfig) -> Vec<(&'static str, PathBuf)> {
+    [
+        (
+            "XDG_CONFIG_HOME",
+            config
+                .xdg_config_home
+                .clone()
+                .or_else(|| install.login.xdg_config_home.clone()),
+        ),
+        (
+            "XDG_CACHE_HOME",
+            config
+                .xdg_cache_home
+                .clone()
+                .or_else(|| install.login.xdg_cache_home.clone()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.map(|value| (key, value)))
+    .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,19 +126,21 @@ impl Environment {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct ShellProbe {
     jackin: Option<PathBuf>,
-    xdg_config_home: Option<PathBuf>,
-    xdg_cache_home: Option<PathBuf>,
+    login: LoginEnv,
 }
 
-static LOGIN_SHELL: OnceCell<ShellProbe> = OnceCell::const_new();
+type ProbeCell = Arc<OnceCell<ShellProbe>>;
 
-pub(crate) fn login_shell_xdg() -> (Option<PathBuf>, Option<PathBuf>) {
-    LOGIN_SHELL.get().map_or((None, None), |probe| {
-        (probe.xdg_config_home.clone(), probe.xdg_cache_home.clone())
-    })
+static SUCCESSFUL_PROBES: Mutex<BTreeMap<PathBuf, ProbeCell>> = Mutex::new(BTreeMap::new());
+
+fn probe_cell(shell: &Path) -> ProbeCell {
+    let mut probes = SUCCESSFUL_PROBES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(probes.entry(shell.to_path_buf()).or_default())
 }
 
 fn absolute(text: &str) -> Option<PathBuf> {
@@ -91,9 +152,9 @@ fn parse_probe(stdout: &str) -> ShellProbe {
     let mut probe = ShellProbe::default();
     for line in stdout.lines() {
         if let Some(value) = line.strip_prefix("xdg_config=") {
-            probe.xdg_config_home = absolute(value);
+            probe.login.xdg_config_home = absolute(value);
         } else if let Some(value) = line.strip_prefix("xdg_cache=") {
-            probe.xdg_cache_home = absolute(value);
+            probe.login.xdg_cache_home = absolute(value);
         } else if let Some(value) = line.strip_prefix(JACKIN_PREFIX) {
             probe.jackin = probe.jackin.take().or_else(|| absolute(value));
         }
@@ -101,15 +162,53 @@ fn parse_probe(stdout: &str) -> ShellProbe {
     probe
 }
 
+enum ProbeFault {
+    Fatal(ClientError),
+    Unavailable,
+}
+
 async fn probe_login_shell(
     shell: &Path,
     cancel: &CancellationToken,
-) -> Result<ShellProbe, ClientError> {
+) -> Result<ShellProbe, ProbeFault> {
     let args = vec!["-lc".to_owned(), SHELL_SCRIPT.to_owned()];
-    match run(&Spec::new(shell.to_path_buf(), args, SHELL_TIMEOUT), cancel).await {
+    let mut spec = Spec::new(shell.to_path_buf(), args, SHELL_TIMEOUT);
+    spec.grace = SHELL_GRACE;
+    spec.reach = Reach::Leader;
+    match run(&spec, cancel).await {
         Ok(output) => Ok(parse_probe(&String::from_utf8_lossy(&output.stdout))),
-        Err(ClientError::Cancelled) => Err(ClientError::Cancelled),
-        Err(_) => Ok(ShellProbe::default()),
+        Err(ClientError::Cancelled) => Err(ProbeFault::Fatal(ClientError::Cancelled)),
+        Err(ClientError::Timeout { .. }) => {
+            Err(ProbeFault::Fatal(ClientError::LoginShellTimeout {
+                after: SHELL_BOUND,
+            }))
+        }
+        Err(_) => Err(ProbeFault::Unavailable),
+    }
+}
+
+async fn login_probe(
+    environment: &Environment,
+    config: &ClientConfig,
+    cancel: &CancellationToken,
+) -> Result<ShellProbe, ClientError> {
+    let Some(shell) = &environment.login_shell else {
+        return Ok(ShellProbe::default());
+    };
+    let settled = config.binary_override.is_some()
+        && config.xdg_config_home.is_some()
+        && config.xdg_cache_home.is_some();
+    if settled {
+        return Ok(ShellProbe::default());
+    }
+    let cell = probe_cell(shell);
+    match cell
+        .get_or_try_init(|| probe_login_shell(shell, cancel))
+        .await
+    {
+        Ok(probe) => Ok(probe.clone()),
+        Err(ProbeFault::Fatal(error)) => Err(error),
+        Err(ProbeFault::Unavailable) => Ok(ShellProbe::default()),
     }
 }
 
@@ -164,7 +263,12 @@ fn check_file(path: &Path) -> Result<(), Option<ClientError>> {
     }
 }
 
-async fn attempt(path: &Path, source: InstallSource, cancel: &CancellationToken) -> Attempt {
+async fn attempt(
+    path: &Path,
+    source: InstallSource,
+    login: &LoginEnv,
+    cancel: &CancellationToken,
+) -> Attempt {
     match check_file(path) {
         Err(None) => return Attempt::Missing,
         Err(Some(error)) => return Attempt::Failed(error),
@@ -186,6 +290,7 @@ async fn attempt(path: &Path, source: InstallSource, cancel: &CancellationToken)
             version,
             commit,
             source,
+            login: login.clone(),
         }),
         None => Attempt::Failed(ClientError::NotJackin {
             path: path.to_path_buf(),
@@ -196,6 +301,7 @@ async fn attempt(path: &Path, source: InstallSource, cancel: &CancellationToken)
 
 struct Search<'a> {
     cancel: &'a CancellationToken,
+    login: &'a LoginEnv,
     searched: Vec<PathBuf>,
     failure: Option<ClientError>,
 }
@@ -209,7 +315,7 @@ impl Search<'_> {
         if self.searched.contains(&path) {
             return Ok(None);
         }
-        let found = attempt(&path, source, self.cancel).await;
+        let found = attempt(&path, source, self.login, self.cancel).await;
         self.searched.push(path);
         match found {
             Attempt::Found(install) => Ok(Some(install)),
@@ -236,22 +342,41 @@ pub async fn locate(
     locate_in(&Environment::from_process(), config, cancel).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    pub install: Install,
+    pub schema: u32,
+}
+
+pub async fn check(
+    config: &ClientConfig,
+    cancel: &CancellationToken,
+) -> Result<Check, ClientError> {
+    let install = locate(config, cancel).await?;
+    read_overview(&install, config, cancel).await?;
+    Ok(Check {
+        install,
+        schema: SUPPORTED_SCHEMA,
+    })
+}
+
 pub async fn locate_in(
     environment: &Environment,
     config: &ClientConfig,
     cancel: &CancellationToken,
 ) -> Result<Install, ClientError> {
+    config.validate()?;
+    let probe = login_probe(environment, config, cancel).await?;
     if let Some(path) = &config.binary_override {
-        return match attempt(path, InstallSource::Override, cancel).await {
+        return match attempt(path, InstallSource::Override, &probe.login, cancel).await {
             Attempt::Found(install) => Ok(install),
             Attempt::Failed(error) => Err(error),
-            Attempt::Missing => Err(ClientError::NotInstalled {
-                searched: vec![path.clone()],
-            }),
+            Attempt::Missing => Err(ClientError::OverrideMissing { path: path.clone() }),
         };
     }
     let mut search = Search {
         cancel,
+        login: &probe.login,
         searched: Vec::new(),
         failure: None,
     };
@@ -266,15 +391,13 @@ pub async fn locate_in(
             }
         }
     }
-    if let Some(shell) = &environment.login_shell {
-        let probe = LOGIN_SHELL
-            .get_or_try_init(|| probe_login_shell(shell, cancel))
-            .await?;
-        if let Some(path) = probe.jackin.clone()
-            && let Some(install) = search.try_path(path, InstallSource::LoginShell).await?
-        {
-            return Ok(install);
-        }
+    if let Some(path) = probe.jackin.clone()
+        && let Some(install) = search.try_path(path, InstallSource::LoginShell).await?
+    {
+        return Ok(install);
     }
     Err(search.finish())
 }
+
+#[cfg(test)]
+mod tests;

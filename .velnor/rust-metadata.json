@@ -3136,6 +3136,16 @@
               "requires_features": false
             },
             {
+              "name": "action",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/action.rs",
+              "requires_features": false
+            },
+            {
               "name": "decode",
               "kinds": [
                 "test"
@@ -3163,16 +3173,6 @@
               "tests": true,
               "doctest": false,
               "source": "crates/usage/jackin-usage-client/tests/errors.rs",
-              "requires_features": false
-            },
-            {
-              "name": "runner",
-              "kinds": [
-                "test"
-              ],
-              "tests": true,
-              "doctest": false,
-              "source": "crates/usage/jackin-usage-client/tests/runner/main.rs",
               "requires_features": false
             },
             {
@@ -3421,5 +3421,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "0c1fc7416bde82f12bbab2166171641c3a4afc11cbacff99c1a0ed00b3600097",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "d27b86e4cdddd67e5af7a9fd2630ba149d99d1883faa78b9f1e870303c618bcf"
+  "layout": "c2b6f73df1c354410615b76800908548b0cda7a69d5c2de3c898f467b4f9d44c"
 }

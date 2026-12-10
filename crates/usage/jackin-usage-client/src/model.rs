@@ -98,6 +98,7 @@ pub struct ProviderId(String);
 impl ProviderId {
     pub fn parse(text: &str) -> Result<Self, ClientError> {
         let valid = (1..=40).contains(&text.len())
+            && !text.starts_with('-')
             && text
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
