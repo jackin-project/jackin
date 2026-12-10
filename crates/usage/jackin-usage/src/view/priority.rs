@@ -127,6 +127,7 @@ enum StepPace {
     },
     CappedBranch2 {
         window_secs: Option<u32>,
+        burn_start: Timestamp,
         reset_expires_at: Timestamp,
     },
     ExpiringBalance,
@@ -362,6 +363,7 @@ fn account_candidate(
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum UnitKind {
+    Branch2Wait,
     Branch2Claim,
     QuotaBlock,
     Balance,
@@ -550,11 +552,16 @@ fn multi_pool_steps(
                 .enumerate()
                 .min_by_key(|(_, reset)| reset.expires_at)
             {
-                let (claim, burn, extras) =
-                    capped_pool_units(view, quota, name, &pool_resets, earliest_idx, order_pos);
-                if let Some(claim_unit) = claim {
-                    units.push(claim_unit);
-                }
+                let (leading, burn, extras) = capped_pool_units(
+                    view,
+                    account,
+                    quota,
+                    name,
+                    &pool_resets,
+                    earliest_idx,
+                    order_pos,
+                );
+                units.extend(leading);
                 units.push(burn);
                 units.extend(extras);
             }
@@ -562,11 +569,9 @@ fn multi_pool_steps(
         }
         if let Some((clear_idx, _)) = blocker_clearing_reset(account, quota, view.now, &pool_resets)
         {
-            let (claim, burn, extras) =
+            let (leading, burn, extras) =
                 blocker_cleared_units(view, quota, name, &pool_resets, clear_idx, order_pos);
-            if let Some(claim_unit) = claim {
-                units.push(claim_unit);
-            }
+            units.extend(leading);
             units.push(burn);
             units.extend(extras);
             continue;
@@ -829,12 +834,14 @@ fn candidate_metrics(
         }
         StepPace::CappedBranch2 {
             window_secs,
+            burn_start,
             reset_expires_at,
         } => {
             let window = window_secs.filter(|&secs| secs > 0).unwrap_or(WEEK_SECS);
             let baseline = 100.0 / (f64::from(window) / 3600.0);
             let left_secs = seconds_left(view, reset_expires_at);
-            let cap_hours = left_secs.max(1) as f64 / 3600.0;
+            let burn_secs = reset_expires_at.0.saturating_sub(burn_start.0).max(1);
+            let cap_hours = burn_secs as f64 / 3600.0;
             let required = 100.0 / cap_hours;
             let pace_ratio = required / baseline;
             let urgency = if left_secs <= 72 * HOUR {
@@ -1116,6 +1123,27 @@ fn blocker_clearing_reset<'b>(
         .map(|(idx, &reset)| (idx, reset))
 }
 
+fn max_blocker_reset_before(
+    account: &AccountQuota,
+    candidate: &Meter,
+    earliest: &ReadyReset<'_>,
+    now: Timestamp,
+) -> Option<Timestamp> {
+    account
+        .meters()
+        .chain(&account.hidden_meters)
+        .filter(|&other| {
+            is_same_scope_exhausted_blocker(candidate, other, now)
+                && !reset_matches_meter(earliest.kind, other)
+        })
+        .filter_map(|other| {
+            other
+                .resets_at
+                .filter(|&block_at| block_at > now && block_at < earliest.expires_at)
+        })
+        .max()
+}
+
 fn blocked_by_limit(
     account: &AccountQuota,
     candidate: &Meter,
@@ -1147,7 +1175,9 @@ fn blocked_by_limit(
             }
             Some(earliest) => {
                 !reset_matches_meter(earliest.kind, other)
-                    && other.resets_at.is_none_or(|block_at| at <= block_at)
+                    && other
+                        .resets_at
+                        .is_none_or(|block_at| earliest.expires_at <= block_at)
             }
             None => other.resets_at.is_none_or(|block_at| at <= block_at),
         }
@@ -1344,7 +1374,7 @@ fn blocker_cleared_units(
     pool_resets: &[ReadyReset<'_>],
     clear_idx: usize,
     order_pos: usize,
-) -> (Option<StepUnit>, StepUnit, Vec<StepUnit>) {
+) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
     let scope = name.to_ascii_lowercase();
     let clear_reset = &pool_resets[clear_idx];
     let remaining = seconds_left(view, quota.resets_at);
@@ -1354,12 +1384,12 @@ fn blocker_cleared_units(
         resets_at: quota.resets_at,
         collision: Some(clear_reset.expires_at),
     };
-    let claim = Some(StepUnit {
+    let claim = vec![StepUnit {
         sort_at: clear_reset.expires_at,
         kind: UnitKind::Branch2Claim,
         order_pos,
         steps: vec![colliding_reset_step(view, clear_reset, pace)],
-    });
+    }];
     let burn_tone = quota_recommendation(quota, remaining).1;
     let burn = StepUnit {
         sort_at: quota.resets_at,
@@ -1397,17 +1427,18 @@ fn blocker_cleared_units(
 
 fn capped_pool_units(
     view: &UsageView,
+    account: &AccountQuota,
     quota: &Quota<'_>,
     name: &str,
     pool_resets: &[ReadyReset<'_>],
     earliest_idx: usize,
     order_pos: usize,
-) -> (Option<StepUnit>, StepUnit, Vec<StepUnit>) {
+) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
     let scope = name.to_ascii_lowercase();
     let earliest = &pool_resets[earliest_idx];
     let remaining = seconds_left(view, quota.resets_at);
     let mut extras = Vec::new();
-    let (claim, burn, pace) = if quota.resets_at < earliest.expires_at {
+    let (leading, burn, pace) = if quota.resets_at < earliest.expires_at {
         let pace = StepPace::CappedBranch1 {
             window_secs: quota.meter.window_secs,
             resets_at: quota.resets_at,
@@ -1420,7 +1451,7 @@ fn capped_pool_units(
             steps: vec![capped_redeem_reset_step(view, earliest, pace)],
         });
         (
-            None,
+            Vec::new(),
             StepUnit {
                 sort_at: quota.resets_at,
                 kind: UnitKind::QuotaBlock,
@@ -1439,17 +1470,42 @@ fn capped_pool_units(
             pace,
         )
     } else {
+        let wait_until = max_blocker_reset_before(account, quota.meter, earliest, view.now);
+        let burn_start = wait_until.map_or(view.now, |ts| Timestamp(ts.0.max(view.now.0)));
         let pace = StepPace::CappedBranch2 {
             window_secs: quota.meter.window_secs,
+            burn_start,
             reset_expires_at: earliest.expires_at,
         };
-        (
-            Some(StepUnit {
-                sort_at: earliest.expires_at,
-                kind: UnitKind::Branch2Claim,
+        let mut leading = Vec::new();
+        if let Some(block_at) = wait_until {
+            leading.push(StepUnit {
+                sort_at: block_at,
+                kind: UnitKind::Branch2Wait,
                 order_pos,
-                steps: vec![colliding_reset_step(view, earliest, pace)],
-            }),
+                steps: vec![Step {
+                    deadline_at: block_at,
+                    ..quota_step(
+                        view,
+                        quota,
+                        name,
+                        (
+                            "Wait for reset, then claim & burn".to_owned(),
+                            warn_near_expiry(seconds_left(view, block_at)),
+                        ),
+                        pace,
+                    )
+                }],
+            });
+        }
+        leading.push(StepUnit {
+            sort_at: earliest.expires_at,
+            kind: UnitKind::Branch2Claim,
+            order_pos,
+            steps: vec![colliding_reset_step(view, earliest, pace)],
+        });
+        (
+            leading,
             StepUnit {
                 sort_at: quota.resets_at,
                 kind: UnitKind::QuotaBlock,
@@ -1482,7 +1538,7 @@ fn capped_pool_units(
         });
     }
     extras.sort_by_key(|unit| (unit.sort_at, unit.kind, unit.order_pos));
-    (claim, burn, extras)
+    (leading, burn, extras)
 }
 
 fn paired_quota_steps(
@@ -1490,18 +1546,18 @@ fn paired_quota_steps(
     quota: &Quota<'_>,
     balances: &[Balance<'_>],
     resets: &[ReadyReset<'_>],
-    early_cutoff: Timestamp,
-    (claim, burn, extras): (Option<StepUnit>, StepUnit, Vec<StepUnit>),
+    (leading, burn, extras): (Vec<StepUnit>, StepUnit, Vec<StepUnit>),
 ) -> Vec<Step> {
+    let early_cutoff = leading
+        .first()
+        .map_or(burn.sort_at, |unit| unit.sort_at.min(burn.sort_at));
     let balance_split = balances.partition_point(|balance| balance.expires_at < early_cutoff);
     let (early_unmatched, late_unmatched): (Vec<_>, Vec<_>) = resets
         .iter()
         .filter(|reset| !reset_matches_meter(reset.kind, quota.meter))
         .partition(|reset| reset.expires_at < early_cutoff);
     let mut steps = early_quota_steps(view, &balances[..balance_split], early_unmatched);
-    if let Some(claim_unit) = claim {
-        steps.extend(claim_unit.steps);
-    }
+    steps.extend(leading.into_iter().flat_map(|unit| unit.steps));
     steps.extend(burn.steps);
     let mut following: Vec<_> = extras
         .into_iter()
@@ -1536,27 +1592,19 @@ fn quota_steps(
     let name = quota_name(account, quota.meter);
     let pool_resets: Vec<_> = matching_resets(resets, quota.meter).copied().collect();
     if quota.used >= 1.0 - EPSILON
-        && let Some((earliest_idx, earliest)) = pool_resets
+        && let Some((earliest_idx, _)) = pool_resets
             .iter()
             .enumerate()
             .min_by_key(|(_, reset)| reset.expires_at)
     {
-        let units = capped_pool_units(view, quota, name, &pool_resets, earliest_idx, 0);
-        return paired_quota_steps(
-            view,
-            quota,
-            balances,
-            resets,
-            quota.resets_at.min(earliest.expires_at),
-            units,
-        );
+        let units = capped_pool_units(view, account, quota, name, &pool_resets, earliest_idx, 0);
+        return paired_quota_steps(view, quota, balances, resets, units);
     }
     if quota.used < 1.0 - EPSILON
-        && let Some((clear_idx, clear_reset)) =
-            blocker_clearing_reset(account, quota, view.now, &pool_resets)
+        && let Some((clear_idx, _)) = blocker_clearing_reset(account, quota, view.now, &pool_resets)
     {
         let units = blocker_cleared_units(view, quota, name, &pool_resets, clear_idx, 0);
-        return paired_quota_steps(view, quota, balances, resets, clear_reset.expires_at, units);
+        return paired_quota_steps(view, quota, balances, resets, units);
     }
     let scope = name.to_ascii_lowercase();
     let (collisions, buffers): (Vec<_>, Vec<_>) = pool_resets

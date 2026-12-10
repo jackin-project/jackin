@@ -3046,3 +3046,66 @@ fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
             .any(|s| s.recommendation.ends_with("Burn weekly next"))
     );
 }
+
+#[test]
+fn spend_priority_checks_capped_credit_burn_deadline_against_exhausted_blockers() {
+    let meter_with_key = |key: &str, name: &str, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, Role::Overall, used, Some(at(resets_at)))
+    };
+
+    let blocked = account(
+        1,
+        "cg_blocked_1h",
+        vec![reset("weekly", at(HOUR), 1)],
+        vec![
+            meter_with_key("session", "Session", 1.0, 5 * HOUR),
+            meter_with_key("weekly", "Weekly", 1.0, 3 * DAY),
+        ],
+    );
+    let blocked_rows = spend_priority_rows(&provider_view(UsageProvider::ChatGpt, vec![blocked]));
+    assert_eq!(blocked_rows.len(), 1);
+    assert_eq!(blocked_rows[0].steps.len(), 1);
+    assert!(
+        !blocked_rows[0]
+            .steps
+            .iter()
+            .any(|s| s.kind == SpendKind::QuotaWindow)
+    );
+    assert_eq!(blocked_rows[0].spendable, "1 ready weekly reset");
+    assert_eq!(
+        blocked_rows[0].recommendation,
+        "Claim reset today or lose it"
+    );
+    assert!(blocked_rows[0].required_pct_per_hour.is_none());
+
+    let admitted = account(
+        2,
+        "cg_wait_10h",
+        vec![reset("weekly", at(10 * HOUR), 1)],
+        vec![
+            meter_with_key("session", "Session", 1.0, 5 * HOUR),
+            meter_with_key("weekly", "Weekly", 1.0, 3 * DAY),
+        ],
+    );
+    let admitted_rows = spend_priority_rows(&provider_view(UsageProvider::ChatGpt, vec![admitted]));
+    assert_eq!(admitted_rows.len(), 1);
+    let row = &admitted_rows[0];
+    assert_eq!(row.urgency, UrgencyTier::UrgentNow);
+    assert_close(row.required_pct_per_hour, 20.0);
+    assert_close(row.pace_ratio, 20.0 / (100.0 / 168.0));
+    assert_eq!(row.steps.len(), 3);
+    assert_eq!(row.steps[0].kind, SpendKind::QuotaWindow);
+    assert_eq!(row.steps[0].deadline_at, at(5 * HOUR));
+    assert_eq!(
+        row.steps[0].recommendation,
+        "1. Wait for reset, then claim & burn"
+    );
+    assert_eq!(row.steps[1].kind, SpendKind::ResetCredit);
+    assert_eq!(row.steps[1].deadline_at, at(10 * HOUR));
+    assert_eq!(row.steps[1].recommendation, "2. Claim & burn before expiry");
+    assert_eq!(row.steps[2].kind, SpendKind::QuotaWindow);
+    assert_eq!(row.steps[2].deadline_at, at(3 * DAY));
+    assert_eq!(row.steps[2].recommendation, "3. Burn weekly next");
+}
