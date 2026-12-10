@@ -56,12 +56,24 @@ function walk(value: Json, visit: (text: string) => void): void {
   }
 }
 
-function violations(name: string, doc: Json): string[] {
+function render(doc: Json): string {
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+function lineOf(text: string, needle: string): string {
+  const at = text.indexOf(JSON.stringify(needle).slice(1, -1));
+  return at < 0 ? "line unknown" : `line ${text.slice(0, at).split("\n").length}`;
+}
+
+function violations(name: string, doc: Json, text: string): string[] {
   const found: string[] = [];
+  const report = (kind: string, value: string): void => {
+    found.push(`${name}: ${kind} at ${lineOf(text, value)}`);
+  };
   if (field(doc, "schema") !== SCHEMA) found.push(`${name}: schema is not ${SCHEMA}`);
   const labelCheck = (label: Json | undefined, where: string): void => {
     if (typeof label === "string" && !PLACEHOLDER_LABEL.test(label)) {
-      found.push(`${name}: ${where} label is not a placeholder: ${label}`);
+      report(`${where} label is not a placeholder`, label);
     }
   };
   for (const entry of list(field(doc, "accounts"))) {
@@ -74,13 +86,13 @@ function violations(name: string, doc: Json): string[] {
     for (const m of text.matchAll(new RegExp(SHAPE_SOURCE, "g"))) {
       const groups = m.groups ?? {};
       if (groups.uuid !== undefined && !PLACEHOLDER_UUID.test(m[0])) {
-        found.push(`${name}: real-looking uuid ${m[0]}`);
+        report("real-looking uuid", m[0]);
       } else if (groups.email !== undefined && !m[0].endsWith("@example.com")) {
-        found.push(`${name}: real email ${m[0]}`);
+        report("real email", m[0]);
       } else if (groups.url !== undefined && !m[0].startsWith("https://example.com/")) {
-        found.push(`${name}: non-placeholder url ${m[0]}`);
+        report("non-placeholder url", m[0]);
       } else if (groups.token !== undefined) {
-        found.push(`${name}: token-like string ${m[0]}`);
+        report("token-like string", m[0]);
       }
     }
   });
@@ -95,8 +107,8 @@ async function check(): Promise<number> {
   }
   const found: string[] = [];
   for (const name of names) {
-    const doc = JSON.parse(await Bun.file(new URL(name, FIXTURES)).text()) as Json;
-    found.push(...violations(name, doc));
+    const text = await Bun.file(new URL(name, FIXTURES)).text();
+    found.push(...violations(name, JSON.parse(text) as Json, text));
   }
   for (const line of found) console.error(line);
   console.log(`checked ${names.length} fixtures, ${found.length} violations`);
@@ -347,7 +359,7 @@ function deriveEvolved(source: Json): Json {
   return doc;
 }
 
-async function record(): Promise<void> {
+async function record(): Promise<number> {
   const scratch = await mkdtemp(join(tmpdir(), "jackin-empty-"));
   const empty = {
     HOME: scratch,
@@ -374,10 +386,20 @@ async function record(): Promise<void> {
     const usage = clean.get("usage.json");
     if (usage === undefined) throw new Error("usage was not captured");
     clean.set("evolved.json", deriveEvolved(usage));
-    for (const [name, doc] of clean) {
-      await Bun.write(new URL(name, FIXTURES), `${JSON.stringify(doc, null, 2)}\n`);
+    const rendered = new Map<string, string>([...clean].map(([name, doc]) => [name, render(doc)]));
+    const found = [...clean].flatMap(([name, doc]) =>
+      violations(name, doc, rendered.get(name) ?? ""),
+    );
+    if (found.length > 0) {
+      for (const line of found) console.error(line);
+      console.error(`${found.length} violations in sanitised fixtures, nothing written`);
+      return 1;
+    }
+    for (const [name, text] of rendered) {
+      await Bun.write(new URL(name, FIXTURES), text);
       console.log(`wrote ${name}`);
     }
+    return 0;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -386,5 +408,5 @@ async function record(): Promise<void> {
 if (process.argv.includes("--check")) {
   process.exit(await check());
 }
-await record();
-process.exit(await check());
+const recorded = await record();
+process.exit(recorded === 0 ? await check() : recorded);

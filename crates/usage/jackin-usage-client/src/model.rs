@@ -300,7 +300,7 @@ pub struct Snapshot {
 pub struct ResetGrant {
     pub number: u32,
     pub kind: String,
-    pub expires_at: UnixSeconds,
+    pub expires_at: Option<UnixSeconds>,
     pub usable: bool,
     pub remaining: u32,
     pub clears: Vec<String>,

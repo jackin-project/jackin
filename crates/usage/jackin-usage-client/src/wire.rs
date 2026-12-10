@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
@@ -84,9 +85,43 @@ pub(crate) struct Usage {
     pub(crate) period_spend: Option<PeriodSpend>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    Consumption,
+    Quota,
+    Balance,
+    Amount,
+    Offer,
+}
+
+#[derive(Debug)]
+pub(crate) enum Reading {
+    Known(Box<Fields>),
+    Unknown { kind: String },
+}
+
+#[derive(Deserialize)]
+struct KindProbe {
+    kind: String,
+}
+
+impl<'de> Deserialize<'de> for Reading {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let KindProbe { kind } = KindProbe::deserialize(&value).map_err(D::Error::custom)?;
+        match Kind::deserialize(serde_json::Value::String(kind.clone())) {
+            Ok(_) => Fields::deserialize(value)
+                .map(|fields| Reading::Known(Box::new(fields)))
+                .map_err(D::Error::custom),
+            Err(_) => Ok(Reading::Unknown { kind }),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
-pub(crate) struct Reading {
-    pub(crate) kind: String,
+pub(crate) struct Fields {
+    pub(crate) kind: Kind,
     pub(crate) unit: Option<String>,
     pub(crate) used: Option<Num>,
     pub(crate) limit: Option<Num>,

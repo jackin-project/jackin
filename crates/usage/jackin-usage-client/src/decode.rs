@@ -192,12 +192,16 @@ macro_rules! measure {
 }
 
 fn reading(wire: wire::Reading) -> Decoded<Reading> {
-    Ok(match wire.kind.as_str() {
-        "consumption" => Reading::Consumption(measure!(Consumption, wire)),
-        "quota" => Reading::Quota(measure!(Quota, wire)),
-        "balance" => Reading::Balance(measure!(Balance, wire)),
-        "amount" => Reading::Amount(measure!(Amount, wire)),
-        "offer" => Reading::Offer(Offer {
+    let wire = match wire {
+        wire::Reading::Known(fields) => *fields,
+        wire::Reading::Unknown { kind } => return Ok(Reading::Unknown { kind }),
+    };
+    Ok(match wire.kind {
+        wire::Kind::Consumption => Reading::Consumption(measure!(Consumption, wire)),
+        wire::Kind::Quota => Reading::Quota(measure!(Quota, wire)),
+        wire::Kind::Balance => Reading::Balance(measure!(Balance, wire)),
+        wire::Kind::Amount => Reading::Amount(measure!(Amount, wire)),
+        wire::Kind::Offer => Reading::Offer(Offer {
             unit: wire.unit,
             state: wire.state,
             label: wire.label,
@@ -205,7 +209,6 @@ fn reading(wire: wire::Reading) -> Decoded<Reading> {
             value: number_opt(wire.value)?,
             expires_at: expiries(wire.expires_at),
         }),
-        _ => Reading::Unknown { kind: wire.kind },
     })
 }
 
@@ -294,10 +297,7 @@ fn reset(index: usize, wire: wire::Reset) -> Decoded<ResetGrant> {
     Ok(ResetGrant {
         number,
         kind: wire.kind.unwrap_or_else(|| "reset".to_owned()),
-        expires_at: seconds(
-            wire.expires_at
-                .ok_or_else(|| invalid(format!("reset {number} has no expiresAt")))?,
-        ),
+        expires_at: wire.expires_at.map(seconds),
         usable: wire.usable.unwrap_or(false),
         remaining: wire.remaining.unwrap_or(0),
         clears: wire.clears,
