@@ -399,3 +399,7 @@ crates/xtask/tests/e2e/i_target.rs:generic-api-key:739
 # Reason: prose in the A14 decision log; the match is the evidence file name A14-t02-live-fixed.md that follows the word "auth" in the same cell; no credential.
 # 1 finding(s); rules: generic-api-key; files: rewrite/decisions.tsv (1)
 rewrite/decisions.tsv:generic-api-key:413
+
+# Reason: synthetic sk- token the record-fixtures test feeds to its own leak check; no credential. Later builds it from parts, the literal stays in this commit's history.
+# 1 finding(s); rules: generic-api-key; files: crates/usage/jackin-usage-client/tools/record-fixtures.test.ts (1)
+8ee19f10be94054dc2574a07f6eed38144b0c3e2:crates/usage/jackin-usage-client/tools/record-fixtures.test.ts:generic-api-key:10
