@@ -28,7 +28,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 ## Counts
 
 - Sources: 104 kept (65 mechanical, 39 adapted), 115 removed, 4 new
-- Tests: 67 kept (35 mechanical, 32 adapted), 87 removed, 0 new
+- Tests: 67 kept (34 mechanical, 33 adapted), 87 removed, 1 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -256,7 +256,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Tests
 
-### Ported mechanically (35)
+### Ported mechanically (34)
 
 - `Tests/JackinUsageTests/AccountInitialsTests.swift`
 - `Tests/JackinUsageTests/AppNotificationsTests.swift`
@@ -264,7 +264,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/CapsuleSegmentsTests.swift`
 - `Tests/JackinUsageTests/DashboardFamilyTests.swift`
 - `Tests/JackinUsageTests/HoverPopoverStateTests.swift`
-- `Tests/JackinUsageTests/HoverTooltipTests.swift`
 - `Tests/JackinUsageTests/InkMap.swift`
 - `Tests/JackinUsageTests/LaunchAtLoginSettingTests.swift`
 - `Tests/JackinUsageTests/LogLevelSettingTests.swift`
@@ -294,7 +293,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/UseItOrLoseItPriorityTests.swift`
 - `Tests/JackinUsageTests/WidgetMeterStyleTests.swift`
 
-### Ported and adapted (32)
+### Ported and adapted (33)
 
 - `Tests/JackinUsageTests/AccountMetricSettingsTests.swift`
 - `Tests/JackinUsageTests/DashboardLabelFitTests.swift`
@@ -305,6 +304,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/DisplaySettingsTests.swift`
 - `Tests/JackinUsageTests/EmptyDashboardTests.swift`
 - `Tests/JackinUsageTests/HideFromScreenShareSettingTests.swift`
+- `Tests/JackinUsageTests/HoverTooltipTests.swift`
 - `Tests/JackinUsageTests/LaunchAttentionTests.swift`
 - `Tests/JackinUsageTests/LayoutPersistenceTests.swift`
 - `Tests/JackinUsageTests/LayoutStoreTests.swift`
@@ -333,9 +333,26 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views.
 
-## New files (4)
+## New files (5)
+
+Apache-2.0 (written for this port):
 
 - `Sources/JackinUsage/Models/ProviderKind.swift`
 - `Sources/JackinUsage/Resources/Localizable.xcstrings`
 - `Sources/JackinUsage/Stores/UsageSource.swift`
+- `Tests/JackinUsageTests/AccountSyncTests.swift`
+
+MIT (derived from upstream `Support/ProviderParse.swift`, carries both copyright lines):
+
 - `Sources/JackinUsage/Support/NumberParse.swift`
+
+`Localizable.xcstrings` is excluded from the SwiftPM resources, as upstream does; `String(localized:)` falls back to the English key until the app bundle build compiles the catalog (#1434).
+
+## Removals beyond the sections above
+
+Removed inside kept files, not as whole files:
+
+- inline account rename (`AccountRenameStore`, `InlineRenameField`) and its menu entries
+- provider and organization links in menus
+- the reset-claim UI in `RateLimitResetsDetail`
+- the update dot in the menu-bar strip

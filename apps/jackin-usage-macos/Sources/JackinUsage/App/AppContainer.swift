@@ -19,7 +19,8 @@ final class AppContainer {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let quotaNotifications = QuotaNotificationEvaluator()
-    @ObservationIgnored private var runtimeSignature: [String] = []
+    @ObservationIgnored private var runtimesByID: [String: SourceRuntime] = [:]
+    @ObservationIgnored private var syncTail: Task<Void, Never>?
 
     init(source: any UsageSource = EmptyUsageSource(), defaults: UserDefaults = .standard) {
         self.source = source
@@ -66,26 +67,39 @@ final class AppContainer {
     }
 
     func syncAccounts() async {
+        let previous = syncTail
+        let pass = Task { [self] in
+            await previous?.value
+            await applyAccounts()
+        }
+        syncTail = pass
+        await pass.value
+    }
+
+    private func applyAccounts() async {
         let current = await source.accounts()
-        var runtimes: [SourceRuntime] = []
+        var next: [SourceRuntime] = []
         for account in current {
             let descriptors = await source.descriptors(for: account)
-            runtimes.append(SourceRuntime(account: account, descriptors: descriptors, source: source))
+            if let existing = runtimesByID[account.cardID],
+               existing.account == account, existing.widgetDescriptors.map(\.id) == descriptors.map(\.id) {
+                next.append(existing)
+            } else {
+                next.append(SourceRuntime(account: account, descriptors: descriptors, source: source))
+            }
         }
-        let signature = runtimes.flatMap { runtime in
-            [runtime.provider.id] + runtime.widgetDescriptors.map(\.id)
-        }
-        guard signature != runtimeSignature else { return }
-        runtimeSignature = signature
-        accounts = current
         let previous = dataStore.providersByID
-        let registry = WidgetRegistry.from(runtimes)
+        let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
+        guard !unchanged || current != accounts else { return }
+        accounts = current
+        runtimesByID = Dictionary(uniqueKeysWithValues: next.map { ($0.provider.id, $0) })
+        let registry = WidgetRegistry.from(next)
         layout.apply(registry: registry)
         if let id = popover.customizeProviderID, registry.provider(id: id) == nil {
             popover.customizeProviderID = nil
         }
-        dataStore.apply(providers: runtimes, registry: registry)
-        for runtime in runtimes where previous[runtime.provider.id] == nil {
+        dataStore.apply(providers: next, registry: registry)
+        for runtime in next where previous[runtime.provider.id] !== runtime {
             Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
         }
     }

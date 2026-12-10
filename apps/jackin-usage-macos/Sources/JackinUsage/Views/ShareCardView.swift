@@ -76,7 +76,7 @@ private struct ShareCardFrame<Content: View>: View {
         HStack(spacing: 6) {
             Image(nsImage: ProviderMarks.image(for: "jackinusage", side: 16, inset: 0))
                 .renderingMode(.template)
-            Text("JackinUsage")
+            Text("Jackin Usage")
                 .font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 8)
             Text("Your AI Limits at a Glance")

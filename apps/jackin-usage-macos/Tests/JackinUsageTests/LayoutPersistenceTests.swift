@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class LayoutPersistenceTests: XCTestCase {
-    func testALayoutWithStarsAndHiddenMetricsKeepsItsHiddenMetrics() throws {
+    func testASavedLayoutKeepsItsOrderAndHiddenMetrics() throws {
         let defaults = isolatedDefaults()
         let saved: [String: Any] = [
             "hiddenMetricIDs": ["claude.weekly", "claude.extra"],

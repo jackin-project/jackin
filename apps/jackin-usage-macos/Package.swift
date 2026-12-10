@@ -19,9 +19,7 @@ let package = Package(
                 .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")
             ],
             path: "Sources/JackinUsage",
-            resources: [
-                .copy("Resources")
-            ]
+            exclude: ["Resources/Localizable.xcstrings"]
         ),
         .testTarget(
             name: "JackinUsageTests",
