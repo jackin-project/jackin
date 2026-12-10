@@ -1,24 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
-use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
-use crate::run::{PROBE_TIMEOUT, Reach, Spec, read_overview, run, sanitise};
+use crate::run::{
+    Binary, Inherit, PROBE_TIMEOUT, Spec, Unusable, overlay, read_overview, run, sanitise,
+};
 use crate::{ClientError, SUPPORTED_SCHEMA};
 
+mod login;
+
+use login::Probe;
+
 const BINARY: &str = "jackin";
-const SHELL_TIMEOUT: Duration = Duration::from_secs(2);
-const SHELL_GRACE: Duration = Duration::from_secs(1);
-const SHELL_BOUND: Duration = Duration::from_secs(3);
-const JACKIN_PREFIX: &str = "jackin_path=";
-const SHELL_SCRIPT: &str = "echo \"jackin_path=$(command -v jackin)\"; echo \"xdg_config=$XDG_CONFIG_HOME\"; echo \"xdg_cache=$XDG_CACHE_HOME\"";
 const SYSTEM_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const NOT_JACKIN_OUTPUT: usize = 200;
 
@@ -53,6 +48,10 @@ impl ClientConfig {
         }
         Ok(())
     }
+
+    fn needs_login_xdg(&self) -> bool {
+        self.xdg_config_home.is_none() || self.xdg_cache_home.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,40 +62,103 @@ pub enum InstallSource {
     LoginShell,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LoginEnv {
-    pub xdg_config_home: Option<PathBuf>,
-    pub xdg_cache_home: Option<PathBuf>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeFailure {
+    Timeout,
+    NonZeroExit,
+    NoMarker,
+    SpawnFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginEnv {
+    Probed {
+        xdg_config: Option<PathBuf>,
+        xdg_cache: Option<PathBuf>,
+    },
+    Unavailable {
+        reason: ProbeFailure,
+    },
+}
+
+impl LoginEnv {
+    const NOTHING: Self = Self::Probed {
+        xdg_config: None,
+        xdg_cache: None,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
-    pub path: PathBuf,
-    pub version: String,
-    pub commit: Option<String>,
-    pub source: InstallSource,
-    pub login: LoginEnv,
+    binary: Binary,
+    version: String,
+    commit: Option<String>,
+    source: InstallSource,
+    login: LoginEnv,
 }
 
-pub(crate) fn xdg_env(install: &Install, config: &ClientConfig) -> Vec<(&'static str, PathBuf)> {
+impl Install {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.binary.path()
+    }
+
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    #[must_use]
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+
+    #[must_use]
+    pub fn source(&self) -> InstallSource {
+        self.source
+    }
+
+    #[must_use]
+    pub fn login(&self) -> &LoginEnv {
+        &self.login
+    }
+
+    pub(crate) fn binary(&self) -> &Binary {
+        &self.binary
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(path: &str, login: LoginEnv) -> Self {
+        Self {
+            binary: Binary::unchecked(PathBuf::from(path)),
+            version: "1.0.0".to_owned(),
+            commit: None,
+            source: InstallSource::KnownDir,
+            login,
+        }
+    }
+}
+
+pub(crate) fn xdg_env(login: &LoginEnv, config: &ClientConfig) -> Vec<(&'static str, PathBuf)> {
+    let (login_config, login_cache) = match login {
+        LoginEnv::Probed {
+            xdg_config,
+            xdg_cache,
+        } => (xdg_config.as_ref(), xdg_cache.as_ref()),
+        LoginEnv::Unavailable { .. } => (None, None),
+    };
     [
         (
             "XDG_CONFIG_HOME",
-            config
-                .xdg_config_home
-                .clone()
-                .or_else(|| install.login.xdg_config_home.clone()),
+            config.xdg_config_home.as_ref().or(login_config),
         ),
         (
             "XDG_CACHE_HOME",
-            config
-                .xdg_cache_home
-                .clone()
-                .or_else(|| install.login.xdg_cache_home.clone()),
+            config.xdg_cache_home.as_ref().or(login_cache),
         ),
     ]
     .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key, value)))
+    .filter_map(|(key, value)| value.map(|value| (key, value.clone())))
     .collect()
 }
 
@@ -126,92 +188,6 @@ impl Environment {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct ShellProbe {
-    jackin: Option<PathBuf>,
-    login: LoginEnv,
-}
-
-type ProbeCell = Arc<OnceCell<ShellProbe>>;
-
-static SUCCESSFUL_PROBES: Mutex<BTreeMap<PathBuf, ProbeCell>> = Mutex::new(BTreeMap::new());
-
-fn probe_cell(shell: &Path) -> ProbeCell {
-    let mut probes = SUCCESSFUL_PROBES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(probes.entry(shell.to_path_buf()).or_default())
-}
-
-fn absolute(text: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(text.trim());
-    path.is_absolute().then_some(path)
-}
-
-fn parse_probe(stdout: &str) -> ShellProbe {
-    let mut probe = ShellProbe::default();
-    for line in stdout.lines() {
-        if let Some(value) = line.strip_prefix("xdg_config=") {
-            probe.login.xdg_config_home = absolute(value);
-        } else if let Some(value) = line.strip_prefix("xdg_cache=") {
-            probe.login.xdg_cache_home = absolute(value);
-        } else if let Some(value) = line.strip_prefix(JACKIN_PREFIX) {
-            probe.jackin = probe.jackin.take().or_else(|| absolute(value));
-        }
-    }
-    probe
-}
-
-enum ProbeFault {
-    Fatal(ClientError),
-    Unavailable,
-}
-
-async fn probe_login_shell(
-    shell: &Path,
-    cancel: &CancellationToken,
-) -> Result<ShellProbe, ProbeFault> {
-    let args = vec!["-lc".to_owned(), SHELL_SCRIPT.to_owned()];
-    let mut spec = Spec::new(shell.to_path_buf(), args, SHELL_TIMEOUT);
-    spec.grace = SHELL_GRACE;
-    spec.reach = Reach::Leader;
-    match run(&spec, cancel).await {
-        Ok(output) => Ok(parse_probe(&String::from_utf8_lossy(&output.stdout))),
-        Err(ClientError::Cancelled) => Err(ProbeFault::Fatal(ClientError::Cancelled)),
-        Err(ClientError::Timeout { .. }) => {
-            Err(ProbeFault::Fatal(ClientError::LoginShellTimeout {
-                after: SHELL_BOUND,
-            }))
-        }
-        Err(_) => Err(ProbeFault::Unavailable),
-    }
-}
-
-async fn login_probe(
-    environment: &Environment,
-    config: &ClientConfig,
-    cancel: &CancellationToken,
-) -> Result<ShellProbe, ClientError> {
-    let Some(shell) = &environment.login_shell else {
-        return Ok(ShellProbe::default());
-    };
-    let settled = config.binary_override.is_some()
-        && config.xdg_config_home.is_some()
-        && config.xdg_cache_home.is_some();
-    if settled {
-        return Ok(ShellProbe::default());
-    }
-    let cell = probe_cell(shell);
-    match cell
-        .get_or_try_init(|| probe_login_shell(shell, cancel))
-        .await
-    {
-        Ok(probe) => Ok(probe.clone()),
-        Err(ProbeFault::Fatal(error)) => Err(error),
-        Err(ProbeFault::Unavailable) => Ok(ShellProbe::default()),
-    }
-}
-
 fn parse_version(stdout: &str) -> Option<(String, Option<String>)> {
     let rest = stdout
         .strip_suffix('\n')
@@ -233,64 +209,56 @@ fn parse_version(stdout: &str) -> Option<(String, Option<String>)> {
     clean.then(|| (version.to_owned(), commit.map(str::to_owned)))
 }
 
-enum Attempt {
-    Missing,
-    Found(Install),
-    Failed(ClientError),
+struct Candidate {
+    binary: Binary,
+    version: String,
+    commit: Option<String>,
+    source: InstallSource,
 }
 
-fn check_file(path: &Path) -> Result<(), Option<ClientError>> {
-    let not_executable = |reason: &str| {
-        Some(ClientError::NotExecutable {
-            path: path.to_path_buf(),
-            reason: reason.to_owned(),
-        })
-    };
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(None),
-        Err(error) => return Err(not_executable(&error.to_string())),
-    };
-    let mode = metadata.permissions().mode();
-    if !metadata.is_file() {
-        Err(not_executable("not a regular file"))
-    } else if mode & 0o111 == 0 {
-        Err(not_executable("not executable"))
-    } else if mode & 0o022 != 0 {
-        Err(not_executable("writable by group or others"))
-    } else {
-        Ok(())
+impl Candidate {
+    fn install(self, login: LoginEnv) -> Install {
+        Install {
+            binary: self.binary,
+            version: self.version,
+            commit: self.commit,
+            source: self.source,
+            login,
+        }
     }
+}
+
+enum Attempt {
+    Missing,
+    Found(Candidate),
+    Failed(ClientError),
 }
 
 async fn attempt(
     path: &Path,
     source: InstallSource,
-    login: &LoginEnv,
+    config: &ClientConfig,
     cancel: &CancellationToken,
 ) -> Attempt {
-    match check_file(path) {
-        Err(None) => return Attempt::Missing,
-        Err(Some(error)) => return Attempt::Failed(error),
-        Ok(()) => {}
-    }
-    let spec = Spec::new(
-        path.to_path_buf(),
-        vec!["--version".to_owned()],
-        PROBE_TIMEOUT,
-    );
+    let binary = match Binary::check(path) {
+        Ok(binary) => binary,
+        Err(Unusable::Absent) => return Attempt::Missing,
+        Err(Unusable::Refused(error)) => return Attempt::Failed(error),
+    };
+    let mut spec = Spec::new(binary.clone(), vec!["--version".to_owned()], PROBE_TIMEOUT);
+    spec.inherit = Inherit::Allowlist;
+    spec.env = overlay(&LoginEnv::NOTHING, config);
     let output = match run(&spec, cancel).await {
         Ok(output) => output,
         Err(error) => return Attempt::Failed(error),
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     match parse_version(&stdout).filter(|_| output.status.success()) {
-        Some((version, commit)) => Attempt::Found(Install {
-            path: path.to_path_buf(),
+        Some((version, commit)) => Attempt::Found(Candidate {
+            binary,
             version,
             commit,
             source,
-            login: login.clone(),
         }),
         None => Attempt::Failed(ClientError::NotJackin {
             path: path.to_path_buf(),
@@ -300,8 +268,8 @@ async fn attempt(
 }
 
 struct Search<'a> {
+    config: &'a ClientConfig,
     cancel: &'a CancellationToken,
-    login: &'a LoginEnv,
     searched: Vec<PathBuf>,
     failure: Option<ClientError>,
 }
@@ -311,14 +279,14 @@ impl Search<'_> {
         &mut self,
         path: PathBuf,
         source: InstallSource,
-    ) -> Result<Option<Install>, ClientError> {
+    ) -> Result<Option<Candidate>, ClientError> {
         if self.searched.contains(&path) {
             return Ok(None);
         }
-        let found = attempt(&path, source, self.login, self.cancel).await;
+        let found = attempt(&path, source, self.config, self.cancel).await;
         self.searched.push(path);
         match found {
-            Attempt::Found(install) => Ok(Some(install)),
+            Attempt::Found(candidate) => Ok(Some(candidate)),
             Attempt::Missing => Ok(None),
             Attempt::Failed(ClientError::Cancelled) => Err(ClientError::Cancelled),
             Attempt::Failed(error) => {
@@ -360,23 +328,36 @@ pub async fn check(
     })
 }
 
+async fn enrich(
+    candidate: Candidate,
+    environment: &Environment,
+    config: &ClientConfig,
+    cancel: &CancellationToken,
+) -> Result<Install, ClientError> {
+    let login = if config.needs_login_xdg() {
+        login::probe(environment, cancel).await?.login
+    } else {
+        LoginEnv::NOTHING
+    };
+    Ok(candidate.install(login))
+}
+
 pub async fn locate_in(
     environment: &Environment,
     config: &ClientConfig,
     cancel: &CancellationToken,
 ) -> Result<Install, ClientError> {
     config.validate()?;
-    let probe = login_probe(environment, config, cancel).await?;
     if let Some(path) = &config.binary_override {
-        return match attempt(path, InstallSource::Override, &probe.login, cancel).await {
-            Attempt::Found(install) => Ok(install),
+        return match attempt(path, InstallSource::Override, config, cancel).await {
+            Attempt::Found(candidate) => enrich(candidate, environment, config, cancel).await,
             Attempt::Failed(error) => Err(error),
             Attempt::Missing => Err(ClientError::OverrideMissing { path: path.clone() }),
         };
     }
     let mut search = Search {
+        config,
         cancel,
-        login: &probe.login,
         searched: Vec::new(),
         failure: None,
     };
@@ -386,15 +367,16 @@ pub async fn locate_in(
     ];
     for (dirs, source) in sources {
         for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
-            if let Some(install) = search.try_path(dir.join(BINARY), source).await? {
-                return Ok(install);
+            if let Some(candidate) = search.try_path(dir.join(BINARY), source).await? {
+                return enrich(candidate, environment, config, cancel).await;
             }
         }
     }
-    if let Some(path) = probe.jackin.clone()
-        && let Some(install) = search.try_path(path, InstallSource::LoginShell).await?
+    let Probe { login, jackin } = login::probe(environment, cancel).await?;
+    if let Some(path) = jackin
+        && let Some(candidate) = search.try_path(path, InstallSource::LoginShell).await?
     {
-        return Ok(install);
+        return Ok(candidate.install(login));
     }
     Err(search.finish())
 }

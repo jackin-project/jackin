@@ -2,24 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Reach, SNAPSHOT_TIMEOUT, STDERR_CAP, Spec, run, spec};
+use super::{Binary, Inherit, SNAPSHOT_TIMEOUT, STDERR_CAP, Spec, Survivors, Unusable, run, spec};
 use crate::ClientError;
-use crate::locate::{ClientConfig, Install, InstallSource, LoginEnv};
+use crate::locate::{ClientConfig, Install, LoginEnv, ProbeFailure};
 
 const SHORT: Duration = Duration::from_secs(3);
 const BOUND: Duration = Duration::from_secs(20);
+const GRACE_NEVER_REACHED: Duration = Duration::from_secs(3600);
 
 fn sh(body: &str, timeout: Duration, grace: Duration) -> Spec {
     let mut spec = Spec::new(
-        PathBuf::from("/bin/sh"),
+        Binary::check(Path::new("/bin/sh")).expect("sh"),
         vec!["-c".to_owned(), format!("{body}\n:")],
         timeout,
     );
@@ -68,18 +69,16 @@ async fn timeout_returns_after_sigint_when_the_program_exits_on_it() {
         "echo $$ > {}\ntrap 'exit 0' INT\nsleep 30",
         pid_in(dir.path(), "pid")
     );
-    let started = Instant::now();
     let result = timeout(
         BOUND,
         run(
-            &sh(&body, SHORT, Duration::from_secs(5)),
+            &sh(&body, SHORT, GRACE_NEVER_REACHED),
             &CancellationToken::new(),
         ),
     )
     .await
     .expect("bounded");
     assert!(matches!(result, Err(ClientError::Timeout { after }) if after == SHORT));
-    assert!(started.elapsed() < SHORT + Duration::from_secs(4));
     assert!(gone(recorded_pid(dir.path(), "pid").await).await);
 }
 
@@ -126,27 +125,53 @@ async fn timeout_sweeps_descendants_that_outlive_a_leader_that_exited_on_sigint(
 }
 
 #[tokio::test]
-async fn timeout_sweeps_a_grandchild_holding_stdout_after_the_leader_already_exited() {
+async fn a_grandchild_holding_stdout_after_the_leader_exited_zero_gives_the_output_and_is_swept() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "sleep 30 &\necho $! > {}\nexit 0",
+        "sleep 30 &\necho $! > {}\necho out\nexit 0",
         pid_in(dir.path(), "child")
     );
-    let result = timeout(
+    let output = timeout(
         BOUND,
         run(
-            &sh(
-                &body,
-                Duration::from_millis(500),
-                Duration::from_millis(200),
-            ),
+            &sh(&body, BOUND, Duration::from_millis(200)),
             &CancellationToken::new(),
         ),
     )
     .await
-    .expect("bounded");
-    assert!(matches!(result, Err(ClientError::Timeout { .. })));
+    .expect("bounded")
+    .expect("the leader exited 0, so its output stands");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"out\n");
     assert!(gone(recorded_pid(dir.path(), "child").await).await);
+}
+
+#[tokio::test]
+async fn a_chatty_background_job_cannot_keep_a_finished_run_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let body = format!(
+        "(while :; do echo noise; sleep 0.05; done) &\necho $! > {}\necho marker\nexit 0",
+        pid_in(dir.path(), "job")
+    );
+    for survivors in [Survivors::Sweep, Survivors::Spare] {
+        let mut spec = sh(&body, BOUND, Duration::from_millis(200));
+        spec.survivors = survivors;
+        let output = timeout(BOUND + BOUND, run(&spec, &CancellationToken::new()))
+            .await
+            .expect("bounded")
+            .unwrap_or_else(|error| panic!("{survivors:?}: {error:?}"));
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("marker"));
+        let job = recorded_pid(dir.path(), "job").await;
+        if survivors == Survivors::Sweep {
+            assert!(gone(job).await, "a swept run left its job");
+        } else {
+            assert!(alive(job), "a spared run must not signal the job");
+            if let Some(pid) = Pid::from_raw(job) {
+                kill_process(pid, Signal::KILL).unwrap_or_default();
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -176,30 +201,29 @@ async fn cancel_stops_a_program_that_ignores_sigint_after_the_grace() {
 }
 
 #[tokio::test]
-async fn cancel_returns_quickly_when_the_program_exits_on_sigint() {
+async fn cancel_ends_a_program_that_exits_on_sigint_without_waiting_for_the_grace() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "trap 'exit 130' INT\necho $$ > {}\nsleep 30",
-        pid_in(dir.path(), "pid")
+        "trap 'exit 130' INT\nmkfifo {fifo}\necho $$ > {pid}\nread line < {fifo}",
+        fifo = pid_in(dir.path(), "gate"),
+        pid = pid_in(dir.path(), "pid")
     );
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
     let runner = tokio::spawn(async move {
         run(
-            &sh(&body, Duration::from_secs(60), Duration::from_secs(5)),
+            &sh(&body, Duration::from_secs(60), GRACE_NEVER_REACHED),
             &cancel,
         )
         .await
     });
     let pid = recorded_pid(dir.path(), "pid").await;
-    let started = Instant::now();
     trigger.cancel();
     let result = timeout(BOUND, runner)
         .await
         .expect("bounded")
         .expect("join");
     assert!(matches!(result, Err(ClientError::Cancelled)));
-    assert!(started.elapsed() < Duration::from_secs(4));
     assert!(gone(pid).await);
 }
 
@@ -315,30 +339,6 @@ async fn stderr_is_cut_at_its_cap_without_failing_the_run() {
 }
 
 #[tokio::test]
-async fn a_missing_program_is_not_installed_and_a_plain_file_is_not_executable() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let missing = dir.path().join("absent");
-    let result = run(
-        &Spec::new(missing.clone(), Vec::new(), SHORT),
-        &CancellationToken::new(),
-    )
-    .await;
-    assert!(matches!(
-        result,
-        Err(ClientError::NotInstalled { searched }) if searched == vec![missing]
-    ));
-    let plain = dir.path().join("plain");
-    std::fs::write(&plain, "text").expect("write");
-    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    let result = run(
-        &Spec::new(plain, Vec::new(), SHORT),
-        &CancellationToken::new(),
-    )
-    .await;
-    assert!(matches!(result, Err(ClientError::NotExecutable { .. })));
-}
-
-#[tokio::test]
 async fn an_already_cancelled_token_never_starts_the_program() {
     let dir = tempfile::tempdir().expect("tempdir");
     let marker = dir.path().join("started");
@@ -351,57 +351,131 @@ async fn an_already_cancelled_token_never_starts_the_program() {
 }
 
 #[tokio::test]
-async fn leader_reach_returns_without_waiting_for_a_background_job_holding_stdout() {
+async fn a_spared_run_returns_the_output_and_leaves_a_job_that_holds_stdout() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
         "sleep 30 &\necho $! > {}\necho out",
         pid_in(dir.path(), "job")
     );
-    let mut spec = sh(&body, SHORT, Duration::from_secs(5));
-    spec.reach = Reach::Leader;
-    let started = Instant::now();
+    let mut spec = sh(&body, BOUND, Duration::from_secs(5));
+    spec.survivors = Survivors::Spare;
     let output = run(&spec, &CancellationToken::new()).await.expect("output");
     assert_eq!(output.stdout, b"out\n");
-    assert!(started.elapsed() < Duration::from_secs(2));
     let job = recorded_pid(dir.path(), "job").await;
-    assert!(alive(job), "a leader-only run must not signal the job");
+    assert!(alive(job), "a spared run must not signal the job");
     if let Some(pid) = Pid::from_raw(job) {
         kill_process(pid, Signal::KILL).unwrap_or_default();
     }
 }
 
 #[tokio::test]
-async fn leader_reach_bounds_a_hung_leader_without_touching_its_children() {
+async fn a_spared_run_that_times_out_sweeps_the_whole_group() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "trap '' INT\nsleep 4 &\necho $! > {}\nwait",
-        pid_in(dir.path(), "job")
+        "trap '' INT\nsleep 30 &\necho $! > {}\necho $$ > {}\nwait",
+        pid_in(dir.path(), "job"),
+        pid_in(dir.path(), "pid")
     );
     let mut spec = sh(
         &body,
         Duration::from_millis(400),
-        Duration::from_millis(400),
+        Duration::from_millis(200),
     );
-    spec.reach = Reach::Leader;
-    let started = Instant::now();
-    let result = run(&spec, &CancellationToken::new()).await;
+    spec.survivors = Survivors::Spare;
+    let result = timeout(BOUND, run(&spec, &CancellationToken::new()))
+        .await
+        .expect("bounded");
     assert!(matches!(result, Err(ClientError::Timeout { .. })));
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(gone(recorded_pid(dir.path(), "pid").await).await);
+    assert!(gone(recorded_pid(dir.path(), "job").await).await);
+}
+
+#[tokio::test]
+async fn dropping_a_spared_run_in_flight_kills_the_whole_group() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let body = format!(
+        "trap '' INT\nsleep 30 &\necho $! > {}\necho $$ > {}\nwait",
+        pid_in(dir.path(), "job"),
+        pid_in(dir.path(), "pid")
+    );
+    let runner = tokio::spawn(async move {
+        let mut spec = sh(&body, Duration::from_secs(60), Duration::from_secs(5));
+        spec.survivors = Survivors::Spare;
+        run(&spec, &CancellationToken::new()).await
+    });
+    let pid = recorded_pid(dir.path(), "pid").await;
     let job = recorded_pid(dir.path(), "job").await;
-    assert!(alive(job));
-    if let Some(pid) = Pid::from_raw(job) {
-        kill_process(pid, Signal::KILL).unwrap_or_default();
+    runner.abort();
+    assert!(gone(pid).await);
+    assert!(gone(job).await);
+}
+
+#[tokio::test]
+async fn a_spawn_needs_an_absolute_executable_that_nobody_else_can_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("absent");
+    assert!(matches!(Binary::check(&missing), Err(Unusable::Absent)));
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "text").expect("write");
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(matches!(
+        Binary::check(&plain),
+        Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+    ));
+    assert!(matches!(
+        Binary::check(Path::new("sh")),
+        Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+    ));
+    let loose = dir.path().join("loose");
+    std::fs::create_dir(&loose).expect("mkdir");
+    let program = loose.join("tool");
+    std::fs::copy("/bin/sh", &program).expect("copy");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    Binary::check(&program).expect("a private directory is trusted");
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    assert!(matches!(
+        Binary::check(&program),
+        Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+    ));
+}
+
+#[tokio::test]
+async fn an_allowlisted_run_sees_only_the_allowlisted_environment() {
+    let mut spec = sh("env", BOUND, Duration::from_secs(5));
+    spec.inherit = Inherit::Allowlist;
+    spec.env.push(("XDG_CONFIG_HOME", "/xdg/config".into()));
+    let output = run(&spec, &CancellationToken::new()).await.expect("output");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(key, _)| key))
+        .collect();
+    assert!(keys.contains(&"XDG_CONFIG_HOME") && keys.contains(&"NO_COLOR"));
+    let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
+    for key in keys {
+        assert!(
+            ALLOWED.contains(&key) || key.starts_with("LC_") || shell_added.contains(&key),
+            "{key} leaked into the probe environment"
+        );
     }
 }
 
+const ALLOWED: [&str; 11] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TMPDIR",
+    "TERM",
+    "NO_COLOR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+];
+
 fn installed(login: LoginEnv) -> Install {
-    Install {
-        path: PathBuf::from("/usr/local/bin/jackin"),
-        version: "1.0.0".to_owned(),
-        commit: None,
-        source: InstallSource::Override,
-        login,
-    }
+    Install::fixture("/usr/local/bin/jackin", login)
 }
 
 fn xdg(spec: &Spec) -> Vec<(&'static str, String)> {
@@ -413,9 +487,9 @@ fn xdg(spec: &Spec) -> Vec<(&'static str, String)> {
 
 #[test]
 fn the_login_environment_of_the_install_is_passed_to_the_child() {
-    let login = LoginEnv {
-        xdg_config_home: Some("/login/config".into()),
-        xdg_cache_home: Some("/login/cache".into()),
+    let login = LoginEnv::Probed {
+        xdg_config: Some("/login/config".into()),
+        xdg_cache: Some("/login/cache".into()),
     };
     let built = spec(
         &installed(login),
@@ -434,9 +508,9 @@ fn the_login_environment_of_the_install_is_passed_to_the_child() {
 
 #[test]
 fn explicit_config_beats_the_login_environment_per_variable() {
-    let login = LoginEnv {
-        xdg_config_home: Some("/login/config".into()),
-        xdg_cache_home: Some("/login/cache".into()),
+    let login = LoginEnv::Probed {
+        xdg_config: Some("/login/config".into()),
+        xdg_cache: Some("/login/cache".into()),
     };
     let config = ClientConfig {
         binary_override: None,
@@ -455,11 +529,42 @@ fn explicit_config_beats_the_login_environment_per_variable() {
 
 #[test]
 fn no_xdg_source_means_no_xdg_variable() {
+    for login in [
+        LoginEnv::Probed {
+            xdg_config: None,
+            xdg_cache: None,
+        },
+        LoginEnv::Unavailable {
+            reason: ProbeFailure::Timeout,
+        },
+    ] {
+        let built = spec(
+            &installed(login),
+            &ClientConfig::default(),
+            Vec::new(),
+            SNAPSHOT_TIMEOUT,
+        );
+        assert!(built.env.is_empty());
+    }
+}
+
+#[test]
+fn an_unavailable_login_probe_still_lets_explicit_config_through() {
+    let config = ClientConfig {
+        binary_override: None,
+        xdg_config_home: Some("/explicit".into()),
+        xdg_cache_home: None,
+    };
     let built = spec(
-        &installed(LoginEnv::default()),
-        &ClientConfig::default(),
+        &installed(LoginEnv::Unavailable {
+            reason: ProbeFailure::NonZeroExit,
+        }),
+        &config,
         Vec::new(),
         SNAPSHOT_TIMEOUT,
     );
-    assert!(built.env.is_empty());
+    assert_eq!(
+        xdg(&built),
+        vec![("XDG_CONFIG_HOME", "/explicit".to_owned())]
+    );
 }

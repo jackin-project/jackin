@@ -4,6 +4,8 @@
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use jackin_testkit::seed_usage_profile;
+use jackin_usage::accounts::DATABASE_PATH;
 use jackin_usage_client::{
     AccountId, CancellationToken, ClientConfig, ClientError, Install, InstallSource, Label,
     ProviderId, RefreshScope, SUPPORTED_SCHEMA, TerminalAction, check, locate, read_details,
@@ -41,14 +43,46 @@ async fn the_client_locates_the_built_binary_and_reads_an_empty_overview() {
     let root = tempfile::tempdir().expect("tempdir");
     let config = config(root.path());
     let install = installed(&config).await;
-    assert_eq!(install.source, InstallSource::Override);
-    assert!(!install.version.is_empty());
+    assert_eq!(install.source(), InstallSource::Override);
+    assert!(!install.version().is_empty());
     let snapshot = read_overview(&install, &config, &CancellationToken::new())
         .await
         .expect("usage --json exits 4 with a schema 3 document");
     assert!(!snapshot.has_usage);
     assert!(snapshot.accounts.is_empty());
     assert!(!snapshot.providers.is_empty());
+}
+
+#[tokio::test]
+async fn the_xdg_directories_of_the_config_reach_the_binary_through_the_public_reads() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = config(root.path());
+    let database = root.path().join("config/jackin").join(DATABASE_PATH);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let seeded = seed_usage_profile(&database, i64::try_from(now.as_secs()).expect("secs"), true)
+        .expect("seed");
+    let install = installed(&config).await;
+    let cancel = CancellationToken::new();
+    let overview = read_overview(&install, &config, &cancel)
+        .await
+        .expect("overview");
+    assert_eq!(overview.accounts.len(), seeded.len());
+    assert!(overview.has_usage);
+    let refreshed = refresh(
+        &install,
+        &config,
+        &RefreshScope::Account(AccountId::new(ACCOUNT)),
+        &cancel,
+    )
+    .await
+    .expect_err("the account is unknown to the seeded config");
+    assert_eq!(rejected(refreshed), "no matching usage account");
+    let details = read_details(&install, &config, None, &cancel)
+        .await
+        .expect("details");
+    assert_eq!(details.len(), seeded.len());
 }
 
 #[tokio::test]
@@ -183,8 +217,8 @@ async fn check_locates_the_built_binary_and_proves_the_schema_it_reads() {
         .await
         .expect("the built jackin answers usage --json");
     assert_eq!(checked.schema, SUPPORTED_SCHEMA);
-    assert_eq!(checked.install.path, jackin());
-    assert_eq!(checked.install.source, InstallSource::Override);
+    assert_eq!(checked.install.path(), jackin());
+    assert_eq!(checked.install.source(), InstallSource::Override);
 }
 
 #[tokio::test]

@@ -3,29 +3,41 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jackin_usage_client::{
     CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource, LoginEnv,
-    locate_in,
+    ProbeFailure, locate_in,
 };
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use tokio::time::{sleep, timeout};
 
 use super::{jackin, link_jackin, subdir};
 
-const LOGIN: &str = "echo 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'";
+const LOGIN: &str =
+    "echo 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'\necho jackin_probe=end";
+const WATCHDOG: Duration = Duration::from_secs(30);
 
 fn login_env() -> LoginEnv {
-    LoginEnv {
-        xdg_config_home: Some(PathBuf::from("/login/config")),
-        xdg_cache_home: Some(PathBuf::from("/login/cache")),
+    LoginEnv::Probed {
+        xdg_config: Some(PathBuf::from("/login/config")),
+        xdg_cache: Some(PathBuf::from("/login/cache")),
     }
+}
+
+fn unavailable(reason: ProbeFailure) -> LoginEnv {
+    LoginEnv::Unavailable { reason }
+}
+
+fn script(path: &Path, body: &str, mode: u32) {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
 }
 
 fn login_shell(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("login-shell");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write shell");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script(&path, body, 0o755);
     path
 }
 
@@ -38,11 +50,20 @@ fn environment(known: &[&Path], shell: PathBuf) -> Environment {
 }
 
 async fn find(environment: &Environment, config: &ClientConfig) -> Result<Install, ClientError> {
-    locate_in(environment, config, &CancellationToken::new()).await
+    timeout(
+        WATCHDOG,
+        locate_in(environment, config, &CancellationToken::new()),
+    )
+    .await
+    .expect("locate is bounded")
 }
 
 fn runs(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("runs")).map_or(0, |text| text.lines().count())
+}
+
+fn counting(dir: &Path, rest: &str) -> String {
+    format!("echo run >> '{}/runs'\n{rest}", dir.display())
 }
 
 fn recorded_pid(dir: &Path, name: &str) -> Pid {
@@ -50,24 +71,42 @@ fn recorded_pid(dir: &Path, name: &str) -> Pid {
     Pid::from_raw(text.trim().parse().expect("pid")).expect("pid")
 }
 
+async fn gone(pid: Pid) -> bool {
+    for _ in 0..300 {
+        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
+            return true;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+fn known_jackin(root: &Path) -> PathBuf {
+    let known = subdir(root, "known");
+    link_jackin(&known);
+    known
+}
+
 #[tokio::test]
 async fn the_login_shell_runs_once_and_finds_jackin_as_a_last_resort() {
     let root = tempfile::tempdir().expect("tempdir");
     let shell = login_shell(
         root.path(),
-        &format!(
-            "echo run >> '{}/runs'\necho 'alias jackin=x'\necho '/rc/banner/not-jackin'\necho 'jackin_path={}'\n{LOGIN}",
-            root.path().display(),
-            jackin().display()
+        &counting(
+            root.path(),
+            &format!(
+                "echo 'alias jackin=x'\necho '/rc/banner/not-jackin'\necho 'jackin_path={}'\n{LOGIN}",
+                jackin().display()
+            ),
         ),
     );
     let environment = environment(&[], shell);
     let first = find(&environment, &ClientConfig::default())
         .await
         .expect("install");
-    assert_eq!(first.path, jackin());
-    assert_eq!(first.source, InstallSource::LoginShell);
-    assert_eq!(first.login, login_env());
+    assert_eq!(first.path(), jackin());
+    assert_eq!(first.source(), InstallSource::LoginShell);
+    assert_eq!(first.login(), &login_env());
     let second = find(&environment, &ClientConfig::default())
         .await
         .expect("install");
@@ -84,9 +123,9 @@ async fn a_binary_found_in_a_known_directory_still_carries_the_login_shell_envir
     let install = find(&environment(&[&known], shell), &ClientConfig::default())
         .await
         .expect("install");
-    assert_eq!(install.path, expected);
-    assert_eq!(install.source, InstallSource::KnownDir);
-    assert_eq!(install.login, login_env());
+    assert_eq!(install.path(), expected);
+    assert_eq!(install.source(), InstallSource::KnownDir);
+    assert_eq!(install.login(), &login_env());
 }
 
 #[tokio::test]
@@ -100,77 +139,133 @@ async fn an_override_still_carries_the_login_shell_environment() {
     let install = find(&environment(&[], shell), &config)
         .await
         .expect("install");
-    assert_eq!(install.source, InstallSource::Override);
-    assert_eq!(install.login, login_env());
+    assert_eq!(install.source(), InstallSource::Override);
+    assert_eq!(install.login(), &login_env());
 }
 
 #[tokio::test]
-async fn explicit_xdg_with_an_override_leaves_the_login_shell_alone() {
+async fn explicit_xdg_with_a_known_binary_leaves_the_login_shell_alone() {
     let root = tempfile::tempdir().expect("tempdir");
-    let shell = login_shell(
-        root.path(),
-        &format!("echo run >> '{}/runs'\n{LOGIN}", root.path().display()),
-    );
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), &counting(root.path(), LOGIN));
     let config = ClientConfig {
-        binary_override: Some(jackin()),
+        binary_override: None,
         xdg_config_home: Some(root.path().join("config")),
         xdg_cache_home: Some(root.path().join("cache")),
     };
-    let install = find(&environment(&[], shell), &config)
+    let install = find(&environment(&[&known], shell), &config)
         .await
         .expect("install");
-    assert_eq!(install.login, LoginEnv::default());
+    assert_eq!(
+        install.login(),
+        &LoginEnv::Probed {
+            xdg_config: None,
+            xdg_cache: None
+        }
+    );
     assert_eq!(runs(root.path()), 0);
 }
 
 #[tokio::test]
-async fn a_timed_out_probe_is_its_own_error_and_is_not_cached() {
+async fn a_hung_login_shell_never_hides_a_binary_that_discovery_found() {
     let root = tempfile::tempdir().expect("tempdir");
-    let known = subdir(root.path(), "known");
-    link_jackin(&known);
-    let flag = root.path().join("flag");
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), "sleep 30");
+    let environment = environment(&[&known], shell);
+    for config in [
+        ClientConfig::default(),
+        ClientConfig {
+            binary_override: Some(jackin()),
+            ..ClientConfig::default()
+        },
+    ] {
+        let install = find(&environment, &config)
+            .await
+            .expect("a slow rc is not an error");
+        assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
+    }
+}
+
+#[tokio::test]
+async fn a_hung_probe_that_ignores_sigint_still_ends_and_is_unavailable() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), "trap '' INT\nsleep 30");
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("install");
+    assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
+}
+
+#[tokio::test]
+async fn a_timed_out_probe_is_remembered_so_a_hung_rc_is_not_spawned_on_every_call() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let shell = login_shell(root.path(), &counting(root.path(), "sleep 30"));
+    let environment = environment(&[&known], shell);
+    for _ in 0..3 {
+        let install = find(&environment, &ClientConfig::default())
+            .await
+            .expect("install");
+        assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
+    }
+    assert_eq!(runs(root.path()), 1);
+}
+
+#[tokio::test]
+async fn a_timed_out_probe_leaves_no_process_of_the_hung_rc_behind() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let dir = root.path().display();
     let shell = login_shell(
         root.path(),
-        &format!(
-            "if [ -e '{flag}' ]; then\n{LOGIN}\nelse\ntouch '{flag}'\nsleep 6\nfi",
-            flag = flag.display()
-        ),
+        &format!("sleep 30 &\necho $! > '{dir}/a'\nsleep 30 &\necho $! > '{dir}/b'\nwait"),
+    );
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("install");
+    assert_eq!(install.login(), &unavailable(ProbeFailure::Timeout));
+    for name in ["a", "b"] {
+        assert!(
+            gone(recorded_pid(root.path(), name)).await,
+            "{name} survived"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_probe_leaves_no_process_of_the_hung_rc_behind() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let dir = root.path().display();
+    let shell = login_shell(
+        root.path(),
+        &format!("sleep 30 &\necho $! > '{dir}/a'\nwait"),
     );
     let environment = environment(&[&known], shell);
-    let started = Instant::now();
-    let slow = find(&environment, &ClientConfig::default()).await;
-    assert!(
-        matches!(slow, Err(ClientError::LoginShellTimeout { after }) if after == Duration::from_secs(3)),
-        "{slow:?}"
-    );
-    assert!(started.elapsed() < Duration::from_secs(5));
-    let retry = find(&environment, &ClientConfig::default())
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let task =
+        tokio::spawn(
+            async move { locate_in(&environment, &ClientConfig::default(), &cancel).await },
+        );
+    while !root.path().join("a").exists() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    sleep(Duration::from_millis(50)).await;
+    trigger.cancel();
+    let result = timeout(WATCHDOG, task)
         .await
-        .expect("a later locate succeeds once the shell is fast");
-    assert_eq!(retry.login, login_env());
+        .expect("bounded")
+        .expect("join");
+    assert_eq!(result.err(), Some(ClientError::Cancelled));
+    assert!(gone(recorded_pid(root.path(), "a")).await);
 }
 
 #[tokio::test]
-async fn a_hung_probe_that_ignores_sigint_is_bounded_by_three_seconds_in_total() {
+async fn a_background_job_of_the_login_rc_survives_a_successful_probe() {
     let root = tempfile::tempdir().expect("tempdir");
-    let known = subdir(root.path(), "known");
-    link_jackin(&known);
-    let shell = login_shell(root.path(), "trap '' INT\nsleep 8");
-    let started = Instant::now();
-    let result = find(&environment(&[&known], shell), &ClientConfig::default()).await;
-    assert!(matches!(result, Err(ClientError::LoginShellTimeout { .. })));
-    assert!(
-        started.elapsed() < Duration::from_millis(4200),
-        "{:?}",
-        started.elapsed()
-    );
-}
-
-#[tokio::test]
-async fn a_background_job_of_the_login_rc_survives_the_probe_and_locate_returns_at_once() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let known = subdir(root.path(), "known");
-    link_jackin(&known);
+    let known = known_jackin(root.path());
     let shell = login_shell(
         root.path(),
         &format!(
@@ -181,7 +276,7 @@ async fn a_background_job_of_the_login_rc_survives_the_probe_and_locate_returns_
     let install = find(&environment(&[&known], shell), &ClientConfig::default())
         .await
         .expect("install");
-    assert_eq!(install.login, login_env());
+    assert_eq!(install.login(), &login_env());
     let job = recorded_pid(root.path(), "job");
     let survived = test_kill_process(job).is_ok();
     kill_process(job, Signal::KILL).unwrap_or_default();
@@ -189,16 +284,147 @@ async fn a_background_job_of_the_login_rc_survives_the_probe_and_locate_returns_
 }
 
 #[tokio::test]
-async fn an_unusable_login_shell_means_no_login_environment_and_never_hides_jackin() {
+async fn a_chatty_rc_background_job_cannot_hold_a_finished_probe_open() {
     let root = tempfile::tempdir().expect("tempdir");
-    let known = subdir(root.path(), "known");
-    let expected = link_jackin(&known);
-    let install = find(
-        &environment(&[&known], root.path().join("no-such-shell")),
-        &ClientConfig::default(),
-    )
-    .await
-    .expect("install");
-    assert_eq!(install.path, expected);
-    assert_eq!(install.login, LoginEnv::default());
+    let known = known_jackin(root.path());
+    let shell = login_shell(
+        root.path(),
+        &format!(
+            "(while :; do echo noise; sleep 0.05; done) &\necho $! > '{}/job'\n{LOGIN}",
+            root.path().display()
+        ),
+    );
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("install");
+    kill_process(recorded_pid(root.path(), "job"), Signal::KILL).unwrap_or_default();
+    assert_eq!(install.login(), &login_env());
+}
+
+#[tokio::test]
+async fn a_failed_probe_is_unavailable_with_its_reason_and_is_never_cached() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    for (body, reason) in [
+        ("exit 1", ProbeFailure::NonZeroExit),
+        (&format!("{LOGIN}\nexit 3"), ProbeFailure::NonZeroExit),
+        ("echo 'jackin_path=/x/jackin'", ProbeFailure::NoMarker),
+        ("", ProbeFailure::NoMarker),
+    ] {
+        let dir = subdir(root.path(), &format!("shell-{reason:?}-{}", body.len()));
+        let shell = login_shell(&dir, &counting(&dir, body));
+        let environment = environment(&[&known], shell);
+        for _ in 0..2 {
+            let install = find(&environment, &ClientConfig::default())
+                .await
+                .expect("a failed probe never hides jackin");
+            assert_eq!(install.login(), &unavailable(reason), "{body:?}");
+        }
+        assert_eq!(runs(&dir), 2, "{body:?}: a failure must not be cached");
+    }
+}
+
+#[tokio::test]
+async fn a_login_shell_that_cannot_be_trusted_is_not_run() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let loose = subdir(root.path(), "loose");
+    let writable = login_shell(&loose, &counting(&loose, LOGIN));
+    std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    let unwritable_dir = subdir(root.path(), "open-dir");
+    let in_open_dir = login_shell(&unwritable_dir, &counting(&unwritable_dir, LOGIN));
+    std::fs::set_permissions(&unwritable_dir, std::fs::Permissions::from_mode(0o777))
+        .expect("chmod");
+    let relative_dir = subdir(root.path(), "relative");
+    let by_relative_path = login_shell(&relative_dir, &counting(&relative_dir, LOGIN));
+    let relative = PathBuf::from(format!(
+        "{}{}",
+        "../".repeat(40),
+        by_relative_path
+            .display()
+            .to_string()
+            .trim_start_matches('/')
+    ));
+    for (shell, dir) in [
+        (writable, &loose),
+        (in_open_dir, &unwritable_dir),
+        (relative, &relative_dir),
+        (root.path().join("absent"), &root.path().to_path_buf()),
+    ] {
+        let install = find(
+            &environment(&[&known], shell.clone()),
+            &ClientConfig::default(),
+        )
+        .await
+        .expect("install");
+        assert_eq!(
+            install.login(),
+            &unavailable(ProbeFailure::SpawnFailed),
+            "{}",
+            shell.display()
+        );
+        assert_eq!(runs(dir), 0, "{} was run", shell.display());
+    }
+}
+
+#[tokio::test]
+async fn no_login_shell_at_all_is_unavailable_and_never_hides_jackin() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let environment = Environment {
+        known_dirs: vec![known],
+        path_dirs: Vec::new(),
+        login_shell: None,
+    };
+    let install = find(&environment, &ClientConfig::default())
+        .await
+        .expect("install");
+    assert_eq!(install.login(), &unavailable(ProbeFailure::SpawnFailed));
+}
+
+#[tokio::test]
+async fn only_a_path_named_jackin_is_taken_from_the_login_shell() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let other = root.path().join("other");
+    script(&other, "echo 'jackin 1.0.0'", 0o755);
+    let shell = login_shell(
+        root.path(),
+        &format!("echo 'jackin_path={}'\n{LOGIN}", other.display()),
+    );
+    let result = find(&environment(&[], shell), &ClientConfig::default()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotInstalled { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_probes_run_with_an_allowlisted_environment() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let record = root.path().join("env");
+    let shell = login_shell(
+        root.path(),
+        &format!("env > '{}'\n{LOGIN}", record.display()),
+    );
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("install");
+    assert_eq!(install.login(), &login_env());
+    let text = std::fs::read_to_string(&record).expect("env output");
+    let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
+    let allowed = [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM", "NO_COLOR",
+    ];
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(key, _)| key))
+        .collect();
+    assert!(keys.contains(&"PATH"), "{keys:?}");
+    for key in keys {
+        assert!(
+            allowed.contains(&key) || key.starts_with("LC_") || shell_added.contains(&key),
+            "{key} leaked into the login shell probe"
+        );
+    }
 }

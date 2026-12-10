@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use jackin_usage_client::{
@@ -38,9 +39,9 @@ async fn the_override_wins_over_every_other_source() {
     let install = find(&environment(&[&known], &[]), &overriding(chosen.clone()))
         .await
         .expect("install");
-    assert_eq!(install.path, chosen);
-    assert_eq!(install.source, InstallSource::Override);
-    assert!(!install.version.is_empty());
+    assert_eq!(install.path(), chosen);
+    assert_eq!(install.source(), InstallSource::Override);
+    assert!(!install.version().is_empty());
 }
 
 #[tokio::test]
@@ -89,8 +90,8 @@ async fn known_directories_come_before_path_and_keep_their_order() {
     )
     .await
     .expect("install");
-    assert_eq!(found.path, expected);
-    assert_eq!(found.source, InstallSource::KnownDir);
+    assert_eq!(found.path(), expected);
+    assert_eq!(found.source(), InstallSource::KnownDir);
 }
 
 #[tokio::test]
@@ -107,8 +108,8 @@ async fn path_entries_are_used_in_order_and_relative_entries_are_ignored() {
     )
     .await
     .expect("install");
-    assert_eq!(found.path, expected);
-    assert_eq!(found.source, InstallSource::Path);
+    assert_eq!(found.path(), expected);
+    assert_eq!(found.source(), InstallSource::Path);
 }
 
 #[tokio::test]
@@ -130,7 +131,43 @@ async fn candidates_writable_by_group_or_others_are_skipped_and_reported() {
     )
     .await
     .expect("install");
-    assert_eq!(found.path, expected);
+    assert_eq!(found.path(), expected);
+}
+
+#[tokio::test]
+async fn a_candidate_in_a_directory_that_group_or_others_can_write_is_skipped_and_reported() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let open = subdir(root.path(), "open");
+    let safe = subdir(root.path(), "safe");
+    copy_jackin(&open, 0o755);
+    for mode in [0o775, 0o757, 0o777] {
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        let result = find(&environment(&[&open], &[]), &ClientConfig::default()).await;
+        assert!(
+            matches!(result, Err(ClientError::NotExecutable { .. })),
+            "{mode:o}: {result:?}"
+        );
+    }
+    let expected = link_jackin(&safe);
+    let found = find(&environment(&[&open, &safe], &[]), &ClientConfig::default())
+        .await
+        .expect("install");
+    assert_eq!(found.path(), expected);
+}
+
+#[tokio::test]
+async fn a_symlink_into_a_directory_that_others_can_write_is_skipped() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let open = subdir(root.path(), "open");
+    let links = subdir(root.path(), "links");
+    let target = copy_jackin(&open, 0o755);
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    link_to(&links, &target);
+    let result = find(&environment(&[&links], &[]), &ClientConfig::default()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
@@ -170,7 +207,7 @@ async fn a_later_good_candidate_beats_an_earlier_impostor() {
     let found = find(&environment(&[], &[&fake, &real]), &ClientConfig::default())
         .await
         .expect("install");
-    assert_eq!(found.path, expected);
+    assert_eq!(found.path(), expected);
 }
 
 #[tokio::test]
@@ -215,11 +252,10 @@ async fn the_built_binary_reports_the_version_line_the_client_parses() {
     let found = find(&environment(&[], &[]), &overriding(jackin()))
         .await
         .expect("install");
-    assert_eq!(found.source, InstallSource::Override);
+    assert_eq!(found.source(), InstallSource::Override);
     assert!(
         found
-            .commit
-            .as_deref()
+            .commit()
             .is_none_or(|hash| (7..=8).contains(&hash.len()))
     );
 }

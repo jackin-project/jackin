@@ -4,9 +4,10 @@
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use unicode_general_category::{GeneralCategory, get_general_category};
 use uuid::Uuid;
 
-use crate::locate::{ClientConfig, Install, require_absolute, xdg_env};
+use crate::locate::{ClientConfig, Install, xdg_env};
 use crate::{AccountId, ClientError, ProviderId};
 
 const MAX_LABEL_CHARS: usize = 80;
@@ -17,6 +18,16 @@ fn invalid(detail: impl Into<String>) -> ClientError {
     }
 }
 
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            get_general_category(c),
+            GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+                | GeneralCategory::Format
+        )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Label(String);
 
@@ -24,8 +35,10 @@ impl Label {
     pub fn parse(text: &str) -> Result<Self, ClientError> {
         if text.is_empty() {
             Err(invalid("the label is empty"))
-        } else if text.chars().any(char::is_control) {
-            Err(invalid("the label contains a control character"))
+        } else if text.chars().any(unprintable) {
+            Err(invalid(
+                "the label contains a control or invisible formatting character",
+            ))
         } else if text.chars().count() > MAX_LABEL_CHARS {
             Err(invalid(format!(
                 "the label is longer than {MAX_LABEL_CHARS} characters"
@@ -138,13 +151,12 @@ pub fn terminal_script(
     action: &TerminalAction,
 ) -> Result<TerminalScript, ClientError> {
     config.validate()?;
-    require_absolute("the jackin install path", &install.path)?;
     let mut env = String::new();
-    for (key, value) in xdg_env(install, config) {
+    for (key, value) in xdg_env(install.login(), config) {
         let value = printable(&value, "XDG directory")?;
         env.push_str(&format!("{key}={} ", quote(value)));
     }
-    let path = printable(&install.path, "jackin path")?;
+    let path = printable(install.path(), "jackin path")?;
     let (verb, words) = arguments(action);
     let command = format!("{} {}", quote(path), words.join(" "));
     Ok(TerminalScript {
@@ -153,3 +165,6 @@ pub fn terminal_script(
         display_command: format!("{env}{command}"),
     })
 }
+
+#[cfg(test)]
+mod tests;

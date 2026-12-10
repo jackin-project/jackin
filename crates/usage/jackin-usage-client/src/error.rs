@@ -60,8 +60,6 @@ pub enum ClientError {
     Failed { code: i32, stderr: String },
     #[error("jackin did not finish within {}", seconds(.after))]
     Timeout { after: Duration },
-    #[error("the login shell did not finish within {}", seconds(.after))]
-    LoginShellTimeout { after: Duration },
     #[error("the jackin request was cancelled")]
     Cancelled,
     #[error("jackin output exceeded {limit} bytes")]

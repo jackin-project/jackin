@@ -1,28 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(test)]
-
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use jackin_usage_client::{
-    AccountId, ClientConfig, ClientError, Install, InstallSource, Label, LoginEnv, ProviderId,
-    TerminalAction, terminal_script,
-};
 use uuid::Uuid;
+
+use crate::{
+    AccountId, ClientConfig, ClientError, Install, Label, LoginEnv, ProviderId, TerminalAction,
+    terminal_script,
+};
 
 const ACCOUNT: Uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
 const ID: &str = "12345678-9abc-def0-1234-56789abcdef0";
 
 fn install(path: &str) -> Install {
-    Install {
-        path: PathBuf::from(path),
-        version: "1.0.0".to_owned(),
-        commit: None,
-        source: InstallSource::KnownDir,
-        login: LoginEnv::default(),
-    }
+    Install::fixture(
+        path,
+        LoginEnv::Probed {
+            xdg_config: None,
+            xdg_cache: None,
+        },
+    )
 }
 
 fn account() -> AccountId {
@@ -151,7 +150,22 @@ fn unicode_labels_are_kept_verbatim_inside_the_quotes() {
 
 #[test]
 fn labels_with_control_characters_empty_or_too_long_are_rejected() {
-    for text in ["a\nb", "a\rb", "tab\there", "esc\u{1b}[0m", "nul\0", ""] {
+    for text in [
+        "a\nb",
+        "a\rb",
+        "tab\there",
+        "esc\u{1b}[0m",
+        "nul\0",
+        "",
+        "line\u{2028}separator",
+        "paragraph\u{2029}separator",
+        "bidi\u{202e}override",
+        "isolate\u{2066}x",
+        "zero\u{200b}width",
+        "joiner\u{200d}x",
+        "bom\u{feff}x",
+        "soft\u{00ad}hyphen",
+    ] {
         assert!(
             matches!(Label::parse(text), Err(ClientError::InvalidAction { .. })),
             "{text:?}"
@@ -187,7 +201,7 @@ fn run(script: &Path, dir: &Path) -> std::process::ExitStatus {
 
 const HOSTILE: &str = "'; touch pwned #  \"$HOME\" `id` $(id) -rf";
 
-fn rename_hostile(path: &str) -> jackin_usage_client::TerminalScript {
+fn rename_hostile(path: &str) -> crate::TerminalScript {
     terminal_script(
         &install(path),
         &ClientConfig::default(),
@@ -269,11 +283,13 @@ fn the_script_and_the_display_command_carry_the_explicit_xdg_directories() {
 
 #[test]
 fn the_login_shell_directories_fill_what_the_config_leaves_out() {
-    let mut install = install("/usr/local/bin/jackin");
-    install.login = LoginEnv {
-        xdg_config_home: Some(PathBuf::from("/login/config")),
-        xdg_cache_home: Some(PathBuf::from("/login/cache")),
-    };
+    let install = Install::fixture(
+        "/usr/local/bin/jackin",
+        LoginEnv::Probed {
+            xdg_config: Some(PathBuf::from("/login/config")),
+            xdg_cache: Some(PathBuf::from("/login/cache")),
+        },
+    );
     let config = ClientConfig {
         xdg_cache_home: Some(PathBuf::from("/own/cache")),
         ..ClientConfig::default()
@@ -321,11 +337,7 @@ fn the_shell_hands_the_quoted_xdg_directories_to_the_program() {
 }
 
 #[test]
-fn a_relative_install_path_or_a_relative_config_path_is_refused() {
-    assert!(matches!(
-        terminal_script(&install("jackin"), &ClientConfig::default(), &remove()),
-        Err(ClientError::InvalidConfig { .. })
-    ));
+fn a_relative_config_path_is_refused() {
     for config in [
         ClientConfig {
             binary_override: Some(PathBuf::from("jackin")),

@@ -1381,7 +1381,7 @@ mod containers {
     }
 
     #[test]
-    fn non_literal_command_new_is_allowed_in_xtask_the_session_host_file_the_jackin_process_main_file_and_the_usage_client_runner_only()
+    fn non_literal_command_new_is_allowed_in_xtask_the_session_host_file_the_jackin_process_main_file_and_the_usage_client_spawn_file_only()
     -> TestResult {
         let tool = text(&[
             "fn a() {",
@@ -1411,6 +1411,7 @@ mod containers {
             ("crates/jackin/tests/process/main.rs", tests),
             ("crates/jackin/tests/process/other.rs", tests),
             ("crates/jackin/tests/cli/main.rs", tests),
+            ("crates/usage/jackin-usage-client/src/run/spawn.rs", session),
             ("crates/usage/jackin-usage-client/src/run.rs", session),
             ("crates/usage/jackin-usage-client/src/locate.rs", session),
         ])?;
@@ -1430,6 +1431,11 @@ mod containers {
                 at(
                     CiStep::Containers,
                     "crates/usage/jackin-usage-client/src/locate.rs",
+                    2
+                ),
+                at(
+                    CiStep::Containers,
+                    "crates/usage/jackin-usage-client/src/run.rs",
                     2
                 ),
                 at(CiStep::Containers, "crates/xtask/src/tool.rs", 4),

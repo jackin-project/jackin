@@ -5,56 +5,61 @@ use std::ffi::OsString;
 use std::future::pending;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
-use tokio::time::{Instant, sleep};
+use tokio::process::Child;
+use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use crate::locate::{ClientConfig, Install, require_absolute, xdg_env};
+use crate::locate::{ClientConfig, Install, LoginEnv, xdg_env};
 use crate::{
     AccountDetails, AccountId, ClientError, ProviderId, Snapshot, decode_details, decode_snapshot,
 };
+
+mod spawn;
+
+pub(crate) use spawn::{Binary, Inherit, Unusable};
 
 pub(crate) const STDOUT_CAP: usize = 16 * 1024 * 1024;
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
-const DRAIN_IDLE: Duration = Duration::from_millis(100);
+pub(crate) const DRAIN: Duration = Duration::from_millis(250);
 const CHUNK: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
-    Group,
-    Leader,
+pub(crate) enum Survivors {
+    Sweep,
+    Spare,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Spec {
-    pub(crate) program: PathBuf,
+    pub(crate) program: Binary,
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(&'static str, OsString)>,
+    pub(crate) inherit: Inherit,
     pub(crate) timeout: Duration,
     pub(crate) grace: Duration,
     pub(crate) stdout_cap: usize,
-    pub(crate) reach: Reach,
+    pub(crate) survivors: Survivors,
 }
 
 impl Spec {
-    pub(crate) fn new(program: PathBuf, args: Vec<String>, timeout: Duration) -> Self {
+    pub(crate) fn new(program: Binary, args: Vec<String>, timeout: Duration) -> Self {
         Self {
             program,
             args,
             env: Vec::new(),
+            inherit: Inherit::Everything,
             timeout,
             grace: GRACE,
             stdout_cap: STDOUT_CAP,
-            reach: Reach::Group,
+            survivors: Survivors::Sweep,
         }
     }
 }
@@ -82,23 +87,16 @@ enum Stop {
 #[derive(Debug)]
 struct Group {
     pgid: Pid,
-    reach: Reach,
+    spared: bool,
 }
 
 impl Group {
     fn signal(&self, signal: Signal) -> bool {
-        match self.reach {
-            Reach::Group => kill_process_group(self.pgid, signal),
-            Reach::Leader => kill_process(self.pgid, signal),
-        }
-        .is_ok()
+        kill_process_group(self.pgid, signal).is_ok()
     }
 
     fn lingering(&self) -> bool {
-        match self.reach {
-            Reach::Group => !matches!(test_kill_process_group(self.pgid), Err(Errno::SRCH)),
-            Reach::Leader => false,
-        }
+        !self.spared && !matches!(test_kill_process_group(self.pgid), Err(Errno::SRCH))
     }
 }
 
@@ -110,17 +108,17 @@ impl Drop for Group {
     }
 }
 
-fn spawn_error(spec: &Spec, error: &io::Error) -> ClientError {
+fn spawn_error(program: &Binary, error: &io::Error) -> ClientError {
     match error.kind() {
         io::ErrorKind::NotFound => ClientError::NotInstalled {
-            searched: vec![spec.program.clone()],
+            searched: vec![program.path().to_path_buf()],
         },
         io::ErrorKind::PermissionDenied => ClientError::NotExecutable {
-            path: spec.program.clone(),
+            path: program.path().to_path_buf(),
             reason: error.to_string(),
         },
         _ => ClientError::Internal {
-            detail: format!("spawning {}: {error}", spec.program.display()),
+            detail: format!("spawning {}: {error}", program.path().display()),
         },
     }
 }
@@ -131,11 +129,7 @@ fn internal(detail: &str, error: &io::Error) -> ClientError {
     }
 }
 
-async fn collect(
-    child: &mut Child,
-    stdout_cap: usize,
-    drain: Option<Duration>,
-) -> Result<Output, Fault> {
+async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> {
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Fault::Io(io::Error::other("child pipes are missing")));
     };
@@ -144,9 +138,9 @@ async fn collect(
     let mut out_chunk = [0_u8; CHUNK];
     let mut err_chunk = [0_u8; CHUNK];
     let (mut out_open, mut err_open) = (true, true);
-    let mut status = None;
+    let mut exited: Option<(ExitStatus, Instant)> = None;
     loop {
-        if let Some(status) = status
+        if let Some((status, _)) = exited
             && !out_open
             && !err_open
         {
@@ -156,7 +150,6 @@ async fn collect(
                 stderr,
             });
         }
-        let idle = drain.filter(|_| status.is_some());
         tokio::select! {
             read = out.read(&mut out_chunk), if out_open => {
                 let read = read.map_err(Fault::Io)?;
@@ -178,16 +171,16 @@ async fn collect(
                     stderr.extend_from_slice(&err_chunk[..room]);
                 }
             }
-            waited = child.wait(), if status.is_none() => {
-                status = Some(waited.map_err(Fault::Io)?);
+            waited = child.wait(), if exited.is_none() => {
+                exited = Some((waited.map_err(Fault::Io)?, Instant::now() + DRAIN));
             }
             () = async {
-                match idle {
-                    Some(idle) => sleep(idle).await,
+                match exited {
+                    Some((_, deadline)) => sleep_until(deadline).await,
                     None => pending().await,
                 }
             } => {
-                if let Some(status) = status {
+                if let Some((status, _)) = exited {
                     return Ok(Output { status, stdout, stderr });
                 }
             }
@@ -222,19 +215,8 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
     if cancel.is_cancelled() {
         return Err(ClientError::Cancelled);
     }
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    for (key, value) in &spec.env {
-        command.env(key, value);
-    }
-    let mut child = command.spawn().map_err(|error| spawn_error(spec, &error))?;
+    let mut child = spawn::spawn(&spec.program, &spec.args, spec.inherit, &spec.env)
+        .map_err(|error| spawn_error(&spec.program, &error))?;
     let pgid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -242,13 +224,12 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         .ok_or_else(|| ClientError::Internal {
             detail: "the child has no process id".to_owned(),
         })?;
-    let group = Group {
+    let mut group = Group {
         pgid,
-        reach: spec.reach,
+        spared: false,
     };
-    let drain = (spec.reach == Reach::Leader).then_some(DRAIN_IDLE);
     let stop = {
-        let finished = collect(&mut child, spec.stdout_cap, drain);
+        let finished = collect(&mut child, spec.stdout_cap);
         tokio::select! {
             result = finished => Stop::Finished(result),
             () = cancel.cancelled() => Stop::Cancelled,
@@ -256,7 +237,10 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         }
     };
     match stop {
-        Stop::Finished(Ok(output)) => Ok(output),
+        Stop::Finished(Ok(output)) => {
+            group.spared = spec.survivors == Survivors::Spare;
+            Ok(output)
+        }
         Stop::Finished(Err(fault)) => {
             terminate(&mut child, &group, spec.grace).await;
             Err(match fault {
@@ -345,12 +329,16 @@ pub(crate) fn spec(
     args: Vec<String>,
     timeout: Duration,
 ) -> Spec {
-    let mut spec = Spec::new(install.path.clone(), args, timeout);
-    spec.env = xdg_env(install, config)
+    let mut spec = Spec::new(install.binary().clone(), args, timeout);
+    spec.env = overlay(install.login(), config);
+    spec
+}
+
+pub(crate) fn overlay(login: &LoginEnv, config: &ClientConfig) -> Vec<(&'static str, OsString)> {
+    xdg_env(login, config)
         .into_iter()
         .map(|(key, value)| (key, value.into_os_string()))
-        .collect();
-    spec
+        .collect()
 }
 
 async fn invoke<T>(
@@ -362,7 +350,6 @@ async fn invoke<T>(
     decode: impl FnOnce(&[u8]) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
     config.validate()?;
-    require_absolute("the jackin install path", &install.path)?;
     let output = run(&spec(install, config, args, timeout), cancel).await?;
     classify(output.status, &output.stdout, &output.stderr, decode)
 }

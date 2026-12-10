@@ -13,7 +13,8 @@ pub use action::{Label, TerminalAction, TerminalScript, terminal_script};
 pub use decode::{decode_details, decode_snapshot};
 pub use error::ClientError;
 pub use locate::{
-    Check, ClientConfig, Environment, Install, InstallSource, LoginEnv, check, locate, locate_in,
+    Check, ClientConfig, Environment, Install, InstallSource, LoginEnv, ProbeFailure, check,
+    locate, locate_in,
 };
 pub use model::*;
 pub use run::{RefreshScope, read_details, read_overview, refresh};
