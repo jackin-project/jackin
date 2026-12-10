@@ -70,11 +70,12 @@ function log(message: string): void {
 }
 
 export type PolicyBase =
-  | { kind: "checkout" }
+  | { kind: "before"; sha: string }
   | { kind: "branch"; branch: string }
   | { kind: "local" };
 
 interface Environment {
+  ci: boolean;
   eventName: string | undefined;
   baseRef: string | undefined;
   ref: string | undefined;
@@ -92,7 +93,11 @@ async function eventPayload(path: string | undefined): Promise<unknown> {
   if (path === undefined || path === "") {
     throw new Error("GITHUB_EVENT_PATH is not set, so the event payload cannot be read");
   }
-  return JSON.parse(await readFile(path, "utf8"));
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    throw new Error(`the event payload ${path} is unreadable or malformed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function stringField(payload: unknown, ...keys: string[]): string | null {
@@ -106,34 +111,47 @@ function stringField(payload: unknown, ...keys: string[]): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+/**
+ * The default branch comes from `origin/HEAD` when the clone has it, else from the event payload.
+ * Anything else throws: guessing a branch name would let a run read its policy from the wrong ref.
+ */
 async function defaultBranch(payloadPath: string | undefined): Promise<string> {
   const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   if (head.code === 0 && head.stdout.trim().startsWith("origin/")) {
     return usableBranch(head.stdout.trim().slice("origin/".length), "origin/HEAD");
   }
-  if (payloadPath !== undefined && payloadPath !== "") {
-    try {
-      const fromPayload = stringField(await eventPayload(payloadPath), "repository", "default_branch");
-      if (fromPayload !== null) {
-        return usableBranch(fromPayload, "repository.default_branch");
-      }
-    } catch {
-      // The payload is optional here; the fixed default below applies.
-    }
+  const fromPayload = stringField(await eventPayload(payloadPath), "repository", "default_branch");
+  if (fromPayload === null) {
+    throw new Error("origin/HEAD is unset and the event payload has no repository.default_branch, so the default branch is unknown (git remote set-head origin --auto)");
   }
-  return "main";
+  return usableBranch(fromPayload, "repository.default_branch");
+}
+
+const COMMIT_ID = /^[0-9a-f]{40}$/;
+
+async function pushedFrom(payloadPath: string | undefined): Promise<string> {
+  const before = stringField(await eventPayload(payloadPath), "before");
+  if (before === null || !COMMIT_ID.test(before) || /^0+$/.test(before)) {
+    throw new Error(`a push event payload has no usable "before" commit (${JSON.stringify(before)}), so the policy base is unknown`);
+  }
+  return before;
 }
 
 /**
- * Chooses where the scan policy comes from. Every CI event reads it from a trusted branch:
- * pull_request from its base, merge_group from the queue's base, a push to the default branch
- * from the checkout itself, and every other event (workflow_dispatch, schedule, a push to another
- * branch, ...) from the default branch. A run with no GITHUB_EVENT_NAME is local and reads the
- * working tree. An event whose base cannot be determined throws, so the scan fails closed.
+ * Chooses where the scan policy and the ignore-gate base come from. Every CI event reads them from
+ * a ref that the commits under scan do not control: pull_request from its base branch, merge_group
+ * from the queue's base, a push to the default branch from the commit it replaced (the payload
+ * `before`), and every other event (workflow_dispatch, schedule, a push to another branch) from the
+ * default branch. CI is GITHUB_ACTIONS, CI or a GITHUB_EVENT_NAME; there a missing event name, an
+ * unreadable payload or an undeterminable base throws, so the scan fails closed. Only a run with
+ * none of those is local and reads the working tree.
  */
 export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
-  if (env.eventName === undefined || env.eventName === "") {
+  if (!env.ci) {
     return { kind: "local" };
+  }
+  if (env.eventName === undefined || env.eventName === "") {
+    throw new Error("this is a CI run (GITHUB_ACTIONS or CI is set) but GITHUB_EVENT_NAME is not, so the policy base is unknown");
   }
   switch (env.eventName) {
     case "pull_request":
@@ -146,19 +164,31 @@ export async function choosePolicyBase(env: Environment): Promise<PolicyBase> {
       }
       return { kind: "branch", branch: usableBranch(baseRef.replace(/^refs\/heads\//, ""), "merge_group.base_ref") };
     }
-    default: {
+    case "push": {
+      if (env.ref === undefined || env.ref === "") {
+        throw new Error("a push run has no GITHUB_REF, so it cannot tell a push to the default branch from another push");
+      }
       const main = await defaultBranch(env.eventPath);
-      if (env.eventName === "push" && env.ref === `refs/heads/${main}`) {
-        return { kind: "checkout" };
+      if (env.ref === `refs/heads/${main}`) {
+        return { kind: "before", sha: await pushedFrom(env.eventPath) };
       }
       return { kind: "branch", branch: main };
     }
+    default:
+      return { kind: "branch", branch: await defaultBranch(env.eventPath) };
   }
 }
 
 export interface PolicyRef {
   sha: string | null;
   description: string;
+  /** True when the base is the commit a push to the default branch replaced: the bootstrap fallback may read it. */
+  replacedTip: boolean;
+}
+
+function inCi(): boolean {
+  const set = (name: string): boolean => (process.env[name] ?? "") !== "";
+  return set("GITHUB_ACTIONS") || set("CI") || set("GITHUB_EVENT_NAME");
 }
 
 export async function preparePolicyRef(): Promise<PolicyRef> {
@@ -168,9 +198,10 @@ export async function preparePolicyRef(): Promise<PolicyRef> {
   }
   const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
   if (explicit !== "") {
-    return { sha: await resolveCommit(explicit), description: `SECRETS_POLICY_REF=${explicit}` };
+    return { sha: await resolveCommit(explicit), description: `SECRETS_POLICY_REF=${explicit}`, replacedTip: false };
   }
   const chosen = await choosePolicyBase({
+    ci: inCi(),
     eventName: process.env.GITHUB_EVENT_NAME,
     baseRef: process.env.GITHUB_BASE_REF,
     ref: process.env.GITHUB_REF,
@@ -178,15 +209,24 @@ export async function preparePolicyRef(): Promise<PolicyRef> {
   });
   switch (chosen.kind) {
     case "local":
-      return { sha: null, description: "local run, the working tree" };
-    case "checkout":
-      return { sha: head, description: `${process.env.GITHUB_EVENT_NAME} on the default branch, the checkout` };
+      return { sha: null, description: "local run, the working tree", replacedTip: false };
+    case "before": {
+      if ((await git(["cat-file", "-e", `${chosen.sha}^{commit}`])).code !== 0) {
+        await git(["fetch", "--no-tags", "origin", chosen.sha]);
+      }
+      return {
+        sha: await resolveCommit(chosen.sha),
+        description: "push to the default branch reads the policy from the commit the push replaced",
+        replacedTip: true,
+      };
+    }
     case "branch": {
       const ref = `refs/remotes/origin/${chosen.branch}`;
       await mustGit(["fetch", "--no-tags", "origin", `+refs/heads/${chosen.branch}:${ref}`]);
       return {
         sha: await resolveCommit(ref),
         description: `${process.env.GITHUB_EVENT_NAME} reads the policy from origin/${chosen.branch}`,
+        replacedTip: false,
       };
     }
   }
@@ -228,25 +268,36 @@ async function workingText(file: string): Promise<string | null> {
   }
 }
 
-async function policyText(file: PolicyFile, sha: string | null): Promise<string> {
-  if (sha === null) {
-    return (await workingText(file)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
+interface AppliedPolicy {
+  /** The text of each policy file exactly as the scans and the stale checks read it. */
+  files: Record<PolicyFile, string>;
+  /** The ignore text of the `dir` scans of each tool; they differ only in the bootstrap fallback. */
+  gitleaksDir: string;
+  betterleaksDir: string;
+  bootstrap: boolean;
+}
+
+async function sourceText(file: PolicyFile, ref: PolicyRef): Promise<string | null> {
+  return ref.sha === null ? workingText(file) : baseText(ref.sha, file);
+}
+
+async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
+  const files = {} as Record<PolicyFile, string>;
+  for (const file of POLICY_FILES) {
+    files[file] = (await sourceText(file, ref)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
   }
-  const found = await baseText(sha, file);
-  if (found !== null) {
-    return found;
+  const { sha } = ref;
+  if (sha === null || (await baseText(sha, ".gitleaks-dir-ignore")) !== null) {
+    return { files, gitleaksDir: files[".gitleaks-dir-ignore"], betterleaksDir: files[".gitleaks-dir-ignore"], bootstrap: false };
   }
-  if (file === ".gitleaks-dir-ignore") {
-    if (!(await isDefaultBranchTip(sha))) {
-      throw new Error(
-        `the policy base ${sha} has no .gitleaks-dir-ignore and is not the default branch tip; refusing the bootstrap fallback`,
-      );
-    }
-    log("bootstrap: the default branch has no .gitleaks-dir-ignore yet; the dir scans use its .gitleaksignore and .betterleaksignore, which served them before the split");
-    const before = [".gitleaksignore", ".betterleaksignore"];
-    return (await Promise.all(before.map((name) => baseText(sha, name)))).map((text) => text ?? "").join("\n");
+  if (!ref.replacedTip && !(await isDefaultBranchTip(sha))) {
+    throw new Error(
+      `the policy base ${sha} has no .gitleaks-dir-ignore and is not the default branch tip; refusing the bootstrap fallback`,
+    );
   }
-  return file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "";
+  log("bootstrap: the default branch has no .gitleaks-dir-ignore yet; the gitleaks dir scan uses its .gitleaksignore and the betterleaks dir scan uses its .gitleaksignore and .betterleaksignore, which served them before the split");
+  const gitleaksDir = files[".gitleaksignore"];
+  return { files, gitleaksDir, betterleaksDir: `${gitleaksDir}\n${files[".betterleaksignore"]}`, bootstrap: true };
 }
 
 function entries(text: string): { line: number; entry: string }[] {
@@ -353,7 +404,8 @@ async function kingfisherFingerprints(
 export async function scan(): Promise<number> {
   const root = await mustGit(["rev-parse", "--show-toplevel"]);
   process.chdir(root);
-  const { sha, description } = await preparePolicyRef();
+  const ref = await preparePolicyRef();
+  const { sha, description } = ref;
   const head = await mustGit(["rev-parse", "HEAD"]);
   const gitDir = await mustGit(["rev-parse", "--absolute-git-dir"]);
   log(`policy files: ${sha ?? "the working tree"} (${description})`);
@@ -369,11 +421,17 @@ export async function scan(): Promise<number> {
     const policy = join(work, "policy");
     const tree = join(work, "tree");
     const empty = join(work, "empty");
-    await Promise.all([policy, empty].map((dir) => mkdir(dir)));
+    const dirIgnore = join(work, "dir-ignore");
+    await Promise.all([policy, empty, dirIgnore].map((dir) => mkdir(dir)));
     const gitleaksConfig = join(policy, ".gitleaks.toml");
+    const applied = await appliedPolicy(ref);
     for (const file of POLICY_FILES) {
-      await writeFile(join(policy, file), await policyText(file, sha));
+      await writeFile(join(policy, file), applied.files[file]);
     }
+    const gitleaksDirIgnore = join(dirIgnore, "gitleaks");
+    const betterleaksDirIgnore = join(dirIgnore, "betterleaks");
+    await writeFile(gitleaksDirIgnore, applied.gitleaksDir);
+    await writeFile(betterleaksDirIgnore, applied.betterleaksDir);
     await mustGit(["worktree", "prune"]);
     const indexTree = await mustGit(["write-tree"]);
     await mustGit(["worktree", "add", "--detach", "--no-checkout", tree, "HEAD"]);
@@ -384,10 +442,6 @@ export async function scan(): Promise<number> {
     for (const file of POLICY_FILES) {
       await refuseSymlink(join(tree, file));
     }
-    const treeText = async (file: PolicyFile): Promise<string> =>
-      (await workingText(join(tree, file))) ?? "";
-    const dirIgnoreText = await treeText(".gitleaks-dir-ignore");
-    const baselineText = await treeText(".kingfisher-baseline.yml");
     for (const file of POLICY_FILES) {
       await rm(join(tree, file), { force: true });
     }
@@ -398,7 +452,7 @@ export async function scan(): Promise<number> {
     const scans: { label: string; command: string[]; cwd: string }[] = [
       {
         label: "gitleaks dir",
-        command: ["gitleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", join(policy, ".gitleaks-dir-ignore")],
+        command: ["gitleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", gitleaksDirIgnore],
         cwd: tree,
       },
       {
@@ -408,7 +462,7 @@ export async function scan(): Promise<number> {
       },
       {
         label: "betterleaks dir",
-        command: ["betterleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", join(policy, ".gitleaks-dir-ignore")],
+        command: ["betterleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", betterleaksDirIgnore],
         cwd: tree,
       },
       {
@@ -435,7 +489,7 @@ export async function scan(): Promise<number> {
       }
     }
 
-    const dirEntries = entries(dirIgnoreText);
+    const dirEntries = applied.bootstrap ? [] : entries(applied.files[".gitleaks-dir-ignore"]);
     if (dirEntries.length > 0) {
       log("checking .gitleaks-dir-ignore against the current dir findings");
       const found = new Set([
@@ -447,7 +501,7 @@ export async function scan(): Promise<number> {
       }
     }
 
-    const baseline = baselineEntries(baselineText);
+    const baseline = baselineEntries(applied.files[".kingfisher-baseline.yml"]);
     if (baseline.length > 0) {
       log("checking .kingfisher-baseline.yml against the current findings");
       const found = new Set([

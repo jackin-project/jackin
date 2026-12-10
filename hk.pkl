@@ -60,8 +60,8 @@ hooks {
   ["security-audit"] {
     steps {
       ["kingfisher-history"] { check = "mise exec --locked -- kingfisher scan . --git-history full --confidence low --no-ignore --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
-      ["betterleaks-history"] { check = "mise exec --locked -- betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact" }
-      ["gitleaks-history"] { check = "mise exec --locked -- gitleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --no-banner" }
+      ["betterleaks-history"] { check = "mise exec --locked -- betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m --full-history --all\"" }
+      ["gitleaks-history"] { check = "mise exec --locked -- gitleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --no-banner --log-opts=\"-m --full-history --all\"" }
     }
   }
 }

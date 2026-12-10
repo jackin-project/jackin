@@ -15,9 +15,9 @@
 #   - prose in Markdown documentation mentioning password, no literal value
 #   - test fixture: placeholder token/URI (ghp_xxx) in unit tests
 # Refreshed 2026-11-03 with --manage-baseline in a clean clone. Each finding has two entries: the working-tree path (./crates/...) and the git and staged path (crates/...).
-# Kingfisher fingerprints carry no commit id. Pull request runs of `mise run check:secrets-scan` read this file from the base ref, never from the pull request,
+# Kingfisher fingerprints carry no commit id. Every CI event of `mise run check:secrets-scan` reads this file from a ref the scanned commits do not control, never from those commits,
 # and the scan fails on an entry that matches no finding in the current tree or history, so a fingerprint cannot be listed before its finding exists.
-# Owner review is required (.github/CODEOWNERS).
+# Owner review is requested through .github/CODEOWNERS and is enforced only once the protect-main ruleset requires code-owner review.
 version: 2
 fingerprint_algorithm: kingfisher-v1
 repositories:
