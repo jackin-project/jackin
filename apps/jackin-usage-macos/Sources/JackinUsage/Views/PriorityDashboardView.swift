@@ -8,11 +8,12 @@ struct PriorityDashboardView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverState.self) private var popover
+    @Environment(\.concealsAccountNames) private var concealsAccountNames
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             PriorityBoardList(
-                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date),
+                board: dataStore.priorityBoard(in: layout.displayGroups, now: context.date, concealingAccounts: concealsAccountNames),
                 now: context.date,
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
