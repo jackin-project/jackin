@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::num::NonZeroU32;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use jackin_testkit::seed_usage_profile;
 use jackin_usage::accounts::DATABASE_PATH;
@@ -14,26 +13,9 @@ use jackin_usage_client::{
 };
 use uuid::Uuid;
 
-use super::{jackin, subdir};
+use super::sandboxed;
 
 const ACCOUNT: Uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
-
-fn sandboxed(root: &Path) -> PathBuf {
-    let home = subdir(root, "home");
-    let bin = subdir(root, "bin");
-    let path = bin.join("jackin");
-    let body = format!(
-        "#!/bin/sh\nexec /usr/bin/env -i PATH=/usr/bin:/bin HOME='{home}' /bin/sh -c '\
-[ -n \"$1\" ] && export XDG_CONFIG_HOME=\"$1\"; \
-[ -n \"$2\" ] && export XDG_CACHE_HOME=\"$2\"; \
-shift 2; exec \"$@\"' sh \"${{XDG_CONFIG_HOME-}}\" \"${{XDG_CACHE_HOME-}}\" '{real}' \"$@\"\n",
-        home = home.display(),
-        real = jackin().display(),
-    );
-    std::fs::write(&path, body).expect("write wrapper");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    path
-}
 
 fn config(root: &Path) -> ClientConfig {
     ClientConfig {

@@ -4,14 +4,16 @@
 mod action;
 mod decode;
 mod error;
+mod label;
 mod locate;
 mod model;
 mod run;
 mod wire;
 
-pub use action::{Label, TerminalAction, TerminalScript, terminal_script};
+pub use action::{TerminalAction, TerminalScript, terminal_script};
 pub use decode::{decode_details, decode_snapshot};
 pub use error::ClientError;
+pub use label::Label;
 pub use locate::{
     Check, ClientConfig, Environment, Install, InstallSource, LoginEnv, ProbeFailure, check,
     locate, locate_in,

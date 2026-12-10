@@ -36,3 +36,20 @@ fn copy_jackin(dir: &Path, mode: u32) -> PathBuf {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
     path
 }
+
+fn sandboxed(root: &Path) -> PathBuf {
+    let home = subdir(root, "home");
+    let bin = subdir(root, "bin");
+    let path = bin.join("jackin");
+    let body = format!(
+        "#!/bin/sh\nexec /usr/bin/env -i PATH=/usr/bin:/bin HOME='{home}' /bin/sh -c '\
+[ -n \"$1\" ] && export XDG_CONFIG_HOME=\"$1\"; \
+[ -n \"$2\" ] && export XDG_CACHE_HOME=\"$2\"; \
+shift 2; exec \"$@\"' sh \"${{XDG_CONFIG_HOME-}}\" \"${{XDG_CACHE_HOME-}}\" '{real}' \"$@\"\n",
+        home = home.display(),
+        real = jackin().display(),
+    );
+    std::fs::write(&path, body).expect("write wrapper");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}

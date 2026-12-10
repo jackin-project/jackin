@@ -5,7 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use jackin_usage_client::{
-    CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource, locate_in,
+    AccountId, CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource,
+    RefreshScope, TerminalAction, locate_in, read_details, read_overview, refresh, terminal_script,
 };
 
 use super::{copy_jackin, jackin, link_jackin, link_to, subdir};
@@ -275,6 +276,97 @@ async fn relative_xdg_directories_are_rejected_before_anything_runs() {
         assert!(
             matches!(&result, Err(ClientError::InvalidConfig { setting: found, .. }) if *found == setting),
             "{setting}: {result:?}"
+        );
+    }
+}
+
+fn chmod(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_searched_is_not_installed_there_and_the_search_goes_on() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = tempfile::tempdir().expect("tempdir");
+    let locked = subdir(root.path(), "locked");
+    let safe = subdir(root.path(), "safe");
+    copy_jackin(&locked, 0o755);
+    let expected = link_jackin(&safe);
+    chmod(&locked, 0o000);
+    let alone = find(&environment(&[&locked], &[]), &ClientConfig::default()).await;
+    let then_safe = find(
+        &environment(&[&locked, &safe], &[]),
+        &ClientConfig::default(),
+    )
+    .await;
+    let overridden = find(&environment(&[], &[]), &overriding(locked.join("jackin"))).await;
+    chmod(&locked, 0o755);
+    assert_eq!(
+        alone.err(),
+        Some(ClientError::NotInstalled {
+            searched: vec![locked.join("jackin")]
+        })
+    );
+    assert_eq!(then_safe.expect("install").path(), expected);
+    assert!(matches!(
+        overridden.err(),
+        Some(ClientError::NotExecutable { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_candidate_below_a_directory_anyone_can_write_is_refused_however_far_up_it_is() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let top = subdir(root.path(), "top");
+    let dir = subdir(&top, "middle/bin");
+    copy_jackin(&dir, 0o755);
+    find(&environment(&[&dir], &[]), &ClientConfig::default())
+        .await
+        .expect("private ancestors are trusted");
+    chmod(&top, 0o777);
+    let result = find(&environment(&[&dir], &[]), &ClientConfig::default()).await;
+    chmod(&top, 0o755);
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_install_is_checked_again_before_every_run_and_before_a_script() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = subdir(root.path(), "bin");
+    copy_jackin(&dir, 0o755);
+    let config = ClientConfig {
+        xdg_config_home: Some(subdir(root.path(), "config")),
+        xdg_cache_home: Some(subdir(root.path(), "cache")),
+        ..ClientConfig::default()
+    };
+    let found = find(&environment(&[&dir], &[]), &config)
+        .await
+        .expect("install");
+    let cancel = CancellationToken::new();
+    let action = TerminalAction::Remove {
+        account: AccountId::new(uuid::Uuid::nil()),
+    };
+    read_overview(&found, &config, &cancel)
+        .await
+        .expect("a trusted install runs");
+    terminal_script(&found, &config, &action).expect("a trusted install gets a script");
+    chmod(&dir, 0o777);
+    let overview = read_overview(&found, &config, &cancel).await.err();
+    let refreshed = refresh(&found, &config, &RefreshScope::All, &cancel)
+        .await
+        .err();
+    let details = read_details(&found, &config, None, &cancel).await.err();
+    let script = terminal_script(&found, &config, &action).err();
+    chmod(&dir, 0o755);
+    for error in [overview, refreshed, details, script] {
+        assert!(
+            matches!(error, Some(ClientError::NotExecutable { .. })),
+            "{error:?}"
         );
     }
 }

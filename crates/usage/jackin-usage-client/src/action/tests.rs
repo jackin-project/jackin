@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::num::NonZeroU32;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -11,6 +12,7 @@ use crate::{
     terminal_script,
 };
 
+const JACKIN: &str = "/usr/bin/true";
 const ACCOUNT: Uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
 const ID: &str = "12345678-9abc-def0-1234-56789abcdef0";
 
@@ -24,6 +26,14 @@ fn install(path: &str) -> Install {
     )
 }
 
+fn tool_in(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("mkdir");
+    let tool = dir.join("jackin");
+    std::fs::copy("/bin/sh", &tool).expect("copy");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    tool
+}
+
 fn account() -> AccountId {
     AccountId::new(ACCOUNT)
 }
@@ -33,17 +43,13 @@ fn label(text: &str) -> Label {
 }
 
 fn body_of(action: &TerminalAction) -> String {
-    terminal_script(
-        &install("/usr/local/bin/jackin"),
-        &ClientConfig::default(),
-        action,
-    )
-    .expect("script")
-    .body
+    terminal_script(&install(JACKIN), &ClientConfig::default(), action)
+        .expect("script")
+        .body
 }
 
 fn golden(command: &str) -> String {
-    format!("#!/bin/sh\nrm -f -- \"$0\"\nexec '/usr/local/bin/jackin' {command}\n")
+    format!("#!/bin/sh\nrm -f -- \"$0\"\nexec '{JACKIN}' {command}\n")
 }
 
 #[test]
@@ -89,24 +95,22 @@ fn every_action_has_its_golden_body() {
 #[test]
 fn the_display_command_is_the_exec_line_without_the_exec() {
     let script = terminal_script(
-        &install("/usr/local/bin/jackin"),
+        &install(JACKIN),
         &ClientConfig::default(),
         &TerminalAction::Remove { account: account() },
     )
     .expect("script");
     assert_eq!(
         script.display_command,
-        format!("'/usr/local/bin/jackin' account usage rm {ID}")
+        format!("'{JACKIN}' account usage rm {ID}")
     );
 }
 
 #[test]
 fn file_names_are_unique_command_files_without_path_separators() {
     let action = TerminalAction::Remove { account: account() };
-    let one = terminal_script(&install("/bin/jackin"), &ClientConfig::default(), &action)
-        .expect("script");
-    let two = terminal_script(&install("/bin/jackin"), &ClientConfig::default(), &action)
-        .expect("script");
+    let one = terminal_script(&install(JACKIN), &ClientConfig::default(), &action).expect("script");
+    let two = terminal_script(&install(JACKIN), &ClientConfig::default(), &action).expect("script");
     assert_ne!(one.file_name, two.file_name);
     assert!(one.file_name.starts_with("jackin-usage-rm-"));
     assert!(one.file_name.ends_with(".command"));
@@ -123,16 +127,19 @@ fn single_quotes_in_the_label_and_the_path_are_escaped() {
         body_of(&rename),
         golden(&format!("account usage rename {ID} -- ''\\''; rm -rf ~ #'"))
     );
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("it's here"));
     let script = terminal_script(
-        &install("/tmp/it's here/jackin"),
+        &install(tool.to_str().expect("utf8")),
         &ClientConfig::default(),
         &TerminalAction::Remove { account: account() },
     )
     .expect("script");
+    let quoted = tool.to_str().expect("utf8").replace('\'', "'\\''");
     assert!(
         script
             .body
-            .contains("exec '/tmp/it'\\''s here/jackin' account usage rm")
+            .contains(&format!("exec '{quoted}' account usage rm"))
     );
 }
 
@@ -201,8 +208,10 @@ fn the_emoji_joiner_and_variation_selector_are_accepted() {
 
 #[test]
 fn a_jackin_path_with_control_characters_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("evil\n"));
     let result = terminal_script(
-        &install("/tmp/evil\n/jackin"),
+        &install(tool.to_str().expect("utf8")),
         &ClientConfig::default(),
         &TerminalAction::Remove { account: account() },
     );
@@ -281,20 +290,15 @@ fn xdg_config(config: &str, cache: &str) -> ClientConfig {
 
 #[test]
 fn the_script_and_the_display_command_carry_the_explicit_xdg_directories() {
-    let script = terminal_script(
-        &install("/usr/local/bin/jackin"),
-        &xdg_config("/cfg", "/cache"),
-        &remove(),
-    )
-    .expect("script");
-    let command = format!(
-        "XDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' '/usr/local/bin/jackin' account usage rm {ID}"
-    );
+    let script = terminal_script(&install(JACKIN), &xdg_config("/cfg", "/cache"), &remove())
+        .expect("script");
+    let command =
+        format!("XDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' '{JACKIN}' account usage rm {ID}");
     assert_eq!(script.display_command, command);
     assert_eq!(
         script.body,
         format!(
-            "#!/bin/sh\nrm -f -- \"$0\"\nXDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' exec '/usr/local/bin/jackin' account usage rm {ID}\n"
+            "#!/bin/sh\nrm -f -- \"$0\"\nXDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' exec '{JACKIN}' account usage rm {ID}\n"
         )
     );
 }
@@ -302,7 +306,7 @@ fn the_script_and_the_display_command_carry_the_explicit_xdg_directories() {
 #[test]
 fn the_login_shell_directories_fill_what_the_config_leaves_out() {
     let install = Install::fixture(
-        "/usr/local/bin/jackin",
+        JACKIN,
         LoginEnv::Probed {
             xdg_config: Some(PathBuf::from("/login/config")),
             xdg_cache: Some(PathBuf::from("/login/cache")),
@@ -314,9 +318,9 @@ fn the_login_shell_directories_fill_what_the_config_leaves_out() {
     };
     let script = terminal_script(&install, &config, &remove()).expect("script");
     assert!(
-        script.display_command.starts_with(
-            "XDG_CONFIG_HOME='/login/config' XDG_CACHE_HOME='/own/cache' '/usr/local/bin/jackin' "
-        ),
+        script.display_command.starts_with(&format!(
+            "XDG_CONFIG_HOME='/login/config' XDG_CACHE_HOME='/own/cache' '{JACKIN}' "
+        )),
         "{}",
         script.display_command
     );
@@ -365,7 +369,7 @@ fn a_relative_config_path_is_refused() {
         xdg_config("/cfg", "cache"),
     ] {
         assert!(matches!(
-            terminal_script(&install("/usr/local/bin/jackin"), &config, &remove()),
+            terminal_script(&install(JACKIN), &config, &remove()),
             Err(ClientError::InvalidConfig { .. })
         ));
     }
@@ -373,10 +377,24 @@ fn a_relative_config_path_is_refused() {
 
 #[test]
 fn an_xdg_directory_with_control_characters_is_refused() {
-    let result = terminal_script(
-        &install("/usr/local/bin/jackin"),
-        &xdg_config("/cfg\n", "/cache"),
-        &remove(),
-    );
+    let result = terminal_script(&install(JACKIN), &xdg_config("/cfg\n", "/cache"), &remove());
     assert!(matches!(result, Err(ClientError::InvalidAction { .. })));
+}
+
+#[test]
+fn an_install_that_stops_being_trusted_gets_no_script() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("bin"));
+    let install = install(tool.to_str().expect("utf8"));
+    terminal_script(&install, &ClientConfig::default(), &remove()).expect("trusted at first");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    assert!(matches!(
+        terminal_script(&install, &ClientConfig::default(), &remove()),
+        Err(ClientError::NotExecutable { .. })
+    ));
+    std::fs::remove_file(&tool).expect("remove");
+    assert!(matches!(
+        terminal_script(&install, &ClientConfig::default(), &remove()),
+        Err(ClientError::NotInstalled { .. })
+    ));
 }

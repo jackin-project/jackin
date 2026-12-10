@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{BINARY, Environment, LoginEnv, ProbeFailure};
 use crate::ClientError;
-use crate::run::{Binary, Inherit, Spec, Survivors, run};
+use crate::run::{Binary, Spec, Survivors, run};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_secs(1);
@@ -101,7 +101,6 @@ async fn probe_shell(shell: &Path, cancel: &CancellationToken) -> Result<Probe, 
     let mut spec = Spec::new(binary, vec!["-lc".to_owned(), SCRIPT.to_owned()], TIMEOUT);
     spec.grace = GRACE;
     spec.survivors = Survivors::Spare;
-    spec.inherit = Inherit::Allowlist;
     match run(&spec, cancel).await {
         Ok(output) if !output.status.success() => Ok(Probe::unavailable(ProbeFailure::NonZeroExit)),
         Ok(output) => Ok(parse(&String::from_utf8_lossy(&output.stdout))
@@ -119,6 +118,14 @@ pub(super) async fn probe(
     environment: &Environment,
     cancel: &CancellationToken,
 ) -> Result<Probe, ClientError> {
+    probe_at(environment, cancel, Instant::now()).await
+}
+
+async fn probe_at(
+    environment: &Environment,
+    cancel: &CancellationToken,
+    now: Instant,
+) -> Result<Probe, ClientError> {
     let Some(shell) = &environment.login_shell else {
         return Ok(Probe::unavailable(ProbeFailure::SpawnFailed));
     };
@@ -126,7 +133,7 @@ pub(super) async fn probe(
         slot = slot_for(shell).lock_owned() => slot,
         () = cancel.cancelled() => return Err(ClientError::Cancelled),
     };
-    if let Some(known) = remembered(&slot, Instant::now()) {
+    if let Some(known) = remembered(&slot, now) {
         return Ok(known);
     }
     let probe = probe_shell(shell, cancel).await?;
@@ -134,7 +141,7 @@ pub(super) async fn probe(
         LoginEnv::Probed { .. } => Slot::Probed(probe.clone()),
         LoginEnv::Unavailable {
             reason: ProbeFailure::Timeout,
-        } => Slot::TimedOut(Instant::now()),
+        } => Slot::TimedOut(now),
         LoginEnv::Unavailable { .. } => Slot::Empty,
     };
     Ok(probe)

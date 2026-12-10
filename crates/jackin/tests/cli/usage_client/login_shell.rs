@@ -5,15 +5,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jackin_testkit::seed_usage_profile;
+use jackin_usage::accounts::DATABASE_PATH;
 use jackin_usage_client::{
     CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource, LoginEnv,
-    ProbeFailure, locate_in,
+    ProbeFailure, locate_in, read_overview,
 };
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
-use super::{jackin, link_jackin, subdir};
+use super::{jackin, link_jackin, sandboxed, subdir};
 
 const LOGIN: &str =
     "echo 'xdg_config=/login/config'\necho 'xdg_cache=/login/cache'\necho jackin_probe=end";
@@ -249,7 +251,12 @@ async fn cancelling_a_probe_leaves_no_process_of_the_hung_rc_behind() {
         tokio::spawn(
             async move { locate_in(&environment, &ClientConfig::default(), &cancel).await },
         );
+    let deadline = Instant::now() + WATCHDOG;
     while !root.path().join("a").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the login shell never recorded its job"
+        );
         sleep(Duration::from_millis(10)).await;
     }
     sleep(Duration::from_millis(50)).await;
@@ -262,25 +269,68 @@ async fn cancelling_a_probe_leaves_no_process_of_the_hung_rc_behind() {
     assert!(gone(recorded_pid(root.path(), "a")).await);
 }
 
+fn beats(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("beat")).map_or(0, |text| text.len())
+}
+
 #[tokio::test]
 async fn a_background_job_of_the_login_rc_survives_a_successful_probe() {
     let root = tempfile::tempdir().expect("tempdir");
     let known = known_jackin(root.path());
+    let dir = root.path().display();
     let shell = login_shell(
         root.path(),
         &format!(
-            "sleep 30 &\necho $! > '{}/job'\n{LOGIN}",
-            root.path().display()
+            "(while :; do echo . >> '{dir}/beat'; sleep 0.05; done) &\necho $! > '{dir}/job'\n{LOGIN}"
         ),
     );
     let install = find(&environment(&[&known], shell), &ClientConfig::default())
         .await
         .expect("install");
     assert_eq!(install.login(), &login_env());
-    let job = recorded_pid(root.path(), "job");
-    let survived = test_kill_process(job).is_ok();
-    kill_process(job, Signal::KILL).unwrap_or_default();
+    let before = beats(root.path());
+    sleep(Duration::from_millis(500)).await;
+    let survived = beats(root.path()) > before;
+    kill_process(recorded_pid(root.path(), "job"), Signal::KILL).unwrap_or_default();
     assert!(survived, "the probe signalled the rc background job");
+}
+
+#[tokio::test]
+async fn the_login_shell_xdg_directory_reaches_the_binary_when_the_config_names_none() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let wrapper = sandboxed(root.path());
+    let database = root.path().join("config/jackin").join(DATABASE_PATH);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let seeded = seed_usage_profile(&database, i64::try_from(now.as_secs()).expect("secs"), true)
+        .expect("seed");
+    let shell = login_shell(
+        root.path(),
+        &format!(
+            "echo 'xdg_config={dir}/config'\necho 'xdg_cache={dir}/cache'\necho jackin_probe=end",
+            dir = root.path().display()
+        ),
+    );
+    let config = ClientConfig {
+        binary_override: Some(wrapper),
+        ..ClientConfig::default()
+    };
+    let install = find(&environment(&[], shell), &config)
+        .await
+        .expect("install");
+    assert_eq!(
+        install.login(),
+        &LoginEnv::Probed {
+            xdg_config: Some(root.path().join("config")),
+            xdg_cache: Some(root.path().join("cache")),
+        }
+    );
+    let overview = read_overview(&install, &config, &CancellationToken::new())
+        .await
+        .expect("overview");
+    assert_eq!(overview.accounts.len(), seeded.len());
+    assert!(overview.has_usage);
 }
 
 #[tokio::test]
@@ -414,7 +464,21 @@ async fn the_probes_run_with_an_allowlisted_environment() {
     let text = std::fs::read_to_string(&record).expect("env output");
     let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
     let allowed = [
-        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM", "NO_COLOR",
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "TMPDIR",
+        "NO_COLOR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "PI_CODING_AGENT_DIR",
+        "OMP_HOME",
     ];
     let keys: Vec<&str> = text
         .lines()

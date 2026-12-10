@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -10,9 +10,9 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Binary, Inherit, SNAPSHOT_TIMEOUT, STDERR_CAP, Spec, Survivors, Unusable, run, spec};
-use crate::ClientError;
+use super::{Binary, SNAPSHOT_TIMEOUT, STDERR_CAP, Spec, Survivors, Unusable, run, spec};
 use crate::locate::{ClientConfig, Install, LoginEnv, ProbeFailure};
+use crate::{ClientError, read_overview};
 
 const SHORT: Duration = Duration::from_secs(3);
 const BOUND: Duration = Duration::from_secs(20);
@@ -58,8 +58,21 @@ async fn gone(pid: i32) -> bool {
     false
 }
 
-fn alive(pid: i32) -> bool {
-    Pid::from_raw(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
+fn heartbeat(dir: &Path) -> String {
+    format!(
+        "(while :; do echo . >> {}; sleep 0.05; done) &",
+        pid_in(dir, "beat")
+    )
+}
+
+fn beats(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("beat")).map_or(0, |text| text.len())
+}
+
+async fn still_beating(dir: &Path) -> bool {
+    let before = beats(dir);
+    sleep(Duration::from_millis(500)).await;
+    beats(dir) > before
 }
 
 #[tokio::test]
@@ -150,7 +163,8 @@ async fn a_grandchild_holding_stdout_after_the_leader_exited_zero_gives_the_outp
 async fn a_chatty_background_job_cannot_keep_a_finished_run_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "(while :; do echo noise; sleep 0.05; done) &\necho $! > {}\necho marker\nexit 0",
+        "(trap '' PIPE; while :; do echo noise 2>/dev/null; echo . >> {}; sleep 0.05; done) &\necho $! > {}\necho marker\nexit 0",
+        pid_in(dir.path(), "beat"),
         pid_in(dir.path(), "job")
     );
     for survivors in [Survivors::Sweep, Survivors::Spare] {
@@ -166,7 +180,10 @@ async fn a_chatty_background_job_cannot_keep_a_finished_run_open() {
         if survivors == Survivors::Sweep {
             assert!(gone(job).await, "a swept run left its job");
         } else {
-            assert!(alive(job), "a spared run must not signal the job");
+            assert!(
+                still_beating(dir.path()).await,
+                "a spared run must not signal the job"
+            );
             if let Some(pid) = Pid::from_raw(job) {
                 kill_process(pid, Signal::KILL).unwrap_or_default();
             }
@@ -253,7 +270,8 @@ async fn dropping_the_future_kills_the_whole_process_group() {
 async fn dropping_the_future_in_the_grace_after_the_leader_exited_kills_the_descendant() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "trap 'exit 0' INT\n(trap '' INT; sleep 30) &\necho $! > {}\nwait",
+        "trap 'exit 0' INT\n(trap '' INT; while :; do echo . >> {}; sleep 0.05; done) &\necho $! > {}\nwait",
+        pid_in(dir.path(), "beat"),
         pid_in(dir.path(), "child")
     );
     let runner = tokio::spawn(async move {
@@ -264,8 +282,11 @@ async fn dropping_the_future_in_the_grace_after_the_leader_exited_kills_the_desc
         .await
     });
     let child = recorded_pid(dir.path(), "child").await;
-    sleep(Duration::from_millis(1200)).await;
-    assert!(alive(child), "the descendant must still run in the grace");
+    sleep(Duration::from_millis(700)).await;
+    assert!(
+        still_beating(dir.path()).await,
+        "the descendant must still run in the grace"
+    );
     runner.abort();
     assert!(gone(child).await, "the descendant outlived the dropped run");
 }
@@ -354,7 +375,8 @@ async fn an_already_cancelled_token_never_starts_the_program() {
 async fn a_spared_run_returns_the_output_and_leaves_a_job_that_holds_stdout() {
     let dir = tempfile::tempdir().expect("tempdir");
     let body = format!(
-        "sleep 30 &\necho $! > {}\necho out",
+        "{}\necho $! > {}\necho out",
+        heartbeat(dir.path()),
         pid_in(dir.path(), "job")
     );
     let mut spec = sh(&body, BOUND, Duration::from_secs(5));
@@ -362,7 +384,10 @@ async fn a_spared_run_returns_the_output_and_leaves_a_job_that_holds_stdout() {
     let output = run(&spec, &CancellationToken::new()).await.expect("output");
     assert_eq!(output.stdout, b"out\n");
     let job = recorded_pid(dir.path(), "job").await;
-    assert!(alive(job), "a spared run must not signal the job");
+    assert!(
+        still_beating(dir.path()).await,
+        "a spared run must not signal the job"
+    );
     if let Some(pid) = Pid::from_raw(job) {
         kill_process(pid, Signal::KILL).unwrap_or_default();
     }
@@ -449,10 +474,137 @@ async fn a_spawn_needs_an_absolute_executable_that_nobody_else_can_write() {
     std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
+fn chmod(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+fn tool_in(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("mkdir");
+    let tool = dir.join("tool");
+    std::fs::copy("/bin/sh", &tool).expect("copy");
+    chmod(&tool, 0o755);
+    tool
+}
+
+fn refused(result: Result<Binary, Unusable>) -> bool {
+    matches!(
+        result,
+        Err(Unusable::Refused(ClientError::NotExecutable { .. }))
+    )
+}
+
+#[test]
+fn an_ancestor_anyone_can_write_refuses_the_binary_however_far_up_it_is() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("a/b/c"));
+    Binary::check(&tool).expect("private ancestors are trusted");
+    chmod(&root.path().join("a"), 0o777);
+    assert!(refused(Binary::check(&tool)));
+    chmod(&root.path().join("a"), 0o1777);
+    Binary::check(&tool).expect("a sticky ancestor is trusted");
+    chmod(&root.path().join("a"), 0o755);
+}
+
+#[test]
+fn a_group_writable_ancestor_owned_by_this_user_is_trusted_as_homebrews_is() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("a/b"));
+    chmod(&root.path().join("a"), 0o775);
+    Binary::check(&tool).expect("an ancestor owned by the user is trusted");
+    chmod(&root.path().join("a"), 0o755);
+}
+
+#[test]
+fn every_hop_of_a_symlink_chain_is_checked() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("safe"));
+    let open = root.path().join("open");
+    std::fs::create_dir(&open).expect("mkdir");
+    let hop = open.join("hop");
+    std::os::unix::fs::symlink(&tool, &hop).expect("symlink");
+    let entry = root.path().join("entry");
+    std::os::unix::fs::symlink(&hop, &entry).expect("symlink");
+    Binary::check(&entry).expect("a chain through private directories is trusted");
+    chmod(&open, 0o777);
+    assert!(refused(Binary::check(&entry)));
+    chmod(&open, 0o755);
+}
+
+#[test]
+fn a_directory_that_cannot_be_searched_means_not_installed_there() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("locked"));
+    chmod(&root.path().join("locked"), 0o000);
+    let result = Binary::check(&tool);
+    chmod(&root.path().join("locked"), 0o755);
+    assert!(
+        matches!(result, Err(Unusable::Inaccessible(_))),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
-async fn an_allowlisted_run_sees_only_the_allowlisted_environment() {
+async fn a_binary_that_stops_being_trusted_is_refused_at_the_next_spawn() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("bin");
+    let tool = tool_in(&dir);
+    let checked = Binary::check(&tool).expect("trusted at first");
+    let spec = Spec::new(checked, vec!["-c".to_owned(), ":".to_owned()], SHORT);
+    run(&spec, &CancellationToken::new())
+        .await
+        .expect("a trusted binary runs");
+    chmod(&dir, 0o777);
+    let result = run(&spec, &CancellationToken::new()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
+    chmod(&dir, 0o755);
+    chmod(&tool, 0o775);
+    let result = run(&spec, &CancellationToken::new()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
+    chmod(&tool, 0o755);
+    std::fs::remove_file(&tool).expect("remove");
+    let result = run(&spec, &CancellationToken::new()).await;
+    assert!(
+        matches!(result, Err(ClientError::NotInstalled { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_install_that_stops_being_trusted_cannot_be_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let tool = tool_in(&root.path().join("bin"));
+    chmod(&tool, 0o775);
+    let install = Install::fixture(
+        tool.to_str().expect("utf8"),
+        LoginEnv::Probed {
+            xdg_config: None,
+            xdg_cache: None,
+        },
+    );
+    let result = read_overview(
+        &install,
+        &ClientConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ClientError::NotExecutable { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_run_sees_only_the_allowlisted_environment() {
     let mut spec = sh("env", BOUND, Duration::from_secs(5));
-    spec.inherit = Inherit::Allowlist;
     spec.env.push(("XDG_CONFIG_HOME", "/xdg/config".into()));
     let output = run(&spec, &CancellationToken::new()).await.expect("output");
     let text = String::from_utf8_lossy(&output.stdout);
@@ -461,6 +613,7 @@ async fn an_allowlisted_run_sees_only_the_allowlisted_environment() {
         .filter_map(|line| line.split_once('=').map(|(key, _)| key))
         .collect();
     assert!(keys.contains(&"XDG_CONFIG_HOME") && keys.contains(&"NO_COLOR"));
+    assert!(!keys.contains(&"CARGO_MANIFEST_DIR"));
     let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
     for key in keys {
         assert!(
@@ -470,18 +623,22 @@ async fn an_allowlisted_run_sees_only_the_allowlisted_environment() {
     }
 }
 
-const ALLOWED: [&str; 11] = [
-    "PATH",
+const ALLOWED: [&str; 15] = [
     "HOME",
+    "PATH",
+    "TMPDIR",
+    "LANG",
     "USER",
     "LOGNAME",
     "SHELL",
-    "LANG",
-    "TMPDIR",
-    "TERM",
-    "NO_COLOR",
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
+    "OMP_HOME",
+    "NO_COLOR",
 ];
 
 fn installed(login: LoginEnv) -> Install {
@@ -577,4 +734,32 @@ fn an_unavailable_login_probe_still_lets_explicit_config_through() {
         xdg(&built),
         vec![("XDG_CONFIG_HOME", "/explicit".to_owned())]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn output_written_before_the_drain_deadline_is_kept_when_the_reader_was_starved() {
+    let runs: Vec<_> = (0..16)
+        .map(|_| {
+            tokio::spawn(async {
+                let spec = sh(
+                    "(sleep 0.15; printf late) &\nexit 0",
+                    BOUND,
+                    Duration::from_secs(5),
+                );
+                run(&spec, &CancellationToken::new()).await
+            })
+        })
+        .collect();
+    let starver = tokio::spawn(async {
+        sleep(Duration::from_millis(100)).await;
+        let until = std::time::Instant::now() + Duration::from_millis(600);
+        while std::time::Instant::now() < until {
+            std::hint::spin_loop();
+        }
+    });
+    for run in runs {
+        let output = run.await.expect("join").expect("the leader exited 0");
+        assert_eq!(output.stdout, b"late");
+    }
+    starver.await.expect("join");
 }

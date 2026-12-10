@@ -3,26 +3,37 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use rustix::process::geteuid;
 use tokio::process::{Child, Command};
 
 use crate::ClientError;
 
-const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
-const WRITABLE_BY_ANYONE: u32 = 0o002;
+const GROUP_WRITE: u32 = 0o020;
+const OTHERS_WRITE: u32 = 0o002;
 const STICKY: u32 = 0o1000;
-const KEPT_VARIABLES: [&str; 8] = [
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM",
+const EXECUTE: u32 = 0o111;
+const ROOT: u32 = 0;
+const SYMLINK_LIMIT: usize = 40;
+const KEPT_VARIABLES: [&str; 14] = [
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
+    "OMP_HOME",
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Inherit {
-    Everything,
-    Allowlist,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Binary(PathBuf);
@@ -30,7 +41,56 @@ pub(crate) struct Binary(PathBuf);
 #[derive(Debug)]
 pub(crate) enum Unusable {
     Absent,
+    Inaccessible(ClientError),
     Refused(ClientError),
+}
+
+impl Unusable {
+    pub(crate) fn into_error(self, path: &Path) -> ClientError {
+        match self {
+            Self::Absent => ClientError::NotInstalled {
+                searched: vec![path.to_path_buf()],
+            },
+            Self::Inaccessible(error) | Self::Refused(error) => error,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) kind: Kind,
+    pub(crate) uid: u32,
+    pub(crate) mode: u32,
+}
+
+pub(crate) fn distrust(entry: Entry, euid: u32) -> Option<&'static str> {
+    if entry.uid != euid && entry.uid != ROOT {
+        return Some("is owned by another account");
+    }
+    let sticky = entry.mode & STICKY != 0;
+    match entry.kind {
+        Kind::Symlink => None,
+        Kind::Other => Some("is not a regular file or directory"),
+        Kind::File if entry.mode & EXECUTE == 0 => Some("is not executable"),
+        Kind::File if entry.mode & (GROUP_WRITE | OTHERS_WRITE) != 0 => {
+            Some("is writable by group or others")
+        }
+        Kind::Directory if entry.mode & OTHERS_WRITE != 0 && !sticky => {
+            Some("is writable by anyone")
+        }
+        Kind::Directory if entry.mode & GROUP_WRITE != 0 && !sticky && entry.uid != euid => {
+            Some("is writable by a group and not owned by this user")
+        }
+        Kind::File | Kind::Directory => None,
+    }
 }
 
 fn refused(path: &Path, reason: &str) -> Unusable {
@@ -40,9 +100,88 @@ fn refused(path: &Path, reason: &str) -> Unusable {
     })
 }
 
-fn mode_of(path: &Path) -> io::Result<(bool, u32)> {
-    let metadata = std::fs::metadata(path)?;
-    Ok((metadata.is_file(), metadata.permissions().mode()))
+fn stat(of: &Path, binary: &Path) -> Result<Entry, Unusable> {
+    let metadata = std::fs::symlink_metadata(of).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Unusable::Absent,
+        io::ErrorKind::PermissionDenied => Unusable::Inaccessible(ClientError::NotExecutable {
+            path: binary.to_path_buf(),
+            reason: format!("{}: {error}", of.display()),
+        }),
+        _ => refused(binary, &format!("{}: {error}", of.display())),
+    })?;
+    let file_type = metadata.file_type();
+    let kind = if file_type.is_symlink() {
+        Kind::Symlink
+    } else if file_type.is_dir() {
+        Kind::Directory
+    } else if file_type.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    Ok(Entry {
+        kind,
+        uid: metadata.uid(),
+        mode: metadata.mode(),
+    })
+}
+
+fn vouch(of: &Path, entry: Entry, euid: u32, binary: &Path) -> Result<(), Unusable> {
+    match distrust(entry, euid) {
+        Some(reason) => Err(refused(binary, &format!("{} {reason}", of.display()))),
+        None => Ok(()),
+    }
+}
+
+fn push_components(stack: &mut Vec<OsString>, path: &Path) {
+    let names = path.components().filter_map(|component| match component {
+        std::path::Component::Normal(name) => Some(name.to_os_string()),
+        std::path::Component::ParentDir => Some(OsString::from("..")),
+        _ => None,
+    });
+    let mut names: Vec<OsString> = names.collect();
+    names.reverse();
+    stack.extend(names);
+}
+
+fn vet(binary: &Path, euid: u32) -> Result<(), Unusable> {
+    let mut current = PathBuf::from("/");
+    vouch(&current, stat(&current, binary)?, euid, binary)?;
+    let mut stack = Vec::new();
+    push_components(&mut stack, binary);
+    let mut hops = 0_usize;
+    while let Some(name) = stack.pop() {
+        if name == OsStr::new("..") {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&name);
+        let entry = stat(&next, binary)?;
+        match entry.kind {
+            Kind::Symlink => {
+                hops += 1;
+                if hops > SYMLINK_LIMIT {
+                    return Err(refused(binary, "too many levels of symbolic links"));
+                }
+                vouch(&next, entry, euid, binary)?;
+                let target = std::fs::read_link(&next)
+                    .map_err(|error| refused(binary, &format!("{}: {error}", next.display())))?;
+                if target.is_absolute() {
+                    current = PathBuf::from("/");
+                }
+                push_components(&mut stack, &target);
+            }
+            Kind::Directory if !stack.is_empty() => {
+                vouch(&next, entry, euid, binary)?;
+                current = next;
+            }
+            Kind::File if stack.is_empty() => return vouch(&next, entry, euid, binary),
+            Kind::File | Kind::Directory | Kind::Other => {
+                return Err(refused(binary, "is not a regular file"));
+            }
+        }
+    }
+    Err(refused(binary, "is not a regular file"))
 }
 
 impl Binary {
@@ -50,33 +189,12 @@ impl Binary {
         if !path.is_absolute() {
             return Err(refused(path, "not an absolute path"));
         }
-        let (is_file, mode) = match mode_of(path) {
-            Ok(found) => found,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Unusable::Absent),
-            Err(error) => return Err(refused(path, &error.to_string())),
-        };
-        if !is_file {
-            return Err(refused(path, "not a regular file"));
-        }
-        if mode & 0o111 == 0 {
-            return Err(refused(path, "not executable"));
-        }
-        if mode & WRITABLE_BY_GROUP_OR_OTHERS != 0 {
-            return Err(refused(path, "writable by group or others"));
-        }
-        let resolved =
-            std::fs::canonicalize(path).map_err(|error| refused(path, &error.to_string()))?;
-        for file in [path, resolved.as_path()] {
-            let directory = file
-                .parent()
-                .ok_or_else(|| refused(path, "has no directory"))?;
-            let (_, mode) =
-                mode_of(directory).map_err(|error| refused(path, &error.to_string()))?;
-            if mode & WRITABLE_BY_ANYONE != 0 && mode & STICKY == 0 {
-                return Err(refused(path, "its directory is writable by anyone"));
-            }
-        }
+        vet(path, geteuid().as_raw())?;
         Ok(Self(path.to_path_buf()))
+    }
+
+    pub(crate) fn recheck(&self) -> Result<Self, ClientError> {
+        Self::check(&self.0).map_err(|unusable| unusable.into_error(&self.0))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -94,29 +212,47 @@ fn kept(key: &OsStr) -> bool {
         .is_some_and(|key| KEPT_VARIABLES.contains(&key) || key.starts_with("LC_"))
 }
 
+fn spawn_error(program: &Binary, error: &io::Error) -> ClientError {
+    match error.kind() {
+        io::ErrorKind::NotFound => ClientError::NotInstalled {
+            searched: vec![program.path().to_path_buf()],
+        },
+        io::ErrorKind::PermissionDenied => ClientError::NotExecutable {
+            path: program.path().to_path_buf(),
+            reason: error.to_string(),
+        },
+        _ => ClientError::Internal {
+            detail: format!("spawning {}: {error}", program.path().display()),
+        },
+    }
+}
+
 pub(crate) fn spawn(
     binary: &Binary,
     args: &[String],
-    inherit: Inherit,
     env: &[(&'static str, OsString)],
-) -> io::Result<Child> {
+) -> Result<Child, ClientError> {
+    let binary = binary.recheck()?;
     let mut command = Command::new(binary.path());
     command
         .args(args)
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    if inherit == Inherit::Allowlist {
-        command.env_clear();
-        for (key, value) in std::env::vars_os().filter(|(key, _)| kept(key)) {
-            command.env(key, value);
-        }
+    for (key, value) in std::env::vars_os().filter(|(key, _)| kept(key)) {
+        command.env(key, value);
     }
     command.env("NO_COLOR", "1");
     for (key, value) in env {
         command.env(key, value);
     }
-    command.spawn()
+    command
+        .spawn()
+        .map_err(|error| spawn_error(&binary, &error))
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,9 +4,7 @@
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::run::{
-    Binary, Inherit, PROBE_TIMEOUT, Spec, Unusable, overlay, read_overview, run, sanitise,
-};
+use crate::run::{Binary, PROBE_TIMEOUT, Spec, Unusable, overlay, read_overview, run, sanitise};
 use crate::{ClientError, SUPPORTED_SCHEMA};
 
 mod login;
@@ -230,6 +228,7 @@ impl Candidate {
 
 enum Attempt {
     Missing,
+    Inaccessible(ClientError),
     Found(Candidate),
     Failed(ClientError),
 }
@@ -243,10 +242,10 @@ async fn attempt(
     let binary = match Binary::check(path) {
         Ok(binary) => binary,
         Err(Unusable::Absent) => return Attempt::Missing,
+        Err(Unusable::Inaccessible(error)) => return Attempt::Inaccessible(error),
         Err(Unusable::Refused(error)) => return Attempt::Failed(error),
     };
     let mut spec = Spec::new(binary.clone(), vec!["--version".to_owned()], PROBE_TIMEOUT);
-    spec.inherit = Inherit::Allowlist;
     spec.env = overlay(&LoginEnv::NOTHING, config);
     let output = match run(&spec, cancel).await {
         Ok(output) => output,
@@ -287,7 +286,7 @@ impl Search<'_> {
         self.searched.push(path);
         match found {
             Attempt::Found(candidate) => Ok(Some(candidate)),
-            Attempt::Missing => Ok(None),
+            Attempt::Missing | Attempt::Inaccessible(_) => Ok(None),
             Attempt::Failed(ClientError::Cancelled) => Err(ClientError::Cancelled),
             Attempt::Failed(error) => {
                 self.failure.get_or_insert(error);
@@ -351,7 +350,7 @@ pub async fn locate_in(
     if let Some(path) = &config.binary_override {
         return match attempt(path, InstallSource::Override, config, cancel).await {
             Attempt::Found(candidate) => enrich(candidate, environment, config, cancel).await,
-            Attempt::Failed(error) => Err(error),
+            Attempt::Failed(error) | Attempt::Inaccessible(error) => Err(error),
             Attempt::Missing => Err(ClientError::OverrideMissing { path: path.clone() }),
         };
     }

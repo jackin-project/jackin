@@ -8,6 +8,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use rustix::fd::AsFd;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tokio::io::AsyncReadExt;
@@ -22,7 +23,7 @@ use crate::{
 
 mod spawn;
 
-pub(crate) use spawn::{Binary, Inherit, Unusable};
+pub(crate) use spawn::{Binary, Unusable};
 
 pub(crate) const STDOUT_CAP: usize = 16 * 1024 * 1024;
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
@@ -42,7 +43,6 @@ pub(crate) struct Spec {
     pub(crate) program: Binary,
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(&'static str, OsString)>,
-    pub(crate) inherit: Inherit,
     pub(crate) timeout: Duration,
     pub(crate) grace: Duration,
     pub(crate) stdout_cap: usize,
@@ -55,7 +55,6 @@ impl Spec {
             program,
             args,
             env: Vec::new(),
-            inherit: Inherit::Everything,
             timeout,
             grace: GRACE,
             stdout_cap: STDOUT_CAP,
@@ -108,25 +107,23 @@ impl Drop for Group {
     }
 }
 
-fn spawn_error(program: &Binary, error: &io::Error) -> ClientError {
-    match error.kind() {
-        io::ErrorKind::NotFound => ClientError::NotInstalled {
-            searched: vec![program.path().to_path_buf()],
-        },
-        io::ErrorKind::PermissionDenied => ClientError::NotExecutable {
-            path: program.path().to_path_buf(),
-            reason: error.to_string(),
-        },
-        _ => ClientError::Internal {
-            detail: format!("spawning {}: {error}", program.path().display()),
-        },
-    }
-}
-
 fn internal(detail: &str, error: &io::Error) -> ClientError {
     ClientError::Internal {
         detail: format!("{detail}: {error}"),
     }
+}
+
+fn drain(pipe: &impl AsFd, into: &mut Vec<u8>, cap: usize) -> Result<(), Fault> {
+    let mut chunk = [0_u8; CHUNK];
+    while into.len() <= cap {
+        match rustix::io::read(pipe, &mut chunk) {
+            Ok(0) | Err(Errno::AGAIN) => return Ok(()),
+            Ok(read) => into.extend_from_slice(&chunk[..read]),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(Fault::Io(io::Error::from(error))),
+        }
+    }
+    Ok(())
 }
 
 async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> {
@@ -181,6 +178,16 @@ async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> 
                 }
             } => {
                 if let Some((status, _)) = exited {
+                    if out_open {
+                        drain(&out, &mut stdout, stdout_cap)?;
+                    }
+                    if err_open {
+                        drain(&err, &mut stderr, STDERR_CAP)?;
+                    }
+                    if stdout.len() > stdout_cap {
+                        return Err(Fault::Overflow);
+                    }
+                    stderr.truncate(STDERR_CAP);
                     return Ok(Output { status, stdout, stderr });
                 }
             }
@@ -215,8 +222,7 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
     if cancel.is_cancelled() {
         return Err(ClientError::Cancelled);
     }
-    let mut child = spawn::spawn(&spec.program, &spec.args, spec.inherit, &spec.env)
-        .map_err(|error| spawn_error(&spec.program, &error))?;
+    let mut child = spawn::spawn(&spec.program, &spec.args, &spec.env)?;
     let pgid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())

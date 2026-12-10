@@ -3172,6 +3172,16 @@
               "requires_features": false
             },
             {
+              "name": "labels",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/labels.rs",
+              "requires_features": false
+            },
+            {
               "name": "values",
               "kinds": [
                 "test"
