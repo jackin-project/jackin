@@ -53,4 +53,10 @@ final class LayoutPersistenceTests: XCTestCase {
         XCTAssertEqual(relaunched.state, store.state)
         XCTAssertFalse(relaunched.isMetricShown("claude.weekly"))
     }
+
+    func testAnEmptySavedLayoutDecodesToTheDefaultLayout() throws {
+        let decoded = try JSONDecoder().decode(LayoutState.self, from: Data("{}".utf8))
+
+        XCTAssertEqual(decoded, LayoutState())
+    }
 }
