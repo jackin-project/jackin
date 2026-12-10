@@ -70,7 +70,7 @@ fn is_dockerfile_name(name: &str) -> bool {
 pub struct RepoFile {
     path: PathBuf,
     kind: FileKind,
-    text: String,
+    text: Option<String>,
 }
 
 impl RepoFile {
@@ -86,7 +86,12 @@ impl RepoFile {
 
     #[must_use]
     pub fn text(&self) -> &str {
-        &self.text
+        self.text.as_deref().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn is_undecodable(&self) -> bool {
+        self.text.is_none()
     }
 
     #[must_use]
@@ -98,7 +103,7 @@ impl RepoFile {
     pub(crate) fn is_generated(&self) -> bool {
         !matches!(self.kind, FileKind::Swift | FileKind::UnsupportedShebang)
             && self
-                .text
+                .text()
                 .lines()
                 .next()
                 .is_some_and(|line| line.contains(GENERATED_HEADER))
@@ -485,10 +490,9 @@ fn read_files(root: &Path) -> Result<Vec<RepoFile>, CiError> {
             },
         };
         let text = if kind == FileKind::UnsupportedShebang {
-            String::new()
+            Some(String::new())
         } else {
-            String::from_utf8(bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            String::from_utf8(bytes).ok()
         };
         files.push(RepoFile {
             path: PathBuf::from(path),
@@ -529,7 +533,7 @@ mod tests {
             .map(|(path, text)| RepoFile {
                 path: PathBuf::from(path),
                 kind: FileKind::Rust,
-                text: text.to_owned(),
+                text: Some(text.to_owned()),
             })
             .collect(),
             members: Vec::new(),

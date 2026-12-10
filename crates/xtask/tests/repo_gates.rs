@@ -692,6 +692,22 @@ let t = x / 2 // trailing
     }
 
     #[test]
+    fn a_swift_shebang_gets_its_own_message() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("scripts/Bare.swift", "#!/usr/bin/env swift\nlet a = 1\n")?;
+        let violations = CommentsCheck.run(&fixture.repo()?);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0]
+                .to_string()
+                .contains("Swift files carry no shebang: delete line 1"),
+            "{:?}",
+            violations[0]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn swift_extension_wins_over_the_dockerfile_name_and_ignores_case() -> TestResult {
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         for name in ["Dockerfile.swift", "a.SWIFT", "b.Swift"] {
@@ -3243,6 +3259,28 @@ mod ci_run {
         );
         let pins = spy.run(&fixture, &["--only", "pins"], "")?;
         assert_eq!(pins.code, Some(0), "{}", pins.stderr);
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_utf8_file_of_any_kind_is_one_comments_violation_and_pins_still_passes() -> TestResult {
+        let spy = Spy::new()?;
+        for name in ["blob.SWIFT", "x.rs", "x.sh", "x.toml", "Dockerfile.x"] {
+            let fixture = green()?;
+            fixture.write_bytes(&format!("scripts/{name}"), b"\xff\xfe\n")?;
+            let comments = spy.run(&fixture, &["--only", "comments"], "")?;
+            assert_eq!(comments.code, Some(1), "{name}: {}", comments.stderr);
+            let expected = format!("scripts/{name}:1: not valid UTF-8: the gate cannot read it");
+            assert!(comments.stderr.contains(&expected), "{}", comments.stderr);
+            assert_eq!(
+                comments.stderr.matches(name).count(),
+                1,
+                "{}",
+                comments.stderr
+            );
+            let pins = spy.run(&fixture, &["--only", "pins"], "")?;
+            assert_eq!(pins.code, Some(0), "{name}: {}", pins.stderr);
+        }
         Ok(())
     }
 
