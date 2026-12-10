@@ -92,7 +92,8 @@ final class SettingsTests: XCTestCase {
         let config = try directory("config")
         let binary = try executable("jackin")
         var commits: [JackinConnectionSettings] = []
-        let settings = JackinSettings(defaults: defaults) { commits.append($0) }
+        let settings = JackinSettings(defaults: defaults)
+        settings.didCommit = { commits.append($0) }
         try settings.commitConfigDirectory(config.path)
         try settings.commitBinaryPath(binary.path)
         let working = JackinConnectionSettings(binaryPath: binary.path, configDirectory: config.path)
@@ -273,38 +274,36 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(status.test, .idle, "a test of settings that changed reports nothing")
     }
 
-    func testACommittedChangeReRunsDetectionAndAnInvalidSettingRunsNothing() async throws {
+    func testACommittedChangeReRunsDetectionAndSyncsAccountsWhileAnInvalidSettingRunsNothing() async throws {
         let defaults = isolatedDefaults()
         defaults.set("bin/jackin", forKey: JackinSettings.binaryPathKey)
         let message = JackinConnectionFailure.binaryNotExecutable.message
-        let calls = TestSwitch<[String]>([])
+        let work = Account(kind: .claude, label: "Work")
         let adapter = RecordingConnection(info: found)
         let container = AppContainer(
-            source: RecordingSource(calls: calls), scripts: RecordingScripts(calls: calls),
-            detailsSource: RecordingDetails(calls: calls), connection: adapter, defaults: defaults
+            source: RecordingSource(accountList: [work]), scripts: RecordingScripts(),
+            detailsSource: RecordingDetails(), connection: adapter, defaults: defaults
         )
         await container.refreshNow()
         await container.connection.refresh(with: container.jackin.connection)
         XCTAssertEqual(container.connection.detection, .settingsInvalid(message))
+        XCTAssertTrue(container.accounts.isEmpty, "no account was read while the settings were invalid")
 
         let account = UUID()
         await container.details.load(account)
         XCTAssertEqual(container.details.status(for: account), .failed)
         XCTAssertEqual(container.details.failure(for: account, in: container.dataStore.concealed), message)
         XCTAssertEqual(rejectedAction { () throws(TerminalActionFailure) in try container.terminalRunner.copyCommand(for: .connect(.claude)) }, .script(message))
-        let runtime = SourceRuntime(account: Account(kind: .claude, label: "Work"), descriptors: [], source: RecordingSource(calls: calls)) {
+        let runtime = SourceRuntime(account: work, descriptors: [], source: RecordingSource(accountList: [])) {
             container.jackin.validated
         }
         let refreshed = await runtime.refresh()
         XCTAssertEqual(refreshed.failure?.message, message)
-        XCTAssertEqual(calls.value, [], "nothing ran jackin while the settings were invalid")
         XCTAssertTrue(adapter.detectedWith.isEmpty)
 
         try container.jackin.commitBinaryPath(nil)
-        try await waitUntil { container.connection.detection == .found(self.found) }
+        try await waitUntil { container.connection.detection == .found(self.found) && container.accounts == [work] }
         XCTAssertEqual(adapter.detectedWith, [.automatic])
-        await container.refreshNow()
-        XCTAssertEqual(calls.value, ["accounts"])
     }
 
     private func rejectedAction(_ action: () throws(TerminalActionFailure) -> Void) -> TerminalActionFailure? {
@@ -390,39 +389,27 @@ private struct HeldConnection: JackinConnectionProviding {
 }
 
 private struct RecordingSource: UsageSource {
-    let calls: TestSwitch<[String]>
+    let accountList: [Account]
 
-    func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
-        calls.value.append("accounts")
-        return []
-    }
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { accountList }
 
-    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
-        calls.value.append("descriptors")
-        return []
-    }
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
 
     func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
-        calls.value.append("snapshot")
-        return .failure(RefreshFailure("No usage."))
+        .failure(RefreshFailure("No usage."))
     }
 }
 
 private struct RecordingScripts: TerminalScriptProviding {
-    let calls: TestSwitch<[String]>
     var isAvailable: Bool { true }
 
     func script(for request: TerminalScriptRequest, using connection: ValidatedJackinConnection) throws(TerminalActionFailure) -> TerminalScript {
-        calls.value.append("script")
         throw .notInstalled
     }
 }
 
 private struct RecordingDetails: AccountDetailsProviding {
-    let calls: TestSwitch<[String]>
-
     func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput {
-        calls.value.append("details")
         throw AccountDetailsUnavailable()
     }
 }

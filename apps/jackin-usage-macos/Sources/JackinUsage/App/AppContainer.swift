@@ -37,7 +37,7 @@ final class AppContainer {
         self.defaults = defaults
         let status = JackinConnectionStatus(provider: connection)
         self.connection = status
-        let jackin = JackinSettings(defaults: defaults) { settings in Task { await status.refresh(with: settings) } }
+        let jackin = JackinSettings(defaults: defaults)
         self.jackin = jackin
         let current: CurrentJackinConnection = { jackin.validated }
         self.details = AccountDetailsStore(source: detailsSource, connection: current)
@@ -55,6 +55,12 @@ final class AppContainer {
         runner.didOpen = { [weak self] action in
             guard let self, let cardID = action.providerID, let account = self.account(cardID: cardID) else { return }
             self.details.invalidate(account.id)
+        }
+        jackin.didCommit = { [weak self, status] settings in
+            Task {
+                await status.refresh(with: settings)
+                await self?.syncAccounts()
+            }
         }
     }
 

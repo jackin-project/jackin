@@ -40,11 +40,10 @@ final class JackinSettings {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let didCommit: @MainActor (JackinConnectionSettings) -> Void
+    @ObservationIgnored var didCommit: @MainActor (JackinConnectionSettings) -> Void = { _ in }
 
-    init(defaults: UserDefaults, didCommit: @escaping @MainActor (JackinConnectionSettings) -> Void = { _ in }) {
+    init(defaults: UserDefaults) {
         self.defaults = defaults
-        self.didCommit = didCommit
         binaryPath = Self.trimmed(defaults.string(forKey: Self.binaryPathKey))
         configDirectory = Self.trimmed(defaults.string(forKey: Self.configDirectoryKey))
         refreshInterval = (defaults.object(forKey: Self.refreshMinutesKey) as? Int).flatMap(RefreshInterval.init(rawValue:)) ?? .standard
