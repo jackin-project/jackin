@@ -1557,3 +1557,150 @@ fn chained_phase_tuples(
         })
         .collect()
 }
+
+#[test]
+fn spend_plan_interleaves_burns_across_separate_capped_reset_buckets() -> super::Result<()> {
+    let b2_separate = s_account(
+        38,
+        "b2-separate",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(4 * HOUR))],
+    );
+    let b1_separate = s_account(
+        39,
+        "b1-separate",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(5 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(HOUR))],
+    );
+    let b2_single = s_account(
+        40,
+        "b2-single",
+        vec![s_reset("weekly", sat(HOUR), 0)],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(4 * HOUR))],
+    );
+    let b2_cross_reset = s_account(
+        41,
+        "b2-cross-reset",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(2 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(5 * HOUR), 1),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(7 * HOUR), 2),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(4 * HOUR))],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![b2_separate, b1_separate, b2_single, b2_cross_reset],
+    )]);
+    let plans = spend_plan(&view);
+
+    let p_b2_sep = find_plan(&plans, "b2-separate")?;
+    assert_eq!(
+        chained_phase_tuples(p_b2_sep),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+        ]
+    );
+    assert_eq!(
+        p_b2_sep
+            .phases
+            .iter()
+            .map(|phase| phase.ends_at)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(sat(HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(4 * HOUR)),
+        ]
+    );
+
+    let p_b1_sep = find_plan(&plans, "b1-separate")?;
+    assert_eq!(
+        chained_phase_tuples(p_b1_sep),
+        vec![
+            (ScheduleActionKind::Wait, SCHEDULE_NOW, None, None),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(100.0), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(1)),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(2)),
+            (ScheduleActionKind::Burn, sat(HOUR), None, None),
+        ]
+    );
+    assert_eq!(
+        p_b1_sep
+            .phases
+            .iter()
+            .map(|phase| phase.ends_at)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(sat(HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(2 * HOUR)),
+            Some(sat(5 * HOUR)),
+            Some(sat(5 * HOUR)),
+            None,
+        ]
+    );
+
+    let p_b2_single = find_plan(&plans, "b2-single")?;
+    assert_eq!(
+        chained_phase_tuples(p_b2_single),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(100.0), None),
+        ]
+    );
+
+    let p_b2_cross = find_plan(&plans, "b2-cross-reset")?;
+    assert_eq!(
+        chained_phase_tuples(p_b2_cross),
+        vec![
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), Some(100.0), None),
+            (
+                ScheduleActionKind::RedeemReset,
+                sat(4 * HOUR),
+                None,
+                Some(2),
+            ),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), Some(66.67), None),
+            (
+                ScheduleActionKind::RedeemReset,
+                sat(4 * HOUR),
+                None,
+                Some(3),
+            ),
+            (ScheduleActionKind::Burn, sat(4 * HOUR), None, None),
+        ]
+    );
+    assert_eq!(
+        p_b2_cross
+            .phases
+            .iter()
+            .map(|phase| phase.ends_at)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(sat(2 * HOUR)),
+            Some(sat(4 * HOUR)),
+            Some(sat(5 * HOUR)),
+            Some(sat(5 * HOUR)),
+            Some(sat(7 * HOUR)),
+            Some(sat(7 * HOUR)),
+            None,
+        ]
+    );
+
+    Ok(())
+}
