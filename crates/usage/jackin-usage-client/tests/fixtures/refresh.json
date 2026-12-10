@@ -384,7 +384,7 @@
             "resets_at": 1797258804,
             "unit": "percent",
             "used": 0.45,
-            "utilization": 0.0045000000000000005,
+            "utilization": 0.0045,
             "window_seconds": 604800
           }
         }
@@ -516,7 +516,7 @@
             "starts_at": 1794407234,
             "unit": "credits",
             "used": 44487072404,
-            "utilization": 0.5425252732195122
+            "utilization": 0.54252527322
           }
         }
       }

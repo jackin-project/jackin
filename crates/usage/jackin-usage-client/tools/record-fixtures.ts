@@ -19,23 +19,42 @@ const STAGING = ".recording-";
 export const HELP = `usage: bun tools/record-fixtures.ts [--check | --allow-profile-change]
 
 Records the usage fixtures of jackin-usage-client from a live jackin and writes them
-under tests/fixtures. Every string is default-deny: a value survives only when it is a
-protocol or enum value known to src/wire.rs, src/model.rs or this tool, or a placeholder
-this tool emitted; every other string becomes a placeholder (text-N, account-N,
-userN@example.com, key-N, project-N, a zero-prefixed uuid), numbered in first-seen order.
+under tests/fixtures. Every scalar is default-deny.
 
-  --check                 apply the same allowlist to every file under tests/fixtures and
-                          fail on any string outside it; needs no reference data
-  --allow-profile-change  accept a recording whose account count differs from the
-                          committed snapshot.json
+Strings: a value survives only when the field it sits under allows it: an enum or protocol
+value read from src/wire.rs or src/model.rs, an entry of the vocabularies listed in this
+tool (provider ids and names, plans, units, currencies, metric, resource and period names),
+a decimal of at most 12 significant digits in a numeric text field, or a placeholder of
+the shape this tool issues: text-N, account-N, userN@example.com, key-N, project-N, a
+zero-prefixed uuid, with N of at most 4 digits. Everything else becomes a placeholder,
+numbered in first-seen order. The detail line of a reset grant keeps its
+"Reset N · kind · " prefix and the rest becomes text-N.
+
+Numbers: a number survives only under a key that src/wire.rs declares numeric, inside the
+domain of that key (a finite value, at most 12 significant digits; timestamps between 2020
+and 2100; percentages 0..=100; fractions 0..=1; amounts and counts non-negative, below
+10^12). An out-of-domain number is replaced by the lowest value of its domain; a number
+anywhere else is dropped. Booleans survive only under a bool key, null only under an
+Option key. Fields this tool knows that wire.rs does not declare keep their own kind.
+
+Extra vocabulary of the derived fixtures: evolved.json and refresh.json hold constructed
+values (a future enum value, an added field) that no real jackin emits. They are allowed
+only in the file of that name; every other file, and every other value of those files,
+follows the rule above.
+
+  --check                 apply the same rules to every file under tests/fixtures and
+                          fail on any scalar outside them; needs no reference data
+  --allow-profile-change  accept a recording whose shape (account count, accounts per
+                          provider, spend rows, reset grants) differs from the committed
+                          snapshot.json
 
 Regenerating the fixtures:
   1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
      providers (4 claude, 3 codex, 3 openai-platform), 17 spend rows, 13 reset grants,
      3 accounts with history. tests/decode.rs, tests/values.rs and tests/drift.rs pin it.
   2. JACKIN_BIN=<path to jackin> bun tools/record-fixtures.ts
-  3. The tool refuses to replace the profile when the account count changes. Change the
-     profile only on purpose: update the pinned counts in tests/*.rs, then pass
+  3. The tool refuses to replace the profile when its shape changes. Change the profile
+     only on purpose: update the pinned counts in tests/*.rs, then pass
      --allow-profile-change.
   4. Review the diff, run cargo nextest -p jackin-usage-client, commit.
 JACKIN_BIN names the jackin binary and defaults to jackin on PATH.
@@ -96,6 +115,8 @@ const PROVIDER_NAMES = [
 
 const CURRENCIES = ["USD", "SGD", "EUR", "GBP", "JPY", "CNY"];
 
+const RESET_KINDS: readonly string[] = ["full", "weekly", "fable"];
+
 const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   provider: [...PROVIDER_IDS, ...PROVIDER_NAMES],
   id: PROVIDER_IDS,
@@ -123,22 +144,107 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   currency: CURRENCIES,
   window: ["interval", "weekly"],
   state: ["eligible"],
-  kind: ["full", "weekly", "fable"],
+  kind: RESET_KINDS,
   clears: ["seven_day", "seven_day_overage_included"],
 };
 
-const FUTURE_VOCAB: Readonly<Record<string, readonly string[]>> = {
-  acquisition: [FUTURE.acquisition],
-  freshness: [FUTURE.freshness],
-  kind: [FUTURE.failureKind, FUTURE.spendKind, FUTURE.stepKind, FUTURE.readingKind],
-  recovery: [FUTURE.recovery],
-  reason: [FUTURE.skipReason],
-  route: [FUTURE.route],
-  urgency: [FUTURE.urgency],
-  status: [FUTURE.readingStatus, FUTURE.catalogStatus],
-  message: [DERIVED_TEXT.rateLimited, DERIVED_TEXT.unknownKind],
-  new_measure: [DERIVED_TEXT.later],
-  added: [DERIVED_TEXT.later],
+type DomainName = "timestamp" | "percent" | "fraction" | "amount" | "count" | "days" | "exponent";
+
+type Domain = { readonly min: number; readonly max: number; readonly integer: boolean };
+
+const DOMAINS: Readonly<Record<DomainName, Domain>> = {
+  timestamp: { min: 1_577_836_800, max: 4_102_444_800, integer: true },
+  percent: { min: 0, max: 100, integer: false },
+  fraction: { min: 0, max: 1, integer: false },
+  amount: { min: 0, max: 999_999_999_999, integer: false },
+  count: { min: 0, max: 999_999_999_999, integer: true },
+  days: { min: 0, max: 3660, integer: true },
+  exponent: { min: -18, max: 18, integer: true },
+};
+
+const NUMERIC_TYPES: ReadonlySet<string> = new Set([
+  "f64",
+  "i32",
+  "i64",
+  "u32",
+  "u64",
+  "OneOrMany",
+  "Num",
+]);
+
+const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
+  schema: "count",
+  generated_at: "timestamp",
+  fetched_at: "timestamp",
+  expires_at: "timestamp",
+  expiresAt: "timestamp",
+  retry_at: "timestamp",
+  starts_at: "timestamp",
+  resets_at: "timestamp",
+  deadline_at: "timestamp",
+  remaining_percent: "percent",
+  base_remaining_percent: "percent",
+  utilization: "fraction",
+  remaining_fraction: "fraction",
+  remaining_ms: "count",
+  boost_permille: "count",
+  window_seconds: "count",
+  remaining: "count",
+  rank: "count",
+  parallel_count: "count",
+  account_count: "count",
+  total: "count",
+  refreshed: "count",
+  skipped: "count",
+  failed: "count",
+  hubs_failed: "count",
+  observedDays: "days",
+  expectedDays: "days",
+  exponent: "exponent",
+  usd: "amount",
+  required_pct_per_hour: "amount",
+  pace_ratio: "amount",
+};
+
+type ExtraKind = "text" | "bool" | DomainName;
+
+type Extras = Readonly<Record<string, ExtraKind>>;
+
+type FileRules = {
+  readonly vocab: Readonly<Record<string, readonly string[]>>;
+  readonly extras: Extras;
+  readonly resources: readonly string[];
+};
+
+const FILE_RULES: Readonly<Record<string, FileRules>> = {
+  "evolved.json": {
+    vocab: {
+      acquisition: [FUTURE.acquisition],
+      freshness: [FUTURE.freshness],
+      kind: [FUTURE.failureKind, FUTURE.spendKind, FUTURE.stepKind, FUTURE.readingKind],
+      recovery: [FUTURE.recovery],
+      reason: [FUTURE.skipReason],
+      route: [FUTURE.route],
+      urgency: [FUTURE.urgency],
+      status: [FUTURE.readingStatus, FUTURE.catalogStatus],
+      message: [DERIVED_TEXT.unknownKind],
+      new_measure: [DERIVED_TEXT.later],
+      added: [DERIVED_TEXT.later],
+    },
+    extras: {
+      future_top_level: "text",
+      added: "text",
+      nested: "count",
+      shiny_new_field: "count",
+      new_measure: "text",
+    },
+    resources: ["cap", "telemetry", "wallet"],
+  },
+  "refresh.json": {
+    vocab: { message: [DERIVED_TEXT.rateLimited] },
+    extras: {},
+    resources: [],
+  },
 };
 
 const FIELD_ENUMS: Readonly<Record<string, readonly string[]>> = {
@@ -155,23 +261,18 @@ const FIELD_ENUMS: Readonly<Record<string, readonly string[]>> = {
 
 const UUID_FIELDS: ReadonlySet<string> = new Set(["id", "account_id"]);
 
-const EXTRA_FIELDS: ReadonlySet<string> = new Set([
-  "authMethod",
-  "auto_renew",
-  "claw_enabled",
-  "key_type",
-  "model",
-  "new_measure",
-  "oldest_reset_at",
-  "period_start",
-  "project",
-  "region",
-  "shiny_new_field",
-  "window",
-  "future_top_level",
-  "added",
-  "nested",
-]);
+const EXTRA_FIELDS: Extras = {
+  authMethod: "text",
+  auto_renew: "bool",
+  claw_enabled: "bool",
+  key_type: "text",
+  model: "text",
+  oldest_reset_at: "timestamp",
+  period_start: "timestamp",
+  project: "text",
+  region: "text",
+  window: "text",
+};
 
 const METRICS: ReadonlySet<string> = new Set([
   "byokSpend",
@@ -187,7 +288,6 @@ const METRICS: ReadonlySet<string> = new Set([
 const RESOURCES: ReadonlySet<string> = new Set([
   "3p-5h",
   "3p-weekly",
-  "cap",
   "cloudCredits",
   "credits",
   "extraUsage",
@@ -203,9 +303,7 @@ const RESOURCES: ReadonlySet<string> = new Set([
   "prepaidCredits",
   "rateLimitResets",
   "session",
-  "telemetry",
   "tokenPlan",
-  "wallet",
   "webSearches",
   "weekly",
 ]);
@@ -216,14 +314,18 @@ const LABEL_PATHS: ReadonlySet<string> = new Set([
 ]);
 const DEFAULT_LABEL = "default";
 
-const TEXT_PLACEHOLDER = /^text-\d+$/;
-const ACCOUNT_PLACEHOLDER = /^(?:account-\d+|user\d+@example\.com)$/;
-const PROJECT_PLACEHOLDER = /^project-\d+$/;
-const KEY_PLACEHOLDER = /^key-\d+$/;
-const UUID_PLACEHOLDER = /^00000000-0000-4000-8000-\d{12}$/;
+const MAX_PLACEHOLDER = 9999;
+const TEXT_PLACEHOLDER = /^text-[1-9]\d{0,3}$/;
+const ACCOUNT_PLACEHOLDER = /^(?:account-[1-9]\d{0,3}|user[1-9]\d{0,3}@example\.com)$/;
+const PROJECT_PLACEHOLDER = /^project-[1-9]\d{0,3}$/;
+const KEY_PLACEHOLDER = /^key-[1-9]\d{0,3}$/;
+const UUID_PLACEHOLDER = /^00000000-0000-4000-8000-0{8}\d{4}$/;
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_SUFFIX = /^(.+)\/([0-9a-f-]{36})$/i;
-const NUMERIC = /^-?\d{1,15}(?:\.\d{1,15})?(?:[eE][-+]?\d{1,3})?$/;
+const NUMERIC = /^-?\d+(?:\.\d+)?(?:[eE][-+]?\d{1,3})?$/;
+const RESET_LINE = /^Reset ([1-9]\d{0,3}) · ([a-z_]+) · ([\s\S]+)$/;
+const RESET_LINE_PLACEHOLDER = /^Reset [1-9]\d{0,3} · ([a-z_]+) · text-[1-9]\d{0,3}$/;
+const MAX_SIGNIFICANT_DIGITS = 12;
 const PERIOD = /^(?:today|yesterday|last\d{1,3})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -247,12 +349,46 @@ function snakeCase(pascal: string): string {
   return pascal.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 }
 
+function closingBrace(source: string, open: number): number {
+  let depth = 0;
+  for (let at = open; at < source.length; at += 1) {
+    if (source[at] === "{") depth += 1;
+    if (source[at] === "}") depth -= 1;
+    if (depth === 0) return at;
+  }
+  return -1;
+}
+
 function enumBlocks(source: string): Map<string, string> {
+  const code = source.replace(/\/\/[^\n]*/g, "");
   const blocks = new Map<string, string>();
-  for (const m of source.matchAll(/(?:pub(?:\(crate\))?\s+)?enum\s+(\w+)\s*\{([\s\S]*?)\n\}/g)) {
-    if (m[1] !== undefined && m[2] !== undefined) blocks.set(m[1], m[2]);
+  for (const m of code.matchAll(/\benum\s+(\w+)\s*\{/g)) {
+    if (m[1] === undefined) continue;
+    const open = m.index + m[0].length - 1;
+    const close = closingBrace(code, open);
+    if (close > open) blocks.set(m[1], code.slice(open + 1, close));
   }
   return blocks;
+}
+
+function variantNames(body: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let start = 0;
+  const take = (end: number): void => {
+    const item = body.slice(start, end).replace(/#\[[^\]]*\]/g, "");
+    const name = /^\s*([A-Z]\w*)/.exec(item)?.[1];
+    if (name !== undefined) names.push(snakeCase(name));
+    start = end + 1;
+  };
+  for (let at = 0; at < body.length; at += 1) {
+    const c = body[at];
+    if (c === "{" || c === "(" || c === "[" || c === "<") depth += 1;
+    if (c === "}" || c === ")" || c === "]" || c === ">") depth -= 1;
+    if (c === "," && depth === 0) take(at);
+  }
+  take(body.length);
+  return names;
 }
 
 export function parseEnums(wire: string, model: string): Map<string, Set<string>> {
@@ -261,10 +397,7 @@ export function parseEnums(wire: string, model: string): Map<string, Set<string>
     if (m[1] === undefined || m[2] === undefined) continue;
     enums.set(m[1], new Set([...m[2].matchAll(/=>\s*"([^"]+)"/g)].map((v) => v[1] ?? "")));
   }
-  for (const [name, body] of enumBlocks(wire)) {
-    const variants = [...body.matchAll(/^ {4}([A-Z]\w*)/gm)].map((v) => snakeCase(v[1] ?? ""));
-    enums.set(name, new Set(variants));
-  }
+  for (const [name, body] of enumBlocks(wire)) enums.set(name, new Set(variantNames(body)));
   return enums;
 }
 
@@ -286,16 +419,14 @@ export function buildVocab(wire: string, model: string): Vocab {
       add(key, values);
     }
   }
-  for (const source of [STATIC_VOCAB, FUTURE_VOCAB]) {
-    for (const [key, values] of Object.entries(source)) add(key, values);
-  }
+  for (const [key, values] of Object.entries(STATIC_VOCAB)) add(key, values);
   return vocab;
 }
 
 type TypeExpr =
-  | { readonly tag: "name"; readonly name: string }
-  | { readonly tag: "list"; readonly of: TypeExpr }
-  | { readonly tag: "map"; readonly of: TypeExpr };
+  | { readonly tag: "name"; readonly name: string; readonly nullable?: boolean }
+  | { readonly tag: "list"; readonly of: TypeExpr; readonly nullable?: boolean }
+  | { readonly tag: "map"; readonly of: TypeExpr; readonly nullable?: boolean };
 
 type Fields = Map<string, TypeExpr>;
 
@@ -322,10 +453,10 @@ function unwrap(text: string, wrapper: string): string | undefined {
 
 function parseType(raw: string): TypeExpr {
   const text = raw.trim();
-  for (const transparent of ["Option", "Box"]) {
-    const inner = unwrap(text, transparent);
-    if (inner !== undefined) return parseType(inner);
-  }
+  const optional = unwrap(text, "Option");
+  if (optional !== undefined) return { ...parseType(optional), nullable: true };
+  const boxed = unwrap(text, "Box");
+  if (boxed !== undefined) return parseType(boxed);
   const item = unwrap(text, "Vec");
   if (item !== undefined) return { tag: "list", of: parseType(item) };
   const entry = unwrap(text, "BTreeMap");
@@ -440,6 +571,59 @@ type Role =
   | { readonly tag: "project" }
   | { readonly tag: "key"; readonly kind: KeyKind };
 
+export type Rules = {
+  readonly schema: Schema;
+  readonly vocab: Vocab;
+  readonly extras: Extras;
+  readonly resources: ReadonlySet<string>;
+};
+
+export function buildRules(wire: string, model: string): Rules {
+  const schema = parseWire(wire);
+  const missing = unclassifiedNumbers(schema);
+  if (missing.length > 0) throw new Error(`no number domain for ${missing.join(", ")}`);
+  return {
+    schema,
+    vocab: buildVocab(wire, model),
+    extras: EXTRA_FIELDS,
+    resources: new Set(RESOURCES),
+  };
+}
+
+export function rulesFor(base: Rules, file: string): Rules {
+  const extra = Object.hasOwn(FILE_RULES, file) ? FILE_RULES[file] : undefined;
+  if (extra === undefined) return base;
+  const vocab = new Map([...base.vocab].map(([key, values]) => [key, new Set(values)]));
+  for (const [key, values] of Object.entries(extra.vocab)) {
+    const into = vocab.get(key) ?? new Set<string>();
+    for (const value of values) into.add(value);
+    vocab.set(key, into);
+  }
+  return {
+    schema: base.schema,
+    vocab,
+    extras: { ...base.extras, ...extra.extras },
+    resources: new Set([...base.resources, ...extra.resources]),
+  };
+}
+
+function numericName(type: TypeExpr): string | undefined {
+  if (type.tag !== "name") return numericName(type.of);
+  return type.name !== "Num" && NUMERIC_TYPES.has(type.name) ? type.name : undefined;
+}
+
+export function unclassifiedNumbers(schema: Schema): string[] {
+  const missing: string[] = [];
+  for (const [record, fields] of schema.records) {
+    for (const [key, type] of fields) {
+      if (numericName(type) !== undefined && !Object.hasOwn(FIELD_DOMAINS, key)) {
+        missing.push(`${record}.${key}`);
+      }
+    }
+  }
+  return missing;
+}
+
 function mapKeyKind(shape: Shape & { readonly tag: "map" }, schema: Schema, leaf: string): KeyKind {
   if (shapeOf(schema, shape.of)?.tag === "scalar") return "metric";
   if (leaf === "resources") return "resource";
@@ -447,16 +631,75 @@ function mapKeyKind(shape: Shape & { readonly tag: "map" }, schema: Schema, leaf
   return leaf === "days" ? "day" : "data";
 }
 
-function rewrite(doc: Json, schema: Schema, visit: (text: string, role: Role) => string): Json {
-  const walk = (v: Json, expr: TypeExpr | undefined, trail: readonly string[]): Json => {
+type Slot = {
+  readonly domain: Domain | undefined;
+  readonly bool: boolean;
+  readonly nullable: boolean;
+};
+
+function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+function slotOf(rules: Rules, expr: TypeExpr | undefined, leaf: string): Slot {
+  if (expr === undefined) {
+    const extra = own(rules.extras, leaf);
+    const domain =
+      extra === undefined || extra === "text" || extra === "bool" ? undefined : DOMAINS[extra];
+    return { domain, bool: extra === "bool", nullable: false };
+  }
+  const nullable = expr.nullable === true;
+  if (expr.tag !== "name") return { domain: undefined, bool: false, nullable };
+  if (expr.name === "Num") return { domain: DOMAINS.amount, bool: false, nullable };
+  const named = NUMERIC_TYPES.has(expr.name) ? own(FIELD_DOMAINS, leaf) : undefined;
+  return {
+    domain: named === undefined ? undefined : DOMAINS[named],
+    bool: expr.name === "bool",
+    nullable,
+  };
+}
+
+function significantDigits(text: string): number {
+  const mantissa = text.replace(/^[-+]/, "").split(/[eE]/)[0] ?? "";
+  return mantissa.replace(".", "").replace(/^0+/, "").length;
+}
+
+function inDomain(value: number, domain: Domain): boolean {
+  return (
+    Number.isFinite(value) &&
+    value >= domain.min &&
+    value <= domain.max &&
+    (!domain.integer || Number.isInteger(value)) &&
+    significantDigits(String(value)) <= MAX_SIGNIFICANT_DIGITS
+  );
+}
+
+const DROP = Symbol("drop");
+
+type Scalar = number | boolean | null;
+
+type Visitor = {
+  readonly text: (text: string, role: Role) => string;
+  readonly scalar: (value: Scalar, slot: Slot) => Json | typeof DROP;
+};
+
+function rewrite(doc: Json, rules: Rules, visit: Visitor): Json {
+  const { schema } = rules;
+  const walk = (
+    v: Json,
+    expr: TypeExpr | undefined,
+    trail: readonly string[],
+  ): Json | typeof DROP => {
     const leaf = trail[trail.length - 1] ?? "";
     const shape = shapeOf(schema, expr);
-    if (typeof v === "string") return visit(v, valueRole(expr, trail, leaf));
+    if (typeof v === "string") return visit.text(v, valueRole(expr, trail, leaf));
     if (Array.isArray(v)) {
-      const item = shape?.tag === "list" ? shape.of : undefined;
-      return v.map((entry) => walk(entry, item, trail));
+      const item = shape?.tag === "list" ? shape.of : shape?.tag === "scalar" ? expr : undefined;
+      return v
+        .map((entry) => walk(entry, item, trail))
+        .filter((entry): entry is Json => entry !== DROP);
     }
-    if (!isObject(v)) return v;
+    if (!isObject(v)) return visit.scalar(v, slotOf(rules, expr, leaf));
     const out: JsonObject = {};
     for (const [key, child] of Object.entries(v)) {
       const known = shape?.tag === "record" ? shape.fields.get(key) : undefined;
@@ -464,12 +707,17 @@ function rewrite(doc: Json, schema: Schema, visit: (text: string, role: Role) =>
       const name =
         shape?.tag === "record" && known !== undefined
           ? key
-          : visit(key, { tag: "key", kind: mapped ? mapKeyKind(shape, schema, leaf) : "field" });
-      out[name] = walk(child, mapped ? shape.of : known, mapped ? trail : [...trail, key]);
+          : visit.text(key, {
+              tag: "key",
+              kind: mapped ? mapKeyKind(shape, schema, leaf) : "field",
+            });
+      const value = walk(child, mapped ? shape.of : known, mapped ? trail : [...trail, key]);
+      if (value !== DROP) out[name] = value;
     }
     return out;
   };
-  return walk(doc, schema.root, []);
+  const result = walk(doc, schema.root, []);
+  return result === DROP ? null : result;
 }
 
 function valueRole(expr: TypeExpr | undefined, trail: readonly string[], leaf: string): Role {
@@ -490,30 +738,49 @@ function resourceBase(text: string): { base: string; uuid: string | undefined } 
     : { base: text, uuid: undefined };
 }
 
-function keeps(vocab: Vocab, role: Role, text: string): boolean {
+function numericText(text: string): boolean {
+  return (
+    NUMERIC.test(text) &&
+    significantDigits(text) <= MAX_SIGNIFICANT_DIGITS &&
+    inDomain(Number(text), DOMAINS.amount)
+  );
+}
+
+function resetLine(text: string): { n: string; kind: string; rest: string } | undefined {
+  const m = RESET_LINE.exec(text);
+  const [, n, kind, rest] = m ?? [];
+  return n !== undefined && kind !== undefined && rest !== undefined && RESET_KINDS.includes(kind)
+    ? { n, kind, rest }
+    : undefined;
+}
+
+function keeps(rules: Rules, role: Role, text: string): boolean {
   switch (role.tag) {
     case "label":
       return text === DEFAULT_LABEL || ACCOUNT_PLACEHOLDER.test(text);
     case "project":
       return PROJECT_PLACEHOLDER.test(text);
     case "num":
-      return NUMERIC.test(text) || TEXT_PLACEHOLDER.test(text);
-    case "value":
+      return numericText(text) || TEXT_PLACEHOLDER.test(text);
+    case "value": {
+      const reset = role.field === "details" ? RESET_LINE_PLACEHOLDER.exec(text) : null;
       return (
         TEXT_PLACEHOLDER.test(text) ||
+        (reset?.[1] !== undefined && RESET_KINDS.includes(reset[1])) ||
         (UUID_FIELDS.has(role.field) && UUID_PLACEHOLDER.test(text)) ||
-        vocab.get(role.field)?.has(text) === true
+        rules.vocab.get(role.field)?.has(text) === true
       );
+    }
     case "key": {
       if (KEY_PLACEHOLDER.test(text)) return true;
       switch (role.kind) {
         case "field":
-          return EXTRA_FIELDS.has(text);
+          return Object.hasOwn(rules.extras, text);
         case "metric":
           return METRICS.has(text);
         case "resource": {
           const { base, uuid } = resourceBase(text);
-          return RESOURCES.has(base) && (uuid === undefined || UUID_PLACEHOLDER.test(uuid));
+          return rules.resources.has(base) && (uuid === undefined || UUID_PLACEHOLDER.test(uuid));
         }
         case "period":
           return PERIOD.test(text);
@@ -526,14 +793,15 @@ function keeps(vocab: Vocab, role: Role, text: string): boolean {
   }
 }
 
-function everyRole(vocab: Vocab): Role[] {
+function everyRole(rules: Rules): Role[] {
   const kinds: KeyKind[] = ["field", "metric", "resource", "period", "day", "data"];
   return [
     { tag: "label" },
     { tag: "project" },
     { tag: "num" },
     { tag: "value", field: "" },
-    ...[...vocab.keys(), ...UUID_FIELDS].map((f): Role => ({ tag: "value", field: f })),
+    { tag: "value", field: "details" },
+    ...[...rules.vocab.keys(), ...UUID_FIELDS].map((f): Role => ({ tag: "value", field: f })),
     ...kinds.map((kind): Role => ({ tag: "key", kind })),
   ];
 }
@@ -556,13 +824,15 @@ export class Sanitizer {
 
   constructor(
     documents: Iterable<Json>,
-    private readonly schema: Schema,
-    private readonly vocab: Vocab,
+    private readonly rules: Rules,
   ) {
     for (const doc of documents) {
-      rewrite(doc, schema, (text) => {
-        this.taken.add(text);
-        return text;
+      rewrite(doc, rules, {
+        text: (text) => {
+          this.taken.add(text);
+          return text;
+        },
+        scalar: (value) => value,
       });
     }
   }
@@ -575,6 +845,11 @@ export class Sanitizer {
     let candidate: string;
     do {
       n += 1;
+      if (n > MAX_PLACEHOLDER) {
+        throw new CaptureError(
+          `more than ${MAX_PLACEHOLDER} distinct ${kind} values; nothing written`,
+        );
+      }
       candidate = make(n);
     } while (this.taken.has(candidate));
     this.counts.set(kind, n);
@@ -603,25 +878,41 @@ export class Sanitizer {
           : this.placeholder("account", raw, (n) => `account-${n}`);
       case "project":
         return this.placeholder("project", raw, (n) => `project-${n}`);
-      case "value":
-        return UUID_FIELDS.has(role.field) && UUID_SHAPE.test(normal)
-          ? this.uuid(normal)
-          : this.text(raw);
+      case "value": {
+        if (UUID_FIELDS.has(role.field) && UUID_SHAPE.test(normal)) return this.uuid(normal);
+        const reset = role.field === "details" ? resetLine(raw) : undefined;
+        return reset === undefined
+          ? this.text(raw)
+          : `Reset ${reset.n} · ${reset.kind} · ${this.text(reset.rest)}`;
+      }
       case "num":
         return this.text(raw);
       case "key": {
         const { base, uuid } = resourceBase(normal);
-        return role.kind === "resource" && uuid !== undefined && RESOURCES.has(base)
+        return role.kind === "resource" && uuid !== undefined && this.rules.resources.has(base)
           ? `${base}/${this.uuid(uuid)}`
           : this.placeholder("key", raw, (n) => `key-${n}`);
       }
     }
   }
 
+  private scalar(value: Scalar, slot: Slot): Json | typeof DROP {
+    if (typeof value === "number") {
+      if (slot.domain === undefined) return DROP;
+      const rounded = Number.isFinite(value)
+        ? Number(value.toPrecision(MAX_SIGNIFICANT_DIGITS))
+        : value;
+      return inDomain(rounded, slot.domain) ? rounded : slot.domain.min;
+    }
+    if (typeof value === "boolean") return slot.bool ? value : DROP;
+    return slot.nullable ? value : DROP;
+  }
+
   clean(doc: Json): Json {
-    return rewrite(doc, this.schema, (text, role) =>
-      keeps(this.vocab, role, text) ? text : this.replace(role, text),
-    );
+    return rewrite(doc, this.rules, {
+      text: (text, role) => (keeps(this.rules, role, text) ? text : this.replace(role, text)),
+      scalar: (value, slot) => this.scalar(value, slot),
+    });
   }
 }
 
@@ -637,41 +928,73 @@ function render(doc: Json): string {
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
-function lineLocator(text: string): (token: string) => string {
+function indexOfLiteral(text: string, literal: string, from: number): number {
+  for (let at = text.indexOf(literal, from); at >= 0; at = text.indexOf(literal, at + 1)) {
+    const before = text[at - 1] ?? "";
+    const after = text[at + literal.length] ?? "";
+    if (!/[\w.+-]/.test(before) && !/[\w.+-]/.test(after)) return at;
+  }
+  return -1;
+}
+
+function lineLocator(text: string): (token: string | Scalar) => string {
   let cursor = 0;
   return (token) => {
     const encoded = JSON.stringify(token);
-    const start = text.indexOf(encoded, cursor);
+    const start =
+      typeof token === "string"
+        ? text.indexOf(encoded, cursor)
+        : indexOfLiteral(text, encoded, cursor);
     if (start < 0) return "line unknown";
     cursor = start + encoded.length;
     return `line ${text.slice(0, start).split("\n").length}`;
   };
 }
 
-export function violations(
-  name: string,
-  doc: Json,
-  text: string,
-  schema: Schema,
-  vocab: Vocab,
-): string[] {
+function scalarKind(value: Scalar, slot: Slot): string | undefined {
+  if (typeof value === "number") {
+    if (slot.domain === undefined) return "number outside the schema";
+    return inDomain(value, slot.domain) ? undefined : "number outside its domain";
+  }
+  if (typeof value === "boolean") return slot.bool ? undefined : "boolean outside the schema";
+  return slot.nullable ? undefined : "null outside the schema";
+}
+
+export function violations(name: string, doc: Json, text: string, rules: Rules): string[] {
   const found = new Set<string>();
   const locate = lineLocator(text);
   if (field(doc, "schema") !== SCHEMA) found.add(`${name}: schema is not ${SCHEMA}`);
-  rewrite(doc, schema, (value, role) => {
-    const line = locate(value);
-    if (!keeps(vocab, role, value)) found.add(`${name}: ${violationKind(value)} at ${line}`);
-    return value;
+  rewrite(doc, rules, {
+    text: (value, role) => {
+      const line = locate(value);
+      if (!keeps(rules, role, value)) found.add(`${name}: ${violationKind(value)} at ${line}`);
+      return value;
+    },
+    scalar: (value, slot) => {
+      const line = locate(value);
+      const kind = scalarKind(value, slot);
+      if (kind !== undefined) found.add(`${name}: ${kind} at ${line}`);
+      return value;
+    },
   });
-  const roles = everyRole(vocab);
-  const known = new Set([...schema.records.values()].flatMap((fields) => [...fields.keys()]));
+  const roles = everyRole(rules);
+  const known = new Set([...rules.schema.records.values()].flatMap((fields) => [...fields.keys()]));
   text.split("\n").forEach((rawLine, index) => {
-    for (const literal of rawLine.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    for (const literal of rawLine.matchAll(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g)) {
+      if (!literal[0].startsWith('"')) {
+        if (
+          significantDigits(literal[0]) > MAX_SIGNIFICANT_DIGITS ||
+          !Number.isFinite(Number(literal[0]))
+        ) {
+          found.add(`${name}: number with too many digits at line ${index + 1}`);
+        }
+        continue;
+      }
       const value = parseJson(literal[0]);
       if (
         typeof value === "string" &&
         !known.has(value) &&
-        !roles.some((role) => keeps(vocab, role, value))
+        !roles.some((role) => keeps(rules, role, value))
       ) {
         found.add(`${name}: ${violationKind(value)} at line ${index + 1}`);
       }
@@ -706,14 +1029,14 @@ async function fixtureTree(dir: string, prefix = ""): Promise<Tree> {
   return tree;
 }
 
-async function loadRules(): Promise<{ schema: Schema; vocab: Vocab }> {
+async function loadRules(): Promise<Rules> {
   const wire = await Bun.file(WIRE).text();
   const model = await Bun.file(MODEL).text();
-  return { schema: parseWire(wire), vocab: buildVocab(wire, model) };
+  return buildRules(wire, model);
 }
 
 async function check(): Promise<number> {
-  const { schema, vocab } = await loadRules();
+  const rules = await loadRules();
   const tree = await fixtureTree(FIXTURES);
   if (tree.files.length === 0) {
     console.error("no fixtures found");
@@ -726,7 +1049,7 @@ async function check(): Promise<number> {
     if (doc === undefined) {
       found.push(`${name}: not valid JSON`);
     } else {
-      found.push(...violations(name, doc, text, schema, vocab));
+      found.push(...violations(name, doc, text, rulesFor(rules, name)));
     }
   }
   for (const line of found) console.error(line);
@@ -849,11 +1172,38 @@ async function lstatOrUndefined(
   }
 }
 
-async function committedAccountCount(): Promise<number> {
+type ProfileShape = {
+  readonly accounts: number;
+  readonly providers: readonly (readonly [string, number])[];
+  readonly spendRows: number;
+  readonly resetGrants: number;
+};
+
+function profileShape(snapshot: Json): ProfileShape {
+  const accounts = accountsOf(snapshot);
+  const perProvider = new Map<string, number>();
+  for (const account of accounts) {
+    const provider = field(account.account, "provider");
+    const name = typeof provider === "string" ? provider : "";
+    perProvider.set(name, (perProvider.get(name) ?? 0) + 1);
+  }
+  return {
+    accounts: accounts.length,
+    providers: [...perProvider].sort(([a], [b]) => a.localeCompare(b)),
+    spendRows: list(field(snapshot, "spend_priority")).length,
+    resetGrants: accounts.reduce(
+      (sum, account) => sum + list(field(account.usage, "resets")).length,
+      0,
+    ),
+  };
+}
+
+async function committedShape(): Promise<ProfileShape | undefined> {
   const path = join(FIXTURES, "snapshot.json");
   const stat = await lstatOrUndefined(path);
-  if (stat === undefined || !stat.isFile()) return 0;
-  return accountsOf(parseJson(await Bun.file(path).text()) ?? null).length;
+  if (stat === undefined || !stat.isFile()) return undefined;
+  const shape = profileShape(parseJson(await Bun.file(path).text()) ?? null);
+  return shape.accounts > 0 ? shape : undefined;
 }
 
 async function publish(rendered: ReadonlyMap<string, string>): Promise<void> {
@@ -885,7 +1235,7 @@ async function publish(rendered: ReadonlyMap<string, string>): Promise<void> {
 }
 
 async function record(allowProfileChange: boolean): Promise<number> {
-  const { schema, vocab } = await loadRules();
+  const rules = await loadRules();
   const scratch = await mkdtemp(join(tmpdir(), "jackin-empty-"));
   const empty = {
     HOME: scratch,
@@ -902,7 +1252,7 @@ async function record(allowProfileChange: boolean): Promise<number> {
       ["empty.json", await capture(["usage", "--json"], empty)],
       ["refresh-empty.json", await capture(["usage", "refresh", "--json"], empty)],
     ]);
-    const sanitizer = new Sanitizer(raw.values(), schema, vocab);
+    const sanitizer = new Sanitizer(raw.values(), rules);
     const clean = new Map<string, Json>(
       [...raw].map(([name, doc]) => [name, sanitizer.clean(doc)]),
     );
@@ -914,18 +1264,22 @@ async function record(allowProfileChange: boolean): Promise<number> {
     clean.set("evolved.json", deriveEvolved(usage));
     const rendered = new Map<string, string>([...clean].map(([name, doc]) => [name, render(doc)]));
     const found = [...clean].flatMap(([name, doc]) =>
-      violations(name, doc, rendered.get(name) ?? "", schema, vocab),
+      violations(name, doc, rendered.get(name) ?? "", rulesFor(rules, name)),
     );
     if (found.length > 0) {
       for (const line of found) console.error(line);
       console.error(`${found.length} violations in sanitised fixtures, nothing written`);
       return 1;
     }
-    const before = await committedAccountCount();
-    const after = accountsOf(snapshot).length;
-    if (before > 0 && before !== after && !allowProfileChange) {
+    const before = await committedShape();
+    const after = profileShape(snapshot);
+    if (
+      before !== undefined &&
+      JSON.stringify(before) !== JSON.stringify(after) &&
+      !allowProfileChange
+    ) {
       console.error(
-        `the recording has ${after} accounts but the pinned profile has ${before}; nothing written (see --help, --allow-profile-change)`,
+        `the recording has the shape ${JSON.stringify(after)} but the pinned profile has ${JSON.stringify(before)}; nothing written (see --help, --allow-profile-change)`,
       );
       return 1;
     }

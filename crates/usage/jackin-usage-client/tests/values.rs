@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeSet;
+
 use jackin_usage_client::{
     Account, ClientError, FailureKind, Number, Outcome, Reading, Recovery, SkipReason, Snapshot,
     SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details, decode_snapshot,
@@ -10,6 +12,21 @@ const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
 const SNAPSHOT: &[u8] = include_bytes!("fixtures/snapshot.json");
 const DETAILS: &[u8] = include_bytes!("fixtures/details.json");
 const REFRESH: &[u8] = include_bytes!("fixtures/refresh.json");
+
+fn numbered(value: &str, prefix: &str) -> bool {
+    value
+        .strip_prefix(prefix)
+        .is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_text(value: &str) -> bool {
+    numbered(value, "text-")
+}
+
+fn distinct_texts(values: &[&str]) -> bool {
+    values.iter().all(|v| is_text(v))
+        && values.iter().collect::<BTreeSet<_>>().len() == values.len()
+}
 
 fn fail(detail: impl Into<String>) -> ClientError {
     ClientError::Internal {
@@ -161,18 +178,29 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!(first.required_pct_per_hour, Some(3.37));
     assert_eq!(first.pace_ratio, Some(5.66));
     assert_eq!(first.provider_name, "Claude");
-    assert_eq!(first.account_label, "user6@example.com");
-    assert_eq!(first.spendable, "text-3");
-    assert_eq!(first.deadline, "text-4");
+    assert!(
+        first
+            .account_label
+            .strip_suffix("@example.com")
+            .is_some_and(|name| numbered(name, "user")),
+        "{:?}",
+        first.account_label
+    );
+    assert!(distinct_texts(&[
+        &first.spendable,
+        &first.deadline,
+        &first.run,
+        &first.recommendation
+    ]));
     assert_eq!(first.deadline_at, at(1_796_921_999));
-    assert_eq!(first.run, "text-5");
-    assert_eq!(first.recommendation, "text-6");
     let second_step = first.steps.get(1).ok_or_else(|| fail("no second step"))?;
     assert_eq!(second_step.kind, SpendKind::ExpiringBalance);
-    assert_eq!(second_step.spendable, "text-7");
-    assert_eq!(second_step.deadline, "text-8");
+    assert!(distinct_texts(&[
+        &second_step.spendable,
+        &second_step.deadline,
+        &second_step.recommendation
+    ]));
     assert_eq!(second_step.deadline_at, at(1_797_267_600));
-    assert_eq!(second_step.recommendation, "text-9");
 
     let second = snapshot
         .spend_priority
@@ -184,7 +212,8 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!(second.urgency, UrgencyTier::Low);
     assert_eq!(second.required_pct_per_hour, Some(0.05));
     assert_eq!(second.pace_ratio, Some(0.09));
-    assert_eq!(second.run, "text-12");
+    assert!(is_text(&second.run), "{:?}", second.run);
+    assert_ne!(second.run, first.run);
 
     let balance = snapshot
         .spend_priority
@@ -209,15 +238,19 @@ fn snapshot_fixture_failed_outcome_keeps_its_retry_time() -> Result<(), ClientEr
         .iter()
         .find(|a| a.provider.as_str() == "google-cloud-billing")
         .ok_or_else(|| fail("no google-cloud-billing account"))?;
-    assert_eq!(
-        failed.outcome,
-        Outcome::Failed {
-            kind: FailureKind::Limitation,
-            message: "text-1".into(),
-            retry_at: Some(at(1_796_860_651)),
-            recovery: Recovery::RetryOrWait,
-        }
-    );
+    let Outcome::Failed {
+        kind,
+        message,
+        retry_at,
+        recovery,
+    } = &failed.outcome
+    else {
+        return Err(fail("google-cloud-billing should have failed"));
+    };
+    assert_eq!(*kind, FailureKind::Limitation);
+    assert!(is_text(message), "{message:?}");
+    assert_eq!(*retry_at, Some(at(1_796_860_651)));
+    assert_eq!(*recovery, Recovery::RetryOrWait);
     assert_eq!(failed.fetched_at, Some(at(1_796_835_908)));
     assert_eq!(failed.expires_at, Some(at(1_796_922_308)));
     Ok(())
@@ -331,15 +364,14 @@ fn details_fixture_history_and_period_spend_keep_their_numbers() -> Result<(), C
     assert_eq!(total("inputTokens"), float(772_216_333.0));
     assert_eq!(total("outputTokens"), float(95_760_989.0));
     assert_eq!(total("cacheReadTokens"), float(38_588_384_128.0));
-    assert_eq!(
-        bits(
-            last30
-                .by_model
-                .get("key-1")
-                .and_then(|m| m.values.get("turns"))
-        ),
-        float(294.0)
-    );
+    let busiest = last30
+        .by_model
+        .iter()
+        .filter(|(_, m)| bits(m.values.get("turns")) == float(294.0))
+        .map(|(model, _)| model.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(busiest.len(), 1);
+    assert!(busiest.iter().all(|model| numbered(model, "key-")));
 
     let spend = details
         .iter()

@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseWire } from "./record-fixtures.ts";
+import * as tool from "./record-fixtures.ts";
 
 const SCRIPT = join(import.meta.dir, "record-fixtures.ts");
 const SRC = join(import.meta.dir, "..", "src");
@@ -26,6 +26,21 @@ const TOKEN = ["s", "k"].join("") + "-" + "q".repeat(24);
 const REAL_EMAIL = "jane.doe@corp-secret.test";
 const REAL_LABEL = "Jane Doe Personal";
 const ZERO_WIDTH = String.fromCharCode(0x200b);
+const SLOW = 60_000;
+const GENERATED = 1_796_871_752;
+const SHAPE = {
+  account: /^account-[1-9]\d{0,3}$/,
+  email: /^user[1-9]\d{0,3}@example\.com$/,
+  key: /^key-[1-9]\d{0,3}$/,
+  text: /^text-[1-9]\d{0,3}$/,
+};
+
+function onlyKey(value: object): string {
+  const keys = Object.keys(value);
+  expect(keys).toHaveLength(1);
+  expect(keys[0]).toMatch(SHAPE.key);
+  return keys[0] ?? "";
+}
 
 let root = "";
 let fixtures = "";
@@ -75,7 +90,7 @@ function accountsLabelled(first: string, extra: Doc = {}): Doc[] {
 }
 
 function labelled(label: string, usage: Doc) {
-  return { schema: 3, generated_at: 1, accounts: accountsLabelled(label, { usage }) };
+  return { schema: 3, generated_at: GENERATED, accounts: accountsLabelled(label, { usage }) };
 }
 
 function failed(message: string): Doc {
@@ -83,7 +98,12 @@ function failed(message: string): Doc {
 }
 
 function documentWith(extra: Doc = {}, first: Doc = {}): Doc {
-  return { schema: 3, generated_at: 1, accounts: accountsLabelled("default", first), ...extra };
+  return {
+    schema: 3,
+    generated_at: GENERATED,
+    accounts: accountsLabelled("default", first),
+    ...extra,
+  };
 }
 
 async function writeFixture(name: string, doc: unknown) {
@@ -233,15 +253,15 @@ test("F1: recording replaces free text with placeholders and passes its own chec
   const written = JSON.stringify(await read("snapshot.json"));
   for (const text of Object.values(FREE_TEXT)) expect(written).not.toContain(text);
   const snapshot = await read("snapshot.json");
-  expect(snapshot.spend_priority[0].recommendation).toMatch(/^text-\d+$/);
+  expect(snapshot.spend_priority[0].recommendation).toMatch(SHAPE.text);
   expect(snapshot.spend_priority[0].steps[0].recommendation).toBe(
     snapshot.spend_priority[0].recommendation,
   );
   expect(snapshot.accounts[0].usage.resources.freeTrial).toMatchObject({
     kind: "offer",
     state: "eligible",
-    label: expect.stringMatching(/^text-\d+$/),
-    detail: expect.stringMatching(/^text-\d+$/),
+    label: expect.stringMatching(SHAPE.text),
+    detail: expect.stringMatching(SHAPE.text),
   });
   expect(await run(["--check"])).toMatchObject({ code: 0 });
 });
@@ -271,8 +291,8 @@ test("F2: an email as a map key or a label is replaced, not kept", async () => {
     accounts: accountsLabelled("jané@corp.test", { usage }),
   });
   expect(code).toBe(0);
-  expect(snapshot.accounts[0].account.label).toBe("user1@example.com");
-  expect(Object.keys(snapshot.accounts[0].usage.resources)).toEqual(["key-1"]);
+  expect(snapshot.accounts[0].account.label).toMatch(SHAPE.email);
+  onlyKey(snapshot.accounts[0].usage.resources);
 });
 
 test("F3: the required repository-steps check runs bun test and the fixture check", async () => {
@@ -310,10 +330,8 @@ test("F4: a label as a totals key and a protocol-named string are replaced", asy
   const written = JSON.stringify(recorded.snapshot);
   expect(written).not.toContain(REAL_LABEL);
   const [second] = recorded.snapshot.accounts.slice(1);
-  expect(second.outcome.reason).toMatch(/^text-\d+$/);
-  expect(Object.keys(recorded.snapshot.accounts[0].usage.history.ranges.last30.totals)).toEqual([
-    "key-1",
-  ]);
+  expect(second.outcome.reason).toMatch(SHAPE.text);
+  onlyKey(recorded.snapshot.accounts[0].usage.history.ranges.last30.totals);
 });
 
 const TOKEN_SHAPES = [
@@ -337,7 +355,7 @@ test("F5: recording replaces token shapes", async () => {
   for (const token of TOKEN_SHAPES) {
     const { code, snapshot } = await record(documentWith({}, failed(token)));
     expect(code).toBe(0);
-    expect(messageOf(snapshot)).toMatch(/^text-\d+$/);
+    expect(messageOf(snapshot)).toMatch(SHAPE.text);
     expect(JSON.stringify(snapshot)).not.toContain(token);
   }
 });
@@ -349,12 +367,12 @@ test("F6: a label of ok cannot corrupt free text, and case or accent variants ar
     if (index > 0) Object.assign(account, failed(messages[index] ?? ""));
   });
   accounts[0] = { ...accounts[0], ...failed(messages[0] ?? "") };
-  const { code, snapshot } = await record({ schema: 3, generated_at: 1, accounts });
+  const { code, snapshot } = await record({ schema: 3, generated_at: GENERATED, accounts });
   expect(code).toBe(0);
-  expect(snapshot.accounts[0].account.label).toBe("account-1");
+  expect(snapshot.accounts[0].account.label).toMatch(SHAPE.account);
   expect(snapshot.accounts[0].outcome.state).toBe("failed");
-  for (const index of [0, 1, 2]) expect(messageOf(snapshot, index)).toMatch(/^text-\d+$/);
-  expect(JSON.stringify(snapshot)).not.toContain("account-1 it");
+  for (const index of [0, 1, 2]) expect(messageOf(snapshot, index)).toMatch(SHAPE.text);
+  expect(JSON.stringify(snapshot)).not.toMatch(/account-\d+ it/);
   expect(JSON.stringify(snapshot)).not.toContain("Zoë");
 });
 
@@ -446,9 +464,9 @@ test("an account label equal to a schema key renames the label, not the key", as
   expect(stderr).toBe("");
   expect(code).toBe(0);
   const [first] = snapshot.accounts;
-  expect(first.account.label).toBe("account-1");
+  expect(first.account.label).toMatch(SHAPE.account);
   expect(Object.keys(first)).toEqual(["account", "outcome", "usage"]);
-  expect(Object.keys(first.usage.resources)).toEqual(["key-1"]);
+  onlyKey(first.usage.resources);
 });
 
 const HISTORY = {
@@ -472,12 +490,11 @@ test("an account labelled credits keeps the metric keys of totals and period spe
   expect(stderr).toBe("");
   expect(code).toBe(0);
   const [first] = snapshot.accounts;
-  expect(first.account.label).toBe("account-1");
+  expect(first.account.label).toMatch(SHAPE.account);
   expect(Object.keys(first.usage.history)).toEqual(["ranges", "credits"]);
   const range = first.usage.history.ranges.last30;
   expect(Object.keys(range.totals)).toEqual(["credits", "turns", "tokens", "spend"]);
-  expect(Object.keys(range.by_model)).toEqual(["key-1"]);
-  expect(Object.keys(range.by_model["key-1"])).toEqual(["credits", "tokens"]);
+  expect(Object.keys(range.by_model[onlyKey(range.by_model)])).toEqual(["credits", "tokens"]);
   expect(Object.keys(first.usage.history.credits.days["2026-01-01"].totals)).toEqual(["credits"]);
   expect(Object.keys(first.usage.period_spend.today)).toEqual(["credits", "spend"]);
 });
@@ -486,9 +503,8 @@ test("a model name that equals an account label is renamed while its metric keys
   const usage = { history: { ranges: { last30: { by_model: { credits: { credits: 1 } } } } } };
   const { code, snapshot } = await record(labelled("credits", usage));
   expect(code).toBe(0);
-  expect(snapshot.accounts[0].usage.history.ranges.last30.by_model).toEqual({
-    "key-1": { credits: 1 },
-  });
+  const byModel = snapshot.accounts[0].usage.history.ranges.last30.by_model;
+  expect(byModel[onlyKey(byModel)]).toEqual({ credits: 1 });
 });
 
 for (const label of ["ok", "claude", "failed", "kind"]) {
@@ -503,14 +519,14 @@ for (const label of ["ok", "claude", "failed", "kind"]) {
         recovery: "retry_or_wait",
       },
     };
-    const { code, snapshot } = await record({ schema: 3, generated_at: 1, accounts });
+    const { code, snapshot } = await record({ schema: 3, generated_at: GENERATED, accounts });
     expect(code).toBe(0);
-    expect(snapshot.accounts[0].account.label).toBe("account-1");
+    expect(snapshot.accounts[0].account.label).toMatch(SHAPE.account);
     expect(snapshot.accounts[0].account.provider).toBe("claude");
     expect(snapshot.accounts[0].outcome).toEqual({ state: "ok" });
     expect(snapshot.accounts[1].outcome.state).toBe("failed");
-    expect(snapshot.accounts[1].outcome.kind).toMatch(/^text-\d+$/);
-    expect(messageOf(snapshot, 1)).toMatch(/^text-\d+$/);
+    expect(snapshot.accounts[1].outcome.kind).toMatch(SHAPE.text);
+    expect(messageOf(snapshot, 1)).toMatch(SHAPE.text);
     expect(snapshot.accounts[1].outcome.recovery).toBe("retry_or_wait");
   });
 }
@@ -518,12 +534,12 @@ for (const label of ["ok", "claude", "failed", "kind"]) {
 test("an account labelled with an example.com address gets a numbered placeholder", async () => {
   const { stderr, code, snapshot } = await record({
     schema: 3,
-    generated_at: 1,
+    generated_at: GENERATED,
     accounts: accountsLabelled("work@example.com"),
   });
   expect(stderr).toBe("");
   expect(code).toBe(0);
-  expect(snapshot.accounts[0].account.label).toBe("user1@example.com");
+  expect(snapshot.accounts[0].account.label).toMatch(SHAPE.email);
 });
 
 test("recording what was recorded changes nothing", async () => {
@@ -581,7 +597,7 @@ test("every failure kind of model.rs passes the check and an unlisted kind does 
 });
 
 test("the schema keys come from the serde names in wire.rs", async () => {
-  const schema = parseWire(await Bun.file(WIRE).text());
+  const schema = tool.parseWire(await Bun.file(WIRE).text());
   const names = (record: string): string[] => [...(schema.records.get(record)?.keys() ?? [])];
   expect(names("Range")).toEqual(["observedDays", "expectedDays", "totals", "by_model"]);
   expect(names("Reset")).toContain("expiresAt");
@@ -595,4 +611,452 @@ test("the schema keys come from the serde names in wire.rs", async () => {
     expect.arrayContaining(["kind", "used", "expires_at", "rolled_over"]),
   );
   expect(names("$root")).toEqual(expect.arrayContaining(["schema", "generated_at", "accounts"]));
+});
+
+const CARD = Number("4".repeat(16));
+const CARD_TEXT = String(CARD);
+
+function credits(fields: Doc, extra: Doc = {}): Doc {
+  return documentWith(
+    {},
+    { usage: { resources: { credits: { kind: "amount", ...fields } }, ...extra } },
+  );
+}
+
+async function recordedCredits(fields: Doc) {
+  const { code, stderr, read } = await record(credits(fields));
+  expect(stderr).toBe("");
+  expect(code).toBe(0);
+  const snapshot = await read("snapshot.json");
+  return { snapshot, reading: snapshot.accounts[0].usage.resources.credits, read };
+}
+
+const PLANTED: [string, Doc][] = [
+  ["an unknown key", credits({ region: CARD })],
+  ["a text key", credits({ model: CARD })],
+  ["usd", credits({ usd: CARD })],
+  ["a Num field", credits({ used: CARD })],
+  ["a timestamp", credits({ starts_at: CARD })],
+  ["period spend", documentWith({}, { usage: { period_spend: { today: { spend: CARD } } } })],
+  [
+    "a total",
+    documentWith({}, { usage: { history: { ranges: { last30: { totals: { turns: CARD } } } } } }),
+  ],
+  ["the generation time", documentWith({ generated_at: CARD })],
+  ["a spend rank", documentWith({ spend_priority: [{ ...spendRow("text-1"), rank: CARD }] })],
+  [
+    "a catalog count",
+    documentWith({ providers: [{ id: "claude", name: "Claude", account_count: CARD }] }),
+  ],
+];
+
+test(
+  "F-A: check flags a 16-digit number at every position and prints none",
+  async () => {
+    for (const [where, doc] of PLANTED) {
+      const { stderr, stdout, code } = await checkDoc(doc);
+      expect([where, code]).toEqual([where, 1]);
+      expect(stderr).toMatch(/leaky\.json: number [a-z ]+ at line \d+/);
+      expect(stderr + stdout).not.toContain(CARD_TEXT);
+    }
+  },
+  SLOW,
+);
+
+const OUT_OF_DOMAIN: [string, Doc][] = [
+  ["percent above 100", credits({ remaining_percent: 150 })],
+  ["fraction above 1", credits({ utilization: 2 })],
+  ["negative amount", credits({ used: -1 })],
+  ["negative usd", credits({ usd: -0.5 })],
+  ["timestamp before 2020", credits({ resets_at: 5 })],
+  ["timestamp after 2100", credits({ resets_at: 99_999_999_999 })],
+  ["fractional count", credits({ window_seconds: 1.5 })],
+  ["exponent out of range", credits({ exponent: 40 })],
+  ["boolean under a text key", credits({ unit: true })],
+  ["boolean under a number key", credits({ used: false })],
+  ["null under a required key", credits({ kind: null })],
+  ["null under an extra key", credits({ region: null })],
+  ["number under a string key", credits({ currency: 7 })],
+];
+
+test(
+  "F-A: check flags every value outside the domain of its key",
+  async () => {
+    for (const [what, doc] of OUT_OF_DOMAIN) {
+      const { code, stderr } = await checkDoc(doc);
+      expect([what, code]).toEqual([what, 1]);
+      expect(stderr).toContain("leaky.json:");
+    }
+  },
+  SLOW,
+);
+
+test("F-A: check accepts values inside the domain of their keys", async () => {
+  const doc = credits(
+    {
+      remaining_percent: 40,
+      utilization: 0.5,
+      used: 12.5,
+      limit: "2000",
+      usd: 406.72,
+      exponent: 2,
+      window_seconds: 18000,
+      starts_at: 1_796_870_234,
+      expires_at: [1_797_113_965, 1_798_264_252],
+      rolled_over: true,
+      remaining: null,
+      resets_at: null,
+    },
+    {
+      auto_renew: true,
+      resets: [{ kind: "full", expiresAt: 1_797_113_965, remaining: 1, usable: true }],
+    },
+  );
+  const { stderr, code } = await checkDoc(doc);
+  expect(stderr).toBe("");
+  expect(code).toBe(0);
+});
+
+test("F-A: a number hidden behind a duplicate key is found in the raw text", async () => {
+  await writeFile(
+    join(fixtures, "dup.json"),
+    `{"schema": 3, "generated_at": 1796871752, "region": ${CARD_TEXT}, "region": 1}\n`,
+  );
+  const { stderr, stdout, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("dup.json: number with too many digits at line 1");
+  expect(stderr + stdout).not.toContain(CARD_TEXT);
+});
+
+test("F-A: a number beyond the range of a double is found in the raw text", async () => {
+  await writeFile(join(fixtures, "huge.json"), `{"schema": 3, "generated_at": 1e999}\n`);
+  const { stderr, code } = await run(["--check"]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("huge.json:");
+});
+
+test("F-A: recording drops a number outside the schema, resets one outside its domain, and keeps the rest", async () => {
+  const { snapshot, reading, read } = await recordedCredits({
+    region: CARD,
+    model: 7,
+    usd: CARD,
+    used: CARD,
+    remaining_percent: 150,
+    utilization: 0.1 + 0.2,
+    limit: 12.5,
+    resets_at: 1_796_880_602,
+    rolled_over: true,
+    flag: true,
+  });
+  expect(Object.keys(reading)).not.toContain("region");
+  expect(Object.keys(reading)).not.toContain("model");
+  expect(Object.keys(reading)).not.toContain("flag");
+  expect(reading).toMatchObject({
+    usd: 0,
+    used: 0,
+    remaining_percent: 0,
+    utilization: 0.3,
+    limit: 12.5,
+    resets_at: 1_796_880_602,
+    rolled_over: true,
+  });
+  expect(JSON.stringify(snapshot)).not.toContain(CARD_TEXT);
+  expect(await run(["--check"])).toMatchObject({ code: 0 });
+  expect(JSON.stringify(await read("evolved.json"))).not.toContain(CARD_TEXT);
+});
+
+test(
+  "F-A: recording a planted number at every position writes none of it and passes the check",
+  async () => {
+    for (const [where, doc] of PLANTED) {
+      const { code, stderr } = await record(doc, ["--allow-profile-change"]);
+      expect([where, code, stderr]).toEqual([where, 0, ""]);
+      expect(JSON.stringify(await Bun.file(join(fixtures, "snapshot.json")).json())).not.toContain(
+        CARD_TEXT,
+      );
+      expect(await run(["--check"])).toMatchObject({ code: 0 });
+    }
+  },
+  SLOW,
+);
+
+test("F-A: every numeric field of wire.rs has a domain, and a new one fails closed", async () => {
+  const wire = await Bun.file(WIRE).text();
+  expect(tool.unclassifiedNumbers(tool.parseWire(wire))).toEqual([]);
+  const grown = wire.replace(
+    "pub(crate) struct Summary {",
+    "pub(crate) struct Summary {\n    pub(crate) weight: Option<u64>,",
+  );
+  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.weight"]);
+  expect(() => tool.buildRules(grown, "")).toThrow("Summary.weight");
+});
+
+const NINE = "4155551234";
+const BEYOND: [string, Doc][] = [
+  ["text", documentWith({}, failed(`text-${CARD_TEXT}`))],
+  ["account label", { ...documentWith(), accounts: accountsLabelled(`account-${NINE}`) }],
+  ["email label", { ...documentWith(), accounts: accountsLabelled(`user${NINE}@example.com`) }],
+  ["project", credits({ project: `project-${NINE}` })],
+  ["key", documentWith({}, { usage: { resources: { [`key-${NINE}`]: { kind: "amount" } } } })],
+  [
+    "uuid",
+    {
+      ...documentWith(),
+      accounts: accountsLabelled("default").map((a, i) =>
+        i === 0
+          ? { ...a, account: { ...(a.account as Doc), id: "00000000-0000-4000-8000-411111111111" } }
+          : a,
+      ),
+    },
+  ],
+  ["leading zero", documentWith({}, failed("text-01"))],
+];
+
+test(
+  "F-B: check flags a placeholder with more digits than the tool issues",
+  async () => {
+    for (const [what, doc] of BEYOND) {
+      const { stderr, stdout, code } = await checkDoc(doc);
+      expect([what, code]).toEqual([what, 1]);
+      expect(stderr + stdout).not.toContain(NINE);
+    }
+  },
+  SLOW,
+);
+
+test(
+  "F-B: recording replaces an over-long placeholder with one of the issued shape",
+  async () => {
+    for (const [what, doc] of BEYOND) {
+      const { code, snapshot } = await record(doc);
+      expect([what, code]).toEqual([what, 0]);
+      expect(JSON.stringify(snapshot)).not.toContain(NINE);
+      expect(JSON.stringify(snapshot)).not.toContain("411111111111");
+    }
+  },
+  SLOW,
+);
+
+test(
+  "F-B: recording fails closed when a kind needs more placeholders than the grammar holds",
+  async () => {
+    const lines = Array.from({ length: 10_001 }, (_, n) => `line ${n}`);
+    const { code, stderr } = await record(documentWith({}, { details: lines }));
+    expect(code).toBe(1);
+    expect(stderr).toContain("more than 9999 distinct text values");
+    expect(await readdir(fixtures)).toEqual([]);
+  },
+  SLOW,
+);
+
+test("F-C: a numeric string keeps at most 12 significant digits", async () => {
+  const twelve = "123456789012";
+  const fine = credits({ used: twelve, limit: "0.000000000001234", remaining: "12.50" });
+  expect(await checkDoc(fine)).toMatchObject({ code: 0 });
+  for (const text of ["371449635398431", "1234567890123", "1.23456789012345", "1e999"]) {
+    const { stderr, stdout, code } = await checkDoc(credits({ used: text }));
+    expect([text, code]).toEqual([text, 1]);
+    expect(stderr + stdout).not.toContain(text);
+  }
+  await rm(join(fixtures, "leaky.json"));
+  const { reading } = await recordedCredits({ used: "371449635398431", limit: twelve });
+  expect(reading.used).toMatch(SHAPE.text);
+  expect(reading.limit).toBe(twelve);
+});
+
+function profile(change: string): Doc {
+  const accounts = accountsLabelled("default");
+  if (change === "providers") {
+    accounts[1] = {
+      ...(accounts[1] as Doc),
+      account: { ...((accounts[1] as Doc).account as Doc), provider: "codex" },
+    };
+  }
+  const extra: Doc = {};
+  if (change === "spend") extra.spend_priority = [spendRow("text-1")];
+  const first: Doc =
+    change === "resets"
+      ? { usage: { resets: [{ kind: "full", expiresAt: 1_797_113_965, remaining: 1 }] } }
+      : {};
+  accounts[0] = { ...(accounts[0] as Doc), ...first };
+  return { schema: 3, generated_at: GENERATED, accounts, ...extra };
+}
+
+test(
+  "F-D: recording refuses a changed profile shape unless the flag is given",
+  async () => {
+    for (const change of ["providers", "spend", "resets"]) {
+      await rm(fixtures, { recursive: true, force: true });
+      await mkdir(fixtures, { recursive: true });
+      expect((await record(profile("same"))).code).toBe(0);
+      const before = await readFile(join(fixtures, "snapshot.json"), "utf8");
+      const refused = await record(profile(change));
+      expect([change, refused.code]).toEqual([change, 1]);
+      expect(refused.stderr).toContain("--allow-profile-change");
+      expect(await readFile(join(fixtures, "snapshot.json"), "utf8")).toBe(before);
+      const allowed = await record(profile(change), ["--allow-profile-change"]);
+      expect([change, allowed.code]).toEqual([change, 0]);
+    }
+  },
+  SLOW,
+);
+
+const RESET_LINES = [
+  "Reset 1 · full · Ready · expires 2026-12-12T22:19:25Z",
+  "Reset 2 · weekly · Ready",
+  "Reset 12345 · full · Ready",
+  "Reset 1 · bogus · Ready",
+  "Ready",
+];
+
+test("F-E: a reset line keeps its number and kind and replaces the rest", async () => {
+  const { code, snapshot } = await record(documentWith({}, { details: RESET_LINES }));
+  expect(code).toBe(0);
+  const lines: string[] = snapshot.accounts[0].details;
+  expect(lines[0]).toMatch(/^Reset 1 · full · text-[1-9]\d{0,3}$/);
+  expect(lines[1]).toMatch(/^Reset 2 · weekly · text-[1-9]\d{0,3}$/);
+  for (const line of lines.slice(2)) expect(line).toMatch(SHAPE.text);
+  expect(JSON.stringify(snapshot)).not.toContain("Ready");
+  expect(await run(["--check"])).toMatchObject({ code: 0 });
+});
+
+test("F-E: check flags a reset line whose rest is not a placeholder or whose prefix is not valid", async () => {
+  const bad = [
+    "Reset 1 · full · Ready",
+    "Reset 12345 · full · text-1",
+    "Reset 1 · bogus · text-1",
+    "Reset 1 · limitation · text-1",
+  ];
+  for (const line of bad) {
+    const { code } = await checkDoc(documentWith({}, { details: [line] }));
+    expect([line, code]).toEqual([line, 1]);
+  }
+  expect(await checkDoc(documentWith({}, { details: ["Reset 1 · full · text-1"] }))).toMatchObject({
+    code: 0,
+  });
+});
+
+test("F-G: equal raw values share a placeholder, distinct ones differ, whatever the numbering", async () => {
+  const accounts = accountsLabelled("default");
+  const words = ["alpha stopped", "alpha stopped", "beta stopped"];
+  accounts.forEach((account, index) => Object.assign(account, failed(words[index] ?? "")));
+  const { code, snapshot } = await record({ schema: 3, generated_at: GENERATED, accounts });
+  expect(code).toBe(0);
+  const [a, b, c] = [0, 1, 2].map((index) => messageOf(snapshot, index));
+  for (const message of [a, b, c]) expect(message).toMatch(SHAPE.text);
+  expect(a).toBe(b);
+  expect(a).not.toBe(c);
+});
+
+test("F-H: an enum is read up to its own closing brace, however it is indented", async () => {
+  const source = [
+    "mod inner {",
+    "    pub(crate) enum First {",
+    "        One,",
+    "        Two { x: u8 },",
+    '        #[serde(rename = "x")]',
+    "        ThreeParts(Vec<u8>),",
+    "    }",
+    "}",
+    "pub(crate) enum Second {",
+    "    Other,",
+    "}",
+  ].join("\n");
+  const enums = tool.parseEnums(source, "");
+  expect([...(enums.get("First") ?? [])]).toEqual(["one", "two", "three_parts"]);
+  expect([...(enums.get("Second") ?? [])]).toEqual(["other"]);
+  const real = tool.parseEnums(await Bun.file(WIRE).text(), "");
+  expect([...(real.get("Outcome") ?? [])]).toEqual(["ok", "failed", "skipped"]);
+});
+
+const FUTURE_TOKEN = ["satellite", "uplink"].join("_");
+
+function acquiring(token: string): Doc {
+  return documentWith({}, { acquisition: token });
+}
+
+test(
+  "F-I: a constructed value is allowed only in the derived file that holds it",
+  async () => {
+    const doc = acquiring(FUTURE_TOKEN);
+    expect((await checkDoc(doc)).code).toBe(1);
+    await rm(join(fixtures, "leaky.json"));
+    await writeFixture("evolved.json", doc);
+    expect((await run(["--check"])).code).toBe(0);
+    await rm(join(fixtures, "evolved.json"));
+    await writeFixture("deep/evolved.json", doc);
+    expect((await run(["--check"])).code).toBe(1);
+    await rm(join(fixtures, "deep"), { recursive: true });
+    await writeFixture("evolved.json", acquiring("Acme Corp Promo"));
+    const leak = await run(["--check"]);
+    expect(leak.code).toBe(1);
+    expect(leak.stderr + leak.stdout).not.toContain("Acme");
+    await writeFixture("evolved.json", documentWith({}, credits({ region: CARD })));
+    expect((await run(["--check"])).code).toBe(1);
+  },
+  SLOW,
+);
+
+test("F-I: the production vocabulary holds no constructed value", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const model = await Bun.file(join(SRC, "model.rs")).text();
+  const base = tool.buildRules(wire, model);
+  const later = tool.rulesFor(base, "evolved.json");
+  expect(base.vocab.get("acquisition")?.has(FUTURE_TOKEN)).toBe(false);
+  expect(later.vocab.get("acquisition")?.has(FUTURE_TOKEN)).toBe(true);
+  expect(base.extras).not.toHaveProperty("shiny_new_field");
+  expect(base.resources.has("telemetry")).toBe(false);
+  expect(tool.rulesFor(base, "snapshot.json")).toBe(base);
+});
+
+test("F-I: --help states the rule the tool applies", async () => {
+  const { stdout, code } = await run(["--help"]);
+  expect(code).toBe(0);
+  for (const phrase of [
+    "default-deny",
+    "12 significant digits",
+    "wire.rs declares numeric",
+    "4 digits",
+    "evolved.json",
+    "Reset N · kind · ",
+  ]) {
+    expect(stdout).toContain(phrase);
+  }
+  expect(stdout).not.toContain("only placeholders this tool emitted");
+});
+
+type CiJob = {
+  needs?: string | string[];
+  steps?: { run?: string; with?: { install_args?: string } }[];
+};
+
+function jobsRunning(jobs: Record<string, CiJob>, task: string): string[] {
+  return Object.entries(jobs)
+    .filter(([, job]) => job.steps?.some((step) => step.run?.includes(task)))
+    .map(([name]) => name);
+}
+
+function requiredWaitsFor(jobs: Record<string, CiJob>, task: string): boolean {
+  const running = jobsRunning(jobs, task);
+  const needs = [jobs.required?.needs ?? []].flat();
+  return running.length > 0 && running.every((name) => needs.includes(name));
+}
+
+test("F-J: the generated required job waits for the job that runs check:repository-steps", async () => {
+  const ci = Bun.YAML.parse(
+    await readFile(join(REPO, ".github", "workflows", "ci.yml"), "utf8"),
+  ) as {
+    jobs: Record<string, CiJob>;
+  };
+  expect(requiredWaitsFor(ci.jobs, "check:repository-steps")).toBe(true);
+  const [job] = jobsRunning(ci.jobs, "check:repository-steps");
+  const installs = ci.jobs[job ?? ""]?.steps
+    ?.map((step) => step.with?.install_args ?? "")
+    .join(" ");
+  expect(installs).toContain("bun");
+  const dropped = structuredClone(ci.jobs);
+  const required = dropped.required;
+  if (required === undefined) throw new Error("no required job");
+  required.needs = [required.needs ?? []].flat().filter((name) => name !== job);
+  expect(requiredWaitsFor(dropped, "check:repository-steps")).toBe(false);
 });
