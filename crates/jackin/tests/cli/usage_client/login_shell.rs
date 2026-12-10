@@ -8,8 +8,8 @@ use std::time::Duration;
 use jackin_testkit::seed_usage_profile;
 use jackin_usage::accounts::DATABASE_PATH;
 use jackin_usage_client::{
-    CancellationToken, ClientConfig, ClientError, Environment, Install, InstallSource, LoginEnv,
-    ProbeFailure, locate_in, locate_in_at, read_overview,
+    ALLOWED_VARIABLES, CancellationToken, ClientConfig, ClientError, Environment, Install,
+    InstallSource, LoginEnv, ProbeFailure, locate_in, locate_in_at, read_overview,
 };
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
@@ -475,23 +475,6 @@ async fn the_probes_run_with_an_allowlisted_environment() {
     assert_eq!(install.login(), &login_env());
     let text = std::fs::read_to_string(&record).expect("env output");
     let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
-    let allowed = [
-        "PATH",
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "LANG",
-        "TMPDIR",
-        "NO_COLOR",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_DATA_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-        "PI_CODING_AGENT_DIR",
-        "OMP_HOME",
-    ];
     let keys: Vec<&str> = text
         .lines()
         .filter_map(|line| line.split_once('=').map(|(key, _)| key))
@@ -499,7 +482,10 @@ async fn the_probes_run_with_an_allowlisted_environment() {
     assert!(keys.contains(&"PATH"), "{keys:?}");
     for key in keys {
         assert!(
-            allowed.contains(&key) || key.starts_with("LC_") || shell_added.contains(&key),
+            ALLOWED_VARIABLES.contains(&key)
+                || key == "NO_COLOR"
+                || key.starts_with("LC_")
+                || shell_added.contains(&key),
             "{key} leaked into the login shell probe"
         );
     }
@@ -581,4 +567,20 @@ async fn a_csh_login_shell_is_not_probed_and_the_refusal_is_remembered() {
         }
         assert_eq!(runs(&dir), 0, "{name} must not run");
     }
+}
+
+#[tokio::test]
+async fn an_rc_that_exits_close_to_the_timeout_is_probed_even_when_a_job_holds_the_pipes() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let known = known_jackin(root.path());
+    let dir = root.path().display();
+    let shell = login_shell(
+        root.path(),
+        &format!("(exec sleep 20) &\necho $! > '{dir}/job'\nsleep 2.6\n{LOGIN}"),
+    );
+    let install = find(&environment(&[&known], shell), &ClientConfig::default())
+        .await
+        .expect("install");
+    kill_process(recorded_pid(root.path(), "job"), Signal::KILL).unwrap_or_default();
+    assert_eq!(install.login(), &login_env());
 }

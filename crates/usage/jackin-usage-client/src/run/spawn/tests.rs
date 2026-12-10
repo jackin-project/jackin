@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 
-use super::{Binary, Entry, Kind, distrust, spawn_inheriting, trusted_group};
+use super::{ALLOWED_VARIABLES, Binary, Entry, Kind, distrust, spawn_inheriting, trusted_group};
 
 const ME: u32 = 501;
 const OTHER: u32 = 502;
@@ -175,33 +175,27 @@ fn a_symlink_needs_only_a_trusted_owner() {
 }
 
 #[tokio::test]
-async fn proxy_variables_of_the_caller_reach_the_child_and_other_variables_do_not() {
-    let proxies = [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    ];
-    let inherited = proxies
+async fn only_the_allowlisted_variables_of_the_caller_reach_the_child() {
+    let inherited = ALLOWED_VARIABLES
         .iter()
         .map(|key| (OsString::from(key), OsString::from(format!("v-{key}"))))
-        .chain([(
-            OsString::from("JACKIN_SECRET_TOKEN"),
-            OsString::from("leak"),
-        )]);
+        .chain([
+            (
+                OsString::from("JACKIN_SECRET_TOKEN"),
+                OsString::from("leak"),
+            ),
+            (OsString::from("LC_ALL"), OsString::from("C")),
+        ]);
     let program = Binary::check(std::path::Path::new("/usr/bin/env")).expect("env is trusted");
     let child = spawn_inheriting(&program, &[], &[], inherited).expect("spawn");
     let output = child.wait_with_output().await.expect("output");
     let text = String::from_utf8_lossy(&output.stdout);
-    for key in proxies {
+    for key in ALLOWED_VARIABLES {
         assert!(
             text.lines().any(|line| line == format!("{key}=v-{key}")),
             "{key}"
         );
     }
+    assert!(text.lines().any(|line| line == "LC_ALL=C"));
     assert!(!text.contains("JACKIN_SECRET_TOKEN"));
 }

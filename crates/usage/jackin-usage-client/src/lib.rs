@@ -19,6 +19,8 @@ pub use locate::{
     locate, locate_in, locate_in_at,
 };
 pub use model::*;
+#[doc(hidden)]
+pub use run::ALLOWED_VARIABLES;
 pub use run::{RefreshScope, read_details, read_overview, refresh};
 pub use tokio_util::sync::CancellationToken;
 

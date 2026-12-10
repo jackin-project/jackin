@@ -20,7 +20,7 @@ const ROOT: u32 = 0;
 const WHEEL: u32 = 0;
 const ADMIN: u32 = 80;
 const SYMLINK_LIMIT: usize = 40;
-const KEPT_VARIABLES: [&str; 22] = [
+pub const ALLOWED_VARIABLES: [&str; 34] = [
     "HOME",
     "PATH",
     "TMPDIR",
@@ -43,6 +43,18 @@ const KEPT_VARIABLES: [&str; 22] = [
     "https_proxy",
     "all_proxy",
     "no_proxy",
+    "ZAI_API_KEY",
+    "KIMI_API_KEY",
+    "MINIMAX_CODE_API_KEY",
+    "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GROK_SESSION_TOKEN",
+    "META_API_KEY",
+    "GOOGLE_API_KEY",
+    "MIMO_API_KEY",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,7 +285,7 @@ impl Binary {
 
 fn kept(key: &OsStr) -> bool {
     key.to_str()
-        .is_some_and(|key| KEPT_VARIABLES.contains(&key) || key.starts_with("LC_"))
+        .is_some_and(|key| ALLOWED_VARIABLES.contains(&key) || key.starts_with("LC_"))
 }
 
 fn spawn_error(program: &Binary, error: &io::Error) -> ClientError {

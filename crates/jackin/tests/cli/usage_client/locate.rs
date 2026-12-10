@@ -399,3 +399,16 @@ async fn a_candidate_with_a_write_acl_for_everyone_is_refused() {
         "{result:?}"
     );
 }
+
+#[test]
+fn every_default_credential_variable_of_a_catalog_tuple_reaches_the_child() {
+    for tuple in &jackin_core::TUPLES {
+        if let Some(name) = tuple.credential_env() {
+            assert!(
+                jackin_usage_client::ALLOWED_VARIABLES.contains(&name),
+                "{name} of {} is not in the allowlist",
+                tuple.id
+            );
+        }
+    }
+}

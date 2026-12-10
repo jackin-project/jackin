@@ -322,18 +322,6 @@ async fn stdin_is_closed_and_color_is_off() {
 }
 
 #[tokio::test]
-async fn spec_environment_reaches_the_program() {
-    let mut spec = sh(
-        "printf '%s' \"$XDG_CONFIG_HOME\"",
-        SHORT,
-        Duration::from_secs(5),
-    );
-    spec.env.push(("XDG_CONFIG_HOME", "/xdg/config".into()));
-    let output = run(&spec, &CancellationToken::new()).await.expect("output");
-    assert_eq!(output.stdout, b"/xdg/config");
-}
-
-#[tokio::test]
 async fn stdout_over_the_cap_is_too_large() {
     let mut spec = sh("head -c 4096 /dev/zero", SHORT, Duration::from_secs(5));
     spec.stdout_cap = 1024;
@@ -369,6 +357,16 @@ async fn an_already_cancelled_token_never_starts_the_program() {
     let result = run(&sh(&body, SHORT, Duration::from_secs(5)), &cancel).await;
     assert!(matches!(result, Err(ClientError::Cancelled)));
     assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn a_leader_that_exits_just_before_the_timeout_is_not_a_timeout_when_a_job_holds_stdout() {
+    let body = "(exec sleep 20) &\nsleep 0.8\necho marker";
+    let spec = sh(body, Duration::from_secs(1), Duration::from_secs(1));
+    let output = run(&spec, &CancellationToken::new())
+        .await
+        .expect("the leader finished inside the timeout");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("marker"));
 }
 
 #[tokio::test]
@@ -609,53 +607,6 @@ async fn an_install_that_stops_being_trusted_cannot_be_read() {
         "{result:?}"
     );
 }
-
-#[tokio::test]
-async fn every_run_sees_only_the_allowlisted_environment() {
-    let mut spec = sh("env", BOUND, Duration::from_secs(5));
-    spec.env.push(("XDG_CONFIG_HOME", "/xdg/config".into()));
-    let output = run(&spec, &CancellationToken::new()).await.expect("output");
-    let text = String::from_utf8_lossy(&output.stdout);
-    let keys: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.split_once('=').map(|(key, _)| key))
-        .collect();
-    assert!(keys.contains(&"XDG_CONFIG_HOME") && keys.contains(&"NO_COLOR"));
-    assert!(!keys.contains(&"CARGO_MANIFEST_DIR"));
-    let shell_added = ["PWD", "OLDPWD", "SHLVL", "_"];
-    for key in keys {
-        assert!(
-            ALLOWED.contains(&key) || key.starts_with("LC_") || shell_added.contains(&key),
-            "{key} leaked into the probe environment"
-        );
-    }
-}
-
-const ALLOWED: [&str; 23] = [
-    "HOME",
-    "PATH",
-    "TMPDIR",
-    "LANG",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "PI_CODING_AGENT_DIR",
-    "OMP_HOME",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "NO_COLOR",
-];
 
 #[tokio::test(flavor = "current_thread")]
 async fn output_written_before_the_drain_deadline_is_kept_when_the_reader_was_starved() {

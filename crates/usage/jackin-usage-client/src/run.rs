@@ -23,6 +23,7 @@ use crate::{
 
 mod spawn;
 
+pub use spawn::ALLOWED_VARIABLES;
 pub(crate) use spawn::{Binary, Unusable};
 
 pub(crate) const STDOUT_CAP: usize = 16 * 1024 * 1024;
@@ -73,6 +74,7 @@ pub(crate) struct Output {
 #[derive(Debug)]
 enum Fault {
     Overflow,
+    Timeout,
     Io(io::Error),
 }
 
@@ -80,7 +82,6 @@ enum Fault {
 enum Stop {
     Finished(Result<Output, Fault>),
     Cancelled,
-    TimedOut,
 }
 
 #[derive(Debug)]
@@ -126,7 +127,7 @@ fn drain(pipe: &impl AsFd, into: &mut Vec<u8>, cap: usize) -> Result<(), Fault> 
     Ok(())
 }
 
-async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> {
+async fn collect(child: &mut Child, stdout_cap: usize, timeout: Duration) -> Result<Output, Fault> {
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Fault::Io(io::Error::other("child pipes are missing")));
     };
@@ -136,6 +137,7 @@ async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> 
     let mut err_chunk = [0_u8; CHUNK];
     let (mut out_open, mut err_open) = (true, true);
     let mut exited: Option<(ExitStatus, Instant)> = None;
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some((status, _)) = exited
             && !out_open
@@ -168,6 +170,7 @@ async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> 
                     stderr.extend_from_slice(&err_chunk[..room]);
                 }
             }
+            () = sleep_until(deadline), if exited.is_none() => return Err(Fault::Timeout),
             waited = child.wait(), if exited.is_none() => {
                 exited = Some((waited.map_err(Fault::Io)?, Instant::now() + DRAIN));
             }
@@ -235,11 +238,10 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         spared: false,
     };
     let stop = {
-        let finished = collect(&mut child, spec.stdout_cap);
+        let finished = collect(&mut child, spec.stdout_cap, spec.timeout);
         tokio::select! {
             result = finished => Stop::Finished(result),
             () = cancel.cancelled() => Stop::Cancelled,
-            () = sleep(spec.timeout) => Stop::TimedOut,
         }
     };
     match stop {
@@ -253,6 +255,9 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         Stop::Finished(Err(fault)) => {
             terminate(&mut child, &group, spec.grace).await;
             Err(match fault {
+                Fault::Timeout => ClientError::Timeout {
+                    after: spec.timeout,
+                },
                 Fault::Overflow => ClientError::OutputTooLarge {
                     limit: spec.stdout_cap,
                 },
@@ -262,12 +267,6 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
         Stop::Cancelled => {
             terminate(&mut child, &group, spec.grace).await;
             Err(ClientError::Cancelled)
-        }
-        Stop::TimedOut => {
-            terminate(&mut child, &group, spec.grace).await;
-            Err(ClientError::Timeout {
-                after: spec.timeout,
-            })
         }
     }
 }
