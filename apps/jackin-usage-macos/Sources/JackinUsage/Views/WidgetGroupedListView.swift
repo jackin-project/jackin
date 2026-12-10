@@ -34,13 +34,14 @@ struct WidgetGroupedListView: View {
         .animation(Motion.spring, value: families.map(\.id))
     }
 
-    private func liveFamilies() -> [DashboardFamily] {
-        editingMenuBar ? dataStore.menuBarFamilies(using: layout) : dataStore.families(in: layout.displayGroups)
+    private func liveFamilies(in usage: ConcealedUsage? = nil) -> [DashboardFamily] {
+        let usage = usage ?? dataStore.concealed
+        return editingMenuBar ? usage.menuBarFamilies(using: layout) : usage.families(in: layout.displayGroups)
     }
 
-    private func plans(for family: DashboardFamily) -> [String: String] {
+    private func plans(for family: DashboardFamily, in usage: ConcealedUsage) -> [String: String] {
         Dictionary(uniqueKeysWithValues: family.accounts.compactMap { account in
-            dataStore.plan(of: account).map { (account.id, $0) }
+            usage.plan(of: account).map { (account.id, $0) }
         })
     }
 
@@ -52,13 +53,14 @@ struct WidgetGroupedListView: View {
             }
             return nil
         }
-        let notice = first(dataStore.notice(for:))
-        let staleness = first(dataStore.stalenessHint(for:))
+        let usage = dataStore.concealed
+        let notice = first(usage.notice(for:))
+        let staleness = first(usage.stalenessHint(for:))
         return AccountStatus(
             refreshing: ids.contains(where: dataStore.refreshingProviderIDs.contains),
             notice: notice?.text,
             staleness: staleness?.text,
-            acquisition: ids.lazy.compactMap { dataStore.accountHealth[$0]?.acquisition }.first,
+            acquisition: ids.lazy.compactMap { usage.health(for: $0)?.acquisition }.first,
             onFix: { popover.openAccounts(notice?.id ?? staleness?.id ?? ids[0]) }
         )
     }
@@ -82,7 +84,7 @@ struct WidgetGroupedListView: View {
         let selected = editingMenuBar ? layout.menuBarIDs(for: account) : []
         return VStack(alignment: .leading, spacing: 0) {
             DashboardAccountCaption(
-                account: account, plan: dataStore.plan(of: account), status: accountStatus,
+                account: account, plan: dataStore.concealed.plan(of: account), status: accountStatus,
                 hasSiblingAccounts: family.accounts.count > 1, editingMenuBar: editingMenuBar
             )
             .highPriorityGesture(accountDragGesture(for: account, in: family), including: account.members.isEmpty ? .all : .subviews)
@@ -132,9 +134,9 @@ struct WidgetGroupedListView: View {
         if account.members.isEmpty {
             DashboardLiveRow(
                 line: line,
-                breakdown: dataStore.usageBreakdown(for: line.descriptor),
+                breakdown: dataStore.concealed.usageBreakdown(for: line.descriptor),
                 accountStatus: status,
-                snapshotDate: dataStore.snapshots[account.id]?.refreshedAt,
+                snapshotDate: dataStore.concealed.refreshedAt(for: account.id),
                 resets: resets(for: account.id),
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() }
@@ -168,7 +170,7 @@ struct WidgetGroupedListView: View {
     private func resets(for providerID: String) -> ResetInventory {
         guard let account = container.account(cardID: providerID) else { return ResetInventory() }
         return ResetInventory(
-            grants: container.details.details(for: account.id)?.resets ?? [],
+            grants: container.details.resets(for: account.id),
             onRedeem: { number in popover.terminalRunner.start(.redeem(providerID: providerID, reset: number)) }
         )
     }
@@ -204,11 +206,12 @@ struct WidgetGroupedListView: View {
 
     @discardableResult
     private func shareScreenshot(_ accountIDs: [String]) -> Bool {
-        guard let live = liveFamilies().first(where: { $0.accounts.contains { accountIDs.contains($0.id) } }) else { return false }
+        let sharing = dataStore.concealed(under: dataStore.concealment.sharing)
+        guard let live = liveFamilies(in: sharing).first(where: { $0.accounts.contains { accountIDs.contains($0.id) } }) else { return false }
         let accounts = live.accounts.filter { accountIDs.contains($0.id) }
         let family = DashboardFamily(id: live.id, provider: accounts[0].provider, accounts: accounts)
         let card = ShareCardView(
-            family: family, plans: plans(for: family), appearance: colorScheme, concealment: container.hideFromScreenShare.concealment.sharing
+            family: family, plans: plans(for: family, in: sharing), appearance: colorScheme, concealment: sharing.concealment
         )
         guard ShareCardRenderer.copy(card, named: family.id, to: sharePasteboard) else { return false }
         popover.shareNotice.present()
@@ -250,7 +253,7 @@ struct WidgetGroupedListView: View {
             frameStore: frameStore,
             lift: $reorderLift,
             preview: {
-                accountPreview(account, in: family, plan: dataStore.plan(of: account))
+                accountPreview(account, in: family, plan: dataStore.concealed.plan(of: account))
                     .padding(DashboardGrid.cardPadding)
                     .liftedRowSurface()
             },
@@ -272,7 +275,7 @@ struct WidgetGroupedListView: View {
             frameStore: frameStore,
             lift: $reorderLift,
             preview: {
-                let plans = plans(for: family)
+                let plans = plans(for: family, in: dataStore.concealed)
                 return DashboardProviderSection(family: family) { _ in
                     DashboardProviderHeader(provider: family.provider, showsGrip: editingMenuBar)
                 } account: { account in

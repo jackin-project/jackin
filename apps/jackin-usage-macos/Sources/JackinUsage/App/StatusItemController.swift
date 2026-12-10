@@ -218,7 +218,7 @@ final class StatusItemController: NSObject {
     }
 
     private func showStrip() {
-        let items = container.hideFromScreenShare.isConcealing ? [] : container.dataStore.menuBarItems(using: container.layout)
+        let items = container.hideFromScreenShare.isConcealing ? [] : container.dataStore.concealed.menuBarItems(using: container.layout)
         let content = MenuBarContent(items: items, availableWidth: stripWidth)
         stripGate.show(content) { content in
             statusItem.button?.image = MenuBarStripRenderer.image(for: content) ?? MenuBarStripRenderer.appIcon

@@ -7,13 +7,19 @@ import Observation
 @MainActor
 @Observable
 final class AccountDetailsStore {
-    enum Phase: Equatable {
+    enum Status: Equatable {
+        case loading
+        case loaded
+        case failed
+    }
+
+    private enum Phase: Equatable {
         case loading
         case loaded(JackinDetails)
         case failed(String)
     }
 
-    private(set) var phases: [UUID: Phase] = [:]
+    private var phases: [UUID: Phase] = [:]
     @ObservationIgnored private let source: any AccountDetailsProviding
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var inFlight: Set<UUID> = []
@@ -25,17 +31,29 @@ final class AccountDetailsStore {
         self.now = now
     }
 
-    func details(for account: UUID) -> JackinDetails? {
+    func status(for account: UUID) -> Status? {
+        switch phases[account] {
+        case .loading?: .loading
+        case .loaded?: .loaded
+        case .failed?: .failed
+        case nil: nil
+        }
+    }
+
+    func resets(for account: UUID) -> [ResetGrantRow] {
+        details(for: account)?.resets ?? []
+    }
+
+    private func details(for account: UUID) -> JackinDetails? {
         if case .loaded(let details)? = phases[account] { details } else { nil }
     }
 
-    /// The text the account page shows for a failed load, scrubbed of the labels and addresses it may carry.
-    func failure(for account: UUID, scrubber: AccountScrubber) -> String? {
-        if case .failed(let message)? = phases[account] { scrubber.scrub(message) } else { nil }
+    func failure(for account: UUID, in usage: ConcealedUsage) -> String? {
+        if case .failed(let message)? = phases[account] { usage.scrub(message) } else { nil }
     }
 
-    func lines(for account: UUID, scrubber: AccountScrubber) -> [String] {
-        details(for: account)?.lines.map(scrubber.scrub) ?? []
+    func lines(for account: UUID, in usage: ConcealedUsage) -> [String] {
+        details(for: account)?.lines.map(usage.scrub) ?? []
     }
 
     func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {

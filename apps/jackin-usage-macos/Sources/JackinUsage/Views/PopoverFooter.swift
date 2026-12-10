@@ -21,7 +21,7 @@ struct PopoverFooter: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
                         if !layout.displayGroups.isEmpty { customizeButton }
-                    } else if !dataStore.spendFirst.isEmpty {
+                    } else if !dataStore.concealed.spendFirst.isEmpty {
                         copyPriorityButton
                     }
                     optionsMenu
@@ -62,7 +62,7 @@ struct PopoverFooter: View {
     private var copyPriorityButton: some View {
         Button {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(dataStore.priorityCopyText(concealment: container.hideFromScreenShare.concealment), forType: .string)
+            NSPasteboard.general.setString(dataStore.concealed.priorityCopyText, forType: .string)
             popover.shareNotice.present()
         } label: {
             Image(systemName: "doc.on.doc")

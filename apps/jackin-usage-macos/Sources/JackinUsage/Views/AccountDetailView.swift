@@ -9,7 +9,6 @@ struct AccountDetailView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(AccountDetailsStore.self) private var details
-    @Environment(\.accountConcealment) private var accountConcealment
     let providerID: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
@@ -17,13 +16,13 @@ struct AccountDetailView: View {
     @State private var failure: String?
 
     private var accountUUID: UUID? { container.account(cardID: providerID)?.id }
-    private var scrubber: AccountScrubber { container.scrubber(under: accountConcealment) }
+    private var usage: ConcealedUsage { dataStore.concealed }
 
     var body: some View {
         if layout.provider(id: providerID) != nil {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
                 caption
-                if let attention = dataStore.health(for: providerID).flatMap({ AccountAttention.make($0.scrubbing(scrubber), now: Date()) }) {
+                if let attention = usage.health(for: providerID).flatMap({ AccountAttention.make($0, now: Date()) }) {
                     ProblemCard(
                         attention: attention,
                         runner: container.terminalRunner,
@@ -34,7 +33,7 @@ struct AccountDetailView: View {
                 metricsCard
                 historySection
                 detailsSection
-                AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure, scrubber: scrubber)
+                AccountActionsCard(providerID: providerID, runner: container.terminalRunner, failure: $failure)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .task(id: providerID) {
@@ -47,8 +46,8 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private var caption: some View {
-        let status = AccountStatus(acquisition: dataStore.health(for: providerID)?.acquisition)
-        let plan = dataStore.plan(for: providerID)
+        let status = AccountStatus(acquisition: usage.health(for: providerID)?.acquisition)
+        let plan = usage.plan(for: providerID)
         if plan != nil || status.isShowing {
             HStack(spacing: 6) {
                 status.acquisitionGlyph
@@ -82,8 +81,8 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
-        let lines = accountUUID.map { details.lines(for: $0, scrubber: scrubber) } ?? []
-        switch accountUUID.flatMap({ details.phases[$0] }) {
+        let lines = accountUUID.map { details.lines(for: $0, in: usage) } ?? []
+        switch accountUUID.flatMap({ details.status(for: $0) }) {
         case .loaded? where !lines.isEmpty:
             VStack(alignment: .leading, spacing: 0) {
                 SectionLabel("Details")
@@ -105,7 +104,7 @@ struct AccountDetailView: View {
                 MotionAwareProgressView(controlSize: .mini)
             }
         case .failed?:
-            Text(accountUUID.flatMap { details.failure(for: $0, scrubber: scrubber) } ?? "")
+            Text(accountUUID.flatMap { details.failure(for: $0, in: usage) } ?? "")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.notice)
                 .padding(.horizontal, 4)
@@ -129,7 +128,7 @@ struct AccountDetailView: View {
 
     private func metricRow(_ metric: WidgetDescriptor) -> some View {
         AccountMetricRow(
-            title: metric.title,
+            title: usage.scrub(metric.title),
             isShown: Binding(
                 get: { layout.isMetricShown(metric.id) },
                 set: { layout.setMetric(metric.id, shown: $0) }
@@ -147,7 +146,7 @@ struct AccountDetailView: View {
             lift: $reorderLift,
             preview: {
                 AccountMetricRow(
-                    title: metric.title,
+                    title: usage.scrub(metric.title),
                     isShown: .constant(layout.isMetricShown(metric.id))
                 ) { ReorderGrip() }
                     .liftedRowSurface()

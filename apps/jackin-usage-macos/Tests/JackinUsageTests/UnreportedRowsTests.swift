@@ -34,7 +34,7 @@ final class UnreportedRowsTests: XCTestCase {
             let (store, runtime) = await refreshed(kind)
             for descriptor in runtime.widgetDescriptors {
                 guard case .window = descriptor.historyRow else { continue }
-                let data = store.data(for: descriptor)
+                let data = store.concealed.data(for: descriptor)
                 XCTAssertTrue(data.hasData, descriptor.kindScopedKey)
                 shown[descriptor.kindScopedKey] = data.unboundedDetail
             }
@@ -50,16 +50,16 @@ final class UnreportedRowsTests: XCTestCase {
         let layout = LayoutStore(registry: .from([runtime]), defaults: isolatedDefaults())
         let id = runtime.provider.id
         let today = try XCTUnwrap(runtime.widgetDescriptors.first { $0.key == "today" })
-        func dashboardKeys() -> [String] { store.accounts(in: layout.displayGroups).flatMap(\.lines).map(\.descriptor.key) }
+        func dashboardKeys() -> [String] { store.concealed.accounts(in: layout.displayGroups).flatMap(\.lines).map(\.descriptor.key) }
 
         XCTAssertTrue(Set(layout.orderedSupportedMetrics(for: id).map(\.key)).isSuperset(of: ["today", "yesterday", "last30"]))
         XCTAssertTrue(layout.isMetricShown(today.id), "on by default")
         XCTAssertEqual(dashboardKeys(), ["today", "yesterday", "last30"])
 
-        XCTAssertTrue(store.menuBarItems(using: layout).isEmpty, "history rows are opt-in")
-        XCTAssertTrue(layout.setMenuBar([today.id], shown: true, in: store.accounts(in: layout.displayGroups)))
-        XCTAssertEqual(store.menuBarItems(using: layout).map(\.id), [today.id])
-        XCTAssertEqual(store.data(for: today).unboundedDetail, "0 tokens")
+        XCTAssertTrue(store.concealed.menuBarItems(using: layout).isEmpty, "history rows are opt-in")
+        XCTAssertTrue(layout.setMenuBar([today.id], shown: true, in: store.concealed.accounts(in: layout.displayGroups)))
+        XCTAssertEqual(store.concealed.menuBarItems(using: layout).map(\.id), [today.id])
+        XCTAssertEqual(store.concealed.data(for: today).unboundedDetail, "0 tokens")
 
         XCTAssertTrue(layout.setMetric(today.id, shown: false))
         XCTAssertEqual(dashboardKeys(), ["yesterday", "last30"], "the switch is the only way a range row leaves")

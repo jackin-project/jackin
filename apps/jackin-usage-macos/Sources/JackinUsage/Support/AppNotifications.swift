@@ -28,28 +28,40 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().delegate = self
     }
 
-    func post(idPrefix: String, title: String, subtitle: String, body: String) async -> Bool {
+    func post(idPrefix: String, compose: @MainActor () -> NotificationText?) async -> Bool {
         guard !Self.isRunningUnderTests else { return false }
         guard await requestAuthorization() else {
             AppLog.debug(.notifications, "skip \(idPrefix): not authorized")
             return false
         }
+        guard let text = compose() else { return false }
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.subtitle = subtitle
-        content.body = body
+        content.title = text.title
+        content.subtitle = text.subtitle
+        content.body = text.body
         content.threadIdentifier = "jackinusage"
         content.sound = .default
         let id = "jackinusage-\(idPrefix)-\(UUID().uuidString)"
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         do {
             try await UNUserNotificationCenter.current().add(request)
+            if compose() != text {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+                AppLog.info(.notifications, "withdrew \(idPrefix): its wording changed while it was posted")
+                return false
+            }
             AppLog.info(.notifications, "posted \(idPrefix)")
             return true
         } catch {
             AppLog.error(.notifications, "post \(idPrefix) failed: \(error.logDescription)")
             return false
         }
+    }
+
+    func removeDelivered() {
+        guard !Self.isRunningUnderTests else { return }
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        AppLog.info(.notifications, "removed delivered notifications")
     }
 
     func requestAuthorization() async -> Bool {

@@ -35,7 +35,7 @@ struct DashboardView: View {
                 }
             }
             .coordinateSpace(name: ReorderSpace.name)
-            .environment(\.accountConcealment, container.hideFromScreenShare.concealment)
+            .environment(\.accountConcealment, container.dataStore.concealment)
             .sheet(isPresented: $popover.showsConnectSheet) { ConnectProviderSheet() }
             .background(
                 PopoverKeyReader { key in

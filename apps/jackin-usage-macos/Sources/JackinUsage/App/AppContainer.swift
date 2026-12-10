@@ -36,12 +36,15 @@ final class AppContainer {
         self.source = source
         self.defaults = defaults
         self.details = AccountDetailsStore(source: detailsSource)
-        self.hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults)
+        let hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults) { AppNotifications.shared.removeDelivered() }
+        self.hideFromScreenShare = hideFromScreenShare
         self.jackin = JackinSettings(defaults: defaults)
         self.connection = JackinConnectionStatus(provider: connection)
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
-        self.dataStore = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        self.dataStore = WidgetDataStore(
+            registry: registry, providers: [], defaults: defaults, concealment: { hideFromScreenShare.concealment }
+        )
         let runner = TerminalActionRunner.live(scripts: scripts, accountID: { _ in nil })
         self.terminalRunner = runner
         popover.terminalRunner = runner
@@ -81,28 +84,19 @@ final class AppContainer {
 
     private func refreshPass() async {
         await connection.refresh(with: jackin.connection)
-        let concealment = hideFromScreenShare.concealment
         await syncAccounts()
         await dataStore.refreshAll()
-        let scrubber = self.scrubber(under: concealment)
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
-            data: dataStore.data(for:),
+            data: dataStore.concealed.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
             now: Date(),
-            providerName: { [layout, concealment] id in layout.provider(id: id)?.accessibleName(under: concealment) ?? id },
-            scrubber: scrubber
+            subtitle: { [dataStore] in dataStore.concealed.notificationSubtitle(for: $0) }
         )
         await quotaNotifications.evaluateSpend(
-            dataStore.spendFirst, lead: dataStore.spendLead,
-            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date(),
-            scrubber: scrubber
+            { [dataStore] in dataStore.concealed.spendFirst }, lead: dataStore.spendLead,
+            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date()
         )
-    }
-
-    /// Prose that may name an account reads through this: every label the app knows, under `concealment`.
-    func scrubber(under concealment: AccountConcealment) -> AccountScrubber {
-        concealment.scrubber(labels: accounts.map(\.label))
     }
 
     func syncAccounts() async {
@@ -131,6 +125,7 @@ final class AppContainer {
         let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
         guard !unchanged || current != accounts else { return }
         accounts = current
+        AppLog.conceal(labels: current.map(\.label))
         details.prune(keeping: Set(current.map(\.id)))
         runtimesByID = Dictionary(uniqueKeysWithValues: next.map { ($0.provider.id, $0) })
         let registry = WidgetRegistry.from(next)
