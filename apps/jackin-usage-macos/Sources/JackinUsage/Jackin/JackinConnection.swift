@@ -31,6 +31,13 @@ struct JackinConnectionFailure: Error, LocalizedError, Equatable, Sendable {
     )
 }
 
+struct FileTrust: Equatable, Sendable {
+    var ownerUID: uid_t
+    var groups: Set<gid_t>
+
+    static var current: FileTrust { FileTrust(ownerUID: getuid(), groups: [0, 80]) }
+}
+
 typealias CurrentJackinConnection = @MainActor () -> Result<ValidatedJackinConnection, JackinConnectionFailure>
 
 struct ValidatedJackinConnection: Equatable, Sendable {
@@ -44,10 +51,10 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         self.configDirectory = configDirectory
     }
 
-    static func validate(_ settings: JackinConnectionSettings) -> Result<ValidatedJackinConnection, JackinConnectionFailure> {
+    static func validate(_ settings: JackinConnectionSettings, trust: FileTrust = .current) -> Result<ValidatedJackinConnection, JackinConnectionFailure> {
         do throws(JackinConnectionFailure) {
             var binary: String?
-            if let text = settings.binaryPath { binary = try binaryPath(text) }
+            if let text = settings.binaryPath { binary = try binaryPath(text, trust: trust) }
             var config: String?
             if let text = settings.configDirectory { config = try configDirectory(text) }
             return .success(ValidatedJackinConnection(binaryPath: binary, configDirectory: config))
@@ -56,12 +63,12 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         }
     }
 
-    static func binaryPath(_ text: String) throws(JackinConnectionFailure) -> String {
+    static func binaryPath(_ text: String, trust: FileTrust = .current) throws(JackinConnectionFailure) -> String {
         guard let url = resolved(text),
               (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               FileManager.default.isExecutableFile(atPath: url.path)
         else { throw .binaryNotExecutable }
-        if let untrusted = [url, url.deletingLastPathComponent()].first(where: { !isTrusted($0) }) {
+        if let untrusted = [url, url.deletingLastPathComponent()].first(where: { !isTrusted($0, by: trust) }) {
             throw .binaryNotTrusted(at: untrusted.path)
         }
         return url.path
@@ -80,12 +87,10 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         return URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
     }
 
-    private static let trustedGroups: Set<gid_t> = [0, 80]
-
-    private static func isTrusted(_ url: URL) -> Bool {
+    private static func isTrusted(_ url: URL, by trust: FileTrust) -> Bool {
         var info = stat()
-        guard stat(url.path, &info) == 0, info.st_uid == getuid() || info.st_uid == 0, info.st_mode & S_IWOTH == 0 else { return false }
-        return info.st_mode & S_IWGRP == 0 || trustedGroups.contains(info.st_gid)
+        guard stat(url.path, &info) == 0, info.st_uid == trust.ownerUID || info.st_uid == 0, info.st_mode & S_IWOTH == 0 else { return false }
+        return info.st_mode & S_IWGRP == 0 || trust.groups.contains(info.st_gid)
     }
 }
 

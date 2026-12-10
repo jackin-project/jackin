@@ -39,8 +39,13 @@ final class SettingsTests: XCTestCase {
         return url
     }
 
-    private func failure(_ settings: JackinConnectionSettings) -> JackinConnectionFailure? {
-        if case .failure(let failure) = ValidatedJackinConnection.validate(settings) { failure } else { nil }
+    private func failure(_ settings: JackinConnectionSettings, trust: FileTrust = .current) -> JackinConnectionFailure? {
+        if case .failure(let failure) = ValidatedJackinConnection.validate(settings, trust: trust) { failure } else { nil }
+    }
+
+    private func group(of url: URL) throws -> gid_t {
+        let id = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.groupOwnerAccountID] as? NSNumber)
+        return gid_t(id.uint32Value)
     }
 
     private func rejection(_ commit: () throws(JackinConnectionFailure) -> Void) -> JackinConnectionFailure? {
@@ -178,8 +183,35 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
     }
 
-    func testABinaryAndFolderRootOwnsAreTrusted() throws {
-        XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh"), "/bin/sh")
+    func testTheDefaultTrustIsTheCurrentUserAndTheRootAndAdminGroups() {
+        XCTAssertEqual(FileTrust.current, FileTrust(ownerUID: getuid(), groups: [0, 80]))
+    }
+
+    func testOnlyAFileTheTrustedUserOrRootOwnsIsAccepted() throws {
+        try XCTSkipIf(getuid() == 0, "root owns every file")
+        let mine = try executable("jackin")
+        let theirs = FileTrust(ownerUID: getuid() &+ 1, groups: FileTrust.current.groups)
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: mine.path)))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: mine.path), trust: theirs), .binaryNotTrusted(at: mine.path))
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: "/bin/sh"), trust: theirs), "root owns /bin/sh and /bin")
+        XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh", trust: theirs), "/bin/sh")
+    }
+
+    func testOnlyAGroupInTheTrustedSetMayWriteTheFileOrItsFolder() throws {
+        let shared = try directory("shared", mode: 0o775)
+        let writable = try executable("writable", mode: 0o775, in: shared)
+        let sealed = try executable("sealed", mode: 0o755, in: shared)
+        let owning = getgid()
+        for url in [shared, writable, sealed] { XCTAssertEqual(chown(url.path, uid_t.max, owning), 0, url.path) }
+        XCTAssertEqual(try group(of: shared), owning)
+        let trusting = FileTrust(ownerUID: getuid(), groups: [owning])
+        let strangers = FileTrust(ownerUID: getuid(), groups: [owning &+ 1])
+
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting))
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: trusting))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: writable.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: strangers), .binaryNotTrusted(at: shared.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: FileTrust(ownerUID: getuid(), groups: [])), .binaryNotTrusted(at: shared.path))
     }
 
     func testTheConfigDirectoryMustBeAnExistingFolderAndReachesJackinResolved() throws {
