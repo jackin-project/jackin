@@ -27,8 +27,8 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Counts
 
-- Sources: 104 kept (55 mechanical, 49 adapted), 115 removed, 21 new
-- Tests: 66 kept (31 mechanical, 35 adapted), 88 removed, 13 new
+- Sources: 104 kept (54 mechanical, 50 adapted), 115 removed, 21 new
+- Tests: 66 kept (30 mechanical, 36 adapted), 88 removed, 13 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -144,7 +144,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Sources ported
 
-### Mechanical (55)
+### Mechanical (54)
 
 - `Sources/JackinUsage/App/PanelHeightController.swift`
 - `Sources/JackinUsage/App/PanelOutsideClickMonitor.swift`
@@ -176,7 +176,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Support/AppShortcuts.swift`
 - `Sources/JackinUsage/Support/Haptics.swift`
 - `Sources/JackinUsage/Support/Localization.swift`
-- `Sources/JackinUsage/Support/LogRedaction.swift`
 - `Sources/JackinUsage/Support/MetricPeriod.swift`
 - `Sources/JackinUsage/Support/Pace.swift`
 - `Sources/JackinUsage/Support/PanelMetrics.swift`
@@ -202,7 +201,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Views/Skeleton.swift`
 - `Sources/JackinUsage/Views/UsageBreakdownDetail.swift`
 
-### Adapted (49)
+### Adapted (50)
 
 - `Sources/JackinUsage/App/AppContainer.swift`
 - `Sources/JackinUsage/App/JackinUsageApp.swift`
@@ -229,6 +228,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Support/AboutPanel.swift`
 - `Sources/JackinUsage/Support/AppLog.swift`
 - `Sources/JackinUsage/Support/Formatters.swift`
+- `Sources/JackinUsage/Support/LogRedaction.swift`
 - `Sources/JackinUsage/Support/MenuBarStripLayout.swift`
 - `Sources/JackinUsage/Support/MenuBarStripRenderer.swift`
 - `Sources/JackinUsage/Support/MetricFormatter.swift`
@@ -256,7 +256,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Tests
 
-### Ported mechanically (31)
+### Ported mechanically (30)
 
 - `Tests/JackinUsageTests/AccountInitialsTests.swift`
 - `Tests/JackinUsageTests/AppNotificationsTests.swift`
@@ -267,7 +267,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/InkMap.swift`
 - `Tests/JackinUsageTests/LaunchAtLoginSettingTests.swift`
 - `Tests/JackinUsageTests/LogLevelSettingTests.swift`
-- `Tests/JackinUsageTests/LogRedactionTests.swift`
 - `Tests/JackinUsageTests/MenuBarContentTests.swift`
 - `Tests/JackinUsageTests/MenuBarPanelTests.swift`
 - `Tests/JackinUsageTests/MenuBarStripGateTests.swift`
@@ -290,7 +289,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/UsageBreakdownDetailTests.swift`
 - `Tests/JackinUsageTests/WidgetMeterStyleTests.swift`
 
-### Ported and adapted (35)
+### Ported and adapted (36)
 
 - `Tests/JackinUsageTests/AccountMetricSettingsTests.swift`
 - `Tests/JackinUsageTests/DashboardLabelFitTests.swift`
@@ -305,6 +304,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/LaunchAttentionTests.swift`
 - `Tests/JackinUsageTests/LayoutPersistenceTests.swift`
 - `Tests/JackinUsageTests/LayoutStoreTests.swift`
+- `Tests/JackinUsageTests/LogRedactionTests.swift`
 - `Tests/JackinUsageTests/MenuBarPreferencesTests.swift`
 - `Tests/JackinUsageTests/MenuBarSelectionTests.swift`
 - `Tests/JackinUsageTests/MetricPinMenuTests.swift`

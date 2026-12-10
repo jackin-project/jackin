@@ -117,7 +117,7 @@ enum ScrubbedText {
         if scalar.isASCII {
             return ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
         }
-        return isMark(scalar) || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+        return scalar.properties.isAlphabetic || scalar.properties.numericType != nil
     }
 }
 
@@ -215,7 +215,7 @@ struct LabelMatcher {
         for needle in needles {
             for end in needle.matchEnds(in: text.scalars) {
                 let range = text.originalRange((end - needle.scalars.count)..<end)
-                guard !needle.anchorsBoundaries || (startsToken(text.original, at: range.lowerBound) && endsToken(text.original, at: range.upperBound)) else { continue }
+                guard !needle.anchorsBoundaries || (isTokenEdge(text.original, at: range.lowerBound) && isTokenEdge(text.original, at: range.upperBound)) else { continue }
                 if needle.isListNumber, Self.isListMarker(range, in: text.original) { continue }
                 result.append(range)
             }
@@ -237,12 +237,19 @@ struct LabelMatcher {
         ScrubbedText.isWord(before) && ScrubbedText.isWord(after) && isSpaceless(before) == isSpaceless(after)
     }
 
-    private func startsToken(_ original: [Unicode.Scalar], at index: Int) -> Bool {
-        index == 0 || !Self.joins(original[index - 1], original[index])
+    private static func nearestScalar(in original: [Unicode.Scalar], from index: Int, step: Int) -> Unicode.Scalar? {
+        var index = index
+        while original.indices.contains(index) {
+            if !ScrubbedText.isMark(original[index]) { return original[index] }
+            index += step
+        }
+        return nil
     }
 
-    private func endsToken(_ original: [Unicode.Scalar], at index: Int) -> Bool {
-        index == original.count || !Self.joins(original[index - 1], original[index])
+    private func isTokenEdge(_ original: [Unicode.Scalar], at index: Int) -> Bool {
+        guard let before = Self.nearestScalar(in: original, from: index - 1, step: -1),
+              let after = Self.nearestScalar(in: original, from: index, step: 1) else { return true }
+        return !Self.joins(before, after)
     }
 
     private static func isListMarker(_ range: Range<Int>, in original: [Unicode.Scalar]) -> Bool {
