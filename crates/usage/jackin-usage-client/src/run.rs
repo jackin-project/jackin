@@ -163,7 +163,9 @@ async fn collect(child: &mut Child, stdout_cap: usize) -> Result<Output, Fault> 
 async fn terminate(child: &mut Child, group: &mut Group, grace: Duration) {
     if !matches!(child.try_wait(), Ok(None)) {
         group.armed = false;
-        return;
+        if !group.alive() {
+            return;
+        }
     }
     group.signal(Signal::INT);
     let deadline = Instant::now() + grace;
