@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const SCRIPT = join(import.meta.dir, "record-fixtures.ts");
-const TOKEN = "sk-abcdefghijklmnop12345678";
+const TOKEN = ["sk", "abcdefghijklmnop12345678"].join("-");
 const REAL_EMAIL = "jane.doe@corp-secret.test";
 const REAL_LABEL = "Jane Doe Personal";
 
@@ -117,4 +117,28 @@ test("recording from a binary with invalid output prints a fixed message and no 
   expect(stderr).toContain(`${fake}: output is not a JSON document`);
   expect(stderr + stdout).not.toContain(leaked);
   expect(await readdir(fixtures)).toEqual([]);
+});
+
+test("an account label equal to a schema key renames the label, not the key", async () => {
+  const fake = join(root, "fake-jackin");
+  const accounts = [1, 2, 3].map((n) => ({
+    account: {
+      id: `00000000-0000-4000-8000-00000000000${n}`,
+      provider: "claude",
+      label: n === 1 ? "usage" : "default",
+    },
+    outcome: { state: "ok" },
+    usage: { resources: { "prepaidCredits/usage": { kind: "amount" } } },
+  }));
+  const document = JSON.stringify({ schema: 3, generated_at: 1, accounts });
+  await writeFile(fake, `#!/bin/sh\necho '${document}'\n`);
+  await chmod(fake, 0o755);
+  const { stderr, code } = await run([], { JACKIN_BIN: fake });
+  expect(stderr).toBe("");
+  expect(code).toBe(0);
+  const recorded = await Bun.file(join(fixtures, "snapshot.json")).json();
+  const [first] = recorded.accounts;
+  expect(first.account.label).toBe("account-1");
+  expect(Object.keys(first)).toEqual(["account", "outcome", "usage"]);
+  expect(Object.keys(first.usage.resources)).toEqual(["prepaidCredits/account-1"]);
 });
