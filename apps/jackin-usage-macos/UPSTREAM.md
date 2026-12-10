@@ -27,8 +27,8 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Counts
 
-- Sources: 104 kept (64 mechanical, 40 adapted), 115 removed, 5 new
-- Tests: 67 kept (33 mechanical, 34 adapted), 87 removed, 3 new
+- Sources: 104 kept (58 mechanical, 46 adapted), 115 removed, 6 new
+- Tests: 67 kept (27 mechanical, 40 adapted), 87 removed, 4 new
 
 "Mechanical" means the file equals the upstream file after the rename, comment strip and header. "Adapted" means it also needed edits.
 
@@ -144,7 +144,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 
 ## Sources ported
 
-### Mechanical (64)
+### Mechanical (58)
 
 - `Sources/JackinUsage/App/PanelHeightController.swift`
 - `Sources/JackinUsage/App/PanelOutsideClickMonitor.swift`
@@ -169,7 +169,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Stores/AppearanceSetting.swift`
 - `Sources/JackinUsage/Stores/LaunchAtLoginSetting.swift`
 - `Sources/JackinUsage/Stores/LayoutStore+Customization.swift`
-- `Sources/JackinUsage/Stores/LayoutStoreModels.swift`
 - `Sources/JackinUsage/Stores/LogLevelSetting.swift`
 - `Sources/JackinUsage/Stores/QuotaNotificationEvaluator.swift`
 - `Sources/JackinUsage/Stores/TimeFormatSetting.swift`
@@ -178,7 +177,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Stores/WidgetRegistry.swift`
 - `Sources/JackinUsage/Support/Animations.swift`
 - `Sources/JackinUsage/Support/AppInfo.swift`
-- `Sources/JackinUsage/Support/AppNotifications.swift`
 - `Sources/JackinUsage/Support/AppShortcuts.swift`
 - `Sources/JackinUsage/Support/Haptics.swift`
 - `Sources/JackinUsage/Support/Localization.swift`
@@ -189,12 +187,9 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Support/PopoverKeyReader.swift`
 - `Sources/JackinUsage/Support/ShareCardRenderer.swift`
 - `Sources/JackinUsage/Support/Theme.swift`
-- `Sources/JackinUsage/Views/AccountListRow.swift`
-- `Sources/JackinUsage/Views/AccountNameConcealment.swift`
 - `Sources/JackinUsage/Views/BalancedLines.swift`
 - `Sources/JackinUsage/Views/CapsuleSegments.swift`
 - `Sources/JackinUsage/Views/CopyFeedbackButton.swift`
-- `Sources/JackinUsage/Views/DashboardFamilies.swift`
 - `Sources/JackinUsage/Views/DashboardGrid.swift`
 - `Sources/JackinUsage/Views/DashboardMetricRow.swift`
 - `Sources/JackinUsage/Views/HoverHighlight.swift`
@@ -202,7 +197,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Views/HoverTooltip.swift`
 - `Sources/JackinUsage/Views/LevelIndicator.swift`
 - `Sources/JackinUsage/Views/MenuBarReadingRow.swift`
-- `Sources/JackinUsage/Views/MotionAwareHoverPopover.swift`
 - `Sources/JackinUsage/Views/PanelHeightModifier.swift`
 - `Sources/JackinUsage/Views/PopoverScrollView.swift`
 - `Sources/JackinUsage/Views/PriorityDashboardView.swift`
@@ -211,7 +205,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Views/Skeleton.swift`
 - `Sources/JackinUsage/Views/UsageBreakdownDetail.swift`
 
-### Adapted (40)
+### Adapted (46)
 
 - `Sources/JackinUsage/App/AppContainer.swift`
 - `Sources/JackinUsage/App/JackinUsageApp.swift`
@@ -253,16 +247,19 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Sources/JackinUsage/Views/RateLimitResetsDetail.swift`
 - `Sources/JackinUsage/Views/SettingsScreen.swift`
 - `Sources/JackinUsage/Views/WidgetGroupedListView.swift`
+- `Sources/JackinUsage/Stores/LayoutStoreModels.swift`
+- `Sources/JackinUsage/Support/AppNotifications.swift`
+- `Sources/JackinUsage/Views/AccountListRow.swift`
+- `Sources/JackinUsage/Views/AccountNameConcealment.swift`
+- `Sources/JackinUsage/Views/DashboardFamilies.swift`
+- `Sources/JackinUsage/Views/MotionAwareHoverPopover.swift`
 
 ## Tests
 
-### Ported mechanically (33)
+### Ported mechanically (27)
 
 - `Tests/JackinUsageTests/AccountInitialsTests.swift`
-- `Tests/JackinUsageTests/AppNotificationsTests.swift`
-- `Tests/JackinUsageTests/BurningFastTests.swift`
 - `Tests/JackinUsageTests/CapsuleSegmentsTests.swift`
-- `Tests/JackinUsageTests/DashboardFamilyTests.swift`
 - `Tests/JackinUsageTests/HoverPopoverStateTests.swift`
 - `Tests/JackinUsageTests/InkMap.swift`
 - `Tests/JackinUsageTests/LaunchAtLoginSettingTests.swift`
@@ -273,7 +270,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/MenuBarStripTrimTests.swift`
 - `Tests/JackinUsageTests/MeterSeverityTests.swift`
 - `Tests/JackinUsageTests/MetricFormatterTests.swift`
-- `Tests/JackinUsageTests/NotificationSettingsTests.swift`
 - `Tests/JackinUsageTests/PaceNotificationLogicTests.swift`
 - `Tests/JackinUsageTests/PaceTests.swift`
 - `Tests/JackinUsageTests/PanelGeometryTests.swift`
@@ -282,7 +278,6 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/PanelScrollEdgeTests.swift`
 - `Tests/JackinUsageTests/PointerEvents.swift`
 - `Tests/JackinUsageTests/PopoverKeyTests.swift`
-- `Tests/JackinUsageTests/RefreshSettingTests.swift`
 - `Tests/JackinUsageTests/ReorderGeometryTests.swift`
 - `Tests/JackinUsageTests/SettingsUnmountTests.swift`
 - `Tests/JackinUsageTests/ShareCardRendererTests.swift`
@@ -290,9 +285,8 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/TransientNoticeTests.swift`
 - `Tests/JackinUsageTests/UsageBreakdownDetailTests.swift`
 - `Tests/JackinUsageTests/UseItOrLoseItPriorityTests.swift`
-- `Tests/JackinUsageTests/WidgetMeterStyleTests.swift`
 
-### Ported and adapted (34)
+### Ported and adapted (40)
 
 - `Tests/JackinUsageTests/AccountMetricSettingsTests.swift`
 - `Tests/JackinUsageTests/DashboardLabelFitTests.swift`
@@ -328,12 +322,18 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - `Tests/JackinUsageTests/UsageHistoryTests.swift`
 - `Tests/JackinUsageTests/WidgetDataStorePlanTests.swift`
 - `Tests/JackinUsageTests/WidgetDataStoreTests.swift`
+- `Tests/JackinUsageTests/AppNotificationsTests.swift`
+- `Tests/JackinUsageTests/BurningFastTests.swift`
+- `Tests/JackinUsageTests/DashboardFamilyTests.swift`
+- `Tests/JackinUsageTests/NotificationSettingsTests.swift`
+- `Tests/JackinUsageTests/RefreshSettingTests.swift`
+- `Tests/JackinUsageTests/WidgetMeterStyleTests.swift`
 
 ### Removed (87)
 
 Provider, login, OAuth, HTTP, hub, account-store, migration, Sparkle, telemetry, development-data, reset-claim and command-line tests, plus tests of removed views.
 
-## New files (8)
+## New files (10)
 
 Apache-2.0 (written for this port):
 
@@ -342,6 +342,8 @@ Apache-2.0 (written for this port):
 - `Tests/JackinUsageTests/AccountConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountNameConcealmentTests.swift`
 - `Tests/JackinUsageTests/AccountSyncTests.swift`
+- `Sources/JackinUsageApp/main.swift`
+- `Tests/JackinUsageTests/ConcealedUsageTests.swift`
 
 MIT (derived from upstream, carries both copyright lines; the catalog is JSON, so `REUSE.toml` carries them):
 
