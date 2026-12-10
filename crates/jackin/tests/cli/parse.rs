@@ -432,9 +432,19 @@ async fn the_usage_surfaces_accept_their_json_and_wide_flags() -> TestResult {
         for args in [
             &["usage", "snapshot", "--wide"][..],
             &["usage", "refresh", "--wide"][..],
+            &["usage", "plan", "--wide"][..],
         ] {
             assert_eq!(harness.run(args).await?.exit, ExitClass::Usage, "{args:?}");
         }
+        let plan_after = harness.run(&["usage", "plan", "--json"]).await?;
+        let plan_before = harness.run(&["usage", "--json", "plan"]).await?;
+        assert_eq!(plan_after.exit, ExitClass::NoUsageSnapshot);
+        assert_eq!(plan_before.exit, plan_after.exit);
+        assert_eq!(plan_before.stdout, plan_after.stdout);
+        assert_eq!(
+            plan_after.value()?["spend_plan"],
+            serde_json::Value::Array(Vec::new())
+        );
         Ok(())
     })
     .await

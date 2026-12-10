@@ -4,7 +4,8 @@
 use jackin_core::Timestamp;
 use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle, UsageProvider};
 use jackin_usage::export::{
-    EXPORT_SCHEMA, RefreshSummaryExport, SpendPriorityExport, UsageExportReport, export_account,
+    EXPORT_SCHEMA, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport, UsageExportReport,
+    UsagePlanExport, export_account,
 };
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
@@ -46,19 +47,16 @@ pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(
                 ));
             }
         }
+        let (spend_priority, spend_plan) =
+            export_spend(app, bundle.as_ref(), &ViewFilter::default(), now, None);
         let report = UsageExportReport {
             schema: EXPORT_SCHEMA,
             generated_at: now.0,
             providers: Some(serde_json::to_value(catalog).map_err(failure)?),
             summary: None,
             accounts,
-            spend_priority: export_spend_priority(
-                app,
-                bundle.as_ref(),
-                &ViewFilter::default(),
-                now,
-                None,
-            ),
+            spend_priority,
+            spend_plan,
         };
         let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
         app.io.json(&report)?;
@@ -262,20 +260,22 @@ pub(super) fn emit(
             hubs_failed: r.hubs_failed,
         }
     });
+    let (spend_priority, spend_plan) = export_spend(
+        app,
+        bundle.as_ref(),
+        &ViewFilter {
+            provider,
+            account: filter.account,
+        },
+        now,
+        refresh,
+    );
     let report = UsageExportReport {
         schema: EXPORT_SCHEMA,
         generated_at: now.0,
         accounts: rows,
-        spend_priority: export_spend_priority(
-            app,
-            bundle.as_ref(),
-            &ViewFilter {
-                provider,
-                account: filter.account,
-            },
-            now,
-            refresh,
-        ),
+        spend_priority,
+        spend_plan,
         providers: None,
         summary,
     };
@@ -297,15 +297,100 @@ pub(super) fn emit(
     Ok(())
 }
 
-fn export_spend_priority(
+pub(super) fn plan(app: &mut App, filter: &UsageFilter, json: bool) -> Result<(), CommandError> {
+    let provider = filter
+        .provider
+        .as_deref()
+        .map(providers::connector)
+        .transpose()?;
+    let db = AccountRegistry::open_read_only_with_vault(
+        &database(app)?,
+        Arc::clone(&app.deps.usage_vault),
+    )
+    .map_err(failure)?;
+    let filtered = provider.is_some() || filter.account.is_some();
+    let now = app.deps.host.clock.now();
+    let Some(db) = db else {
+        return if filtered {
+            Err(CommandError::Argument("no matching usage account".into()))
+        } else if json {
+            empty_plan_json(app, now)
+        } else {
+            introduce(app)
+        };
+    };
+    let bundle = db.snapshot_bundle().map_err(failure)?;
+    let mut matched = false;
+    let mut has_snapshot = false;
+    for ((account, _, payload), _) in &bundle.entries {
+        if selected(account, filter, provider) {
+            matched = true;
+            if payload.is_some() {
+                has_snapshot = true;
+            }
+        }
+    }
+    if !matched {
+        return if filtered {
+            Err(CommandError::Argument("no matching usage account".into()))
+        } else if json {
+            empty_plan_json(app, now)
+        } else {
+            introduce(app)
+        };
+    }
+    if !has_snapshot {
+        return if json {
+            empty_plan_json(app, now)
+        } else {
+            Err(CommandError::NoUsageSnapshot)
+        };
+    }
+    let view = view::build_from_bundle(
+        &bundle,
+        &ViewFilter {
+            provider,
+            account: filter.account,
+        },
+        now,
+        app.deps.host.clock.utc_offset_secs(),
+    );
+    if json {
+        return app.io.json(&UsagePlanExport {
+            schema: EXPORT_SCHEMA,
+            generated_at: now.0,
+            spend_plan: view::spend_plan(&view)
+                .into_iter()
+                .map(SpendPlanExport::from)
+                .collect(),
+        });
+    }
+    let lines = view::spend_plan_lines(&view, &context(app));
+    if lines.is_empty() {
+        app.io.line("No spendable windows or expiring balances.")
+    } else {
+        app.io.lines(&lines)
+    }
+}
+
+fn empty_plan_json(app: &mut App, now: Timestamp) -> Result<(), CommandError> {
+    app.io.json(&UsagePlanExport {
+        schema: EXPORT_SCHEMA,
+        generated_at: now.0,
+        spend_plan: Vec::new(),
+    })?;
+    Err(CommandError::NoUsageSnapshot)
+}
+
+fn export_spend(
     app: &App,
     bundle: Option<&SnapshotBundle>,
     filter: &ViewFilter,
     now: Timestamp,
     refresh: Option<&RefreshOutcome>,
-) -> Vec<SpendPriorityExport> {
+) -> (Vec<SpendPriorityExport>, Vec<SpendPlanExport>) {
     let Some(bundle) = bundle else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut view =
         view::build_from_bundle(bundle, filter, now, app.deps.host.clock.utc_offset_secs());
@@ -314,10 +399,15 @@ fn export_spend_priority(
             group.accounts.retain(|account| !refresh.failed(account.id));
         }
     }
-    view::spend_priority_rows(&view)
+    let priority = view::spend_priority_rows(&view)
         .into_iter()
         .map(SpendPriorityExport::from)
-        .collect()
+        .collect();
+    let plan = view::spend_plan(&view)
+        .into_iter()
+        .map(SpendPlanExport::from)
+        .collect();
+    (priority, plan)
 }
 
 pub(super) fn refreshed(
