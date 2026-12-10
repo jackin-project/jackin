@@ -1410,3 +1410,162 @@ fn spend_plan_recomputes_post_redemption_burn_pace_after_blocker_clear() -> supe
 
     Ok(())
 }
+
+#[test]
+fn spend_plan_budgets_initial_burn_into_chained_reset_pacing() -> super::Result<()> {
+    let b1_two = s_account(
+        34,
+        "b1-two-resets",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(HOUR))],
+    );
+    let b1_single = s_account(
+        35,
+        "b1-single-reset",
+        vec![s_reset("weekly", sat(3 * HOUR), 0)],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(HOUR))],
+    );
+    let active_two = s_account(
+        36,
+        "active-two-resets",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(3 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 0.50, sat(4 * HOUR))],
+    );
+
+    let active_reset_before = s_account(
+        37,
+        "active-reset-before-credits",
+        vec![Note::Resets(vec![
+            s_credit("weekly", ResetStatus::Ready, 1, sat(28 * HOUR), 0),
+            s_credit("weekly", ResetStatus::Ready, 1, sat(28 * HOUR), 1),
+        ])],
+        vec![s_meter("Weekly", Role::Overall, 0.50, sat(4 * HOUR))],
+    );
+
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![b1_two, b1_single, active_two, active_reset_before],
+    )]);
+    let plans = spend_plan(&view);
+
+    let p_b1_two = find_plan(&plans, "b1-two-resets")?;
+    assert_eq!(
+        p_b1_two
+            .phases
+            .iter()
+            .map(|phase| (
+                phase.kind,
+                phase.starts_at,
+                phase.target_pct_per_hour,
+                phase.reset_number
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (ScheduleActionKind::Wait, SCHEDULE_NOW, None, None),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(100.0), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(1)),
+            (ScheduleActionKind::Burn, sat(HOUR), Some(100.0), None),
+            (ScheduleActionKind::RedeemReset, sat(HOUR), None, Some(2)),
+            (ScheduleActionKind::Burn, sat(HOUR), None, None),
+        ]
+    );
+    assert!(
+        p_b1_two.current_action.contains("~100.0%/h"),
+        "{}",
+        p_b1_two.current_action
+    );
+    assert!(
+        !p_b1_two.current_action.contains("~50.0%/h"),
+        "{}",
+        p_b1_two.current_action
+    );
+
+    let p_b1_single = find_plan(&plans, "b1-single-reset")?;
+    assert_eq!(p_b1_single.phases[1].kind, ScheduleActionKind::Burn);
+    assert_eq!(p_b1_single.phases[1].target_pct_per_hour, Some(50.0));
+    assert!(
+        p_b1_single.current_action.contains("~50.0%/h"),
+        "{}",
+        p_b1_single.current_action
+    );
+
+    let p_active_two = find_plan(&plans, "active-two-resets")?;
+    assert_eq!(
+        p_active_two
+            .phases
+            .iter()
+            .map(|phase| (
+                phase.kind,
+                phase.starts_at,
+                phase.target_pct_per_hour,
+                phase.reset_number
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(1)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, Some(50.0), None),
+            (ScheduleActionKind::RedeemReset, SCHEDULE_NOW, None, Some(2)),
+            (ScheduleActionKind::Burn, SCHEDULE_NOW, None, None),
+        ]
+    );
+    assert!(
+        p_active_two.current_action.contains("~50.0%/h"),
+        "{}",
+        p_active_two.current_action
+    );
+
+    let p_reset_before = find_plan(&plans, "active-reset-before-credits")?;
+    assert_eq!(
+        p_reset_before
+            .phases
+            .iter()
+            .map(|phase| (
+                phase.kind,
+                phase.ends_at,
+                phase.target_pct_per_hour,
+                phase.reset_number
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                ScheduleActionKind::Burn,
+                Some(sat(4 * HOUR)),
+                Some(12.5),
+                None
+            ),
+            (
+                ScheduleActionKind::RedeemReset,
+                Some(sat(28 * HOUR)),
+                None,
+                Some(1)
+            ),
+            (
+                ScheduleActionKind::Burn,
+                Some(sat(28 * HOUR)),
+                Some(3.57),
+                None
+            ),
+            (
+                ScheduleActionKind::RedeemReset,
+                Some(sat(28 * HOUR)),
+                None,
+                Some(2)
+            ),
+            (ScheduleActionKind::Burn, Some(sat(28 * HOUR)), None, None),
+        ]
+    );
+    assert!(
+        p_reset_before.current_action.contains("~12.5%/h"),
+        "{}",
+        p_reset_before.current_action
+    );
+
+    Ok(())
+}

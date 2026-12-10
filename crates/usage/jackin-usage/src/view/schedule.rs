@@ -292,7 +292,16 @@ fn emit_capped_branch1(
     reset_numbers: &[usize],
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
-    let rate = candidate_metrics(view, step, route).1;
+    let rate = if reset_numbers.len() > 1 {
+        chained_burn_rate(
+            route,
+            100.0 * reset_numbers.len() as f64,
+            resets_at,
+            reset_expires_at,
+        )
+    } else {
+        candidate_metrics(view, step, route).1
+    };
     let rate_text = format_rate(rate);
     let clock = deadline_date(view, resets_at);
     let date = deadline_date(view, reset_expires_at);
@@ -330,7 +339,7 @@ fn emit_capped_branch1(
             &reset_numbers[1..],
             resets_at,
             reset_expires_at,
-            route,
+            rate,
             phases,
         );
     }
@@ -421,17 +430,15 @@ fn emit_capped_branch2(
             reset_number,
             summary: format!("Redeem {reset_tag} before {date}"),
         });
-        if reset_numbers.len() > 1 {
-            emit_chained_quota_resets(
-                view,
-                name,
-                &reset_numbers[1..],
-                burn_start,
-                reset_expires_at,
-                route,
-                phases,
-            );
-        }
+        emit_chained_post_redeem(
+            view,
+            name,
+            &reset_numbers,
+            burn_start,
+            reset_expires_at,
+            route,
+            phases,
+        );
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: burn_start,
@@ -471,17 +478,15 @@ fn emit_capped_branch2(
             reset_number,
             summary: format!("Redeem {reset_tag} before {date}"),
         });
-        if step.reset_numbers.len() > 1 {
-            emit_chained_quota_resets(
-                view,
-                name,
-                &step.reset_numbers[1..],
-                burn_start,
-                reset_expires_at,
-                route,
-                phases,
-            );
-        }
+        emit_chained_post_redeem(
+            view,
+            name,
+            &step.reset_numbers,
+            burn_start,
+            reset_expires_at,
+            route,
+            phases,
+        );
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
             starts_at: burn_start,
@@ -554,17 +559,15 @@ fn emit_active_quota(
                 reset_number,
                 summary: format!("Redeem {reset_tag} before {date}"),
             });
-            if step.reset_numbers.len() > 1 {
-                emit_chained_quota_resets(
-                    view,
-                    name,
-                    &step.reset_numbers[1..],
-                    view.now,
-                    clear_at,
-                    route,
-                    phases,
-                );
-            }
+            emit_chained_post_redeem(
+                view,
+                name,
+                &step.reset_numbers,
+                view.now,
+                clear_at,
+                route,
+                phases,
+            );
             phases.push(SchedulePhase {
                 kind: ScheduleActionKind::Burn,
                 starts_at: view.now,
@@ -604,6 +607,21 @@ fn emit_active_quota(
         let reset_date = deadline_date(view, reset_expires_at);
         let reset_number = reset_step.reset_numbers.first().copied();
         let reset_tag = reset_label(reset_number);
+        let (req, chained_rate) = if reset_step.reset_numbers.len() > 1
+            && reset_expires_at <= resets_at
+            && let StepPace::ActiveQuota { used, .. } = step.pace
+        {
+            let total_pct = ((1.0 - used) + (reset_step.reset_numbers.len() - 1) as f64) * 100.0;
+            let rate = chained_burn_rate(route, total_pct, view.now, effective);
+            (rate, rate)
+        } else {
+            let extra = reset_step.reset_numbers.len().saturating_sub(1);
+            let chained_rate = (extra > 0)
+                .then(|| chained_burn_rate(route, 100.0 * extra as f64, view.now, reset_expires_at))
+                .flatten();
+            (req, chained_rate)
+        };
+        let rate_text = format_rate(req);
 
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
@@ -628,7 +646,7 @@ fn emit_active_quota(
                 &reset_step.reset_numbers[1..],
                 view.now,
                 reset_expires_at,
-                route,
+                chained_rate,
                 phases,
             );
         }
@@ -667,19 +685,60 @@ fn find_partner(
     (start..steps.len()).find(|&idx| !consumed[idx] && predicate(&steps[idx]))
 }
 
+fn chained_burn_rate(
+    route: SpendRoute,
+    total_pct: f64,
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+) -> Option<f64> {
+    (route == SpendRoute::RunningClient).then(|| {
+        let burn_hours = ends_at.0.saturating_sub(starts_at.0).max(1) as f64 / 3600.0;
+        total_pct / burn_hours
+    })
+}
+
+fn emit_chained_post_redeem(
+    view: &UsageView,
+    name: &str,
+    reset_numbers: &[usize],
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+    route: SpendRoute,
+    phases: &mut Vec<SchedulePhase>,
+) {
+    let Some((_, extra_numbers)) = reset_numbers.split_first() else {
+        return;
+    };
+    if extra_numbers.is_empty() {
+        return;
+    }
+    let chained_rate = chained_burn_rate(
+        route,
+        100.0 * extra_numbers.len() as f64,
+        starts_at,
+        ends_at,
+    );
+    emit_chained_quota_resets(
+        view,
+        name,
+        extra_numbers,
+        starts_at,
+        ends_at,
+        chained_rate,
+        phases,
+    );
+}
+
 fn emit_chained_quota_resets(
     view: &UsageView,
     name: &str,
     extra_numbers: &[usize],
     starts_at: Timestamp,
     ends_at: Timestamp,
-    route: SpendRoute,
+    rate: Option<f64>,
     phases: &mut Vec<SchedulePhase>,
 ) {
     let date = deadline_date(view, ends_at);
-    let burn_hours = ends_at.0.saturating_sub(starts_at.0).max(1) as f64 / 3600.0;
-    let rate = (route == SpendRoute::RunningClient)
-        .then_some((100.0 * extra_numbers.len() as f64) / burn_hours);
     let rate_text = format_rate(rate);
     for &number in extra_numbers {
         phases.push(SchedulePhase {
