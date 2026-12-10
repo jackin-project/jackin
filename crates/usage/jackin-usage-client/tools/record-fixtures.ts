@@ -54,6 +54,12 @@ last group can therefore still carry up to 12 significant digits, a timestamp 10
 spend-pace figure 8. The tool cannot tell such a quantity from an identifier of that length,
 so a reviewer reads the numeric diff of a regeneration.
 
+Reading the sources: src/wire.rs and src/model.rs are read default-deny. Every line inside a
+struct or enum body must be a blank line, a comment, an attribute, a field, a variant, the
+rest of a multi-line type or the closing brace, and every struct or enum header must parse;
+anything else fails the load, naming file:line. Every numeric field, Num included, needs a
+domain entry in this tool.
+
 Extra fields: fields this tool knows that wire.rs does not declare keep their own kind:
 oldest_reset_at and period_start are timestamps (the caps above), auto_renew and
 claw_enabled are booleans, the rest are text.
@@ -81,7 +87,8 @@ the output of jackin, or in a fixture, is refused.
 
 Writing: every file is first written under a staging directory, then renamed into place
 one by one. An interrupted run (crash or signal) during the renames can leave fixtures of two generations;
-rerun the recording, which converges, before committing.
+rerun the recording, which converges (pass --allow-profile-change again if the profile
+changed), before committing.
 
 Regenerating the fixtures:
   1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
@@ -244,7 +251,20 @@ const NUMBER_WRAPPERS: Readonly<Record<string, Primitive>> = {
 
 const PLAIN_TYPES: ReadonlySet<string> = new Set(["String", "bool", "Uuid"]);
 
+// A numeric field (a primitive, Num or OneOrMany, bare or inside Option, Vec or a map) must have
+// an entry here, or loading fails. Every Num value is read in the amount domain whatever the
+// entry says: its entry records that the field holds a quantity, reviewed on purpose.
 const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
+  used: "amount",
+  limit: "amount",
+  available: "amount",
+  amount: "amount",
+  value: "amount",
+  totals: "amount",
+  by_model: "amount",
+  today: "amount",
+  thisWeek: "amount",
+  thisMonth: "amount",
   schema: "small",
   generated_at: "timestamp",
   fetched_at: "timestamp",
@@ -563,72 +583,197 @@ function attributeValue(attrs: readonly string[], key: string): string | undefin
   return undefined;
 }
 
-const VISIBILITY = String.raw`(?:pub(?:\((?:crate|super|self|in\s+[\w:]+)\))?\s+)?`;
-const FIELD = new RegExp(String.raw`^\s*${VISIBILITY}([a-z_][a-z0-9_]*)\s*:\s*(.+?),?\s*$`);
-const FIELD_LIKE = new RegExp(String.raw`^\s*(?:pub\b(?:\([^)]*\))?\s+)?[A-Za-z_][\w#]*\s*:(?!:)`);
-const ITEM = new RegExp(String.raw`^${VISIBILITY}(struct|enum)\s+(\w+)\s*\{\s*$`);
-const TUPLE_VARIANT = /^\s+[A-Z]\w*\((.+)\),?\s*$/;
-const INLINE_VARIANT = /^\s+[A-Z]\w*\s*\{\s*(.+?)\s*\},?\s*$/;
+const IDENT = String.raw`(?:r#)?[\p{ID_Start}_]\p{ID_Continue}*`;
+const VIS = String.raw`(?:pub(?:\([^)]*\)\s*|\s+))?`;
+const FIELD = new RegExp(String.raw`^${VIS}(${IDENT})\s*:(?!:)\s*(.+)$`, "u");
+const HEADER_START = new RegExp(String.raw`^${VIS}(?:struct|enum|union)\s`, "u");
+const HEADER = new RegExp(
+  String.raw`^${VIS}(struct|enum)\s+(\$?${IDENT})(?:<.+>)?\s*(\{|\(.*\)\s*;|;)$`,
+  "u",
+);
+const TYPE_TEXT = /^[\p{ID_Continue}\s<>,:&'()[\]]+$/u;
+const UNIT_VARIANT = new RegExp(String.raw`^${IDENT},?$`, "u");
+const TUPLE_VARIANT = new RegExp(String.raw`^${IDENT}\((.+)\),?$`, "u");
+const OPEN_VARIANT = new RegExp(String.raw`^${IDENT}\s*\{$`, "u");
+const INLINE_VARIANT = new RegExp(String.raw`^${IDENT}\s*\{(.*)\},?$`, "u");
+const MACRO_REPEAT = /^\$\(.*\)[,;]?[+*?]$/;
 
-export function parseWire(source: string): Schema {
+function scanTop(text: string): { depth: number; commas: number[] } {
+  let depth = 0;
+  let quoted = false;
+  const commas: number[] = [];
+  for (let at = 0; at < text.length; at += 1) {
+    const c = text[at];
+    if (quoted) {
+      if (c === "\\") at += 1;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "-" && text[at + 1] === ">") at += 1;
+    else if (c === "<" || c === "(" || c === "[") depth += 1;
+    else if (c === ">" || c === ")" || c === "]") depth -= 1;
+    else if (c === "," && depth === 0) commas.push(at);
+  }
+  return { depth, commas };
+}
+
+function takeAttributes(text: string): { attrs: string[]; rest: string } | undefined {
+  const attrs: string[] = [];
+  let rest = text;
+  while (rest.startsWith("#[")) {
+    let depth = 0;
+    let quoted = false;
+    let end = -1;
+    for (let at = 1; at < rest.length && end < 0; at += 1) {
+      const c = rest[at];
+      if (quoted) {
+        if (c === "\\") at += 1;
+        else if (c === '"') quoted = false;
+      } else if (c === '"') quoted = true;
+      else if (c === "[") depth += 1;
+      else if (c === "]") {
+        depth -= 1;
+        if (depth === 0) end = at;
+      }
+    }
+    if (end < 0) return undefined;
+    attrs.push(rest.slice(0, end + 1));
+    rest = rest.slice(end + 1).trimStart();
+  }
+  return { attrs, rest };
+}
+
+type Body = {
+  readonly name: string;
+  readonly kind: "struct" | "enum";
+  readonly fields: Fields;
+  readonly rename: string | undefined;
+  readonly wrapped: TypeExpr[];
+  variant: boolean;
+};
+
+type Items = {
+  readonly records: Map<string, Fields>;
+  readonly includes: Map<string, TypeExpr[]>;
+};
+
+function readItems(source: string, file: string): Items {
   const records = new Map<string, Fields>();
   const includes = new Map<string, TypeExpr[]>();
   let attrs: string[] = [];
-  let current:
-    { name: string; fields: Fields; rename: string | undefined; wrapped: TypeExpr[] } | undefined;
-  for (const line of source.split("\n")) {
-    const trimmed = line.trim();
+  let current: Body | undefined;
+  let pending: { text: string; line: number } | undefined;
+  const refuse = (line: number, why: string, text: string): Error =>
+    new Error(`${file}:${line}: ${why}: ${text}`);
+  const declare = (body: Body, text: string, held: readonly string[], line: number): void => {
+    const field = FIELD.exec(text.replace(/,$/, ""));
+    const type = field?.[2]?.trim().replace(/,\s*(?=[>)\]])/g, "");
+    const scan = type === undefined ? undefined : scanTop(type);
+    if (
+      field?.[1] === undefined ||
+      type === undefined ||
+      !TYPE_TEXT.test(type) ||
+      scan?.depth !== 0 ||
+      scan.commas.length > 0
+    )
+      throw refuse(line, `unrecognized field in ${body.name}`, text);
+    const name = field[1].replace(/^r#/, "");
+    const wire =
+      attributeValue(held, "rename") ?? (body.rename === "camelCase" ? camelCase(name) : name);
+    body.fields.set(wire, parseType(type));
+  };
+  const lines = source.split("\n");
+  for (const [index, raw] of lines.entries()) {
+    const line = index + 1;
+    const trimmed = raw.trim();
+    if (pending === undefined && (trimmed === "" || trimmed.startsWith("//"))) continue;
+    if (trimmed.includes("/*")) throw refuse(line, "block comments are not read", trimmed);
+    let text = trimmed;
+    if (pending !== undefined) {
+      if (trimmed === "" || trimmed.startsWith("//")) continue;
+      text = `${pending.text} ${trimmed}`;
+    } else {
+      const taken = takeAttributes(trimmed);
+      if (taken === undefined) throw refuse(line, "attribute not closed on its line", trimmed);
+      attrs.push(...taken.attrs);
+      text = taken.rest;
+      if (text === "") continue;
+    }
     if (current === undefined) {
-      if (trimmed.startsWith("#[")) {
-        attrs.push(trimmed);
+      if (!HEADER_START.test(text)) {
+        attrs = [];
         continue;
       }
-      const item = ITEM.exec(line);
-      if (item?.[1] !== undefined && item[2] !== undefined) {
+      const header = HEADER.exec(text);
+      if (header?.[1] === undefined || header[2] === undefined)
+        throw refuse(line, "unrecognized struct or enum header", text);
+      if (header[3] === "{") {
+        const kind = header[1] === "enum" ? "enum" : "struct";
         const fields: Fields = new Map();
         const tag = attributeValue(attrs, "tag");
-        if (item[1] === "enum" && tag !== undefined)
-          fields.set(tag, { tag: "name", name: "String" });
+        if (kind === "enum" && tag !== undefined) fields.set(tag, { tag: "name", name: "String" });
         current = {
-          name: item[2],
+          name: header[2],
+          kind,
           fields,
-          rename: item[1] === "struct" ? attributeValue(attrs, "rename_all") : undefined,
+          rename: kind === "struct" ? attributeValue(attrs, "rename_all") : undefined,
           wrapped: [],
+          variant: false,
         };
       }
       attrs = [];
       continue;
     }
-    if (line === "}") {
-      records.set(current.name, current.fields);
-      includes.set(current.name, current.wrapped);
-      current = undefined;
+    if (scanTop(text).depth > 0) {
+      pending = { text, line: pending?.line ?? line };
       continue;
     }
-    if (trimmed.startsWith("#[")) {
-      attrs.push(trimmed);
+    pending = undefined;
+    if (text === "}" || text === "},") {
+      if (attrs.length > 0) throw refuse(line, `attribute without a field in ${current.name}`, text);
+      if (current.variant) {
+        current.variant = false;
+      } else if (text === "}") {
+        records.set(current.name, current.fields);
+        includes.set(current.name, current.wrapped);
+        current = undefined;
+      } else {
+        throw refuse(line, `unrecognized line in ${current.name}`, text);
+      }
       continue;
     }
-    const tuple = TUPLE_VARIANT.exec(line);
-    const inline = INLINE_VARIANT.exec(line);
-    const declarations = inline?.[1] !== undefined ? inline[1].split(",") : [line];
-    if (tuple?.[1] !== undefined) {
-      current.wrapped.push(parseType(tuple[1]));
+    if (current.kind === "struct" || current.variant) {
+      declare(current, text, attrs, line);
+    } else if (MACRO_REPEAT.test(text) || UNIT_VARIANT.test(text)) {
+      // a unit variant or a macro repetition of variants holds no field
+    } else if (OPEN_VARIANT.test(text)) {
+      current.variant = true;
     } else {
-      for (const declaration of declarations) {
-        const field = FIELD.exec(declaration);
-        if (field?.[1] !== undefined && field[2] !== undefined) {
-          const wire =
-            attributeValue(attrs, "rename") ??
-            (current.rename === "camelCase" ? camelCase(field[1]) : field[1]);
-          current.fields.set(wire, parseType(field[2]));
-        } else if (FIELD_LIKE.test(declaration) && !trimmed.startsWith("//")) {
-          throw new Error(`wire.rs: field-like line in ${current.name} was not read: ${trimmed}`);
+      const tuple = TUPLE_VARIANT.exec(text);
+      const inline = INLINE_VARIANT.exec(text);
+      if (tuple?.[1] !== undefined && TYPE_TEXT.test(tuple[1])) {
+        current.wrapped.push(parseType(tuple[1]));
+      } else if (inline?.[1] !== undefined) {
+        const body = inline[1];
+        let from = 0;
+        for (const cut of [...scanTop(body).commas, body.length]) {
+          const piece = takeAttributes(body.slice(from, cut).trim());
+          from = cut + 1;
+          if (piece === undefined) throw refuse(line, "attribute not closed", text);
+          if (piece.rest !== "") declare(current, piece.rest, piece.attrs, line);
         }
+      } else {
+        throw refuse(line, `unrecognized line in ${current.name}`, text);
       }
     }
     attrs = [];
   }
+  if (current !== undefined) throw refuse(lines.length, `${current.name} is not closed`, "");
+  if (pending !== undefined) throw refuse(pending.line, "a type is not closed", pending.text);
+  return { records, includes };
+}
+
+export function parseWire(source: string): Schema {
+  const { records, includes } = readItems(source, "wire.rs");
   for (const [name, wrapped] of includes) {
     for (const expr of wrapped) {
       if (expr.tag !== "name") continue;
@@ -670,6 +815,7 @@ export type Rules = {
 
 export function buildRules(wire: string, model: string): Rules {
   const schema = parseWire(wire);
+  readItems(model, "model.rs");
   const missing = unclassifiedNumbers(schema);
   if (missing.length > 0) throw new Error(`no number domain for ${missing.join(", ")}`);
   return {
@@ -702,7 +848,7 @@ function leafName(type: TypeExpr): string {
 }
 
 function numericPrimitive(name: string): Primitive | undefined {
-  return own(PRIMITIVES, name) ?? (name === "OneOrMany" ? own(NUMBER_WRAPPERS, name) : undefined);
+  return own(PRIMITIVES, name) ?? own(NUMBER_WRAPPERS, name);
 }
 
 function knownType(schema: Schema, name: string): boolean {
@@ -869,7 +1015,11 @@ function rewrite(doc: Json, rules: Rules, visit: Visitor, sites?: Sites): Json {
         mapped ? trail : [...trail, key],
         whereOf(site),
       );
-      if (value !== DROP) out[name] = value;
+      if (value === DROP) continue;
+      if (Object.hasOwn(out, name)) {
+        throw new CaptureError("two keys of one object map to the same output key; nothing written");
+      }
+      out[name] = value;
     }
     return out;
   };

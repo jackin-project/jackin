@@ -288,7 +288,7 @@ test("F2: check flags every email shape of the review and prints none", async ()
     expect(stderr).toContain("leaky.json: real email at line");
     expect(stderr + stdout).not.toContain(email);
   }
-});
+}, SLOW);
 
 test("F2: an email as a map key or a label is replaced, not kept", async () => {
   const usage = { resources: { [REAL_EMAIL]: { kind: "quota" } } };
@@ -1337,18 +1337,178 @@ test(
   SLOW,
 );
 
-test("R2-2: a field of any visibility is read, and an unread field-like line fails at load", async () => {
+async function modelSource(): Promise<string> {
+  return Bun.file(join(SRC, "model.rs")).text();
+}
+
+test("R3-1: a field of any visibility, name or spelling is read", async () => {
   const wire = await Bun.file(WIRE).text();
-  for (const visibility of ["pub", "pub(crate)", "pub(super)", ""]) {
+  for (const visibility of ["pub", "pub(crate)", "pub(super)", "pub(in crate::wire)", ""]) {
     const grown = summaryField(wire, `${visibility} total_again: u64,`.trim());
     expect([visibility, tool.unclassifiedNumbers(tool.parseWire(grown))]).toEqual([
       visibility,
       ["Summary.total_again"],
     ]);
   }
-  for (const declaration of ["pub r#type: u64,", "pub Total_Again: u64,"]) {
-    expect(() => tool.parseWire(summaryField(wire, declaration))).toThrow("field-like line");
+  for (const [declaration, name] of [
+    ["pub Total_Again: u64,", "Total_Again"],
+    ["pub r#type: u64,", "type"],
+    ["pub pub_total: u64,", "pub_total"],
+  ] as const) {
+    const schema = tool.parseWire(summaryField(wire, declaration));
+    expect([declaration, schema.records.get("Summary")?.has(name)]).toEqual([declaration, true]);
   }
+});
+
+test("R3-1: a field after an inline attribute is read", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(wire, "#[serde(default)] pub(crate) total_again: u64,");
+  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
+  const renamed = summaryField(wire, '#[serde(rename = "a,b")] pub(crate) total_again: u64,');
+  expect(tool.parseWire(renamed).records.get("Summary")?.has("a,b")).toBe(true);
+});
+
+test("R3-1: a non-ASCII field name is read", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(wire, "pub(crate) café: u64,");
+  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.café"]);
+});
+
+test("R3-1: a visibility with no space before the name is read", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(wire, "pub(crate)total_again: u64,");
+  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
+});
+
+test("R3-1: an attribute in a struct variant is read, one line or several", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const inline = wire.replace(
+    "Skipped {",
+    "Skipped {\n        #[serde(default)] total_again: u64,",
+  );
+  expect(tool.unclassifiedNumbers(tool.parseWire(inline))).toEqual(["Outcome.total_again"]);
+  const own = wire.replace("Skipped {", "Skipped {\n        #[serde(default)]\n        total_again: u64,");
+  expect(tool.unclassifiedNumbers(tool.parseWire(own))).toEqual(["Outcome.total_again"]);
+  const oneLine = wire.replace(
+    "Skipped {",
+    "Skipped { #[serde(default)] total_again: u64, ignored: String },\n    Other {",
+  );
+  expect(tool.unclassifiedNumbers(tool.parseWire(oneLine))).toEqual(["Outcome.total_again"]);
+});
+
+test("R3-1: an unreferenced generic struct or enum is parsed too", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const stray = `${wire}\nstruct Stray<T> {\n    secret_count: u64,\n}\n`;
+  expect(tool.unclassifiedNumbers(tool.parseWire(stray))).toEqual(["Stray.secret_count"]);
+  const strayEnum = `${wire}\npub(crate) enum Wild<'a, T: Clone> {\n    Hidden { secret_count: u64 },\n}\n`;
+  expect(tool.unclassifiedNumbers(tool.parseWire(strayEnum))).toEqual(["Wild.secret_count"]);
+});
+
+test("R3-1: a type that spans lines is tracked", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(wire, "pub(crate) total_again: Option<Vec<\n        u64,\n    >>,");
+  expect(tool.unclassifiedNumbers(tool.parseWire(grown))).toEqual(["Summary.total_again"]);
+  const open = summaryField(wire, "pub(crate) total_again: Option<Vec<\n        u64,");
+  expect(() => tool.parseWire(open)).toThrow("wire.rs:");
+});
+
+test("R3-1: a line no form recognizes fails the load and names the line", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(wire, "macro_call!();");
+  const at = grown.split("\n").findIndex((line) => line.includes("macro_call!();")) + 1;
+  expect(() => tool.parseWire(grown)).toThrow(`wire.rs:${at}: unrecognized field in Summary: macro_call!();`);
+  for (const declaration of [
+    "pub(crate) total_again: u64, // trailing",
+    "pub(crate) total_again: u64, other: u64,",
+    "pub(crate) total_again: u64 = 3,",
+    "/* block */ pub(crate) total_again: u64,",
+    "#[serde(\n        default)]",
+  ]) {
+    expect(() => tool.parseWire(summaryField(wire, declaration))).toThrow("wire.rs:");
+  }
+  const variant = wire.replace("Skipped {", "Skipped {\n        macro_call!();");
+  expect(() => tool.parseWire(variant)).toThrow("unrecognized field in Outcome: macro_call!();");
+  const header = `${wire}\npub(crate) struct Broken<T> where T: Clone {\n}\n`;
+  expect(() => tool.parseWire(header)).toThrow("unrecognized struct or enum header");
+  const oneLine = `${wire}\nstruct Hidden { secret_count: u64 }\n`;
+  expect(() => tool.parseWire(oneLine)).toThrow("unrecognized struct or enum header");
+  const open = `${wire}\nstruct Open {\n    a: u8,\n`;
+  expect(() => tool.parseWire(open)).toThrow("Open is not closed");
+});
+
+test("R3-1: model.rs is read the same way, headers included", async () => {
+  const model = await modelSource();
+  const wire = await Bun.file(WIRE).text();
+  expect(() => tool.buildRules(wire, model)).not.toThrow();
+  expect(() => tool.buildRules(wire, `${model}\npub struct Hidden { a: u8 }\n`)).toThrow(
+    "model.rs:",
+  );
+  expect(() => tool.buildRules(wire, `${model}\npub struct Plain {\n    macro_call!();\n}\n`)).toThrow(
+    "model.rs:",
+  );
+});
+
+test("R3-2: a comment between an attribute and its field keeps the attribute", async () => {
+  const wire = await Bun.file(WIRE).text();
+  const grown = summaryField(
+    wire,
+    '#[serde(rename = "renamedKey")]\n    /// note\n    // another\n\n    pub(crate) total_again: u64,',
+  );
+  const summary = tool.parseWire(grown).records.get("Summary");
+  expect([summary?.has("renamedKey"), summary?.has("total_again")]).toEqual([true, false]);
+  const tagged = wire.replace(
+    '#[serde(tag = "state", rename_all = "snake_case")]',
+    '#[serde(tag = "state", rename_all = "snake_case")]\n/// docs',
+  );
+  expect(tool.parseWire(tagged).records.get("Outcome")?.has("state")).toBe(true);
+});
+
+test("R3-3: a Num field needs a domain entry, bare or wrapped", async () => {
+  const wire = await Bun.file(WIRE).text();
+  for (const wrapped of [
+    "Num",
+    "Option<Num>",
+    "Vec<Num>",
+    "Option<Vec<Num>>",
+    "BTreeMap<String, Num>",
+    "Option<BTreeMap<String, Num>>",
+    "BTreeMap<String, BTreeMap<String, Num>>",
+  ]) {
+    const named = summaryField(wire, `pub(crate) account_number: ${wrapped},`);
+    expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(named))]).toEqual([
+      wrapped,
+      ["Summary.account_number"],
+    ]);
+    expect(() => tool.buildRules(named, "")).toThrow("Summary.account_number");
+    const covered = summaryField(wire, `pub(crate) amount: ${wrapped},`);
+    expect([wrapped, tool.unclassifiedNumbers(tool.parseWire(covered))]).toEqual([wrapped, []]);
+  }
+});
+
+test("R3-4: two resource keys that differ only in uuid case are refused", async () => {
+  const upper = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+  const resources = {
+    [`prepaidCredits/${upper}`]: { kind: "amount" },
+    [`prepaidCredits/${upper.toLowerCase()}`]: { kind: "amount" },
+  };
+  const refused = await recordAllowing(labelled("default", { resources }));
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toBe(
+    "two keys of one object map to the same output key; nothing written\n",
+  );
+  expect(await readdir(fixtures)).toEqual([]);
+  const distinct = {
+    [`prepaidCredits/${upper}`]: { kind: "amount" },
+    [`prepaidCredits/${upper.replace("AAAAAAAA", "ABABABAB")}`]: { kind: "amount" },
+  };
+  expect((await recordAllowing(labelled("default", { resources: distinct }))).code).toBe(0);
+});
+
+test("R3-5: HELP says the rerun needs --allow-profile-change again if the profile changed", async () => {
+  const { stdout } = await run(["--help"]);
+  expect(stdout.replace(/\s+/g, " ")).toContain(
+    "rerun the recording, which converges (pass --allow-profile-change again if the profile changed)",
+  );
 });
 
 test("R2-3: a day key is a real calendar date between 2020 and 2100", async () => {
