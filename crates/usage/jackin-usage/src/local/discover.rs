@@ -307,12 +307,11 @@ fn classify_home_entry(name: &str) -> Option<(LocalTool, String)> {
         (".grok", LocalTool::Grok),
         (".minimax", LocalTool::MiniMax),
         (".kimi", LocalTool::Kimi),
-        (".cursor", LocalTool::Cursor),
     ] {
         if name == prefix {
             return Some((tool, "default".to_owned()));
         }
-        if tool == LocalTool::Cursor || tool == LocalTool::Omp {
+        if tool == LocalTool::Omp {
             continue;
         }
         if let Some(rest) = name.strip_prefix(prefix) {

@@ -161,7 +161,8 @@ omp-work() {
 }
 
 #[tokio::test]
-async fn extracts_codex_opencode_cursor_and_handles_symlinks_and_corrupt_files() -> Result<()> {
+async fn extracts_codex_and_opencode_and_skips_corrupt_files_and_a_cursor_directory() -> Result<()>
+{
     let fs = MemFs::new();
     let home = host("/Users/tester")?;
     fs.create_dir_all(&home).await?;
@@ -256,13 +257,10 @@ async fn extracts_codex_opencode_cursor_and_handles_symlinks_and_corrupt_files()
     assert_eq!(opencode.metrics.messages_total, Some(2));
     assert_eq!(opencode.metrics.tokens_30d, Some(8500));
 
-    let cursor = inv
-        .profiles
-        .iter()
-        .find(|p| p.tool == LocalTool::Cursor)
-        .ok_or("missing cursor")?;
-    assert_eq!(cursor.metrics.sessions_total, Some(1));
-    assert_eq!(cursor.metrics.messages_total, Some(2));
+    assert!(
+        inv.profiles.iter().all(|p| p.display_path != "~/.cursor"),
+        "a left over Cursor directory is not a profile"
+    );
 
     let corrupt = inv
         .profiles

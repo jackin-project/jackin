@@ -2931,7 +2931,6 @@ dependencies = [
  "jackin-usage-provider-claude",
  "jackin-usage-provider-codex",
  "jackin-usage-provider-core",
- "jackin-usage-provider-cursor",
  "jackin-usage-provider-grok",
  "jackin-usage-provider-kimi",
  "jackin-usage-provider-mimo",
@@ -3000,14 +2999,6 @@ dependencies = [
  "tokio-util",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "jackin-usage-provider-cursor"
-version = "0.1.0"
-dependencies = [
- "jackin-usage-provider-core",
- "serde_json",
 ]
 
 [[package]]

@@ -233,7 +233,6 @@ fn config_parses_the_full_documented_file_and_exposes_every_value() -> TestResul
         (Provider::Codex, Some("work")),
         (Provider::Claude, Some("personal")),
         (Provider::Grok, Some("xai")),
-        (Provider::Cursor, None),
     ] {
         assert_eq!(
             config.default_account(provider).map(ToString::to_string),

@@ -82,7 +82,6 @@ pub fn provider(provider: CoreProvider) -> Option<Provider> {
         CoreProvider::Antigravity => Provider::Antigravity,
         CoreProvider::Claude => Provider::Anthropic,
         CoreProvider::Codex => Provider::OpenAi,
-        CoreProvider::Cursor => return None,
         CoreProvider::Gemini => Provider::Gemini,
         CoreProvider::Grok => Provider::XAi,
         CoreProvider::Hermes => Provider::Hermes,
@@ -899,11 +898,8 @@ mod tests {
 
     #[test]
     fn provider_maps_all_core_providers() {
-        assert_eq!(CoreProvider::ALL.len(), 15);
-        for core in CoreProvider::ALL
-            .into_iter()
-            .filter(|core| *core != CoreProvider::Cursor)
-        {
+        assert_eq!(CoreProvider::ALL.len(), 14);
+        for core in CoreProvider::ALL {
             let console = provider(core).expect("provider");
             assert_eq!(core_provider(console), core);
         }

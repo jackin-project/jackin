@@ -11,7 +11,6 @@ use crate::support::{
 
 mod claude;
 mod codex;
-mod cursor;
 mod grok;
 mod kimi;
 mod minimax;
@@ -35,7 +34,6 @@ pub(crate) async fn cases() -> Result<Vec<Case>, Box<dyn std::error::Error>> {
     Ok(vec![
         claude::case().await?,
         codex::case().await?,
-        cursor::case().await?,
         grok::case().await?,
         kimi::case().await?,
         minimax::case().await?,
@@ -48,7 +46,6 @@ pub(crate) async fn cases() -> Result<Vec<Case>, Box<dyn std::error::Error>> {
 async fn login_cases() -> Result<Vec<Case>, Box<dyn std::error::Error>> {
     Ok(vec![
         claude::login_case().await?,
-        cursor::login_case().await?,
         grok::login_case().await?,
         kimi::login_case().await?,
     ])

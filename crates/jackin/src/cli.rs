@@ -230,7 +230,7 @@ pub enum BrowserBridgeCommand {
 pub struct UsageLocalArgs {
     #[arg(
         long,
-        help = "Filter by local tool (claude-code, codex, omp, pi, opencode, grok, cursor, kimi, minimax, amp)"
+        help = "Filter by local tool (claude-code, codex, omp, pi, opencode, grok, kimi, minimax, amp)"
     )]
     pub tool: Option<String>,
     #[arg(long, help = "Filter by provider")]
