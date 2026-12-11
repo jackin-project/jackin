@@ -679,6 +679,22 @@ mod acl {
     }
 
     #[test]
+    fn a_directory_that_can_only_be_searched_and_a_binary_that_can_only_be_executed_are_accepted() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("a");
+        let tool = tool_in(&dir);
+        chmod(&tool, 0o311);
+        chmod(&dir, 0o311);
+        let result = Binary::check(&tool);
+        chmod(&dir, 0o755);
+        chmod(&tool, 0o755);
+        result.expect("a runnable binary in a search-only directory");
+    }
+
+    #[test]
     fn a_read_acl_or_an_admin_write_acl_is_trusted() {
         let root = tempfile::tempdir().expect("tempdir");
         let tool = tool_in(&root.path().join("a"));

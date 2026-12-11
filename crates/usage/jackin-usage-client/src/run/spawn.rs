@@ -157,18 +157,16 @@ fn stat(of: &Path, binary: &Path) -> Result<Entry, Unusable> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_for_acl(of: &Path) -> io::Result<std::os::fd::OwnedFd> {
+fn open_for_acl(of: &Path, entry: Entry) -> io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags, open};
-    const EVTONLY: u32 = 0x8000;
-    let base = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    match open(of, OFlags::RDONLY | base, Mode::empty()) {
-        Err(rustix::io::Errno::ACCESS) => Ok(open(
-            of,
-            base | OFlags::from_bits_retain(EVTONLY),
-            Mode::empty(),
-        )?),
-        other => Ok(other?),
-    }
+    const O_EXEC: u32 = 0x4000_0000;
+    let access = if entry.kind == Kind::Directory {
+        OFlags::from_bits_retain(O_EXEC) | OFlags::DIRECTORY
+    } else {
+        OFlags::from_bits_retain(O_EXEC)
+    };
+    let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    Ok(open(of, flags, Mode::empty())?)
 }
 
 #[cfg(target_os = "macos")]
@@ -176,7 +174,7 @@ fn acl_vouch(of: &Path, entry: Entry, euid: u32, binary: &Path) -> Result<(), Un
     if entry.kind == Kind::Symlink {
         return Ok(());
     }
-    let file = open_for_acl(of).map_err(|error| match error.kind() {
+    let file = open_for_acl(of, entry).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Unusable::Absent,
         io::ErrorKind::PermissionDenied => Unusable::Inaccessible(ClientError::NotExecutable {
             path: binary.to_path_buf(),
