@@ -15,7 +15,6 @@ members = [
   "crates/usage/jackin-usage-provider-claude",
   "crates/usage/jackin-usage-provider-codex",
   "crates/usage/jackin-usage-provider-core",
-  "crates/usage/jackin-usage-provider-cursor",
   "crates/usage/jackin-usage-provider-grok",
   "crates/usage/jackin-usage-provider-kimi",
   "crates/usage/jackin-usage-provider-mimo",
@@ -38,16 +37,17 @@ publish = false
 
 [workspace.dependencies]
 jackin-core = { path = "crates/jackin-core", version = "0.1.0" }
+jackin-darwin-acl = { path = "crates/usage/jackin-darwin-acl", version = "0.1.0" }
 jackin-image = { path = "crates/jackin-image", version = "0.1.0" }
 jackin-openshell = { path = "crates/jackin-openshell", version = "0.1.0" }
 jackin-session = { path = "crates/jackin-session", version = "0.1.0" }
 jackin-testkit = { path = "crates/jackin-testkit", version = "0.1.0" }
 jackin-tui = { path = "crates/jackin-tui", version = "0.1.0" }
 jackin-usage = { path = "crates/usage/jackin-usage", version = "0.1.0" }
+jackin-usage-client = { path = "crates/usage/jackin-usage-client", version = "0.1.0" }
 jackin-usage-provider-claude = { path = "crates/usage/jackin-usage-provider-claude", version = "0.1.0" }
 jackin-usage-provider-codex = { path = "crates/usage/jackin-usage-provider-codex", version = "0.1.0" }
 jackin-usage-provider-core = { path = "crates/usage/jackin-usage-provider-core", version = "0.1.0" }
-jackin-usage-provider-cursor = { path = "crates/usage/jackin-usage-provider-cursor", version = "0.1.0" }
 jackin-usage-provider-grok = { path = "crates/usage/jackin-usage-provider-grok", version = "0.1.0" }
 jackin-usage-provider-kimi = { path = "crates/usage/jackin-usage-provider-kimi", version = "0.1.0" }
 jackin-usage-provider-mimo = { path = "crates/usage/jackin-usage-provider-mimo", version = "0.1.0" }
@@ -67,8 +67,8 @@ futures = "0.3.34"
 getrandom = "0.4.3"
 gix-hash = { version = "0.28.1", features = ["sha1", "sha256"] }
 globset = { version = "0.4.21", default-features = false }
-jackin-console = { version = "0.1.0", git = "https://github.com/tailrocks/termrock", rev = "6caf299fa76793c97bc35a0f48775a3aeee49e6b", default-features = false }
-termrock = { version = "0.1.0", git = "https://github.com/tailrocks/termrock", rev = "6caf299fa76793c97bc35a0f48775a3aeee49e6b", default-features = false, features = ["terminal"] }
+jackin-console = { version = "0.1.0", git = "https://github.com/tailrocks/termrock", rev = "578d6571d84606978a598e178997bc9e6170b1d7", default-features = false }
+termrock = { version = "0.1.0", git = "https://github.com/tailrocks/termrock", rev = "578d6571d84606978a598e178997bc9e6170b1d7", default-features = false, features = ["terminal"] }
 noyalib = { version = "0.0.58", default-features = false, features = ["std", "lossless-u64"] }
 openshell-core = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.7", version = "0.0.0" }
 openshell-policy = { git = "https://github.com/NVIDIA/OpenShell", tag = "v0.1.7", version = "0.0.0" }

@@ -41,7 +41,7 @@ async fn launch(
                 agent,
                 provider,
                 account: None,
-                model: String::new(),
+                model: String::new().into(),
             }],
             task: None,
         },
@@ -178,7 +178,7 @@ fn choice(
         agent,
         provider,
         account: account.map(str::to_owned),
-        model: model.to_owned(),
+        model: model.into(),
     }
 }
 

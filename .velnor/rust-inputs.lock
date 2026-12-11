@@ -10,7 +10,6 @@ Cargo.toml	jackin-usage-client	crates/usage/jackin-usage-client/Cargo.toml
 Cargo.toml	jackin-usage-provider-claude	crates/usage/jackin-usage-provider-claude/Cargo.toml
 Cargo.toml	jackin-usage-provider-codex	crates/usage/jackin-usage-provider-codex/Cargo.toml
 Cargo.toml	jackin-usage-provider-core	crates/usage/jackin-usage-provider-core/Cargo.toml
-Cargo.toml	jackin-usage-provider-cursor	crates/usage/jackin-usage-provider-cursor/Cargo.toml
 Cargo.toml	jackin-usage-provider-grok	crates/usage/jackin-usage-provider-grok/Cargo.toml
 Cargo.toml	jackin-usage-provider-kimi	crates/usage/jackin-usage-provider-kimi/Cargo.toml
 Cargo.toml	jackin-usage-provider-mimo	crates/usage/jackin-usage-provider-mimo/Cargo.toml
@@ -31,7 +30,6 @@ clippy.toml	jackin-usage-client	crates/usage/jackin-usage-client/Cargo.toml
 clippy.toml	jackin-usage-provider-claude	crates/usage/jackin-usage-provider-claude/Cargo.toml
 clippy.toml	jackin-usage-provider-codex	crates/usage/jackin-usage-provider-codex/Cargo.toml
 clippy.toml	jackin-usage-provider-core	crates/usage/jackin-usage-provider-core/Cargo.toml
-clippy.toml	jackin-usage-provider-cursor	crates/usage/jackin-usage-provider-cursor/Cargo.toml
 clippy.toml	jackin-usage-provider-grok	crates/usage/jackin-usage-provider-grok/Cargo.toml
 clippy.toml	jackin-usage-provider-kimi	crates/usage/jackin-usage-provider-kimi/Cargo.toml
 clippy.toml	jackin-usage-provider-mimo	crates/usage/jackin-usage-provider-mimo/Cargo.toml

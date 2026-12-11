@@ -82,7 +82,6 @@ pub fn provider(provider: CoreProvider) -> Option<Provider> {
         CoreProvider::Antigravity => Provider::Antigravity,
         CoreProvider::Claude => Provider::Anthropic,
         CoreProvider::Codex => Provider::OpenAi,
-        CoreProvider::Cursor => Provider::Cursor,
         CoreProvider::Gemini => Provider::Gemini,
         CoreProvider::Grok => Provider::XAi,
         CoreProvider::Hermes => Provider::Hermes,
@@ -102,7 +101,6 @@ pub fn core_provider(provider: Provider) -> CoreProvider {
         Provider::Antigravity => CoreProvider::Antigravity,
         Provider::Anthropic => CoreProvider::Claude,
         Provider::OpenAi => CoreProvider::Codex,
-        Provider::Cursor => CoreProvider::Cursor,
         Provider::Gemini => CoreProvider::Gemini,
         Provider::XAi => CoreProvider::Grok,
         Provider::Hermes => CoreProvider::Hermes,
@@ -180,7 +178,6 @@ fn env_kind(provider: Provider) -> DetectedKind {
         | Provider::Amp
         | Provider::XAi
         | Provider::OpenCode
-        | Provider::Cursor
         | Provider::Gemini
         | Provider::Openrouter
         | Provider::Antigravity
@@ -200,7 +197,6 @@ fn file_kind(provider: Provider) -> DetectedKind {
         | Provider::Zai
         | Provider::Moonshot
         | Provider::MiniMax
-        | Provider::Cursor
         | Provider::Gemini
         | Provider::Openrouter
         | Provider::Antigravity
@@ -602,6 +598,7 @@ pub(crate) fn instance(
                         provider: found,
                         account: Some(item.account.to_string()),
                         model: item.model.clone(),
+                        model_choice: item.model.clone().into(),
                         branch: Some(item.branch.clone()),
                         state: match status {
                             InstanceStatus::Running => {
@@ -901,7 +898,7 @@ mod tests {
 
     #[test]
     fn provider_maps_all_core_providers() {
-        assert_eq!(CoreProvider::ALL.len(), 15);
+        assert_eq!(CoreProvider::ALL.len(), 14);
         for core in CoreProvider::ALL {
             let console = provider(core).expect("provider");
             assert_eq!(core_provider(console), core);

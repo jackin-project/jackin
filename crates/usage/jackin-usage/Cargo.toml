@@ -25,7 +25,6 @@ jackin-core = { workspace = true }
 jackin-usage-provider-claude = { workspace = true }
 jackin-usage-provider-codex = { workspace = true }
 jackin-usage-provider-core = { workspace = true }
-jackin-usage-provider-cursor = { workspace = true }
 jackin-usage-provider-grok = { workspace = true }
 jackin-usage-provider-kimi = { workspace = true }
 jackin-usage-provider-mimo = { workspace = true }
@@ -45,7 +44,7 @@ unicode-width = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { workspace = true }
-jackin-darwin-acl = { path = "../jackin-darwin-acl", version = "0.1.0" }
+jackin-darwin-acl = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = { workspace = true }

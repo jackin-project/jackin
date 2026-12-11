@@ -240,7 +240,7 @@ async fn existing_workspace_launch_has_no_save_warning() -> TestResult {
                     agent: ConsoleAgent::Codex,
                     provider: ConsoleProvider::Zai,
                     account: Some("work".to_owned()),
-                    model: "glm-5.3".to_owned(),
+                    model: "glm-5.3".into(),
                 }],
                 task: None,
             },
