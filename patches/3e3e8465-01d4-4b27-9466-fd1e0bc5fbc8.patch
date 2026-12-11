@@ -1,0 +1,142 @@
+diff --git a/crates/jackin-session/tests/plan/accounts.rs b/crates/jackin-session/tests/plan/accounts.rs
+index b0b3d3ca6..274f7a65b 100644
+--- a/crates/jackin-session/tests/plan/accounts.rs
++++ b/crates/jackin-session/tests/plan/accounts.rs
+@@ -2,13 +2,15 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use jackin_core::{
+-    AccountName, AccountSelection, MissingBinding, Provider, ProviderName, SelectionError,
++    AccountName, AccountSelection, Agent, MissingBinding, Provider, ProviderName, SelectionError,
+     SelectionRule,
+ };
+ use jackin_session::PlanError;
+ use jackin_testkit::RoleFixture;
+ 
+-use super::support::{Spec, TestResult, built_image, guard, login_account, zai_account};
++use super::support::{
++    ACCOUNT_ID, Spec, TestResult, built_image, guard, login_account, zai_account,
++};
+ 
+ fn accounts(names: &[&str]) -> String {
+     names
+@@ -195,6 +197,63 @@ async fn a_valid_lead_and_a_wrong_provider_secondary_return_the_explicit_mismatc
+     .await
+ }
+ 
++const NATIVE_CODEX_SECONDARY_ROLE: &str = "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.claude]\ninstructions = \"instructions/claude.md\"\n\n[agents.codex]\ninstructions = \"instructions/codex.md\"\n\n[docker]\nenabled = false\n";
++
++#[tokio::test]
++async fn native_codex_secondary_requires_its_chatgpt_login() -> TestResult {
++    guard(async {
++        let role = RoleFixture::new("sentinel")?
++            .manifest_text(NATIVE_CODEX_SECONDARY_ROLE.to_owned());
++        let mut spec = Spec::new(role);
++        spec.accounts = "[accounts.claude-lead]\nprovider = \"zai\"\ncredential = { source = \"file\", path = \"/tmp/claude-lead-placeholder\" }\n\n[accounts.codex-file]\nprovider = \"codex\"\ncredential = { source = \"file\", path = \"/tmp/codex-file-placeholder\" }\n".to_owned();
++        let setup = spec.build().await?;
++        let instances = jackin_core::AgentInstances::new(vec![
++            jackin_core::AgentInstance::new(
++                Agent::ClaudeCode,
++                Provider::Zai,
++                AccountName::parse("claude-lead")?,
++                "glm-5.3".to_owned(),
++            ),
++            jackin_core::AgentInstance::new(
++                Agent::Codex,
++                Provider::Codex,
++                AccountName::parse("codex-file")?,
++                "gpt-6.1-sol".to_owned(),
++            ),
++        ])?;
++        let result = setup.plan(setup.request(1)?.instances(instances.clone()));
++        assert!(
++            matches!(
++                &result,
++                Err(PlanError::Unsupported {
++                    account,
++                    mode: jackin_core::CodexAuthMode::ApiKey,
++                }) if account.as_str() == "codex-file"
++            ),
++            "{result:?}"
++        );
++
++        let role = RoleFixture::new("sentinel")?
++            .manifest_text(NATIVE_CODEX_SECONDARY_ROLE.to_owned());
++        let mut spec = Spec::new(role);
++        spec.accounts = format!(
++            "[accounts.claude-lead]\nprovider = \"zai\"\ncredential = {{ source = \"file\", path = \"/tmp/claude-lead-placeholder\" }}\n\n{}",
++            login_account("codex-login")
++        );
++        let setup = spec.build().await?;
++        let plan = setup.plan(setup.request(1)?.instances(instances.clone()))?;
++        assert_eq!(plan.draft().labels().agents, instances);
++        assert_eq!(
++            plan.chatgpt_account_for(Agent::Codex)
++                .ok_or("no codex login")?
++                .as_str(),
++            ACCOUNT_ID
++        );
++        Ok(())
++    })
++    .await
++}
++
+ const NATIVE_SECONDARY_ROLE: &str = "schema = 1\n\n[role]\nname = \"sentinel\"\ndockerfile = \"Dockerfile\"\npolicy = \"policy.yaml\"\n\n[agents.claude]\ninstructions = \"instructions/claude.md\"\n\n[agents.omp]\ninstructions = \"instructions/omp.md\"\n\n[docker]\nenabled = false\n";
+ 
+ #[tokio::test]
+diff --git a/crates/jackin/tests/cli/account_add.rs b/crates/jackin/tests/cli/account_add.rs
+index a689b0ad6..2fc696d27 100644
+--- a/crates/jackin/tests/cli/account_add.rs
++++ b/crates/jackin/tests/cli/account_add.rs
+@@ -231,6 +231,51 @@ async fn a_codex_api_key_account_requires_agent_omp_and_a_refusal_touches_nothin
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_native_codex_account_requires_chatgpt_login_for_explicit_agent() -> TestResult {
++    guard(async {
++        let (rig, mut harness, _home) = rigged().await?;
++        let credential = rig.home.as_path().join("codex.key");
++        std::fs::write(&credential, "fake-value")?;
++        let credential = credential.display().to_string();
++        let file = format!("file:{credential}");
++        harness.connector = FixedConnector::empty();
++        harness
++            .env
++            .push(("OPENAI_KEY".to_owned(), "fake-value".to_owned()));
++        let before = harness.config_bytes()?;
++        let cases = [("api-ref", "env:OPENAI_KEY"), ("file-ref", file.as_str())];
++        for (name, source) in cases {
++            let refused = harness
++                .run(&[
++                    "account",
++                    "add",
++                    "codex",
++                    "--name",
++                    name,
++                    "--agent",
++                    "codex",
++                    "--credential",
++                    source,
++                ])
++                .await?;
++            failed(
++                &refused,
++                ExitClass::Failure,
++                &[name, "--chatgpt-from"],
++            )?;
++            assert_eq!(harness.config_bytes()?, before, "{name}");
++        }
++        assert!(harness.stored().await?.accounts().next().is_none());
++        assert!(rig.world.engine.builds().is_empty());
++        assert!(rig.gateway().profiles().is_empty());
++        assert!(rig.gateway().providers().is_empty());
++        assert!(rig.gateway().sandboxes().is_empty());
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn adding_the_same_account_twice_fails_before_the_gateway_is_touched() -> TestResult {
+     guard(async {

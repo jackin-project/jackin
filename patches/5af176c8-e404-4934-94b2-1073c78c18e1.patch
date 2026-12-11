@@ -1,0 +1,2742 @@
+diff --git a/crates/jackin/tests/cli/usage_view.rs b/crates/jackin/tests/cli/usage_view.rs
+index c304937d..03b36a98 100644
+--- a/crates/jackin/tests/cli/usage_view.rs
++++ b/crates/jackin/tests/cli/usage_view.rs
+@@ -375,20 +375,14 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty()
+             {
+                 "rank": 1, "parallel_count": 2, "account_id": budget,
+                 "kind": "expiring_balance", "provider": "OpenAI Platform", "account": "budget",
+-                "spendable": "Prepaid · 200 USD", "deadline": "24 Nov (in 1h 0m)",
++                "spendable": "200 USD · Prepaid + 2 resets", "deadline": "24 Nov (in 1h 0m)",
+                 "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)"
+             },
+             {
+                 "rank": 1, "parallel_count": 2, "account_id": usage,
+                 "kind": "quota_window", "provider": "OpenAI Platform", "account": "work",
+-                "spendable": "Weekly · 10% left", "deadline": "in 3h 0m · Wed 01:37",
++                "spendable": "Weekly 10% left", "deadline": "in 3h 0m · Wed 01:37",
+                 "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)"
+-            },
+-            {
+-                "rank": 2, "parallel_count": 1, "account_id": budget,
+-                "kind": "reset_credit", "provider": "OpenAI Platform", "account": "budget",
+-                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
+-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next"
+             }
+         ]);
+         let commands = [
+diff --git a/crates/usage/jackin-usage/src/view.rs b/crates/usage/jackin-usage/src/view.rs
+index e48d3fbe..46f94acc 100644
+--- a/crates/usage/jackin-usage/src/view.rs
++++ b/crates/usage/jackin-usage/src/view.rs
+@@ -10,6 +10,7 @@ pub mod model;
+ pub mod priority;
+ pub mod render;
+ pub mod report;
++pub mod resets;
+ pub mod text;
+ 
+ pub use balances::{BALANCES_MIN_WIDTH, BalanceRow, balance_rows, balances_lines};
+@@ -26,3 +27,4 @@ pub use priority::{
+ };
+ pub use render::{Ctx, Depth, Line, Report, Span, Tone};
+ pub use report::report;
++pub use resets::{RESETS_MIN_WIDTH, resets_lines};
+diff --git a/crates/usage/jackin-usage/src/view/balances.rs b/crates/usage/jackin-usage/src/view/balances.rs
+index 807fbe25..e4177a43 100644
+--- a/crates/usage/jackin-usage/src/view/balances.rs
++++ b/crates/usage/jackin-usage/src/view/balances.rs
+@@ -8,7 +8,7 @@ use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
+ 
+ use super::model::{Note, Unit, UsageView};
+ use super::render::{self, Ctx, Line, Span, Tone};
+-use super::text;
++use super::text::{self, DAY};
+ 
+ pub const BALANCES_MIN_WIDTH: u16 = 120;
+ 
+@@ -30,7 +30,9 @@ pub struct BalanceRow {
+     pub account: String,
+     pub wallet: String,
+     pub balance: String,
++    pub balance_tone: Tone,
+     pub expiry: String,
++    pub expiry_tone: Tone,
+     pub tracking: String,
+     pub tracking_tone: Tone,
+     pub updated: String,
+@@ -129,6 +131,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
+                     let tracking = account.acquisition.tracking_label().to_owned();
+                     let tracking_tone = Tone::Dim;
+                     let (updated, updated_tone) = balance_updated(account, view);
++                    let (balance_tone, expiry_tone) = balance_tones(*amount, *expires_at, view.now);
+                     Some(BalanceRow {
+                         provider: group.name.to_owned(),
+                         account: text::table_account_label(group, account),
+@@ -143,7 +146,9 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
+                             label.clone()
+                         },
+                         balance: balance_text(*amount, *unit, *approx),
++                        balance_tone,
+                         expiry: expiry_text(*expires_at, view),
++                        expiry_tone,
+                         tracking,
+                         tracking_tone,
+                         updated,
+@@ -169,6 +174,28 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
+     rows
+ }
+ 
++fn balance_tones(amount: f64, expires_at: Option<Timestamp>, now: Timestamp) -> (Tone, Tone) {
++    let seconds = expires_at.map(|at| at.0.saturating_sub(now.0));
++    let balance = if seconds.is_some_and(|seconds| seconds <= 14 * DAY) {
++        Tone::Strong
++    } else if amount == 0.0 {
++        Tone::Dim
++    } else {
++        Tone::Plain
++    };
++    let expiry = match seconds {
++        Some(seconds) if seconds <= DAY => Tone::Crit,
++        Some(seconds) if seconds <= 14 * DAY => Tone::Warn,
++        Some(_) => Tone::Plain,
++        None => Tone::Dim,
++    };
++    (balance, expiry)
++}
++
++pub(super) fn short_amount(amount: f64, unit: Unit) -> String {
++    text::amount(amount, unit)
++}
++
+ fn balance_updated(account: &super::model::AccountQuota, view: &UsageView) -> (String, Tone) {
+     if matches!(account.outcome, LastOutcome::Failed { .. }) {
+         let text = match account.age(view.now) {
+@@ -204,7 +231,7 @@ pub(super) fn balance_text(
+     unit: Unit,
+     approx: Option<(f64, super::model::Currency)>,
+ ) -> String {
+-    let base = text::amount(amount, unit);
++    let base = short_amount(amount, unit);
+     match approx {
+         Some((value, currency)) => format!("{base} ≈ {}", text::money(value, currency)),
+         None => base,
+@@ -259,8 +286,8 @@ fn row_cells(row: &BalanceRow) -> [(&str, Tone); 7] {
+         (&row.provider, Tone::Plain),
+         (&row.account, Tone::Plain),
+         (&row.wallet, Tone::Plain),
+-        (&row.balance, Tone::Plain),
+-        (&row.expiry, Tone::Plain),
++        (&row.balance, row.balance_tone),
++        (&row.expiry, row.expiry_tone),
+         (&row.tracking, row.tracking_tone),
+         (&row.updated, row.updated_tone),
+     ]
+diff --git a/crates/usage/jackin-usage/src/view/card.rs b/crates/usage/jackin-usage/src/view/card.rs
+index 2cc016f5..6a5ae0e9 100644
+--- a/crates/usage/jackin-usage/src/view/card.rs
++++ b/crates/usage/jackin-usage/src/view/card.rs
+@@ -19,6 +19,7 @@ const MAX_SIDE_NAME: usize = 22;
+ const SUB_INDENT: usize = 21;
+ const MIN_GAP: usize = 2;
+ const FAILURE_INDENT: usize = 6;
++const MAX_CARD_WIDTH: usize = 140;
+ 
+ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -> Vec<Line> {
+     let ctx = *ctx;
+@@ -95,6 +96,7 @@ pub fn heading_partial(name: &str, visible: usize, total: usize, ctx: &Ctx) -> L
+ fn heading_with_count(name: &str, count: String, ctx: Ctx) -> Line {
+     let gap = ctx
+         .columns()
++        .min(MAX_CARD_WIDTH)
+         .saturating_sub(text::width(name) + text::width(&count))
+         .max(MIN_GAP);
+     Line::of(vec![
+@@ -142,7 +144,8 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+     let right_width: usize = right.iter().map(Span::width).sum();
+     let short = account.is_duplicate().then(|| account.short());
+     let short_width = short.as_ref().map_or(0, |short| 2 + text::width(short));
+-    let room = ctx.columns().saturating_sub(right_width + MIN_GAP);
++    let columns = ctx.columns().min(MAX_CARD_WIDTH);
++    let room = columns.saturating_sub(right_width + MIN_GAP);
+     let build = |label: String, plan: Option<&str>| -> Line {
+         let mut spans = vec![Span::plain("  "), Span::strong(label)];
+         if let Some(short) = &short {
+@@ -156,7 +159,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+         let left_width: usize = spans.iter().map(Span::width).sum();
+         spans.push(Span::plain(
+             " ".repeat(
+-                ctx.columns()
++                columns
+                     .saturating_sub(left_width + right_width)
+                     .max(MIN_GAP),
+             ),
+@@ -176,8 +179,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+             room,
+         );
+         if let Some(first) = lines.first_mut() {
+-            let pad = ctx
+-                .columns()
++            let pad = columns
+                 .saturating_sub(first.width() + right_width)
+                 .max(MIN_GAP);
+             first.0.push(Span::plain(" ".repeat(pad)));
+@@ -195,7 +197,7 @@ fn header(account: &AccountQuota, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+             vec![Span::plain(" ".repeat(MAIN_INDENT))],
+             MAIN_INDENT,
+             &[Part::new(plan.clone(), Tone::Plain)],
+-            ctx.columns(),
++            columns,
+         ));
+         return lines;
+     }
+diff --git a/crates/usage/jackin-usage/src/view/priority.rs b/crates/usage/jackin-usage/src/view/priority.rs
+index 921d0a5c..6b5f28f9 100644
+--- a/crates/usage/jackin-usage/src/view/priority.rs
++++ b/crates/usage/jackin-usage/src/view/priority.rs
+@@ -8,29 +8,42 @@ use jackin_core::Timestamp;
+ use serde::Serialize;
+ use uuid::Uuid;
+ 
++use crate::accounts::UsageProvider;
+ use crate::state::LastOutcome;
+ 
+-use super::balances::{balance_text, expiry_text};
++use super::balances::{expiry_text, short_amount};
+ use super::model::{
+     AccountQuota, Currency, Meter, Note, ProviderGroup, ResetStatus, Role, Unit, UsageView,
+     UsedFraction,
+ };
+-use super::render::{self, Ctx, Line, Span, Tone};
+-use super::text::{self, Part};
++use super::render::{self, Align, Ctx, Line, Span, Tone};
++use super::resets::reset_credits;
++use super::text;
+ 
+ pub const SPEND_PRIORITY_MIN_WIDTH: u16 = 100;
+ 
+ const DAY: i64 = 86_400;
++const HOUR: i64 = 3_600;
+ const TWO_HOURS: i64 = 7_200;
+ const MAX_USED: f64 = 0.90;
+ const EPSILON: f64 = 1e-12;
+-const HEADERS: [&str; 6] = [
+-    "Priority",
++const HEADERS: [&str; 7] = [
++    "#",
+     "Provider",
+     "Account",
+     "Spendable",
+-    "Deadline",
+-    "Run",
++    "In",
++    "Date",
++    "Plan",
++];
++const ALIGNMENTS: [Align; 7] = [
++    Align::Right,
++    Align::Left,
++    Align::Left,
++    Align::Left,
++    Align::Right,
++    Align::Left,
++    Align::Left,
+ ];
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+@@ -53,6 +66,8 @@ pub struct SpendPriorityRow {
+     pub deadline: String,
+     pub deadline_at: Timestamp,
+     pub run: String,
++    pub recommendation: String,
++    pub recommendation_tone: Tone,
+ }
+ 
+ struct Candidate {
+@@ -60,6 +75,41 @@ struct Candidate {
+     remaining: Remaining,
+ }
+ 
++struct Balance<'a> {
++    label: &'a str,
++    amount: String,
++    expires_at: Timestamp,
++    remaining: Remaining,
++}
++
++struct Quota<'a> {
++    meter: &'a Meter,
++    resets_at: Timestamp,
++    used: f64,
++}
++
++impl Quota<'_> {
++    fn left(&self) -> f64 {
++        1.0 - self.used
++    }
++
++    fn left_percent(&self) -> String {
++        text::percent(UsedFraction::new(self.left()))
++    }
++
++    fn elapsed(&self, remaining: i64) -> f64 {
++        self.meter
++            .window_secs
++            .filter(|&secs| secs > 0)
++            .map_or(0.0, |secs| {
++                (1.0 - remaining as f64 / f64::from(secs)).max(0.0)
++            })
++    }
++}
++
++type ResetBuckets<'a> = BTreeMap<(&'a str, Timestamp), u128>;
++
++#[derive(Clone, Copy)]
+ enum Remaining {
+     Usd(f64),
+     Native { unit: Unit, amount: f64 },
+@@ -100,21 +150,9 @@ impl Remaining {
+ }
+ 
+ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
+-    let mut candidates = Vec::new();
+-    for group in &view.groups {
+-        let mut seen = HashSet::new();
+-        for (index, account) in group.accounts.iter().enumerate() {
+-            if matches!(account.outcome, LastOutcome::Failed { .. }) || !seen.insert(account.id) {
+-                continue;
+-            }
+-            if let Some(canonical) = canonical_duplicate(group, account, index)
+-                && canonical != account.id
+-            {
+-                continue;
+-            }
+-            account_candidates(view, group, account, &mut candidates);
+-        }
+-    }
++    let mut candidates: Vec<_> = canonical_accounts(view)
++        .filter_map(|(group, account)| account_candidate(view, group, account))
++        .collect();
+     candidates.sort_by(|left, right| {
+         left.row
+             .deadline_at
+@@ -134,78 +172,180 @@ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
+     rows
+ }
+ 
+-fn account_candidates(
++fn account_candidate(
+     view: &UsageView,
+     group: &ProviderGroup,
+     account: &AccountQuota,
+-    candidates: &mut Vec<Candidate>,
+-) {
+-    let label = text::table_account_label(group, account);
+-    let mut add = |kind, spendable, deadline_at: Timestamp, remaining| {
+-        let deadline = if kind == SpendKind::QuotaWindow {
+-            let distance = text::rel(deadline_at.0.saturating_sub(view.now.0));
+-            let clock = text::clock(deadline_at, view.now, view.utc_offset_secs);
+-            format!("in {distance} · {clock}")
+-        } else {
+-            expiry_text(Some(deadline_at), view)
+-        };
+-        candidates.push(Candidate {
+-            row: SpendPriorityRow {
+-                rank: 0,
+-                parallel_count: 0,
+-                account_id: account.id,
+-                kind,
+-                provider: group.name.to_owned(),
+-                account: label.clone(),
+-                spendable,
+-                deadline,
+-                deadline_at,
+-                run: String::new(),
+-            },
+-            remaining,
+-        });
++) -> Option<Candidate> {
++    let resets = ready_resets(account, view.now);
++    let total_resets = resets.values().sum();
++    let quota = quota_window(account, view.now, &resets);
++    let balances = expiring_balances(account, view.now);
++    let balance = balances.first();
++    let reset = resets.keys().map(|(_, expires)| *expires).min();
++    let (deadline_at, kind, remaining) = [
++        balance.map(|balance| {
++            (
++                balance.expires_at,
++                SpendKind::ExpiringBalance,
++                balance.remaining,
++            )
++        }),
++        reset.map(|at| (at, SpendKind::ResetCredit, Remaining::Count(total_resets))),
++        quota.as_ref().map(|quota| {
++            (
++                quota.resets_at,
++                SpendKind::QuotaWindow,
++                Remaining::Fraction(quota.left()),
++            )
++        }),
++    ]
++    .into_iter()
++    .flatten()
++    .min_by_key(|(at, kind, _)| (*at, *kind))?;
++    let deadline = if kind == SpendKind::QuotaWindow {
++        let distance = text::rel(deadline_at.0.saturating_sub(view.now.0));
++        let clock = text::clock(deadline_at, view.now, view.utc_offset_secs);
++        format!("in {distance} · {clock}")
++    } else {
++        expiry_text(Some(deadline_at), view)
+     };
++    let (recommendation, recommendation_tone) = recommendation(
++        view,
++        group.provider,
++        quota.as_ref(),
++        balance,
++        &resets,
++        deadline_at,
++    );
++    Some(Candidate {
++        row: SpendPriorityRow {
++            rank: 0,
++            parallel_count: 0,
++            account_id: account.id,
++            kind,
++            provider: group.name.to_owned(),
++            account: text::table_account_label(group, account),
++            spendable: spendable(account, quota.as_ref(), &balances, &resets, total_resets),
++            deadline,
++            deadline_at,
++            run: String::new(),
++            recommendation,
++            recommendation_tone,
++        },
++        remaining,
++    })
++}
+ 
+-    for note in &account.notes {
+-        if let Note::Balance {
+-            label,
+-            amount,
+-            unit,
+-            approx,
+-            expires_at: Some(at),
+-            ..
+-        } = note
+-            && amount.is_finite()
+-            && *amount > 0.0
+-            && *at > view.now
++fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>> {
++    let mut balances: Vec<_> = account
++        .notes
++        .iter()
++        .filter_map(|note| match note {
++            Note::Balance {
++                key,
++                label,
++                amount,
++                unit,
++                approx,
++                expires_at: Some(at),
++            } if key != "payAsYouGo" && amount.is_finite() && *amount > 0.0 && *at > now => {
++                Some(Balance {
++                    label: label.strip_suffix(" balance").unwrap_or(label),
++                    amount: short_amount(*amount, *unit),
++                    expires_at: *at,
++                    remaining: balance_remaining(*amount, *unit, *approx),
++                })
++            }
++            _ => None,
++        })
++        .collect();
++    balances.sort_by(|left, right| {
++        left.expires_at
++            .cmp(&right.expires_at)
++            .then_with(|| right.remaining.compare(&left.remaining))
++            .then_with(|| left.label.cmp(right.label))
++            .then_with(|| left.amount.cmp(&right.amount))
++    });
++    balances
++}
++
++fn spendable(
++    account: &AccountQuota,
++    quota: Option<&Quota<'_>>,
++    balances: &[Balance<'_>],
++    resets: &ResetBuckets<'_>,
++    total_resets: u128,
++) -> String {
++    let reset_kind = resets
++        .first_key_value()
++        .map(|((kind, _), _)| *kind)
++        .filter(|first| resets.keys().all(|(kind, _)| kind == first));
++    let mut pools = Vec::new();
++    if let Some(quota) = quota {
++        let name = if quota.meter.name == "General weekly"
++            && !account
++                .meters()
++                .chain(&account.hidden_meters)
++                .any(|meter| meter.name == "Weekly")
+         {
+-            add(
+-                SpendKind::ExpiringBalance,
+-                format!("{label} · {}", balance_text(*amount, *unit, *approx)),
+-                *at,
+-                balance_remaining(*amount, *unit, *approx),
+-            );
+-        }
++            "Weekly"
++        } else {
++            quota.meter.name.as_str()
++        };
++        pools.push(format!("{name} {} left", quota.left_percent()));
+     }
+-    for ((kind, deadline), remaining) in ready_resets(account, view.now) {
+-        let kind = if kind == "reset" { "limit" } else { kind };
+-        let noun = if remaining == 1 { "reset" } else { "resets" };
+-        add(
+-            SpendKind::ResetCredit,
+-            format!("{remaining} ready {kind} {noun}"),
+-            deadline,
+-            Remaining::Count(remaining),
+-        );
++    if total_resets > 0 && quota.is_some() {
++        pools.push(reset_count(total_resets));
+     }
+-    if let Some((meter, at, remaining)) = quota_window(account, view.now) {
+-        let percent = text::percent(UsedFraction::new(remaining));
+-        add(
+-            SpendKind::QuotaWindow,
+-            format!("{} · {percent} left", meter.name),
+-            at,
+-            Remaining::Fraction(remaining),
+-        );
++    pools.extend(balances.iter().map(|balance| {
++        if quota.is_some() || balance.label.is_empty() {
++            balance.amount.clone()
++        } else {
++            format!("{} · {}", balance.amount, balance.label)
++        }
++    }));
++    if total_resets > 0 && quota.is_none() {
++        let summary = match (balances.is_empty(), reset_kind) {
++            (true, Some(kind)) => {
++                let kind = if kind == "reset" { "limit" } else { kind };
++                format!("{total_resets} ready {kind} {}", reset_noun(total_resets))
++            }
++            (true, None) => format!("{total_resets} ready {}", reset_noun(total_resets)),
++            (false, _) => reset_count(total_resets),
++        };
++        pools.push(summary);
+     }
++    pools.join(" + ")
++}
++
++fn reset_count(count: u128) -> String {
++    format!("{count} {}", reset_noun(count))
++}
++
++fn reset_noun(count: u128) -> &'static str {
++    if count == 1 { "reset" } else { "resets" }
++}
++
++pub(super) fn canonical_accounts(
++    view: &UsageView,
++) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
++    let mut seen = HashSet::new();
++    view.groups
++        .iter()
++        .flat_map(|group| {
++            group
++                .accounts
++                .iter()
++                .enumerate()
++                .map(move |(index, account)| (group, index, account))
++        })
++        .filter_map(move |(group, index, account)| {
++            (!matches!(account.outcome, LastOutcome::Failed { .. })
++                && canonical_duplicate(group, account, index) == Some(account.id)
++                && seen.insert((group.provider.as_str(), account.id)))
++            .then_some((group, account))
++        })
+ }
+ 
+ fn canonical_duplicate(
+@@ -251,17 +391,9 @@ fn balance_remaining(amount: f64, unit: Unit, approx: Option<(f64, Currency)>) -
+     Remaining::Native { unit, amount }
+ }
+ 
+-fn ready_resets(account: &AccountQuota, now: Timestamp) -> BTreeMap<(&str, Timestamp), u128> {
+-    let credits = account
+-        .notes
+-        .iter()
+-        .filter_map(|note| match note {
+-            Note::Resets(credits) => Some(credits),
+-            _ => None,
+-        })
+-        .flatten();
++fn ready_resets(account: &AccountQuota, now: Timestamp) -> ResetBuckets<'_> {
+     let mut by_bucket = BTreeMap::new();
+-    for credit in credits {
++    for credit in reset_credits(account) {
+         if credit.status == ResetStatus::Ready && credit.remaining > 0 && credit.expires_at > now {
+             *by_bucket
+                 .entry((credit.kind.as_str(), credit.expires_at))
+@@ -271,6 +403,43 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> BTreeMap<(&str, Times
+     by_bucket
+ }
+ 
++fn matching_resets<'a>(
++    resets: &'a ResetBuckets<'_>,
++    meter: &'a Meter,
++) -> impl Iterator<Item = (Timestamp, u128)> + 'a {
++    resets.iter().filter_map(move |(&(kind, at), &remaining)| {
++        reset_matches_meter(kind, meter).then_some((at, remaining))
++    })
++}
++
++fn is_session_key(key: &str) -> bool {
++    matches!(
++        key,
++        "session" | "general/interval" | "3p-5h" | "gemini-5h" | "spark"
++    ) || key.ends_with("/interval")
++}
++
++pub(super) fn is_long_window(meter: &Meter) -> bool {
++    meter.role != Role::Addon
++        && meter.window_secs.is_none_or(|secs| i64::from(secs) > DAY)
++        && meter.key != "freeRequests"
++        && !is_session_key(&meter.key)
++}
++
++pub(super) fn reset_matches_meter(kind: &str, meter: &Meter) -> bool {
++    let overall_weekly = meter.role == Role::Overall
++        && (meter.key.eq_ignore_ascii_case("weekly") || meter.key.ends_with("/weekly"));
++    let scoped = scoped_group(&meter.key).eq_ignore_ascii_case(kind);
++    meter.role != Role::Addon
++        && match kind {
++            "reset" | "limit" | "full" => true,
++            "weekly" => overall_weekly,
++            "fable" => overall_weekly || scoped,
++            "session" => is_session_key(&meter.key),
++            _ => scoped,
++        }
++}
++
+ fn scoped_group(key: &str) -> &str {
+     match key {
+         "spark" | "sparkWeekly" => "spark",
+@@ -289,9 +458,6 @@ fn blocked_by_limit(
+     at: Timestamp,
+     now: Timestamp,
+ ) -> bool {
+-    if candidate.role == Role::Addon {
+-        return false;
+-    }
+     account.meters().chain(&account.hidden_meters).any(|other| {
+         let same_scope = other.role == Role::Overall
+             || (other.role == Role::Scoped
+@@ -305,26 +471,182 @@ fn blocked_by_limit(
+     })
+ }
+ 
+-fn quota_window(account: &AccountQuota, now: Timestamp) -> Option<(&Meter, Timestamp, f64)> {
++fn quota_window<'a>(
++    account: &'a AccountQuota,
++    now: Timestamp,
++    resets: &ResetBuckets<'_>,
++) -> Option<Quota<'a>> {
+     account
+         .meters()
+         .filter_map(|meter| {
+-            let at = meter.resets_at?;
++            let resets_at = meter.resets_at?;
+             let used = meter.fraction().get();
+-            (!meter.rolled_over
+-                && at > now
+-                && used <= MAX_USED + EPSILON
+-                && !blocked_by_limit(account, meter, at, now))
+-            .then_some((meter, at, (1.0 - used).max(0.0)))
++            (is_long_window(meter)
++                && !meter.rolled_over
++                && resets_at > now
++                && used < 1.0 - EPSILON
++                && (used <= MAX_USED + EPSILON || matching_resets(resets, meter).next().is_some())
++                && !blocked_by_limit(account, meter, resets_at, now))
++            .then_some(Quota {
++                meter,
++                resets_at,
++                used,
++            })
+         })
+-        .min_by(
+-            |(left, left_at, left_remaining), (right, right_at, right_remaining)| {
+-                (left_at, left.role)
+-                    .cmp(&(right_at, right.role))
+-                    .then_with(|| right_remaining.total_cmp(left_remaining))
+-                    .then_with(|| left.name.cmp(&right.name))
+-            },
++        .min_by(|left, right| {
++            (left.meter.role, left.resets_at)
++                .cmp(&(right.meter.role, right.resets_at))
++                .then_with(|| right.left().total_cmp(&left.left()))
++                .then_with(|| left.meter.name.cmp(&right.meter.name))
++        })
++}
++
++fn recommendation(
++    view: &UsageView,
++    provider: UsageProvider,
++    quota: Option<&Quota<'_>>,
++    balance: Option<&Balance<'_>>,
++    resets: &ResetBuckets<'_>,
++    deadline_at: Timestamp,
++) -> (String, Tone) {
++    let remaining = |at: Timestamp| at.0.saturating_sub(view.now.0);
++    let Some(quota) = quota else {
++        return match balance {
++            Some(balance) if balance.expires_at == deadline_at => {
++                balance_recommendation(view, provider, balance)
++            }
++            _ => reset_recommendation(remaining(deadline_at)),
++        };
++    };
++    let quota_remaining = remaining(quota.resets_at);
++    let collision_boundary = quota.resets_at.0.saturating_add(DAY);
++    let reset = matching_resets(resets, quota.meter).map(|(at, _)| at).min();
++    if quota.used < 0.95 && reset.is_some_and(|at| at.0 <= collision_boundary) {
++        let percent = quota.left_percent();
++        let text = match balance {
++            Some(balance) => format!("Burn {percent} + reset, then {}", balance.amount),
++            None => format!("Burn {percent} + claim reset"),
++        };
++        return (text, urgent(remaining(deadline_at)));
++    }
++    if let Some(balance) =
++        balance.filter(|balance| balance.expires_at.0 <= quota.resets_at.0.saturating_add(14 * DAY))
++    {
++        let balance_remaining = remaining(balance.expires_at);
++        if quota.resets_at <= balance.expires_at {
++            let tone = if quota_remaining <= 3 * DAY || balance_remaining <= 14 * DAY {
++                Tone::Warn
++            } else {
++                Tone::Plain
++            };
++            return (
++                format!("Burn {}, then {}", quota.left_percent(), balance.amount),
++                tone,
++            );
++        }
++        let tone = if balance_remaining <= DAY {
++            Tone::Crit
++        } else if balance_remaining <= 14 * DAY {
++            Tone::Warn
++        } else {
++            Tone::Plain
++        };
++        return (format!("Use {} first, weekly next", balance.amount), tone);
++    }
++    if let Some(reset) = reset {
++        if reset.0 <= collision_boundary {
++            return reset_recommendation(remaining(reset));
++        }
++        let count = matching_resets(resets, quota.meter)
++            .map(|(_, count)| count)
++            .sum();
++        return reset_buffer_recommendation(quota, quota_remaining, count);
++    }
++    quota_recommendation(quota, quota_remaining)
++}
++
++fn urgent(remaining: i64) -> Tone {
++    if remaining <= DAY {
++        Tone::Crit
++    } else {
++        Tone::Warn
++    }
++}
++
++fn warn_near_expiry(remaining: i64) -> Tone {
++    if remaining <= 3 * DAY {
++        Tone::Warn
++    } else {
++        Tone::Plain
++    }
++}
++
++fn reset_buffer_recommendation(quota: &Quota<'_>, remaining: i64, count: u128) -> (String, Tone) {
++    if quota.used < 0.03 && quota.elapsed(remaining) >= 0.15 {
++        (
++            "Untouched; burn weekly first".to_owned(),
++            warn_near_expiry(remaining),
++        )
++    } else if remaining <= 36 * HOUR && quota.used <= 0.70 {
++        ("Use or lose; reset buffer".to_owned(), urgent(remaining))
++    } else {
++        (format!("Burn weekly; {count} reset buffer"), Tone::Plain)
++    }
++}
++
++fn quota_recommendation(quota: &Quota<'_>, remaining: i64) -> (String, Tone) {
++    let elapsed = quota.elapsed(remaining);
++    let (text, tone) = if (remaining <= DAY && quota.used <= 0.75)
++        || (remaining <= 36 * HOUR && quota.used <= 0.50)
++    {
++        ("Use or lose; prioritize now", urgent(remaining))
++    } else if quota.used < 0.03 && (elapsed >= 0.15 || remaining <= 5 * DAY) {
++        ("Untouched; route work here", warn_near_expiry(remaining))
++    } else if elapsed >= 0.35 && quota.used <= elapsed - 0.25 {
++        ("Behind pace; shift work here", warn_near_expiry(remaining))
++    } else if quota.used > 0.80 {
++        ("Low slack; save for bursts", Tone::Dim)
++    } else {
++        ("On pace; keep steady", text::deadline_date_tone(remaining))
++    };
++    (text.to_owned(), tone)
++}
++
++fn balance_recommendation(
++    view: &UsageView,
++    provider: UsageProvider,
++    balance: &Balance<'_>,
++) -> (String, Tone) {
++    let remaining = balance.expires_at.0.saturating_sub(view.now.0);
++    if remaining <= DAY {
++        ("Use or lose; drain today".to_owned(), Tone::Crit)
++    } else if remaining <= 3 * DAY {
++        ("Expiring soon; route API".to_owned(), Tone::Warn)
++    } else if remaining <= 14 * DAY {
++        let date = text::deadline_date(balance.expires_at, view.now, view.utc_offset_secs);
++        (format!("Spend before {date}; route API"), Tone::Warn)
++    } else {
++        let tag = match provider {
++            UsageProvider::OpenAiPlatform => "OpenAI",
++            UsageProvider::GoogleCloudBilling => "GCP",
++            _ => provider.metric_group(),
++        };
++        (format!("Long runway; route {tag} spend"), Tone::Dim)
++    }
++}
++
++fn reset_recommendation(remaining: i64) -> (String, Tone) {
++    let (text, tone) = if remaining <= DAY {
++        ("Claim reset today or lose it", Tone::Crit)
++    } else if remaining <= 3 * DAY {
++        ("Redeem before expiry", Tone::Warn)
++    } else {
++        (
++            "Redeem when quota hits cap",
++            text::deadline_date_tone(remaining),
+         )
++    };
++    (text.to_owned(), tone)
+ }
+ 
+ fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
+@@ -338,8 +660,7 @@ fn assign_ranks(mut rows: &mut [SpendPriorityRow], now: Timestamp) {
+         };
+         let end = rows.partition_point(|row| row.deadline_at.0 <= leader.saturating_add(proximity));
+         let (group, rest) = rows.split_at_mut(end);
+-        let accounts: HashSet<_> = group.iter().map(|row| row.account_id).collect();
+-        let parallel_count = accounts.len();
++        let parallel_count = group.len();
+         let run = if parallel_count > 1 {
+             format!("parallel ({parallel_count})")
+         } else if rank == 1 {
+@@ -367,58 +688,114 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+         rows.len()
+     ))])];
+     if ctx.width >= SPEND_PRIORITY_MIN_WIDTH {
+-        lines.extend(table_lines(&rows, ctx.columns()));
++        lines.extend(table_lines(view, &rows, ctx.columns()));
+     } else {
+         let rank_width = rows.last().map_or(1, |row| row.rank.to_string().len());
+-        for row in rows {
+-            let prefix = vec![Span::strong(format!("  {:>rank_width$}  ", row.rank))];
+-            let parts = [
+-                Part::new(row.run, Tone::Plain),
+-                Part::new(format!("{} · {}", row.provider, row.account), Tone::Plain),
+-                Part::new(row.spendable, Tone::Plain),
+-                Part::new(row.deadline, Tone::Plain),
+-            ];
+-            lines.extend(text::wrap(prefix, rank_width + 4, &parts, ctx.columns()));
++        for row in &rows {
++            lines.extend(narrow_lines(view, row, rank_width, ctx.columns()));
+         }
+     }
+     lines
+ }
+ 
+-fn table_lines(rows: &[SpendPriorityRow], columns: usize) -> Vec<Line> {
+-    let ranks: Vec<_> = rows.iter().map(|row| row.rank.to_string()).collect();
++struct Deadline {
++    relative: String,
++    date: String,
++    relative_tone: Tone,
++    date_tone: Tone,
++}
++
++impl Deadline {
++    fn new(view: &UsageView, at: Timestamp) -> Self {
++        let seconds = at.0.saturating_sub(view.now.0);
++        Self {
++            relative: text::rel(seconds),
++            date: text::deadline_date(at, view.now, view.utc_offset_secs),
++            relative_tone: text::deadline_tone(seconds),
++            date_tone: text::deadline_date_tone(seconds),
++        }
++    }
++}
++
++fn narrow_lines(
++    view: &UsageView,
++    row: &SpendPriorityRow,
++    rank_width: usize,
++    columns: usize,
++) -> [Line; 2] {
++    let rank = Span::strong(format!("  {:>rank_width$}  ", row.rank));
++    let cells = [
++        row.provider.as_str(),
++        row.account.as_str(),
++        row.spendable.as_str(),
++    ];
++    let mut widths = cells.map(text::width);
++    let mut excess = (rank.width() + widths.iter().sum::<usize>() + text::width(" ·  · "))
++        .saturating_sub(columns);
++    for (index, minimum) in [(1, 5), (0, 5), (2, 1), (1, 1), (0, 1)] {
++        let removed = excess.min(widths[index].saturating_sub(minimum));
++        widths[index] -= removed;
++        excess -= removed;
++    }
++    let identity = cells
++        .into_iter()
++        .zip(widths)
++        .map(|(cell, width)| text::truncate(cell, width))
++        .collect::<Vec<_>>()
++        .join(" · ");
++    let deadline = Deadline::new(view, row.deadline_at);
++    let mut room = columns;
++    let details = [
++        Span::plain(" ".repeat(rank.width())),
++        Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
++        Span::dim(format!(" ({})", deadline.date)),
++        Span::plain(" · "),
++        Span::new(row.recommendation.as_str(), row.recommendation_tone),
++    ]
++    .into_iter()
++    .map(|mut span| {
++        if span.width() > room {
++            span.text = text::truncate(&span.text, room);
++        }
++        room = room.saturating_sub(span.width());
++        span
++    })
++    .collect();
++    [
++        Line::of(vec![rank, Span::plain(identity)]),
++        Line::of(details),
++    ]
++}
++
++fn table_lines(view: &UsageView, rows: &[SpendPriorityRow], columns: usize) -> Vec<Line> {
++    let formatted: Vec<_> = rows
++        .iter()
++        .map(|row| (row.rank.to_string(), Deadline::new(view, row.deadline_at)))
++        .collect();
+     let cells: Vec<_> = rows
+         .iter()
+-        .zip(&ranks)
+-        .map(|(row, rank)| {
++        .zip(&formatted)
++        .map(|(row, (rank, deadline))| {
+             [
+                 (rank.as_str(), Tone::Strong),
+                 (row.provider.as_str(), Tone::Plain),
+                 (row.account.as_str(), Tone::Plain),
+                 (row.spendable.as_str(), Tone::Plain),
+-                (row.deadline.as_str(), Tone::Plain),
+-                (row.run.as_str(), Tone::Plain),
++                (deadline.relative.as_str(), deadline.relative_tone),
++                (deadline.date.as_str(), deadline.date_tone),
++                (row.recommendation.as_str(), row.recommendation_tone),
+             ]
+         })
+         .collect();
+-    render::table(HEADERS, &cells, |widths| {
+-        let minimums = HEADERS.map(text::width);
+-        while render::table_width(widths) > columns {
+-            let Some((index, _)) = widths
+-                .iter()
+-                .enumerate()
+-                .filter(|&(index, width)| *width > minimums[index])
+-                .max_by_key(|&(index, width)| {
+-                    let preference = match index {
+-                        1 | 2 => 2,
+-                        3 => 1,
+-                        _ => 0,
+-                    };
+-                    (preference, *width - minimums[index])
+-                })
+-            else {
+-                break;
+-            };
+-            widths[index] -= 1;
++    render::table_aligned(HEADERS, ALIGNMENTS, &cells, |widths| {
++        let locked = usize::MAX;
++        for minimums in [
++            [locked, 10, 10, locked, locked, locked, locked],
++            [locked, locked, locked, locked, locked, locked, 18],
++            [locked, locked, locked, 16, locked, locked, locked],
++            HEADERS.map(text::width),
++        ] {
++            render::shrink_columns(widths, columns, minimums);
+         }
+     })
+ }
+diff --git a/crates/usage/jackin-usage/src/view/render.rs b/crates/usage/jackin-usage/src/view/render.rs
+index 372351bc..c146ea6d 100644
+--- a/crates/usage/jackin-usage/src/view/render.rs
++++ b/crates/usage/jackin-usage/src/view/render.rs
+@@ -16,6 +16,12 @@ pub enum Tone {
+     Crit,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Align {
++    Left,
++    Right,
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Span {
+     pub text: String,
+@@ -145,7 +151,16 @@ pub fn markup(lines: &[Line]) -> String {
+ pub(super) fn table<const N: usize>(
+     headers: [&str; N],
+     rows: &[[(&str, Tone); N]],
+-    fit: impl FnOnce(&mut [usize; N]),
++    shrink: impl FnOnce(&mut [usize; N]),
++) -> Vec<Line> {
++    table_aligned(headers, [Align::Left; N], rows, shrink)
++}
++
++pub(super) fn table_aligned<const N: usize>(
++    headers: [&str; N],
++    aligns: [Align; N],
++    rows: &[[(&str, Tone); N]],
++    shrink: impl FnOnce(&mut [usize; N]),
+ ) -> Vec<Line> {
+     let mut widths = headers.map(text::width);
+     for row in rows {
+@@ -153,16 +168,20 @@ pub(super) fn table<const N: usize>(
+             *width = (*width).max(text::width(cell));
+         }
+     }
+-    fit(&mut widths);
++    shrink(&mut widths);
+     let mut lines = vec![
+         Line::of(vec![Span::plain(border(&widths, "┌", "┬", "┐"))]),
+         Line::of(row_spans(
+             &widths,
++            &aligns,
+             &headers.map(|header| (header, Tone::Strong)),
+         )),
+         Line::of(vec![Span::plain(border(&widths, "├", "┼", "┤"))]),
+     ];
+-    lines.extend(rows.iter().map(|row| Line::of(row_spans(&widths, row))));
++    lines.extend(
++        rows.iter()
++            .map(|row| Line::of(row_spans(&widths, &aligns, row))),
++    );
+     lines.push(Line::of(vec![Span::plain(border(&widths, "└", "┴", "┘"))]));
+     lines
+ }
+@@ -171,6 +190,26 @@ pub(super) fn table_width(widths: &[usize]) -> usize {
+     widths.iter().map(|width| width + 3).sum::<usize>() + 1
+ }
+ 
++pub(super) fn shrink_columns<const N: usize>(
++    widths: &mut [usize; N],
++    columns: usize,
++    minimums: [usize; N],
++) {
++    let excess = table_width(widths).saturating_sub(columns);
++    for _ in 0..excess {
++        let Some((index, _)) = widths
++            .iter()
++            .zip(&minimums)
++            .enumerate()
++            .filter(|(_, (width, minimum))| width > minimum)
++            .max_by_key(|(_, (width, minimum))| *width - *minimum)
++        else {
++            break;
++        };
++        widths[index] -= 1;
++    }
++}
++
+ fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
+     let mut out = left.to_owned();
+     for (index, width) in widths.iter().enumerate() {
+@@ -183,12 +222,19 @@ fn border(widths: &[usize], left: &str, join: &str, right: &str) -> String {
+     out
+ }
+ 
+-fn row_spans(widths: &[usize], cells: &[(&str, Tone)]) -> Vec<Span> {
++fn row_spans(widths: &[usize], aligns: &[Align], cells: &[(&str, Tone)]) -> Vec<Span> {
+     let mut spans = Vec::new();
+-    for (&width, &(cell, tone)) in widths.iter().zip(cells) {
++    for ((&width, &align), &(cell, tone)) in widths.iter().zip(aligns).zip(cells) {
+         spans.push(Span::plain("│ "));
+         let shown = text::truncate(cell, width);
+-        spans.push(Span::new(text::pad(&shown, width), tone));
++        let padded = match align {
++            Align::Left => text::pad(&shown, width),
++            Align::Right => format!(
++                "{}{shown}",
++                " ".repeat(width.saturating_sub(text::width(&shown)))
++            ),
++        };
++        spans.push(Span::new(padded, tone));
+         spans.push(Span::plain(" "));
+     }
+     spans.push(Span::plain("│"));
+diff --git a/crates/usage/jackin-usage/src/view/report.rs b/crates/usage/jackin-usage/src/view/report.rs
+index ae9ec73a..a58b465d 100644
+--- a/crates/usage/jackin-usage/src/view/report.rs
++++ b/crates/usage/jackin-usage/src/view/report.rs
+@@ -5,7 +5,7 @@ use super::card::{self, reset_phrase};
+ use super::model::{AccountQuota, Attention, Note, OfferState, UsageView, short_id};
+ use super::render::{Ctx, Depth, Line, Report, Span, Tone};
+ use super::text::{self, Part};
+-use super::{balances, priority};
++use super::{balances, priority, resets};
+ use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
+ 
+ const TAG_WIDTH: usize = 10;
+@@ -54,6 +54,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
+         for section in [
+             priority::spend_priority_lines(view, ctx),
+             balances::balances_lines(view, ctx),
++            resets::resets_lines(view, ctx),
+         ] {
+             if !section.is_empty() {
+                 lines.push(Line::blank());
+diff --git a/crates/usage/jackin-usage/src/view/resets.rs b/crates/usage/jackin-usage/src/view/resets.rs
+new file mode 100644
+index 00000000..d3c01ae3
+--- /dev/null
++++ b/crates/usage/jackin-usage/src/view/resets.rs
+@@ -0,0 +1,233 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::collections::BTreeMap;
++
++use jackin_core::Timestamp;
++
++use super::model::{AccountQuota, Meter, Note, ResetCredit, ResetStatus, UsageView, UsedFraction};
++use super::priority::{canonical_accounts, is_long_window, reset_matches_meter};
++use super::render::{self, Align, Ctx, Line, Span, Tone};
++use super::text;
++
++pub const RESETS_MIN_WIDTH: u16 = 120;
++
++const DAY: i64 = 86_400;
++const HEADERS: [&str; 7] = [
++    "Provider", "Account", "Reset", "Status", "In", "Date", "Note",
++];
++const ALIGNS: [Align; 7] = [
++    Align::Left,
++    Align::Left,
++    Align::Left,
++    Align::Left,
++    Align::Right,
++    Align::Left,
++    Align::Left,
++];
++
++struct ResetRow<'a> {
++    provider: &'static str,
++    label: String,
++    account: &'a AccountQuota,
++    kind: &'a str,
++    queued: bool,
++    expires_at: Timestamp,
++    remaining: u128,
++}
++
++pub fn resets_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
++    if ctx.width < RESETS_MIN_WIDTH {
++        return Vec::new();
++    }
++    let mut rows = Vec::new();
++    for (group, account) in canonical_accounts(view) {
++        let label = text::table_account_label(group, account);
++        for ((kind, queued, expires_at), remaining) in reset_buckets(account, view.now) {
++            rows.push(ResetRow {
++                provider: group.name,
++                label: label.clone(),
++                account,
++                kind,
++                queued,
++                expires_at,
++                remaining,
++            });
++        }
++    }
++    if rows.is_empty() {
++        return Vec::new();
++    }
++    rows.sort_by(|left, right| {
++        (
++            left.expires_at,
++            left.queued,
++            left.provider,
++            &left.label,
++            left.kind,
++        )
++            .cmp(&(
++                right.expires_at,
++                right.queued,
++                right.provider,
++                &right.label,
++                right.kind,
++            ))
++    });
++    let cells: Vec<_> = rows.iter().map(|row| row.cells(view)).collect();
++    let cells: Vec<_> = cells
++        .iter()
++        .map(|row| row.each_ref().map(|(value, tone)| (value.as_str(), *tone)))
++        .collect();
++    let mut lines = vec![Line::of(vec![Span::strong(format!(
++        "Limit resets ({})",
++        rows.len()
++    ))])];
++    lines.extend(render::table_aligned(HEADERS, ALIGNS, &cells, |widths| {
++        let columns = ctx.columns();
++        let locked = usize::MAX;
++        render::shrink_columns(
++            widths,
++            columns,
++            [10, 10, locked, locked, locked, locked, locked],
++        );
++        render::shrink_columns(
++            widths,
++            columns,
++            [locked, locked, locked, locked, locked, locked, 16],
++        );
++        render::shrink_columns(widths, columns, HEADERS.map(text::width));
++    }));
++    lines
++}
++
++pub(super) fn reset_credits(account: &AccountQuota) -> impl Iterator<Item = &ResetCredit> {
++    account
++        .notes
++        .iter()
++        .filter_map(|note| match note {
++            Note::Resets(credits) => Some(credits),
++            _ => None,
++        })
++        .flatten()
++}
++
++fn reset_buckets(
++    account: &AccountQuota,
++    now: Timestamp,
++) -> BTreeMap<(&str, bool, Timestamp), u128> {
++    let mut buckets = BTreeMap::new();
++    for credit in reset_credits(account) {
++        if credit.remaining == 0 || credit.expires_at <= now {
++            continue;
++        }
++        let queued = match credit.status {
++            ResetStatus::Ready => false,
++            ResetStatus::Queued => true,
++            ResetStatus::Unavailable => continue,
++        };
++        *buckets
++            .entry((credit.kind.as_str(), queued, credit.expires_at))
++            .or_default() += u128::from(credit.remaining);
++    }
++    buckets
++}
++
++impl ResetRow<'_> {
++    fn cells(&self, view: &UsageView) -> [(String, Tone); 7] {
++        let seconds = self.expires_at.0.saturating_sub(view.now.0);
++        let (status, status_tone, in_tone, date_tone) = if self.queued {
++            ("queued", Tone::Dim, Tone::Dim, Tone::Dim)
++        } else {
++            (
++                "ready",
++                Tone::Plain,
++                text::deadline_tone(seconds),
++                text::deadline_date_tone(seconds),
++            )
++        };
++        [
++            (self.provider.to_owned(), Tone::Plain),
++            (self.label.clone(), Tone::Plain),
++            (kind_label(self.kind), Tone::Plain),
++            (format!("{} {status}", self.remaining), status_tone),
++            (text::rel(seconds), in_tone),
++            (
++                text::deadline_date(self.expires_at, view.now, view.utc_offset_secs),
++                date_tone,
++            ),
++            self.note(view, seconds),
++        ]
++    }
++
++    fn note(&self, view: &UsageView, seconds: i64) -> (String, Tone) {
++        if self.queued {
++            return ("Queued behind active".to_owned(), Tone::Dim);
++        }
++        let matched = self
++            .account
++            .meters()
++            .filter_map(|meter| {
++                let at = meter.resets_at?;
++                (!meter.rolled_over && at > view.now && reset_matches_meter(self.kind, meter))
++                    .then_some((meter, at))
++            })
++            .min_by_key(|(meter, at)| {
++                (
++                    meter.key != self.kind,
++                    meter.role,
++                    !is_long_window(meter),
++                    *at,
++                )
++            });
++        let claim_at_cap = || ("Ready; claim at cap".to_owned(), Tone::Plain);
++        let Some((meter, at)) = matched else {
++            return claim_at_cap();
++        };
++        let used = meter.fraction();
++        let left = 1.0 - used.get();
++        let scope = quota_scope(meter);
++        if used.get() < 0.95 && self.expires_at.0 <= at.0.saturating_add(DAY) {
++            let percent = text::percent(UsedFraction::new(left));
++            let date = text::deadline_date(at, view.now, view.utc_offset_secs);
++            let tone = if self.expires_at.min(at).0.saturating_sub(view.now.0) <= DAY {
++                Tone::Crit
++            } else {
++                Tone::Warn
++            };
++            (format!("Burn {percent} {scope} before {date}"), tone)
++        } else if used.get() < 0.50 {
++            let percent = text::percent(used);
++            if seconds > 30 * DAY {
++                (format!("Reserve; {percent} used"), Tone::Dim)
++            } else {
++                (format!("Hold; {scope} {percent} used"), Tone::Dim)
++            }
++        } else {
++            claim_at_cap()
++        }
++    }
++}
++
++fn kind_label(kind: &str) -> String {
++    if kind == "reset" {
++        return "Limit".to_owned();
++    }
++    let mut chars = kind.chars();
++    chars
++        .next()
++        .into_iter()
++        .flat_map(char::to_uppercase)
++        .chain(chars)
++        .collect()
++}
++
++fn quota_scope(meter: &Meter) -> &str {
++    match meter.name.as_str() {
++        "General weekly" | "Weekly" => "weekly",
++        "General 5h" | "Session" => "session",
++        "Monthly" => "monthly",
++        "Fable weekly" => "Fable",
++        name => name,
++    }
++}
+diff --git a/crates/usage/jackin-usage/src/view/text.rs b/crates/usage/jackin-usage/src/view/text.rs
+index 10281929..128947dc 100644
+--- a/crates/usage/jackin-usage/src/view/text.rs
++++ b/crates/usage/jackin-usage/src/view/text.rs
+@@ -19,6 +19,7 @@ const MONTHS: [&str; 12] = [
+ const SCALES: [(f64, &str); 4] = [(1e3, "K"), (1e6, "M"), (1e9, "B"), (1e12, "T")];
+ const COMPACT_FROM: f64 = 100_000.0;
+ const NEARBY_DAYS: i64 = 7;
++pub(super) const DAY: i64 = 86_400;
+ const BOUNDARY: f64 = 1e-9;
+ const SEPARATOR: &str = " · ";
+ const MIN_HANG: usize = 2;
+@@ -279,6 +280,38 @@ pub fn date(at: Timestamp, now: Timestamp, utc_offset_secs: i32) -> String {
+     }
+ }
+ 
++pub(super) fn deadline_date(at: Timestamp, now: Timestamp, utc_offset_secs: i32) -> String {
++    let (Some(then), Some(today)) = (local(at, utc_offset_secs), local(now, utc_offset_secs))
++    else {
++        return at.rfc3339();
++    };
++    match (then.date() - today.date()).whole_days() {
++        0 => format!("Today {}", hours_minutes(then)),
++        days if (1..NEARBY_DAYS).contains(&days) && then.year() == today.year() => {
++            format!("{} {}", day_name(then), hours_minutes(then))
++        }
++        _ => date(at, now, utc_offset_secs),
++    }
++}
++
++pub(super) fn deadline_tone(seconds: i64) -> Tone {
++    if seconds <= DAY {
++        Tone::Crit
++    } else if seconds <= 3 * DAY {
++        Tone::Warn
++    } else {
++        deadline_date_tone(seconds)
++    }
++}
++
++pub(super) fn deadline_date_tone(seconds: i64) -> Tone {
++    if seconds > 14 * DAY {
++        Tone::Dim
++    } else {
++        Tone::Plain
++    }
++}
++
+ pub fn full_date(at: Timestamp, now: Timestamp, utc_offset_secs: i32, with_year: bool) -> String {
+     let (Some(then), Some(today)) = (local(at, utc_offset_secs), local(now, utc_offset_secs))
+     else {
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage-60.txt b/crates/usage/jackin-usage/tests/golden/view/usage-60.txt
+index aa7a7471..1631f4b2 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage-60.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage-60.txt
+@@ -17,46 +17,27 @@ jackin account usage rm a0000014-0000-4000-8000-000000000014
+ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago
+        jackin usage refresh
+ 
+-Spend first (19)
+-  1  parallel (2) · OpenRouter · OpenRouter Account
+-     Free requests · 100% left · in 8h 23m · Wed 07:00
+-  1  parallel (2) · MiniMax · MiniMax Token Plan
+-     General weekly · 66% left · in 8h 27m · Wed 07:04
+-  2  next · Claude · work@example.com · Weekly · 91% left
+-     in 2d 15h · Fri 13:59
+-  3  parallel (3)
+-    Antigravity (Google AI) · personal@example.com #a0000013
+-     Weekly · >99% left · in 3d 20h · Sat 19:05
+-  3  parallel (3) · ChatGPT / Codex · work@example.com
+-     Weekly · 99% left · in 4d 6h · Sun 05:12
+-  3  parallel (3) · ChatGPT / Codex · home@example.com
+-     Weekly · 98% left · in 4d 12h · Sun 11:35
+-  4  parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+-     in 5d 0h · Sun 22:49
+-  4  parallel (4) · Claude · work2@example.com
+-     Weekly · 98% left · in 5d 3h · Mon 02:00
+-  4  parallel (4) · OpenCode · work@example.com
+-     Weekly · 92% left · in 5d 8h · Mon 07:00
+-  4  parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+-     in 5d 22h · Mon 21:33
+-  5  next · ChatGPT / Codex · home@example.com
+-     1 ready full reset · 2 Dec (in 7d 7h)
+-  6  parallel (2) · Claude · work2@example.com
+-     1 ready weekly reset · 11 Dec (in 16d 6h)
+-  6  parallel (2) · Claude · work@example.com
+-     1 ready weekly reset · 11 Dec (in 16d 6h)
+-  7  parallel (3) · MiMo · MiMo Token Plan
+-     Token Plan · 62% left · in 17d 8h · 12 Dec 06:59
+-  7  parallel (3) · ChatGPT / Codex · work@example.com
+-     1 ready full reset · 13 Dec (in 18d 6h)
+-  7  parallel (3) · ChatGPT / Codex · home@example.com
+-     1 ready full reset · 13 Dec (in 18d 7h)
+-  8  next · Z.AI · Z.ai Account · 1 ready weekly reset
+-     22 Dec (in 28d 0h)
+-  9  parallel (2) · Claude · work@example.com
+-     2 ready fable resets · 9 Mar 2027 (in 104d 16h)
+-  9  parallel (2) · Claude · work2@example.com
+-     1 ready fable reset · 9 Mar 2027 (in 104d 16h)
++Spend first (10)
++  1  MiniMax · MiniMax Token Plan · Weekly 66% left
++     in 8h 27m (Wed 07:04) · Use or lose; prioritize now
++  2  Claude · work@example.com · Weekly 91% left + 3 resets
++     in 2d 15h (Fri 13:59) · Burn weekly; 3 reset buffer
++  3  Antigravity (Google AI) · personal@… · Weekly >99% left
++     in 3d 20h (Sat 19:05) · Untouched; route work here
++  3  ChatGPT / Codex · work@exa… · Weekly 99% left + 1 reset
++     in 4d 6h (Sun 05:12) · Untouched; burn weekly first
++  3  ChatGPT / Codex · home@ex… · Weekly 98% left + 2 resets
++     in 4d 12h (Sun 11:35) · Untouched; burn weekly first
++  4  Z.AI · Z.ai Account · Weekly 100% left + 1 reset
++     in 5d 0h (Sun 22:49) · Untouched; burn weekly first
++  4  Claude · work2@example.com · Weekly 98% left + 2 resets
++     in 5d 3h (Mon 02:00) · Untouched; burn weekly first
++  4  OpenCode · work@example.com · Weekly 92% left
++     in 5d 8h (Mon 07:00) · On pace; keep steady
++  4  Kimi · Kimi Code · Weekly >99% left
++     in 5d 22h (Mon 21:33) · On pace; keep steady
++  5  MiMo · MiMo Token Plan · Token Plan 62% left
++     in 17d 8h (12 Dec) · On pace; keep steady
+ 
+ Claude                                            2 accounts
+   work@example.com · Ultra                     stale 13h 57m
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage-balances-120.txt b/crates/usage/jackin-usage/tests/golden/view/usage-balances-120.txt
+index 15ed6c57..0b762d6e 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage-balances-120.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage-balances-120.txt
+@@ -11,30 +11,21 @@ Needs attention (4)
+               jackin account usage rm a0000014-0000-4000-8000-000000000014
+ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
+ 
+-Spend first (19)
+-┌──────────┬───────────────────┬─────────────────┬───────────────────────────┬──────────────────────────┬──────────────┐
+-│ Priority │ Provider          │ Account         │ Spendable                 │ Deadline                 │ Run          │
+-├──────────┼───────────────────┼─────────────────┼───────────────────────────┼──────────────────────────┼──────────────┤
+-│ 1        │ OpenRouter        │ OpenRouter Acc… │ Free requests · 100% left │ in 8h 23m · Wed 07:00    │ parallel (2) │
+-│ 1        │ MiniMax           │ MiniMax Token … │ General weekly · 66% left │ in 8h 27m · Wed 07:04    │ parallel (2) │
+-│ 2        │ Claude            │ work@example.c… │ Weekly · 91% left         │ in 2d 15h · Fri 13:59    │ next         │
+-│ 3        │ Antigravity (Goo… │ personal@examp… │ Weekly · >99% left        │ in 3d 20h · Sat 19:05    │ parallel (3) │
+-│ 3        │ ChatGPT / Codex   │ work@example.c… │ Weekly · 99% left         │ in 4d 6h · Sun 05:12     │ parallel (3) │
+-│ 3        │ ChatGPT / Codex   │ home@example.c… │ Weekly · 98% left         │ in 4d 12h · Sun 11:35    │ parallel (3) │
+-│ 4        │ Z.AI              │ Z.ai Account    │ Weekly · 100% left        │ in 5d 0h · Sun 22:49     │ parallel (4) │
+-│ 4        │ Claude            │ work2@example.… │ Weekly · 98% left         │ in 5d 3h · Mon 02:00     │ parallel (4) │
+-│ 4        │ OpenCode          │ work@example.c… │ Weekly · 92% left         │ in 5d 8h · Mon 07:00     │ parallel (4) │
+-│ 4        │ Kimi              │ Kimi Code       │ Weekly · >99% left        │ in 5d 22h · Mon 21:33    │ parallel (4) │
+-│ 5        │ ChatGPT / Codex   │ home@example.c… │ 1 ready full reset        │ 2 Dec (in 7d 7h)         │ next         │
+-│ 6        │ Claude            │ work2@example.… │ 1 ready weekly reset      │ 11 Dec (in 16d 6h)       │ parallel (2) │
+-│ 6        │ Claude            │ work@example.c… │ 1 ready weekly reset      │ 11 Dec (in 16d 6h)       │ parallel (2) │
+-│ 7        │ MiMo              │ MiMo Token Plan │ Token Plan · 62% left     │ in 17d 8h · 12 Dec 06:59 │ parallel (3) │
+-│ 7        │ ChatGPT / Codex   │ work@example.c… │ 1 ready full reset        │ 13 Dec (in 18d 6h)       │ parallel (3) │
+-│ 7        │ ChatGPT / Codex   │ home@example.c… │ 1 ready full reset        │ 13 Dec (in 18d 7h)       │ parallel (3) │
+-│ 8        │ Z.AI              │ Z.ai Account    │ 1 ready weekly reset      │ 22 Dec (in 28d 0h)       │ next         │
+-│ 9        │ Claude            │ work@example.c… │ 2 ready fable resets      │ 9 Mar 2027 (in 104d 16h) │ parallel (2) │
+-│ 9        │ Claude            │ work2@example.… │ 1 ready fable reset       │ 9 Mar 2027 (in 104d 16h) │ parallel (2) │
+-└──────────┴───────────────────┴─────────────────┴───────────────────────────┴──────────────────────────┴──────────────┘
++Spend first (10)
++┌───┬────────────────┬────────────────┬────────────────────────────┬────────┬───────────┬──────────────────────────────┐
++│ # │ Provider       │ Account        │ Spendable                  │     In │ Date      │ Plan                         │
++├───┼────────────────┼────────────────┼────────────────────────────┼────────┼───────────┼──────────────────────────────┤
++│ 1 │ MiniMax        │ MiniMax Token… │ Weekly 66% left            │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now  │
++│ 2 │ Claude         │ work@example.… │ Weekly 91% left + 3 resets │ 2d 15h │ Fri 13:59 │ Burn weekly; 3 reset buffer  │
++│ 3 │ Antigravity (… │ personal@exam… │ Weekly >99% left           │ 3d 20h │ Sat 19:05 │ Untouched; route work here   │
++│ 3 │ ChatGPT / Cod… │ work@example.… │ Weekly 99% left + 1 reset  │  4d 6h │ Sun 05:12 │ Untouched; burn weekly first │
++│ 3 │ ChatGPT / Cod… │ home@example.… │ Weekly 98% left + 2 resets │ 4d 12h │ Sun 11:35 │ Untouched; burn weekly first │
++│ 4 │ Z.AI           │ Z.ai Account   │ Weekly 100% left + 1 reset │  5d 0h │ Sun 22:49 │ Untouched; burn weekly first │
++│ 4 │ Claude         │ work2@example… │ Weekly 98% left + 2 resets │  5d 3h │ Mon 02:00 │ Untouched; burn weekly first │
++│ 4 │ OpenCode       │ work@example.… │ Weekly 92% left            │  5d 8h │ Mon 07:00 │ On pace; keep steady         │
++│ 4 │ Kimi           │ Kimi Code      │ Weekly >99% left           │ 5d 22h │ Mon 21:33 │ On pace; keep steady         │
++│ 5 │ MiMo           │ MiMo Token Pl… │ Token Plan 62% left        │ 17d 8h │ 12 Dec    │ On pace; keep steady         │
++└───┴────────────────┴────────────────┴────────────────────────────┴────────┴───────────┴──────────────────────────────┘
+ 
+ Balances (2)
+ ┌─────────────────┬──────────────────┬────────────┬───────────────────────────────┬────────┬──────────┬───────────────┐
+@@ -44,6 +35,21 @@ Balances (2)
+ │ ChatGPT / Codex │ work@example.com │ Credits    │ 19,290 credits ≈ 771.60 USD   │ -      │ live     │ stale 13h 57m │
+ └─────────────────┴──────────────────┴────────────┴───────────────────────────────┴────────┴──────────┴───────────────┘
+ 
++Limit resets (9)
++┌─────────────────┬───────────────────┬────────┬──────────┬──────────┬────────────┬──────────────────────┐
++│ Provider        │ Account           │ Reset  │ Status   │       In │ Date       │ Note                 │
++├─────────────────┼───────────────────┼────────┼──────────┼──────────┼────────────┼──────────────────────┤
++│ ChatGPT / Codex │ home@example.com  │ Full   │ 1 ready  │    7d 7h │ 2 Dec      │ Hold; weekly 2% used │
++│ Claude          │ work2@example.com │ Weekly │ 1 ready  │   16d 6h │ 11 Dec     │ Hold; weekly 2% used │
++│ Claude          │ work@example.com  │ Weekly │ 1 ready  │   16d 6h │ 11 Dec     │ Hold; weekly 9% used │
++│ ChatGPT / Codex │ work@example.com  │ Full   │ 1 ready  │   18d 6h │ 13 Dec     │ Hold; weekly 1% used │
++│ ChatGPT / Codex │ home@example.com  │ Full   │ 1 ready  │   18d 7h │ 13 Dec     │ Hold; weekly 2% used │
++│ Z.AI            │ Z.ai Account      │ Weekly │ 1 ready  │   28d 0h │ 22 Dec     │ Hold; weekly 0% used │
++│ Z.AI            │ Z.ai Account      │ Weekly │ 1 queued │   28d 0h │ 22 Dec     │ Queued behind active │
++│ Claude          │ work2@example.com │ Fable  │ 1 ready  │ 104d 16h │ 9 Mar 2027 │ Reserve; 4% used     │
++│ Claude          │ work@example.com  │ Fable  │ 2 ready  │ 104d 16h │ 9 Mar 2027 │ Reserve; 0% used     │
++└─────────────────┴───────────────────┴────────┴──────────┴──────────┴────────────┴──────────────────────┘
++
+ Claude                                                                                                        2 accounts
+   work@example.com · Ultra                                                                   stale · fetched 13h 57m ago
+     Weekly           █░░░░░░░   9% used  resets in 2d 15h · Fri 13:59
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-60.txt b/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-60.txt
+index 14092213..e5dc5c1c 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-60.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-60.txt
+@@ -19,46 +19,27 @@ Stale  all 13 readings, fetched 13h 57m to 1d 5h ago
+        jackin usage refresh
+ Hook  the reading, updated 1d 7h ago
+ 
+-Spend first (19)
+-  1  parallel (2) · OpenRouter · OpenRouter Account
+-     Free requests · 100% left · in 8h 23m · Wed 07:00
+-  1  parallel (2) · MiniMax · MiniMax Token Plan
+-     General weekly · 66% left · in 8h 27m · Wed 07:04
+-  2  next · Claude · work@example.com · Weekly · 91% left
+-     in 2d 15h · Fri 13:59
+-  3  parallel (3)
+-    Antigravity (Google AI) · personal@example.com #a0000013
+-     Weekly · >99% left · in 3d 20h · Sat 19:05
+-  3  parallel (3) · ChatGPT / Codex · work@example.com
+-     Weekly · 99% left · in 4d 6h · Sun 05:12
+-  3  parallel (3) · ChatGPT / Codex · home@example.com
+-     Weekly · 98% left · in 4d 12h · Sun 11:35
+-  4  parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+-     in 5d 0h · Sun 22:49
+-  4  parallel (4) · Claude · work2@example.com
+-     Weekly · 98% left · in 5d 3h · Mon 02:00
+-  4  parallel (4) · OpenCode · work@example.com
+-     Weekly · 92% left · in 5d 8h · Mon 07:00
+-  4  parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+-     in 5d 22h · Mon 21:33
+-  5  next · ChatGPT / Codex · home@example.com
+-     1 ready full reset · 2 Dec (in 7d 7h)
+-  6  parallel (2) · Claude · work2@example.com
+-     1 ready weekly reset · 11 Dec (in 16d 6h)
+-  6  parallel (2) · Claude · work@example.com
+-     1 ready weekly reset · 11 Dec (in 16d 6h)
+-  7  parallel (3) · MiMo · MiMo Token Plan
+-     Token Plan · 62% left · in 17d 8h · 12 Dec 06:59
+-  7  parallel (3) · ChatGPT / Codex · work@example.com
+-     1 ready full reset · 13 Dec (in 18d 6h)
+-  7  parallel (3) · ChatGPT / Codex · home@example.com
+-     1 ready full reset · 13 Dec (in 18d 7h)
+-  8  next · Z.AI · Z.ai Account · 1 ready weekly reset
+-     22 Dec (in 28d 0h)
+-  9  parallel (2) · Claude · work@example.com
+-     2 ready fable resets · 9 Mar 2027 (in 104d 16h)
+-  9  parallel (2) · Claude · work2@example.com
+-     1 ready fable reset · 9 Mar 2027 (in 104d 16h)
++Spend first (10)
++  1  MiniMax · MiniMax Token Plan · Weekly 66% left
++     in 8h 27m (Wed 07:04) · Use or lose; prioritize now
++  2  Claude · work@example.com · Weekly 91% left + 3 resets
++     in 2d 15h (Fri 13:59) · Burn weekly; 3 reset buffer
++  3  Antigravity (Google AI) · personal@… · Weekly >99% left
++     in 3d 20h (Sat 19:05) · Untouched; route work here
++  3  ChatGPT / Codex · work@exa… · Weekly 99% left + 1 reset
++     in 4d 6h (Sun 05:12) · Untouched; burn weekly first
++  3  ChatGPT / Codex · home@ex… · Weekly 98% left + 2 resets
++     in 4d 12h (Sun 11:35) · Untouched; burn weekly first
++  4  Z.AI · Z.ai Account · Weekly 100% left + 1 reset
++     in 5d 0h (Sun 22:49) · Untouched; burn weekly first
++  4  Claude · work2@example.com · Weekly 98% left + 2 resets
++     in 5d 3h (Mon 02:00) · Untouched; burn weekly first
++  4  OpenCode · work@example.com · Weekly 92% left
++     in 5d 8h (Mon 07:00) · On pace; keep steady
++  4  Kimi · Kimi Code · Weekly >99% left
++     in 5d 22h (Mon 21:33) · On pace; keep steady
++  5  MiMo · MiMo Token Plan · Token Plan 62% left
++     in 17d 8h (12 Dec) · On pace; keep steady
+ 
+ Claude                                            2 accounts
+   work@example.com · Ultra                     stale 13h 57m
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-80.txt b/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-80.txt
+index 016603a2..d0897534 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-80.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage-sign-in-80.txt
+@@ -13,44 +13,27 @@ Needs attention (4)
+ Stale  all 13 readings, fetched 13h 57m to 1d 5h ago · jackin usage refresh
+ Hook  the reading, updated 1d 7h ago
+ 
+-Spend first (19)
+-  1  parallel (2) · OpenRouter · OpenRouter Account · Free requests · 100% left
+-     in 8h 23m · Wed 07:00
+-  1  parallel (2) · MiniMax · MiniMax Token Plan · General weekly · 66% left
+-     in 8h 27m · Wed 07:04
+-  2  next · Claude · work@example.com · Weekly · 91% left
+-     in 2d 15h · Fri 13:59
+-  3  parallel (3) · Antigravity (Google AI) · personal@example.com #a0000013
+-     Weekly · >99% left · in 3d 20h · Sat 19:05
+-  3  parallel (3) · ChatGPT / Codex · work@example.com · Weekly · 99% left
+-     in 4d 6h · Sun 05:12
+-  3  parallel (3) · ChatGPT / Codex · home@example.com · Weekly · 98% left
+-     in 4d 12h · Sun 11:35
+-  4  parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+-     in 5d 0h · Sun 22:49
+-  4  parallel (4) · Claude · work2@example.com · Weekly · 98% left
+-     in 5d 3h · Mon 02:00
+-  4  parallel (4) · OpenCode · work@example.com · Weekly · 92% left
+-     in 5d 8h · Mon 07:00
+-  4  parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+-     in 5d 22h · Mon 21:33
+-  5  next · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     2 Dec (in 7d 7h)
+-  6  parallel (2) · Claude · work2@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-  6  parallel (2) · Claude · work@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-  7  parallel (3) · MiMo · MiMo Token Plan · Token Plan · 62% left
+-     in 17d 8h · 12 Dec 06:59
+-  7  parallel (3) · ChatGPT / Codex · work@example.com · 1 ready full reset
+-     13 Dec (in 18d 6h)
+-  7  parallel (3) · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     13 Dec (in 18d 7h)
+-  8  next · Z.AI · Z.ai Account · 1 ready weekly reset · 22 Dec (in 28d 0h)
+-  9  parallel (2) · Claude · work@example.com · 2 ready fable resets
+-     9 Mar 2027 (in 104d 16h)
+-  9  parallel (2) · Claude · work2@example.com · 1 ready fable reset
+-     9 Mar 2027 (in 104d 16h)
++Spend first (10)
++  1  MiniMax · MiniMax Token Plan · Weekly 66% left
++     in 8h 27m (Wed 07:04) · Use or lose; prioritize now
++  2  Claude · work@example.com · Weekly 91% left + 3 resets
++     in 2d 15h (Fri 13:59) · Burn weekly; 3 reset buffer
++  3  Antigravity (Google AI) · personal@example.com #a0000013 · Weekly >99% left
++     in 3d 20h (Sat 19:05) · Untouched; route work here
++  3  ChatGPT / Codex · work@example.com · Weekly 99% left + 1 reset
++     in 4d 6h (Sun 05:12) · Untouched; burn weekly first
++  3  ChatGPT / Codex · home@example.com · Weekly 98% left + 2 resets
++     in 4d 12h (Sun 11:35) · Untouched; burn weekly first
++  4  Z.AI · Z.ai Account · Weekly 100% left + 1 reset
++     in 5d 0h (Sun 22:49) · Untouched; burn weekly first
++  4  Claude · work2@example.com · Weekly 98% left + 2 resets
++     in 5d 3h (Mon 02:00) · Untouched; burn weekly first
++  4  OpenCode · work@example.com · Weekly 92% left
++     in 5d 8h (Mon 07:00) · On pace; keep steady
++  4  Kimi · Kimi Code · Weekly >99% left
++     in 5d 22h (Mon 21:33) · On pace; keep steady
++  5  MiMo · MiMo Token Plan · Token Plan 62% left
++     in 17d 8h (12 Dec) · On pace; keep steady
+ 
+ Claude                                                                2 accounts
+   work@example.com · Ultra                           stale · fetched 13h 57m ago
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage.markup.txt b/crates/usage/jackin-usage/tests/golden/view/usage.markup.txt
+index 65bded79..decd8187 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage.markup.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage.markup.txt
+@@ -11,44 +11,27 @@
+               jackin account usage rm a0000014-0000-4000-8000-000000000014
+ [yellow]Stale[/]  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
+ 
+-[bold]Spend first (19)[/]
+-[bold]  1  [/]parallel (2) · OpenRouter · OpenRouter Account · Free requests · 100% left
+-     in 8h 23m · Wed 07:00
+-[bold]  1  [/]parallel (2) · MiniMax · MiniMax Token Plan · General weekly · 66% left
+-     in 8h 27m · Wed 07:04
+-[bold]  2  [/]next · Claude · work@example.com · Weekly · 91% left
+-     in 2d 15h · Fri 13:59
+-[bold]  3  [/]parallel (3) · Antigravity (Google AI) · personal@example.com #a0000013
+-     Weekly · >99% left · in 3d 20h · Sat 19:05
+-[bold]  3  [/]parallel (3) · ChatGPT / Codex · work@example.com · Weekly · 99% left
+-     in 4d 6h · Sun 05:12
+-[bold]  3  [/]parallel (3) · ChatGPT / Codex · home@example.com · Weekly · 98% left
+-     in 4d 12h · Sun 11:35
+-[bold]  4  [/]parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+-     in 5d 0h · Sun 22:49
+-[bold]  4  [/]parallel (4) · Claude · work2@example.com · Weekly · 98% left
+-     in 5d 3h · Mon 02:00
+-[bold]  4  [/]parallel (4) · OpenCode · work@example.com · Weekly · 92% left
+-     in 5d 8h · Mon 07:00
+-[bold]  4  [/]parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+-     in 5d 22h · Mon 21:33
+-[bold]  5  [/]next · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     2 Dec (in 7d 7h)
+-[bold]  6  [/]parallel (2) · Claude · work2@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-[bold]  6  [/]parallel (2) · Claude · work@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-[bold]  7  [/]parallel (3) · MiMo · MiMo Token Plan · Token Plan · 62% left
+-     in 17d 8h · 12 Dec 06:59
+-[bold]  7  [/]parallel (3) · ChatGPT / Codex · work@example.com · 1 ready full reset
+-     13 Dec (in 18d 6h)
+-[bold]  7  [/]parallel (3) · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     13 Dec (in 18d 7h)
+-[bold]  8  [/]next · Z.AI · Z.ai Account · 1 ready weekly reset · 22 Dec (in 28d 0h)
+-[bold]  9  [/]parallel (2) · Claude · work@example.com · 2 ready fable resets
+-     9 Mar 2027 (in 104d 16h)
+-[bold]  9  [/]parallel (2) · Claude · work2@example.com · 1 ready fable reset
+-     9 Mar 2027 (in 104d 16h)
++[bold]Spend first (10)[/]
++[bold]  1  [/]MiniMax · MiniMax Token Plan · Weekly 66% left
++     [red]in 8h 27m[/][dim] (Wed 07:04)[/] · [red]Use or lose; prioritize now[/]
++[bold]  2  [/]Claude · work@example.com · Weekly 91% left + 3 resets
++     [yellow]in 2d 15h[/][dim] (Fri 13:59)[/] · Burn weekly; 3 reset buffer
++[bold]  3  [/]Antigravity (Google AI) · personal@example.com #a0000013 · Weekly >99% left
++     in 3d 20h[dim] (Sat 19:05)[/] · Untouched; route work here
++[bold]  3  [/]ChatGPT / Codex · work@example.com · Weekly 99% left + 1 reset
++     in 4d 6h[dim] (Sun 05:12)[/] · Untouched; burn weekly first
++[bold]  3  [/]ChatGPT / Codex · home@example.com · Weekly 98% left + 2 resets
++     in 4d 12h[dim] (Sun 11:35)[/] · Untouched; burn weekly first
++[bold]  4  [/]Z.AI · Z.ai Account · Weekly 100% left + 1 reset
++     in 5d 0h[dim] (Sun 22:49)[/] · Untouched; burn weekly first
++[bold]  4  [/]Claude · work2@example.com · Weekly 98% left + 2 resets
++     in 5d 3h[dim] (Mon 02:00)[/] · Untouched; burn weekly first
++[bold]  4  [/]OpenCode · work@example.com · Weekly 92% left
++     in 5d 8h[dim] (Mon 07:00)[/] · On pace; keep steady
++[bold]  4  [/]Kimi · Kimi Code · Weekly >99% left
++     in 5d 22h[dim] (Mon 21:33)[/] · On pace; keep steady
++[bold]  5  [/]MiMo · MiMo Token Plan · Token Plan 62% left
++     [dim]in 17d 8h[/][dim] (12 Dec)[/] · [dim]On pace; keep steady[/]
+ 
+ [bold]Claude[/]                                                                [dim]2 accounts[/]
+   [bold]work@example.com[/] · Ultra                           [yellow]stale · fetched 13h 57m ago[/]
+diff --git a/crates/usage/jackin-usage/tests/golden/view/usage.txt b/crates/usage/jackin-usage/tests/golden/view/usage.txt
+index c84a4cf1..d9ec9ee9 100644
+--- a/crates/usage/jackin-usage/tests/golden/view/usage.txt
++++ b/crates/usage/jackin-usage/tests/golden/view/usage.txt
+@@ -11,44 +11,27 @@ Needs attention (4)
+               jackin account usage rm a0000014-0000-4000-8000-000000000014
+ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
+ 
+-Spend first (19)
+-  1  parallel (2) · OpenRouter · OpenRouter Account · Free requests · 100% left
+-     in 8h 23m · Wed 07:00
+-  1  parallel (2) · MiniMax · MiniMax Token Plan · General weekly · 66% left
+-     in 8h 27m · Wed 07:04
+-  2  next · Claude · work@example.com · Weekly · 91% left
+-     in 2d 15h · Fri 13:59
+-  3  parallel (3) · Antigravity (Google AI) · personal@example.com #a0000013
+-     Weekly · >99% left · in 3d 20h · Sat 19:05
+-  3  parallel (3) · ChatGPT / Codex · work@example.com · Weekly · 99% left
+-     in 4d 6h · Sun 05:12
+-  3  parallel (3) · ChatGPT / Codex · home@example.com · Weekly · 98% left
+-     in 4d 12h · Sun 11:35
+-  4  parallel (4) · Z.AI · Z.ai Account · Weekly · 100% left
+-     in 5d 0h · Sun 22:49
+-  4  parallel (4) · Claude · work2@example.com · Weekly · 98% left
+-     in 5d 3h · Mon 02:00
+-  4  parallel (4) · OpenCode · work@example.com · Weekly · 92% left
+-     in 5d 8h · Mon 07:00
+-  4  parallel (4) · Kimi · Kimi Code · Weekly · >99% left
+-     in 5d 22h · Mon 21:33
+-  5  next · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     2 Dec (in 7d 7h)
+-  6  parallel (2) · Claude · work2@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-  6  parallel (2) · Claude · work@example.com · 1 ready weekly reset
+-     11 Dec (in 16d 6h)
+-  7  parallel (3) · MiMo · MiMo Token Plan · Token Plan · 62% left
+-     in 17d 8h · 12 Dec 06:59
+-  7  parallel (3) · ChatGPT / Codex · work@example.com · 1 ready full reset
+-     13 Dec (in 18d 6h)
+-  7  parallel (3) · ChatGPT / Codex · home@example.com · 1 ready full reset
+-     13 Dec (in 18d 7h)
+-  8  next · Z.AI · Z.ai Account · 1 ready weekly reset · 22 Dec (in 28d 0h)
+-  9  parallel (2) · Claude · work@example.com · 2 ready fable resets
+-     9 Mar 2027 (in 104d 16h)
+-  9  parallel (2) · Claude · work2@example.com · 1 ready fable reset
+-     9 Mar 2027 (in 104d 16h)
++Spend first (10)
++  1  MiniMax · MiniMax Token Plan · Weekly 66% left
++     in 8h 27m (Wed 07:04) · Use or lose; prioritize now
++  2  Claude · work@example.com · Weekly 91% left + 3 resets
++     in 2d 15h (Fri 13:59) · Burn weekly; 3 reset buffer
++  3  Antigravity (Google AI) · personal@example.com #a0000013 · Weekly >99% left
++     in 3d 20h (Sat 19:05) · Untouched; route work here
++  3  ChatGPT / Codex · work@example.com · Weekly 99% left + 1 reset
++     in 4d 6h (Sun 05:12) · Untouched; burn weekly first
++  3  ChatGPT / Codex · home@example.com · Weekly 98% left + 2 resets
++     in 4d 12h (Sun 11:35) · Untouched; burn weekly first
++  4  Z.AI · Z.ai Account · Weekly 100% left + 1 reset
++     in 5d 0h (Sun 22:49) · Untouched; burn weekly first
++  4  Claude · work2@example.com · Weekly 98% left + 2 resets
++     in 5d 3h (Mon 02:00) · Untouched; burn weekly first
++  4  OpenCode · work@example.com · Weekly 92% left
++     in 5d 8h (Mon 07:00) · On pace; keep steady
++  4  Kimi · Kimi Code · Weekly >99% left
++     in 5d 22h (Mon 21:33) · On pace; keep steady
++  5  MiMo · MiMo Token Plan · Token Plan 62% left
++     in 17d 8h (12 Dec) · On pace; keep steady
+ 
+ Claude                                                                2 accounts
+   work@example.com · Ultra                           stale · fetched 13h 57m ago
+diff --git a/crates/usage/jackin-usage/tests/view/balances.rs b/crates/usage/jackin-usage/tests/view/balances.rs
+index 75dd45b8..1051f282 100644
+--- a/crates/usage/jackin-usage/tests/view/balances.rs
++++ b/crates/usage/jackin-usage/tests/view/balances.rs
+@@ -4,9 +4,10 @@
+ use jackin_core::Timestamp;
+ use jackin_testkit::assert_golden;
+ use jackin_usage::accounts::UsageProvider;
+-use jackin_usage::view::render::{self, Ctx};
++use jackin_usage::view::render::{self, Ctx, Tone};
+ use jackin_usage::view::{
+-    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows, report,
++    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
++    balances_lines, report,
+ };
+ use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
+ use unicode_width::UnicodeWidthStr;
+@@ -262,6 +263,43 @@ fn balances_table_threshold_is_120_columns() -> Result<()> {
+     Ok(())
+ }
+ 
++#[test]
++fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
++    let day = 86_400;
++    let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
++    view.groups.clear();
++    let mut account = platform_account("wallet", "org-wallet");
++    let cases = [
++        (10.0, Some(-1), Tone::Strong, Tone::Crit),
++        (20.0, Some(day), Tone::Strong, Tone::Crit),
++        (30.0, Some(14 * day), Tone::Strong, Tone::Warn),
++        (40.0, Some(14 * day + 1), Tone::Plain, Tone::Plain),
++        (0.0, None, Tone::Dim, Tone::Dim),
++    ];
++    account.notes = cases
++        .iter()
++        .map(|&(amount, expires, _, _)| Note::Balance {
++            key: format!("balance-{amount}"),
++            label: format!("Wallet {amount}"),
++            amount,
++            unit: Unit::Money(Currency::USD),
++            approx: None,
++            expires_at: expires.map(|seconds| Timestamp(NOW.0 + seconds)),
++        })
++        .collect();
++    with_platform(&mut view, vec![account]);
++    let lines = balances_lines(&view, &Ctx::new(120));
++    let body = &lines[4..lines.len() - 1];
++    assert_eq!(body.len(), cases.len());
++    for (line, (amount, _, balance, expiry)) in body.iter().zip(cases) {
++        assert_eq!(line.0[10].text.trim(), format!("{amount} USD"));
++        assert_eq!(line.0[10].tone, balance, "{line:?}");
++        assert_eq!(line.0[13].tone, expiry, "{line:?}");
++    }
++    assert_eq!(body[4].0[13].text.trim(), "-");
++    Ok(())
++}
++
+ #[test]
+ fn balance_only_accounts_are_omitted_from_summary_cards_when_balances_table_is_shown() -> Result<()>
+ {
+diff --git a/crates/usage/jackin-usage/tests/view/main.rs b/crates/usage/jackin-usage/tests/view/main.rs
+index 9dc4eaf8..672bc47b 100644
+--- a/crates/usage/jackin-usage/tests/view/main.rs
++++ b/crates/usage/jackin-usage/tests/view/main.rs
+@@ -7,6 +7,7 @@ mod exact;
+ mod model;
+ mod priority;
+ mod render;
++mod resets;
+ mod rows;
+ mod width;
+ 
+diff --git a/crates/usage/jackin-usage/tests/view/priority.rs b/crates/usage/jackin-usage/tests/view/priority.rs
+index c214b5e5..fb8e0cea 100644
+--- a/crates/usage/jackin-usage/tests/view/priority.rs
++++ b/crates/usage/jackin-usage/tests/view/priority.rs
+@@ -8,7 +8,7 @@ use jackin_usage::accounts::{
+ use jackin_usage::view::render;
+ use jackin_usage::view::{
+     AccountQuota, Ctx, Currency, Meter, Note, PositiveAmount, ProviderGroup, Report, ResetCredit,
+-    ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Unit, UsageView, Used,
++    ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, Tone, Unit, UsageView, Used,
+     UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines, spend_priority_rows,
+     text,
+ };
+@@ -22,10 +22,20 @@ const HOUR: i64 = 3_600;
+ const DAY: i64 = 24 * HOUR;
+ const USD: Unit = Unit::Money(Currency::USD);
+ 
+-fn at(seconds: i64) -> Timestamp {
++pub(super) fn at(seconds: i64) -> Timestamp {
+     Timestamp(NOW.0 + seconds)
+ }
+ 
++fn reset(kind: &str, expires_at: Timestamp, remaining: u64) -> Note {
++    Note::Resets(vec![ResetCredit {
++        kind: kind.to_owned(),
++        status: ResetStatus::Ready,
++        expires_at,
++        remaining,
++        index: 0,
++    }])
++}
++
+ fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>) -> Note {
+     Note::Balance {
+         key: label.to_owned(),
+@@ -37,9 +47,9 @@ fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>)
+     }
+ }
+ 
+-fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Meter {
++pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Meter {
+     Meter {
+-        key: name.to_owned(),
++        key: name.to_ascii_lowercase(),
+         name: name.to_owned(),
+         role,
+         window_secs: None,
+@@ -49,7 +59,7 @@ fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timestamp>) -> Met
+     }
+ }
+ 
+-fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
++pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
+     let mut meters = meters.into_iter();
+     AccountQuota {
+         id: Uuid::from_u128(id),
+@@ -70,7 +80,7 @@ fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> Accou
+     }
+ }
+ 
+-fn view(accounts: Vec<AccountQuota>) -> UsageView {
++pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
+     UsageView {
+         now: NOW,
+         utc_offset_secs: OFFSET,
+@@ -86,8 +96,8 @@ fn view(accounts: Vec<AccountQuota>) -> UsageView {
+ }
+ 
+ #[test]
+-fn spend_priority_sorts_positive_balances_by_expiry_then_normalized_amount() {
+-    let view = view(vec![account(
++fn spend_priority_aggregates_positive_expiring_balances_on_one_account() {
++    let budget = account(
+         1,
+         "work",
+         vec![
+@@ -98,28 +108,23 @@ fn spend_priority_sorts_positive_balances_by_expiry_then_normalized_amount() {
+             balance("Zero", 0.0, USD, Some(at(DAY))),
+             balance("Negative", -1.0, USD, Some(at(DAY))),
+             balance("Undated", 5.0, USD, None),
++            balance("payAsYouGo", 50.0, USD, Some(at(HOUR))),
+         ],
+         Vec::new(),
+-    )]);
++    );
++    let view = view(vec![budget]);
+ 
+     let rows = spend_priority_rows(&view);
+-    let found: Vec<_> = rows
+-        .iter()
+-        .map(|row| (row.kind, row.spendable.as_str(), row.deadline_at))
+-        .collect();
+-    assert_eq!(
+-        found,
+-        [
+-            (SpendKind::ExpiringBalance, "Prepaid · 100 USD", at(3 * DAY)),
+-            (
+-                SpendKind::ExpiringBalance,
+-                "Cents · 4,000 cents",
+-                at(3 * DAY)
+-            ),
+-            (SpendKind::ExpiringBalance, "Later · 1,000 USD", at(5 * DAY)),
+-        ],
+-    );
++    assert_eq!(rows.len(), 1);
++    assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
++    assert_eq!(rows[0].deadline_at, at(3 * DAY));
+     assert_eq!(rows[0].deadline, "27 Nov (in 3d 0h)");
++    for amount in ["100 USD", "4,000 cents", "1,000 USD"] {
++        assert!(rows[0].spendable.contains(amount), "{rows:?}");
++    }
++    for excluded in ["Expired", "Zero", "Negative", "Undated", "payAsYouGo"] {
++        assert!(!rows[0].spendable.contains(excluded), "{rows:?}");
++    }
+ }
+ 
+ #[test]
+@@ -200,35 +205,37 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
+         found,
+         [
+             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
+-            (at(4 * HOUR), SpendKind::ResetCredit, "mixed"),
+-            (at(4 * HOUR), SpendKind::QuotaWindow, "mixed"),
+-            (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
+-            (at(5 * HOUR), SpendKind::ResetCredit, "mixed"),
+-            (at(6 * HOUR), SpendKind::ResetCredit, "mixed"),
++            (at(9 * HOUR), SpendKind::QuotaWindow, "boundary"),
+         ],
+     );
+-    assert_eq!(rows[1].spendable, "2 ready full resets");
+-    assert_eq!(rows[4].spendable, "1 ready scoped reset");
+-    assert_eq!(rows[5].spendable, "3 ready full resets");
+-    assert_eq!(rows[2].spendable, "Weekly · 50% left");
+-    assert_eq!(rows[2].deadline, "in 4h 0m · Wed 02:37");
+-    assert_eq!(rows[3].spendable, "Ending soon · 10% left");
++    assert_eq!(rows[0].spendable, "Weekly 50% left + 6 resets + 100 USD");
++    assert_eq!(rows[0].recommendation, "Burn 50% + reset, then 100 USD");
++    assert_eq!(rows[0].recommendation_tone, Tone::Crit);
++    assert_eq!(rows[1].spendable, "Overall 50% left");
+ }
+ 
+ #[test]
+ fn spend_priority_excludes_infinity_and_prefers_usd_over_unrelated_units() {
+     let jpy = Unit::Money(Currency::new("JPY").expect("JPY"));
+-    let view = view(vec![account(
+-        1,
+-        "treasury",
+-        vec![
+-            balance("Infinite", f64::INFINITY, USD, Some(at(DAY))),
+-            balance("Yen", 120.0, jpy, Some(at(DAY))),
+-            balance("Dollars", 100.0, USD, Some(at(DAY))),
+-            balance("Credits", 1_000.0, Unit::Credits, Some(at(DAY))),
+-        ],
+-        Vec::new(),
+-    )]);
++    let view = view(
++        [
++            ("Infinite", f64::INFINITY, USD),
++            ("Yen", 120.0, jpy),
++            ("Dollars", 100.0, USD),
++            ("Credits", 1_000.0, Unit::Credits),
++        ]
++        .into_iter()
++        .enumerate()
++        .map(|(index, (label, amount, unit))| {
++            account(
++                index as u128,
++                label,
++                vec![balance(label, amount, unit, Some(at(DAY)))],
++                Vec::new(),
++            )
++        })
++        .collect(),
++    );
+ 
+     let spendable: Vec<_> = spend_priority_rows(&view)
+         .into_iter()
+@@ -237,9 +244,9 @@ fn spend_priority_excludes_infinity_and_prefers_usd_over_unrelated_units() {
+     assert_eq!(
+         spendable,
+         [
+-            "Dollars · 100 USD",
+-            "Credits · 1,000 credits",
+-            "Yen · 120 JPY",
++            "100 USD · Dollars",
++            "1,000 credits · Credits",
++            "120 JPY · Yen",
+         ],
+     );
+ }
+@@ -334,7 +341,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
+     ]);
+     let exact_rows = spend_priority_rows(&single);
+     assert_eq!(exact_rows.len(), 1);
+-    assert_eq!(exact_rows[0].spendable, "Budget · 10% left");
++    assert_eq!(exact_rows[0].spendable, "Budget 10% left");
+     assert_eq!(exact_rows[0].run, "now");
+ }
+ 
+@@ -362,10 +369,7 @@ fn spend_priority_handles_extreme_timestamps_and_leading_spaces_at_narrow_width(
+     );
+ 
+     assert_eq!(text::truncate("x", 0), "");
+-    let part = text::Part::new(
+-        format!("{}Budget", " ".repeat(34)),
+-        jackin_usage::view::Tone::Plain,
+-    );
++    let part = text::Part::new(format!("{}Budget", " ".repeat(34)), Tone::Plain);
+     let wrapped = text::wrap(vec![Span::strong("  1  ")], 5, &[part], 40);
+     assert!(wrapped.iter().all(|line| line.width() <= 40), "{wrapped:?}");
+     let shown = render::plain(&wrapped);
+@@ -408,8 +412,14 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
+         "spark_blocked",
+         Vec::new(),
+         vec![
+-            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
+-            meter("sparkWeekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
++            Meter {
++                key: "spark".to_owned(),
++                ..meter("Spark", Role::Scoped, 1.0, Some(at(2 * DAY)))
++            },
++            Meter {
++                key: "sparkWeekly".to_owned(),
++                ..meter("Spark weekly", Role::Scoped, 0.5, Some(at(DAY)))
++            },
+         ],
+     );
+     let unrelated_scope_open = account(
+@@ -417,7 +427,10 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
+         "other_scope",
+         Vec::new(),
+         vec![
+-            meter("spark", Role::Scoped, 0.5, Some(at(HOUR))),
++            Meter {
++                key: "sparkWeekly".to_owned(),
++                ..meter("Spark weekly", Role::Scoped, 0.5, Some(at(DAY)))
++            },
+             meter("3p-weekly", Role::Scoped, 1.0, Some(at(2 * DAY))),
+         ],
+     );
+@@ -436,10 +449,9 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
+     assert_eq!(
+         summary,
+         [
+-            ("other_scope", "spark · 50% left"),
+-            ("addon_open", "Extra usage · 80% left"),
+-            ("weekly_open", "Weekly · 50% left"),
+-        ],
++            ("other_scope", "Spark weekly 50% left"),
++            ("weekly_open", "Weekly 50% left")
++        ]
+     );
+ }
+ 
+@@ -523,6 +535,13 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
+                             "limit": 100.0,
+                             "resets_at": NOW.0 + HOUR,
+                         },
++                        "speech-01/weekly": {
++                            "kind": "consumption",
++                            "unit": "count",
++                            "used": 20.0,
++                            "limit": 100.0,
++                            "resets_at": NOW.0 + 2 * DAY,
++                        },
+                     }
+                 })),
+             ),
+@@ -533,7 +552,7 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
+     let minimax_view = build_from_bundle(&minimax_bundle, &ViewFilter::default(), NOW, OFFSET);
+     let minimax_rows = spend_priority_rows(&minimax_view);
+     assert_eq!(minimax_rows.len(), 1, "{minimax_rows:?}");
+-    assert_eq!(minimax_rows[0].spendable, "speech-01/interval · 75% left");
++    assert_eq!(minimax_rows[0].spendable, "speech-01/weekly 80% left");
+ }
+ 
+ #[test]
+@@ -584,7 +603,6 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
+         .map(|row| (row.account, row.rank, row.parallel_count, row.run))
+         .collect();
+     let expected = [
+-        ("first", 1, 1, "now"),
+         ("first", 1, 1, "now"),
+         ("near leader", 2, 2, "parallel (2)"),
+         ("near boundary", 2, 2, "parallel (2)"),
+@@ -603,7 +621,7 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
+ }
+ 
+ #[test]
+-fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
++fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
+     let label = "Development account with a long label and 日本語";
+     let view = view(vec![account(
+         1,
+@@ -635,12 +653,13 @@ fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
+         "└",
+         "┴",
+         "┘",
+-        "Priority",
++        "#",
+         "Provider",
+         "Account",
+         "Spendable",
+-        "Deadline",
+-        "Run",
++        "In",
++        "Date",
++        "Plan",
+     ] {
+         assert!(shown.contains(text), "{text} missing from {shown}");
+     }
+@@ -649,17 +668,19 @@ fn spend_priority_draws_a_table_at_100_columns_and_wraps_below_it() {
+         let ctx = Ctx::new(width);
+         let narrow = spend_priority_lines(&view, &ctx);
+         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
+-        assert!(narrow.len() > 2, "{narrow:?}");
++        assert_eq!(narrow.len(), 3, "{narrow:?}");
+         assert!(
+             narrow.iter().all(|line| line.width() <= ctx.columns()),
+             "{narrow:?}"
+         );
+         let shown = render::plain(&narrow);
+         assert!(!shown.contains('┌'), "{shown}");
+-        let joined = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+-        for text in [label, "Prepaid development budget", "200 USD", "now"] {
+-            assert!(joined.contains(text), "{text} missing from {shown}");
+-        }
++        assert!(narrow[1].text().contains("200 USD"), "{shown}");
++        assert!(
++            narrow[2].text().starts_with("     in 1d 0h (Wed 22:37) · "),
++            "{shown}"
++        );
++        assert!(!shown.contains("parallel"), "{shown}");
+     }
+ }
+ 
+@@ -685,3 +706,302 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
+     assert!(!details.contains("Spend first ("));
+     Ok(())
+ }
++
++#[test]
++fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near_cap_quota() {
++    let mut daily = meter("Daily", Role::Overall, 0.1, Some(at(3 * HOUR)));
++    daily.window_secs = Some(86_400);
++    let mut short = vec![daily];
++    for key in [
++        "session",
++        "general/interval",
++        "freeRequests",
++        "3p-5h",
++        "gemini-5h",
++        "spark",
++        "model/interval",
++    ] {
++        short.push(Meter {
++            key: key.to_owned(),
++            ..meter(key, Role::Overall, 0.1, Some(at(3 * HOUR)))
++        });
++    }
++    let general = |used| Meter {
++        key: "general/weekly".to_owned(),
++        ..meter("General weekly", Role::Overall, used, Some(at(4 * HOUR)))
++    };
++    let view = view(vec![
++        account(1, "short", Vec::new(), short),
++        account(
++            2,
++            "matching",
++            vec![reset("weekly", at(3 * HOUR), 2)],
++            vec![general(0.92)],
++        ),
++        account(
++            3,
++            "unrelated",
++            vec![reset("session", at(3 * HOUR), 1)],
++            vec![general(0.92)],
++        ),
++        account(
++            4,
++            "nearly full",
++            vec![reset("weekly", at(5 * HOUR), 1)],
++            vec![general(0.99)],
++        ),
++        account(
++            5,
++            "at cap",
++            vec![reset("weekly", at(6 * HOUR), 1)],
++            vec![general(1.0)],
++        ),
++        account(
++            6,
++            "separate weekly",
++            Vec::new(),
++            vec![
++                general(0.20),
++                meter("Weekly", Role::Scoped, 0.1, Some(at(DAY))),
++            ],
++        ),
++    ]);
++    let rows = spend_priority_rows(&view);
++    assert_eq!(rows.len(), 5);
++    let row = |account| {
++        rows.iter()
++            .find(|row| row.account == account)
++            .expect("eligible account")
++    };
++    assert_eq!(row("matching").spendable, "Weekly 8% left + 2 resets");
++    assert_eq!(row("matching").recommendation, "Burn 8% + claim reset");
++    assert_eq!(row("unrelated").spendable, "1 ready session reset");
++    assert_eq!(row("nearly full").spendable, "Weekly 1% left + 1 reset");
++    assert_eq!(row("at cap").spendable, "1 ready weekly reset");
++    assert_eq!(row("separate weekly").spendable, "General weekly 80% left");
++}
++
++#[test]
++fn spend_priority_plan_follows_the_neon_decision_matrix() {
++    let credit = |seconds| balance("API credit", 200.0, USD, Some(at(seconds)));
++    let cases = [
++        (
++            Some((0.18, 2 * DAY)),
++            vec![reset("weekly", at(2 * DAY), 1)],
++            "Burn 82% + claim reset",
++            Tone::Warn,
++        ),
++        (
++            Some((0.18, 4 * DAY)),
++            vec![credit(5 * DAY)],
++            "Burn 82%, then 200 USD",
++            Tone::Warn,
++        ),
++        (
++            Some((0.18, 4 * DAY)),
++            vec![credit(3 * DAY)],
++            "Use 200 USD first, weekly next",
++            Tone::Warn,
++        ),
++        (
++            Some((0.18, 4 * DAY)),
++            vec![credit(DAY)],
++            "Use 200 USD first, weekly next",
++            Tone::Crit,
++        ),
++        (
++            Some((0.01, 2 * DAY)),
++            vec![reset("weekly", at(5 * DAY), 2)],
++            "Untouched; burn weekly first",
++            Tone::Warn,
++        ),
++        (
++            Some((0.35, DAY)),
++            vec![reset("weekly", at(4 * DAY), 2)],
++            "Use or lose; reset buffer",
++            Tone::Crit,
++        ),
++        (
++            Some((0.50, 2 * DAY)),
++            vec![reset("weekly", at(5 * DAY), 2)],
++            "Burn weekly; 2 reset buffer",
++            Tone::Plain,
++        ),
++        (
++            Some((0.75, DAY)),
++            Vec::new(),
++            "Use or lose; prioritize now",
++            Tone::Crit,
++        ),
++        (
++            Some((0.50, 36 * HOUR)),
++            Vec::new(),
++            "Use or lose; prioritize now",
++            Tone::Warn,
++        ),
++        (
++            Some((0.02, 4 * DAY)),
++            Vec::new(),
++            "Untouched; route work here",
++            Tone::Plain,
++        ),
++        (
++            Some((0.30, 2 * DAY)),
++            Vec::new(),
++            "Behind pace; shift work here",
++            Tone::Warn,
++        ),
++        (
++            Some((0.85, 2 * DAY)),
++            Vec::new(),
++            "Low slack; save for bursts",
++            Tone::Dim,
++        ),
++        (
++            Some((0.55, 4 * DAY)),
++            Vec::new(),
++            "On pace; keep steady",
++            Tone::Plain,
++        ),
++        (
++            Some((0.50, 15 * DAY)),
++            Vec::new(),
++            "On pace; keep steady",
++            Tone::Dim,
++        ),
++        (
++            None,
++            vec![credit(DAY)],
++            "Use or lose; drain today",
++            Tone::Crit,
++        ),
++        (
++            None,
++            vec![credit(3 * DAY)],
++            "Expiring soon; route API",
++            Tone::Warn,
++        ),
++        (
++            None,
++            vec![credit(7 * DAY)],
++            "Spend before 1 Dec; route API",
++            Tone::Warn,
++        ),
++        (
++            None,
++            vec![credit(15 * DAY)],
++            "Long runway; route Claude spend",
++            Tone::Dim,
++        ),
++        (
++            None,
++            vec![reset("weekly", at(DAY), 1)],
++            "Claim reset today or lose it",
++            Tone::Crit,
++        ),
++        (
++            None,
++            vec![reset("weekly", at(3 * DAY), 1)],
++            "Redeem before expiry",
++            Tone::Warn,
++        ),
++        (
++            None,
++            vec![reset("weekly", at(14 * DAY), 1)],
++            "Redeem when quota hits cap",
++            Tone::Plain,
++        ),
++        (
++            None,
++            vec![reset("weekly", at(15 * DAY), 1)],
++            "Redeem when quota hits cap",
++            Tone::Dim,
++        ),
++    ];
++    for (quota, notes, expected, tone) in cases {
++        assert_plan(quota, notes, expected, tone);
++    }
++}
++
++fn assert_plan(quota: Option<(f64, i64)>, notes: Vec<Note>, plan: &str, tone: Tone) {
++    let meters = quota.map(|(used, seconds)| Meter {
++        window_secs: Some(if seconds <= 7 * DAY {
++            604_800
++        } else {
++            2_592_000
++        }),
++        ..meter("Weekly", Role::Overall, used, Some(at(seconds)))
++    });
++    let rows = spend_priority_rows(&view(vec![account(
++        1,
++        "work",
++        notes,
++        meters.into_iter().collect(),
++    )]));
++    assert_eq!(rows.len(), 1, "{plan}");
++    assert_eq!(rows[0].recommendation, plan);
++    assert_eq!(rows[0].recommendation_tone, tone, "{plan}");
++}
++
++#[test]
++fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
++    let accounts = [
++        HOUR,
++        2 * DAY,
++        4 * DAY,
++        7 * DAY,
++        9 * DAY,
++        11 * DAY,
++        13 * DAY,
++        15 * DAY,
++        17 * DAY,
++        40 * DAY,
++    ]
++    .into_iter()
++    .enumerate()
++    .map(|(index, expiry)| {
++        account(
++            index as u128,
++            &format!("account {index}"),
++            vec![balance("API credit", 100.0, USD, Some(at(expiry)))],
++            Vec::new(),
++        )
++    })
++    .collect();
++    let view = view(accounts);
++    let lines = spend_priority_lines(&view, &Ctx::new(160));
++    let shown = render::plain(&lines);
++    let rows: Vec<Vec<&str>> = shown
++        .lines()
++        .filter(|line| line.starts_with('│'))
++        .map(|line| line.split('│').collect())
++        .collect();
++    assert_eq!(rows[0][1], "  # ");
++    assert_eq!(rows[1][1], "  1 ");
++    assert_eq!(rows[10][1], " 10 ");
++    assert_eq!(rows[0][5], "     In ");
++    assert_eq!(rows[1][5], "  1h 0m ");
++    assert_eq!(rows[10][5], " 40d 0h ");
++    for date in ["Today 23:37", "Thu 22:37", "1 Dec", "3 Jan 2027"] {
++        assert!(shown.contains(date), "{shown}");
++    }
++    let narrow = spend_priority_lines(&view, &Ctx::new(99));
++    assert!(
++        narrow[1]
++            .text()
++            .starts_with("   1  Claude · account 0 · 100 USD")
++    );
++    assert_eq!(
++        narrow[2]
++            .0
++            .iter()
++            .filter(|span| matches!(span.tone, Tone::Crit | Tone::Dim))
++            .map(|span| (span.text.trim(), span.tone))
++            .collect::<Vec<_>>(),
++        [
++            ("in 1h 0m", Tone::Crit),
++            ("(Today 23:37)", Tone::Dim),
++            ("Use or lose; drain today", Tone::Crit)
++        ],
++    );
++}
+diff --git a/crates/usage/jackin-usage/tests/view/resets.rs b/crates/usage/jackin-usage/tests/view/resets.rs
+new file mode 100644
+index 00000000..4f8e2d6a
+--- /dev/null
++++ b/crates/usage/jackin-usage/tests/view/resets.rs
+@@ -0,0 +1,148 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use jackin_core::Timestamp;
++use jackin_usage::LastOutcome;
++use jackin_usage::accounts::FailureKind;
++use jackin_usage::view::render;
++use jackin_usage::view::{
++    Ctx, Note, RESETS_MIN_WIDTH, Report, ResetCredit, ResetStatus, Role, Tone, report, resets_lines,
++};
++use uuid::Uuid;
++
++use super::NOW;
++use super::priority::{account, at, meter, view};
++
++const HOUR: i64 = 3_600;
++const DAY: i64 = 24 * HOUR;
++
++fn bucket(kind: &str, status: ResetStatus, remaining: u64, expires_at: Timestamp) -> ResetCredit {
++    ResetCredit {
++        kind: kind.to_owned(),
++        status,
++        remaining,
++        expires_at,
++        index: 0,
++    }
++}
++
++#[test]
++fn limit_resets_group_and_sort_ready_and_queued_credits_for_canonical_accounts() {
++    use ResetStatus::{Queued, Ready, Unavailable};
++
++    let now = at(0);
++    let soon = at(HOUR);
++    let mut primary = account(
++        1,
++        "work",
++        vec![
++            Note::Resets(vec![
++                bucket("weekly", Queued, 7, soon),
++                bucket("weekly", Ready, 2, soon),
++                bucket("fable", Ready, 4, soon),
++                bucket("weekly", Ready, 1, at(4 * DAY)),
++                bucket("weekly", Ready, 0, soon),
++                bucket("weekly", Ready, 100, now),
++                bucket("weekly", Queued, 100, now),
++                bucket("weekly", Unavailable, 100, soon),
++            ]),
++            Note::Resets(vec![bucket("weekly", Ready, 3, soon)]),
++        ],
++        vec![meter("Weekly", Role::Overall, 0.30, Some(at(3 * HOUR)))],
++    );
++    primary.duplicates = vec![Uuid::from_u128(2)];
++    let mut duplicate = account(
++        2,
++        "work",
++        vec![Note::Resets(vec![bucket("weekly", Ready, 100, soon)])],
++        Vec::new(),
++    );
++    duplicate.duplicates = vec![primary.id];
++    let mut failed = account(
++        3,
++        "failed",
++        vec![Note::Resets(vec![bucket("weekly", Ready, 100, soon)])],
++        Vec::new(),
++    );
++    failed.outcome = LastOutcome::Failed {
++        kind: FailureKind::Authentication,
++        message: "sign in again".to_owned(),
++        failed_at: Some(NOW.0),
++        retry_at: None,
++    };
++    let view = view(vec![primary, duplicate, failed]);
++    let lines = resets_lines(&view, &Ctx::new(120));
++    assert_eq!(lines[0].text(), "Limit resets (4)");
++    assert!(lines.iter().all(|line| line.width() <= 120));
++    let cell = |row: usize, column: usize| &lines[row + 4].0[column * 3 + 1];
++    assert_eq!(lines[2].0[13].text, "   In");
++    assert_eq!(cell(0, 2).text.trim(), "Fable");
++    assert_eq!(cell(0, 3).text.trim(), "4 ready");
++    assert_eq!(cell(1, 3).text.trim(), "5 ready");
++    assert_eq!(cell(1, 3).tone, Tone::Plain);
++    assert_eq!(cell(1, 4).text, "1h 0m");
++    assert_eq!(cell(1, 4).tone, Tone::Crit);
++    assert_eq!(cell(1, 5).text.trim(), "Today 23:37");
++    assert_eq!(cell(1, 5).tone, Tone::Plain);
++    assert_eq!(cell(1, 6).text.trim(), "Burn 70% weekly before Wed 01:37");
++    assert_eq!(cell(1, 6).tone, Tone::Crit);
++    assert_eq!(cell(2, 3).text.trim(), "7 queued");
++    assert_eq!(cell(2, 6).text.trim(), "Queued behind active");
++    for column in 3..=6 {
++        assert_eq!(cell(2, column).tone, Tone::Dim);
++    }
++    assert_eq!(cell(3, 4).tone, Tone::Plain);
++    assert_eq!(cell(3, 6).text.trim(), "Hold; weekly 30% used");
++    assert_eq!(cell(3, 6).tone, Tone::Dim);
++
++    assert_eq!(RESETS_MIN_WIDTH, 120);
++    for kind in [Report::Usage, Report::Snapshot] {
++        let wide = render::plain(&report(&view, &Ctx::new(120), kind));
++        let narrow = render::plain(&report(&view, &Ctx::new(119), kind));
++        assert!(wide.contains("Limit resets (4)"), "{wide}");
++        assert!(!narrow.contains("Limit resets ("), "{narrow}");
++    }
++    let details = render::plain(&report(&view, &Ctx::new(120), Report::Details));
++    assert!(!details.contains("Limit resets ("), "{details}");
++}
++
++#[test]
++fn limit_resets_explain_session_collisions_and_later_reserves() {
++    use ResetStatus::Ready;
++
++    let view = view(vec![
++        account(
++            1,
++            "session",
++            vec![Note::Resets(vec![bucket("session", Ready, 1, at(2 * DAY))])],
++            vec![meter("Session", Role::Overall, 0.45, Some(at(2 * DAY)))],
++        ),
++        account(
++            2,
++            "cap",
++            vec![Note::Resets(vec![bucket("full", Ready, 1, at(5 * DAY))])],
++            vec![meter("Weekly", Role::Overall, 0.50, Some(at(DAY)))],
++        ),
++        account(
++            3,
++            "reserve",
++            vec![Note::Resets(vec![bucket("reset", Ready, 1, at(40 * DAY))])],
++            vec![meter("Weekly", Role::Overall, 0.25, Some(at(2 * DAY)))],
++        ),
++    ]);
++    let lines = resets_lines(&view, &Ctx::new(120));
++    let rows = &lines[4..7];
++    assert_eq!(rows[0].0[13].tone, Tone::Warn);
++    assert_eq!(
++        rows[0].0[19].text.trim(),
++        "Burn 55% session before Thu 22:37"
++    );
++    assert_eq!(rows[0].0[19].tone, Tone::Warn);
++    assert_eq!(rows[1].0[19].text.trim(), "Ready; claim at cap");
++    assert_eq!(rows[1].0[19].tone, Tone::Plain);
++    assert_eq!(rows[2].0[7].text.trim(), "Limit");
++    assert_eq!(rows[2].0[16].text.trim(), "3 Jan 2027");
++    assert_eq!(rows[2].0[16].tone, Tone::Dim);
++    assert_eq!(rows[2].0[19].text.trim(), "Reserve; 25% used");
++    assert_eq!(rows[2].0[19].tone, Tone::Dim);
++}
+diff --git a/crates/usage/jackin-usage/tests/view/width.rs b/crates/usage/jackin-usage/tests/view/width.rs
+index c89ef789..636abc1d 100644
+--- a/crates/usage/jackin-usage/tests/view/width.rs
++++ b/crates/usage/jackin-usage/tests/view/width.rs
+@@ -196,6 +196,29 @@ fn terminal_width_drives_layout_with_a_40_column_floor() {
+     assert_eq!(Ctx::new(120).columns(), 120);
+ }
+ 
++#[test]
++fn provider_and_account_headers_stop_at_140_columns() -> Result<()> {
++    let view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
++    for kind in REPORTS {
++        for (columns, expected) in [(139, 139), (140, 140), (200, 140)] {
++            let shown = text(&view, columns, kind);
++            let heading = shown
++                .lines()
++                .find(|line| line.starts_with("Claude "))
++                .ok_or("Claude heading")?;
++            let header = shown
++                .lines()
++                .find(|line| {
++                    line.starts_with("  work@example.com · Ultra ") && line.contains("fetched")
++                })
++                .ok_or("Claude account header")?;
++            assert_eq!(heading.width(), expected, "{heading}");
++            assert_eq!(header.width(), expected, "{header}");
++        }
++    }
++    Ok(())
++}
++
+ #[test]
+ fn long_note_labels_are_never_ellipsis_truncated() -> Result<()> {
+     let seeded = Seeded::new()?;
