@@ -124,7 +124,7 @@ pub fn terminal_script(
     let command = format!("{} {}", quote(path), words.join(" "));
     Ok(TerminalScript {
         file_name: format!("jackin-usage-{verb}-{}.command", Uuid::new_v4().simple()),
-        body: format!("#!/bin/sh\nrm -f -- \"$0\"\n{env}exec {command}\n"),
+        body: format!("#!/bin/sh\n/bin/rm -f -- \"$0\"\n{env}exec {command}\n"),
         display_command: format!("{env}{command}"),
     })
 }

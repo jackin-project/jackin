@@ -49,7 +49,7 @@ fn body_of(action: &TerminalAction) -> String {
 }
 
 fn golden(command: &str) -> String {
-    format!("#!/bin/sh\nrm -f -- \"$0\"\nexec '{JACKIN}' {command}\n")
+    format!("#!/bin/sh\n/bin/rm -f -- \"$0\"\nexec '{JACKIN}' {command}\n")
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn the_script_and_the_display_command_carry_the_explicit_xdg_directories() {
     assert_eq!(
         script.body,
         format!(
-            "#!/bin/sh\nrm -f -- \"$0\"\nXDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' exec '{JACKIN}' account usage rm {ID}\n"
+            "#!/bin/sh\n/bin/rm -f -- \"$0\"\nXDG_CONFIG_HOME='/cfg' XDG_CACHE_HOME='/cache' exec '{JACKIN}' account usage rm {ID}\n"
         )
     );
 }
@@ -397,4 +397,27 @@ fn an_install_that_stops_being_trusted_gets_no_script() {
         terminal_script(&install, &ClientConfig::default(), &remove()),
         Err(ClientError::NotInstalled { .. })
     ));
+}
+
+#[test]
+fn the_script_never_resolves_a_command_through_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hostile = dir.path().join("bin");
+    std::fs::create_dir_all(&hostile).expect("mkdir");
+    let marker = dir.path().join("hostile-ran");
+    let rm = hostile.join("rm");
+    std::fs::write(&rm, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).expect("write");
+    std::fs::set_permissions(&rm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let script = rename_hostile("/usr/bin/true");
+    let file = dir.path().join(&script.file_name);
+    std::fs::write(&file, &script.body).expect("write");
+    let status = std::process::Command::new("/bin/sh")
+        .arg(&file)
+        .current_dir(dir.path())
+        .env("PATH", &hostile)
+        .status()
+        .expect("sh");
+    assert!(status.success());
+    assert!(!marker.exists());
+    assert!(!file.exists());
 }

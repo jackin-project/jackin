@@ -225,3 +225,19 @@ async fn a_forwarded_credential_variable_reaches_the_child_and_unlisted_ones_sta
     assert!(!text.contains("OTHER_CUSTOM_KEY"));
     assert!(!text.contains("must-not-leak"));
 }
+
+#[tokio::test]
+async fn xdg_runtime_dir_reaches_the_child_so_the_browser_socket_can_be_found() {
+    let inherited = [(
+        OsString::from("XDG_RUNTIME_DIR"),
+        OsString::from("/run/user/7"),
+    )];
+    let program = Binary::check(std::path::Path::new("/usr/bin/env")).expect("env is trusted");
+    let child = spawn_inheriting(&program, &[], &[], &[], inherited).expect("spawn");
+    let output = child.wait_with_output().await.expect("output");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.lines()
+            .any(|line| line == "XDG_RUNTIME_DIR=/run/user/7")
+    );
+}

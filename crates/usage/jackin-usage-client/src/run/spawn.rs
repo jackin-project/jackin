@@ -20,7 +20,7 @@ const ROOT: u32 = 0;
 const WHEEL: u32 = 0;
 const ADMIN: u32 = 80;
 const SYMLINK_LIMIT: usize = 40;
-pub const ALLOWED_VARIABLES: [&str; 34] = [
+pub const ALLOWED_VARIABLES: [&str; 35] = [
     "HOME",
     "PATH",
     "TMPDIR",
@@ -31,6 +31,7 @@ pub const ALLOWED_VARIABLES: [&str; 34] = [
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
