@@ -53,6 +53,8 @@ fn provider(text: &str) -> Option<Provider> {
         .find(|candidate| candidate.as_str() == text)
 }
 
+const RETIRED_PROVIDERS: [&str; 1] = ["cursor"];
+
 fn provider_value(text: &str) -> Result<Provider, String> {
     provider(text).ok_or_else(|| {
         let names: Vec<&str> = Provider::ALL.iter().map(|p| p.as_str()).collect();
@@ -162,6 +164,7 @@ fn read_binding_map<K: Ord>(
     owner: &mut Reader<'_, '_>,
     key: &'static str,
     lookup: impl Fn(&str) -> Option<K>,
+    retired: &[&str],
 ) -> BTreeMap<K, AccountName> {
     let mut out = BTreeMap::new();
     let Some(mut map) = owner.table(key) else {
@@ -169,7 +172,9 @@ fn read_binding_map<K: Ord>(
     };
     for (name, value) in map.entries() {
         let Some(slot) = lookup(name) else {
-            map.report_unknown(name);
+            if !retired.contains(&name) {
+                map.report_unknown(name);
+            }
             continue;
         };
         if let Some(account) = map.entry_parsed(name, value, AccountName::parse, id_message) {
@@ -183,7 +188,7 @@ fn read_defaults(root: &mut Reader<'_, '_>, out: &mut BTreeMap<Provider, Account
     let Some(mut defaults) = root.table("defaults") else {
         return;
     };
-    *out = read_binding_map(&mut defaults, "accounts", provider);
+    *out = read_binding_map(&mut defaults, "accounts", provider, &RETIRED_PROVIDERS);
     defaults.finish();
 }
 
@@ -206,7 +211,12 @@ fn read_accounts(
         let Some(mut entry) = accounts.entry_table(key, value) else {
             continue;
         };
-        let provider = entry.required_parsed("provider", provider_value, |message| message);
+        let skipped = matches!(entry.value("provider"), Some(Value::String(text)) if RETIRED_PROVIDERS.contains(&text.as_str()));
+        let provider = if skipped {
+            None
+        } else {
+            entry.required_parsed("provider", provider_value, |message| message)
+        };
         let credential = read_credential(&mut entry);
         entry.finish();
         if let (Some(provider), Some(credential)) = (provider, credential) {
@@ -289,7 +299,7 @@ fn read_roles(root: &mut Reader<'_, '_>, out: &mut BTreeMap<RoleName, RoleEntry>
             continue;
         };
         let source = read_role_source(&mut entry);
-        let bindings = read_binding_map(&mut entry, "bindings", agent);
+        let bindings = read_binding_map(&mut entry, "bindings", agent, &[]);
         entry.finish();
         if let Some(source) = source {
             out.insert(name, RoleEntry { source, bindings });
@@ -341,7 +351,7 @@ fn read_workspaces(root: &mut Reader<'_, '_>, out: &mut BTreeMap<WorkspaceName, 
         let path = entry.required_parsed("path", host_path, static_message);
         let docker = entry.boolean("docker").unwrap_or(false);
         let default_role = entry.parsed("default_role", RoleName::parse, id_message);
-        let bindings = read_binding_map(&mut entry, "bindings", provider);
+        let bindings = read_binding_map(&mut entry, "bindings", provider, &RETIRED_PROVIDERS);
         let roles = read_allowed_roles(&mut entry);
         let env = entry.table("env").map(|mut table| read_env(&mut table));
         let role_env = read_role_env(&mut entry);

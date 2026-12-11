@@ -1208,3 +1208,57 @@ fn optional_config_keys_default_and_an_empty_file_is_the_empty_config() -> TestR
     assert!(entry.docker_engine.is_none());
     Ok(())
 }
+
+const RETIRED_CURSOR: &str = r#"[defaults.accounts]
+codex = "work"
+cursor = "editor"
+
+[accounts.work]
+provider = "codex"
+credential = { source = "env", var = "K" }
+
+[accounts.editor]
+provider = "cursor"
+credential = { source = "file", path = "/Users/me/cursor-token" }
+
+[workspaces.w]
+path = "/p"
+bindings = { codex = "work", cursor = "editor" }
+"#;
+
+#[test]
+fn a_config_that_still_names_the_retired_cursor_provider_loads_without_it() -> TestResult {
+    let config = Config::parse(RETIRED_CURSOR)?;
+    let names: Vec<String> = config
+        .accounts()
+        .map(|account| account.name().to_string())
+        .collect();
+    assert_eq!(names, ["work"]);
+    assert_eq!(
+        config
+            .default_account(Provider::Codex)
+            .map(ToString::to_string),
+        Some("work".to_owned())
+    );
+    assert_eq!(
+        config.workspace_accounts(&WorkspaceName::parse("w")?).len(),
+        1
+    );
+    let rendered = config.render();
+    assert!(!rendered.contains("cursor"), "{rendered}");
+    assert_eq!(Config::parse(&rendered)?, config);
+    Ok(())
+}
+
+#[test]
+fn only_the_retired_provider_names_are_tolerated() -> TestResult {
+    for text in [
+        "[defaults.accounts]\nvscode = \"x\"\n",
+        "[workspaces.w]\npath = \"/p\"\nbindings = { vscode = \"x\" }\n",
+        "[accounts.x]\nprovider = \"vscode\"\ncredential = { source = \"env\", var = \"K\" }\n",
+        "[roles.r]\nsource.path = \"/r\"\nbindings = { cursor = \"x\" }\n",
+    ] {
+        assert!(Config::parse(text).is_err(), "{text}");
+    }
+    Ok(())
+}
