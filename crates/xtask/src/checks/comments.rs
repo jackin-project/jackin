@@ -105,7 +105,13 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
                 header
             }
         }
-        FileKind::Rust | FileKind::Swift | FileKind::Toml => header,
+        FileKind::Swift => {
+            header
+                || (comment.line == 1
+                    && !comment.after_content
+                    && is_swift_tools_version(&comment.text))
+        }
+        FileKind::Rust | FileKind::Toml => header,
         FileKind::UnsupportedShebang => false,
     }
 }
@@ -204,6 +210,19 @@ fn is_license_expression(value: &str) -> bool {
         }
     }
     depth == 0 && expect == Expect::Operator
+}
+
+fn is_swift_tools_version(text: &str) -> bool {
+    text.strip_prefix("//")
+        .map(str::trim_start)
+        .and_then(|body| body.strip_prefix("swift-tools-version:"))
+        .map(str::trim)
+        .is_some_and(|version| {
+            !version.is_empty()
+                && version
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
 }
 
 fn is_directive(text: &str) -> bool {

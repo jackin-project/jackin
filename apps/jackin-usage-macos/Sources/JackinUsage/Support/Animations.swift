@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import SwiftUI
+
+enum Motion {
+    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.80)
+    static let modeSwitch = Animation.easeInOut(duration: 0.18)
+    static let navigation = Animation.easeInOut(duration: 0.25)
+}
+
+extension EnvironmentValues {
+    @Entry var reduceAnimations = false
+}
+
+extension View {
+    func reduceAnimationsWhenRequested() -> some View {
+        modifier(ReduceAnimationsModifier())
+    }
+
+    func animationReduction(_ enabled: Bool) -> some View {
+        modifier(AnimationReductionModifier(enabled: enabled))
+    }
+}
+
+private struct ReduceAnimationsModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+    func body(content: Content) -> some View {
+        content.animationReduction(systemReduceMotion)
+    }
+}
+
+private struct AnimationReductionModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.reduceAnimations, enabled)
+            .transaction { transaction in
+                guard enabled else { return }
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+    }
+}
+
+struct MotionAwareProgressView: View {
+    var controlSize: ControlSize = .small
+
+    @Environment(\.reduceAnimations) private var reduceAnimations
+
+    @ViewBuilder
+    var body: some View {
+        if reduceAnimations {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 12, height: 12)
+        } else {
+            ProgressView()
+                .controlSize(controlSize)
+        }
+    }
+}

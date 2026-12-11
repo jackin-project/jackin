@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import AppKit
+import SwiftUI
+import XCTest
+@testable import JackinUsage
+
+@MainActor
+final class ShareCardRendererTests: XCTestCase {
+    private func cards(label: String?, concealment: AccountConcealment) throws -> [NSBitmapImageRep] {
+        var provider = MockData.claude
+        provider.accountLabel = label
+        let lines = MockData.descriptors(for: provider.id).map { descriptor in
+            let data = descriptor.key == "session" ? WidgetData(title: "Session", kind: .percent, used: 95, limit: 100) : descriptor.sample
+            return DashboardLine(descriptor: descriptor, data: data)
+        }
+        let family = DashboardFamily(id: provider.id, provider: provider, accounts: [DashboardAccount(provider: provider, lines: lines)])
+        return try [
+            AnyView(ShareCardView(family: family, appearance: .light, concealment: concealment)),
+        ].map { try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: $0)))) }
+    }
+
+    func testWithTheSettingOffACopiedCardLeavesAnEmailOutAndPrintsACustomName() throws {
+        let email = try XCTUnwrap(cards(label: "private@example.com", concealment: .emails).first)
+        let unnamed = try XCTUnwrap(cards(label: nil, concealment: .emails).first)
+        let named = try XCTUnwrap(cards(label: "Sunstory Studio", concealment: .emails).first)
+        XCTAssertEqual(email.pixelsHigh, unnamed.pixelsHigh, "the email's caption is left out")
+        XCTAssertGreaterThan(named.pixelsHigh, email.pixelsHigh)
+        XCTAssertFalse(try recognizedText(in: try XCTUnwrap(email.cgImage)).lowercased().contains("example"))
+        XCTAssertTrue(try recognizedText(in: try XCTUnwrap(named.cgImage)).lowercased().contains("sunstory"))
+    }
+
+    func testWithTheSettingOnCopiedCardsBlurEveryAccountNameInItsRow() throws {
+        let unnamed = try cards(label: nil, concealment: .accounts)
+        for label in ["private@example.com", "Sunstory Studio"] {
+            for (card, plain) in zip(try cards(label: label, concealment: .accounts), unnamed) {
+                let text = try recognizedText(in: try XCTUnwrap(card.cgImage)).lowercased()
+                for word in label.lowercased().split(whereSeparator: { "@. ".contains($0) }) where word.count > 3 {
+                    XCTAssertFalse(text.contains(word), "\(label) reads: \(text)")
+                }
+                XCTAssertTrue(text.contains("session"), text)
+                XCTAssertGreaterThanOrEqual(card.pixelsHigh, plain.pixelsHigh, "the name keeps its row, blurred")
+            }
+        }
+    }
+
+    func testThePanelBlursEveryAccountNameOnlyWhileConcealing() throws {
+        func reads(_ label: String, concealing: Bool) throws -> String {
+            let row = AccountListRow(provider: Provider(id: "codex@1", kind: .codex, accountLabel: label), grip: { EmptyView() })
+                .frame(width: ShareCardView.width)
+                .background(.white)
+                .environment(\.colorScheme, .light)
+                .environment(\.accountConcealment, concealing ? .accounts : .off)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: row))))
+            return try recognizedText(in: try XCTUnwrap(bitmap.cgImage)).lowercased()
+        }
+
+        for (label, word) in [("private@example.com", "example"), ("Sunstory Studio", "sunstory")] {
+            XCTAssertTrue(try reads(label, concealing: false).contains(word), "nothing blurs without a capture")
+            let concealed = try reads(label, concealing: true)
+            XCTAssertFalse(concealed.contains(word), concealed)
+            XCTAssertTrue(concealed.contains("codex"), "the provider's name stays readable: \(concealed)")
+        }
+    }
+
+    func testEveryShareImageEndsInATintedBandWithTheTagline() throws {
+        let provider = MockData.claude
+        let lines = MockData.descriptors(for: provider.id).map { DashboardLine(descriptor: $0, data: $0.sample) }
+        let family = DashboardFamily(id: provider.id, provider: provider, accounts: [DashboardAccount(provider: provider, lines: lines)])
+
+        for appearance in [ColorScheme.light, .dark] {
+            let cards: [(String, AnyView)] = [
+                ("account", AnyView(ShareCardView(family: family, appearance: appearance))),
+            ]
+            for (name, card) in cards {
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ShareCardRenderer.png(for: card))))
+                let body = try rgb(bitmap, x: 2, y: 2)
+                let band = try rgb(bitmap, x: 2, y: bitmap.pixelsHigh - 2)
+                XCTAssertNotEqual(band, body, "\(name) \(appearance): the footer has no band of its own")
+
+                let text = try recognizedText(in: try XCTUnwrap(bitmap.cgImage)).lowercased()
+                XCTAssertTrue(text.contains("limits at a glance"), "\(name) \(appearance) reads: \(text)")
+                XCTAssertFalse(text.contains("monitor your"), "\(name) \(appearance) reads: \(text)")
+            }
+        }
+    }
+
+    private func rgb(_ bitmap: NSBitmapImageRep, x: Int, y: Int) throws -> [Int] {
+        let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+        return [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
+    }
+
+    private func recognizedText(in image: CGImage) throws -> String {
+        try recognizedLines(in: image).joined(separator: "\n")
+    }
+}

@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import Foundation
+
+struct WidgetData: Hashable {
+    static let noDataValue = "—"
+    static let noDataDetail = String(localized: "No data")
+    static let rolledOverTooltip = String(localized: "This window reset after the last read; refresh to update")
+
+    var title: String
+    let kind: MetricKind
+    var currencyCode: String?
+    let used: Double
+    var limit: Double?
+    var displayMode: WidgetDisplayMode = .used
+    var priorityLimits: PriorityLimits = .standard
+    var resetDisplayMode: ResetDisplayMode = .relative
+    var resetsAt: Date?
+    var expiriesAt: [Date] = []
+    var showsResetExpiries: Bool = false
+    var periodDurationMs: Int?
+    var valueTextOverride: String?
+    var unboundedValueWord: String?
+    var hasData: Bool = true
+    var values: [MetricValue] = []
+    var startsOnFirstUse = false
+    var showsPaceMarks = true
+    var isRolledOver = false
+
+    var isBounded: Bool { limit != nil }
+
+    func reading(values: [MetricValue], expiriesAt: [Date] = []) -> WidgetData {
+        var data = self
+        data.values = values
+        data.limit = nil
+        data.expiriesAt = expiriesAt
+        data.hasData = !values.isEmpty
+        return data
+    }
+
+    var hasMeterStyleToggle: Bool {
+        hasData && isBounded && valueTextOverride == nil
+    }
+
+    var displayedValue: Double {
+        guard displayMode == .remaining, let limit else { return used }
+        return max(0, limit - used)
+    }
+
+    var fraction: Double {
+        guard let limit, limit > 0 else { return 0 }
+        return min(max(roundedDisplayValue / limit, 0), 1)
+    }
+
+    var remainingFraction: Double {
+        guard let limit, limit > 0 else { return 0 }
+        return min(max((limit - used) / limit, 0), 1)
+    }
+
+    enum MeterSeverity: Hashable {
+        case normal, warning, critical
+    }
+
+    var severity: MeterSeverity {
+        guard hasData, let limit, limit > 0 else { return .normal }
+        let percentLeft = Int((remainingFraction * 100).rounded())
+        if percentLeft <= priorityLimits.critical { return .critical }
+        return percentLeft <= priorityLimits.warning ? .warning : .normal
+    }
+
+    enum MeterState: Hashable {
+        case noData
+        case spent
+        case runningOut
+        case closeToLimit
+        case healthy
+        case unpaced
+    }
+
+    private var roundedDisplayValue: Double {
+        roundedAtDisplayPrecision(displayedValue)
+    }
+
+    private func roundedAtDisplayPrecision(_ value: Double) -> Double {
+        (value * kind.displaySteps).rounded() / kind.displaySteps
+    }
+
+    var valueText: String {
+        guard hasData else { return Self.noDataValue }
+        if let valueTextOverride { return valueTextOverride }
+        if let first = values.first {
+            return MetricFormatter.number(first.number, kind: first.kind, style: .row, currencyCode: first.currencyCode)
+        }
+        return format(displayedValue)
+    }
+
+    var menuBarValue: String {
+        guard hasData else { return Self.noDataValue }
+        if let valueTextOverride { return valueTextOverride }
+        if let first = values.first {
+            return MetricFormatter.number(first.number, kind: first.kind, style: .tray, currencyCode: first.currencyCode)
+        }
+        if kind == .percent, let limit, limit > 0 {
+            return MetricFormatter.number(displayedValue / limit * 100, kind: .percent, style: .tray)
+        }
+        return MetricFormatter.number(displayedValue, kind: kind, style: .tray, currencyCode: currencyCode)
+    }
+
+    var unboundedDetail: String {
+        unboundedFigures.joined(separator: " · ")
+    }
+
+    var unboundedFigures: [String] {
+        guard hasData else { return [Self.noDataDetail] }
+        if let valueTextOverride { return [valueTextOverride] }
+        if values.count == 1, let word = unboundedValueWord {
+            return ["\(MetricFormatter.number(values[0].number, kind: values[0].kind, style: .row, currencyCode: values[0].currencyCode)) \(word)"]
+        }
+        if !values.isEmpty {
+            let hasDollars = values.contains { $0.kind == .dollars }
+            return values.filter { !hasDollars || $0.label != "credits" }.map { MetricFormatter.string(for: $0, style: .row) }
+        }
+        return ["\(valueText) \(unboundedValueWord ?? displayMode.label.lowercased())"]
+    }
+
+    static let expiryWarningWindow: TimeInterval = 7 * 24 * 60 * 60
+    static let expiryCriticalWindow: TimeInterval = 48 * 60 * 60
+
+    static func expirySeverity(secondsRemaining: TimeInterval) -> MeterSeverity {
+        if secondsRemaining <= expiryCriticalWindow { return .critical }
+        if secondsRemaining <= expiryWarningWindow { return .warning }
+        return .normal
+    }
+
+    func expirySeverity(now: Date) -> MeterSeverity {
+        guard hasData, let soonest = expiriesAt.min() else { return .normal }
+        return Self.expirySeverity(secondsRemaining: soonest.timeIntervalSince(now))
+    }
+
+    var resetCreditCount: Int {
+        Int((values.first?.number ?? 0).rounded(.down))
+    }
+
+    private func format(_ value: Double) -> String {
+        MetricFormatter.number(value, kind: kind, style: .row, currencyCode: currencyCode)
+    }
+}
+
+extension WidgetData {
+    private var paceContext: (limit: Double, resetsAt: Date, period: TimeInterval)? {
+        guard hasData, let limit, limit > 0, let resetsAt,
+              let periodDurationMs, periodDurationMs > 0 else { return nil }
+        return (limit, resetsAt, TimeInterval(periodDurationMs) / 1000)
+    }
+
+    var isSpent: Bool {
+        guard hasData, let limit, limit > 0 else { return false }
+        return roundedAtDisplayPrecision(limit - used) <= 0
+    }
+
+    func meterState(now: Date) -> MeterState {
+        guard hasData, let limit, limit > 0 else { return hasData ? .unpaced : .noData }
+        if isSpent { return .spent }
+        guard let pace = pace(now: now) else { return .unpaced }
+        switch pace.status {
+        case .ahead:
+            return .healthy
+        case .onTrack:
+            let spare = Int(((1 - pace.projectedFraction) * 100).rounded())
+            return spare >= 1 ? .closeToLimit : .runningOut
+        case .behind:
+            return .runningOut
+        }
+    }
+
+    func paceTooltip(now: Date) -> String? {
+        if isSpent { return String(localized: "Limit reached") }
+        guard let pace = pace(now: now) else { return nil }
+        let percent = { (share: Double) in Int((share * 100).rounded()) }
+        switch pace.status {
+        case .ahead: return String(localized: "~\(percent(1 - pace.projectedFraction))% left at reset")
+        case .onTrack: return String(localized: "~\(percent(pace.projectedFraction))% used at reset")
+        case .behind: return String(localized: "~\(max(1, percent(pace.projectedFraction - 1)))% over limit at reset")
+        }
+    }
+
+    private func pace(now: Date) -> (status: Pace.Status, projectedFraction: Double)? {
+        guard !isFreshSessionWindow, let ctx = paceContext,
+              let result = Pace.evaluate(used: used, limit: ctx.limit, resetsAt: ctx.resetsAt,
+                                         periodDuration: ctx.period, now: now)
+        else { return nil }
+        guard result.status == .ahead || used / ctx.limit >= 0.05 else { return nil }
+        return (result.status, result.projectedUsage / ctx.limit)
+    }
+
+    func paceMark(now: Date) -> Double? {
+        guard showsPaceMarks, let ctx = paceContext, roundedAtDisplayPrecision(ctx.limit - used) > 0, !isFreshSessionWindow,
+              let share = Pace.elapsedShare(resetsAt: ctx.resetsAt, periodDuration: ctx.period, now: now) else { return nil }
+        return displayMode == .remaining ? 1 - share : share
+    }
+
+    func runway(now: Date) -> TimeInterval? {
+        guard let pace = pace(now: now), let ctx = paceContext else { return nil }
+        return max(0, 1 - used / ctx.limit) * ctx.period / pace.projectedFraction
+    }
+
+    var isFreshSessionWindow: Bool {
+        startsOnFirstUse && hasData && limit != nil && used <= 0 && resetsAt == nil
+    }
+}
