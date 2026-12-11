@@ -18,7 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::locate::{ClientConfig, Install, LoginEnv, xdg_env};
 use crate::{
-    AccountDetails, AccountId, ClientError, ProviderId, Snapshot, decode_details, decode_snapshot,
+    AccountDetails, AccountId, ClientError, CredentialVariable, ProviderId, Snapshot,
+    decode_details, decode_snapshot,
 };
 
 mod spawn;
@@ -44,6 +45,7 @@ pub(crate) struct Spec {
     pub(crate) program: Binary,
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(&'static str, OsString)>,
+    pub(crate) forward: Vec<CredentialVariable>,
     pub(crate) timeout: Duration,
     pub(crate) grace: Duration,
     pub(crate) stdout_cap: usize,
@@ -56,6 +58,7 @@ impl Spec {
             program,
             args,
             env: Vec::new(),
+            forward: Vec::new(),
             timeout,
             grace: GRACE,
             stdout_cap: STDOUT_CAP,
@@ -225,7 +228,7 @@ pub(crate) async fn run(spec: &Spec, cancel: &CancellationToken) -> Result<Outpu
     if cancel.is_cancelled() {
         return Err(ClientError::Cancelled);
     }
-    let mut child = spawn::spawn(&spec.program, &spec.args, &spec.env)?;
+    let mut child = spawn::spawn(&spec.program, &spec.args, &spec.env, &spec.forward)?;
     let pgid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -339,6 +342,7 @@ pub(crate) fn spec(
 ) -> Spec {
     let mut spec = Spec::new(install.binary().clone(), args, timeout);
     spec.env = overlay(install.login(), config);
+    spec.forward.clone_from(&config.credential_variables);
     spec
 }
 

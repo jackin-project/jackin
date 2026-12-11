@@ -155,6 +155,7 @@ async fn explicit_xdg_with_a_known_binary_leaves_the_login_shell_alone() {
         binary_override: None,
         xdg_config_home: Some(root.path().join("config")),
         xdg_cache_home: Some(root.path().join("cache")),
+        ..ClientConfig::default()
     };
     let install = find(&environment(&[&known], shell), &config)
         .await

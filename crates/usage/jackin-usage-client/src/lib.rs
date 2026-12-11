@@ -8,6 +8,7 @@ mod label;
 mod locate;
 mod model;
 mod run;
+mod variable;
 mod wire;
 
 pub use action::{TerminalAction, TerminalScript, terminal_script};
@@ -23,5 +24,6 @@ pub use model::*;
 pub use run::ALLOWED_VARIABLES;
 pub use run::{RefreshScope, read_details, read_overview, refresh};
 pub use tokio_util::sync::CancellationToken;
+pub use variable::CredentialVariable;
 
 pub const SUPPORTED_SCHEMA: u32 = 3;

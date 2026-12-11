@@ -22,6 +22,7 @@ fn config(root: &Path) -> ClientConfig {
         binary_override: Some(sandboxed(root)),
         xdg_config_home: Some(root.join("config")),
         xdg_cache_home: Some(root.join("cache")),
+        ..ClientConfig::default()
     }
 }
 

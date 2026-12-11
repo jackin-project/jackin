@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Binary, STDERR_CAP, Spec, Survivors, Unusable, run};
 use crate::locate::{ClientConfig, Install, LoginEnv};
-use crate::{ClientError, read_overview};
+use crate::{ClientError, CredentialVariable, read_overview};
 
 const SHORT: Duration = Duration::from_secs(3);
 const BOUND: Duration = Duration::from_secs(20);
@@ -686,4 +686,41 @@ mod acl {
         grant(&tool, "group:admin allow write");
         Binary::check(&tool).expect("read grant and admin write grant");
     }
+}
+
+#[tokio::test]
+async fn the_credential_variables_of_the_config_reach_the_run_and_nothing_else_does() {
+    assert_eq!(
+        std::env::var("NEXTEST").as_deref(),
+        Ok("1"),
+        "run the tests with cargo nextest"
+    );
+    let install = Install::fixture(
+        "/usr/bin/env",
+        LoginEnv::Probed {
+            xdg_config: None,
+            xdg_cache: None,
+        },
+    );
+    let printed = |config: ClientConfig| {
+        let install = install.clone();
+        async move {
+            let output = run(
+                &super::spec(&install, &config, Vec::new(), SHORT),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("output");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+    };
+    let closed = printed(ClientConfig::default()).await;
+    assert!(!closed.lines().any(|line| line.starts_with("NEXTEST=")));
+    let open = printed(ClientConfig {
+        credential_variables: vec![CredentialVariable::parse("NEXTEST").expect("name")],
+        ..ClientConfig::default()
+    })
+    .await;
+    assert!(open.lines().any(|line| line == "NEXTEST=1"));
+    assert!(!open.lines().any(|line| line.starts_with("NEXTEST_RUN_ID=")));
 }

@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 
 use super::{ALLOWED_VARIABLES, Binary, Entry, Kind, distrust, spawn_inheriting, trusted_group};
+use crate::CredentialVariable;
 
 const ME: u32 = 501;
 const OTHER: u32 = 502;
@@ -187,7 +188,7 @@ async fn only_the_allowlisted_variables_of_the_caller_reach_the_child() {
             (OsString::from("LC_ALL"), OsString::from("C")),
         ]);
     let program = Binary::check(std::path::Path::new("/usr/bin/env")).expect("env is trusted");
-    let child = spawn_inheriting(&program, &[], &[], inherited).expect("spawn");
+    let child = spawn_inheriting(&program, &[], &[], &[], inherited).expect("spawn");
     let output = child.wait_with_output().await.expect("output");
     let text = String::from_utf8_lossy(&output.stdout);
     for key in ALLOWED_VARIABLES {
@@ -198,4 +199,29 @@ async fn only_the_allowlisted_variables_of_the_caller_reach_the_child() {
     }
     assert!(text.lines().any(|line| line == "LC_ALL=C"));
     assert!(!text.contains("JACKIN_SECRET_TOKEN"));
+}
+
+#[tokio::test]
+async fn a_forwarded_credential_variable_reaches_the_child_and_unlisted_ones_stay_out() {
+    let inherited = [
+        ("MY_CUSTOM_KEY", "forwarded-secret"),
+        ("OTHER_CUSTOM_KEY", "must-not-leak"),
+        ("ANTHROPIC_API_KEY", "default-secret"),
+    ]
+    .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    let forward = [CredentialVariable::parse("MY_CUSTOM_KEY").expect("name")];
+    let program = Binary::check(std::path::Path::new("/usr/bin/env")).expect("env is trusted");
+    let child = spawn_inheriting(&program, &[], &[], &forward, inherited).expect("spawn");
+    let output = child.wait_with_output().await.expect("output");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.lines()
+            .any(|line| line == "MY_CUSTOM_KEY=forwarded-secret")
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "ANTHROPIC_API_KEY=default-secret")
+    );
+    assert!(!text.contains("OTHER_CUSTOM_KEY"));
+    assert!(!text.contains("must-not-leak"));
 }

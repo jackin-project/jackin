@@ -68,6 +68,8 @@ pub enum ClientError {
     RefreshInFlight,
     #[error("invalid usage action: {}", plain(.detail))]
     InvalidAction { detail: String },
+    #[error("invalid credential variable: {}", plain(.detail))]
+    InvalidCredentialVariable { detail: String },
     #[error("internal client error: {}", plain(.detail))]
     Internal { detail: String },
 }

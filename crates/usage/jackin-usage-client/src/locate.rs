@@ -6,7 +6,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::run::{Binary, PROBE_TIMEOUT, Spec, Unusable, overlay, read_overview, run, sanitise};
-use crate::{ClientError, SUPPORTED_SCHEMA};
+use crate::{ClientError, CredentialVariable, SUPPORTED_SCHEMA};
 
 mod login;
 
@@ -21,6 +21,7 @@ pub struct ClientConfig {
     pub binary_override: Option<PathBuf>,
     pub xdg_config_home: Option<PathBuf>,
     pub xdg_cache_home: Option<PathBuf>,
+    pub credential_variables: Vec<CredentialVariable>,
 }
 
 pub(crate) fn require_absolute(setting: &'static str, path: &Path) -> Result<(), ClientError> {

@@ -10,7 +10,7 @@ use std::process::Stdio;
 use rustix::process::geteuid;
 use tokio::process::{Child, Command};
 
-use crate::ClientError;
+use crate::{ClientError, CredentialVariable};
 
 const GROUP_WRITE: u32 = 0o020;
 const OTHERS_WRITE: u32 = 0o002;
@@ -283,9 +283,12 @@ impl Binary {
     }
 }
 
-fn kept(key: &OsStr) -> bool {
-    key.to_str()
-        .is_some_and(|key| ALLOWED_VARIABLES.contains(&key) || key.starts_with("LC_"))
+fn kept(key: &OsStr, forward: &[CredentialVariable]) -> bool {
+    key.to_str().is_some_and(|key| {
+        ALLOWED_VARIABLES.contains(&key)
+            || key.starts_with("LC_")
+            || forward.iter().any(|variable| variable.as_str() == key)
+    })
 }
 
 fn spawn_error(program: &Binary, error: &io::Error) -> ClientError {
@@ -307,14 +310,16 @@ pub(crate) fn spawn(
     binary: &Binary,
     args: &[String],
     env: &[(&'static str, OsString)],
+    forward: &[CredentialVariable],
 ) -> Result<Child, ClientError> {
-    spawn_inheriting(binary, args, env, std::env::vars_os())
+    spawn_inheriting(binary, args, env, forward, std::env::vars_os())
 }
 
 fn spawn_inheriting(
     binary: &Binary,
     args: &[String],
     env: &[(&'static str, OsString)],
+    forward: &[CredentialVariable],
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Result<Child, ClientError> {
     let binary = binary.recheck()?;
@@ -327,7 +332,7 @@ fn spawn_inheriting(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    for (key, value) in inherited.into_iter().filter(|(key, _)| kept(key)) {
+    for (key, value) in inherited.into_iter().filter(|(key, _)| kept(key, forward)) {
         command.env(key, value);
     }
     command.env("NO_COLOR", "1");
