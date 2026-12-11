@@ -164,6 +164,7 @@ extension QuietWindowTestCase {
 @MainActor
 func accessibilityNodes(in element: Any) -> [NSObject] {
     guard let node = element as? NSObject else { return [] }
+    guard node.value(forKey: "accessibilityRole") as? String != NSAccessibility.Role.textField.rawValue else { return [node] }
     return [node] + (node.value(forKey: "accessibilityChildren") as? [Any] ?? []).flatMap(accessibilityNodes)
 }
 
