@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
 
+use crate::label::{display_label, shown};
 use crate::model::{
     Account, AccountDetails, AccountId, AccountUsage, Acquisition, Amount, Balance, CatalogEntry,
     CatalogStatus, Consumption, FailureKind, Freshness, History, Number, Offer, Outcome,
@@ -87,7 +88,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
     Ok(Account {
         id: AccountId::new(wire.account.id),
         provider: ProviderId::parse(&wire.account.provider)?,
-        label: wire.account.label,
+        label: display_label(&wire.account.label),
         acquisition: Acquisition::from_wire(&wire.acquisition),
         freshness: Freshness::from_wire(&wire.freshness),
         stale: wire.stale,
@@ -204,7 +205,7 @@ fn reading(wire: wire::Reading) -> Decoded<Reading> {
         wire::Kind::Offer => Reading::Offer(Offer {
             unit: wire.unit,
             state: wire.state,
-            label: wire.label,
+            label: wire.label.as_deref().and_then(shown),
             detail: wire.detail,
             value: number_opt(wire.value)?,
             expires_at: expiries(wire.expires_at),
@@ -221,7 +222,7 @@ fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
         urgency: UrgencyTier::from_wire(&wire.urgency),
         kind: SpendKind::from_wire(&wire.kind),
         provider_name: wire.provider,
-        account_label: wire.account,
+        account_label: display_label(&wire.account),
         spendable: wire.spendable,
         deadline: wire.deadline,
         deadline_at: seconds(wire.deadline_at),
