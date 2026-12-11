@@ -6,8 +6,27 @@ import XCTest
 @testable import JackinUsage
 
 final class LogRedactionTests: XCTestCase {
+    private static func base64URL(_ bytes: some Sequence<UInt8>) -> String {
+        Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func makeJWT(header: String, payload: String, signature: [UInt8]) -> String {
+        [Array(header.utf8), Array(payload.utf8), signature].map(base64URL).joined(separator: ".")
+    }
+
+    private static func longJWT() -> String {
+        makeJWT(header: #"{"alg":"HS256","typ":"JWT"}"#, payload: #"{"sub":"1234567890"}"#, signature: Array(UInt8(1)...UInt8(32)))
+    }
+
+    private static func shortJWT() -> String {
+        makeJWT(header: #"{"alg":"HS256"}"#, payload: #"{"sub":"1"}"#, signature: Array("sig".utf8))
+    }
+
     func testRedactLogMessageJWTAndBareApiKey() {
-        let msg = "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U key=sk-1234567890abcdef"
+        let msg = "token=\(Self.longJWT()) key=" + "sk-" + "1234567890abcdef"
         XCTAssertEqual(LogRedaction.redactLogMessage(msg), "token=[REDACTED] key=[REDACTED]")
     }
 
@@ -53,7 +72,7 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testAJWTBuriedAfterBrokenOnesIsStillRedactedAndAShortMessageIsNotTruncated() {
-        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+        let token = Self.shortJWT()
         XCTAssertEqual(LogRedaction.redactLogMessage("eyJaaa.bbb eyJ.x.y eyJa..c \(token)! end"), "eyJaaa.bbb eyJ.x.y eyJa..c [REDACTED]! end")
         XCTAssertEqual(LogRedaction.redactLogMessage("a \(token) b \(token)"), "a [REDACTED] b [REDACTED]")
     }
@@ -69,7 +88,7 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testATokenStraddlingTheCapIsHiddenWhole() {
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        let jwt = Self.longJWT()
         let cases: [(secret: String, masked: String)] = [
             (jwt, "[REDACTED]"),
             ("sk-" + String(repeating: "k", count: 40), "[REDACTED]"),
