@@ -180,6 +180,7 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   id: PROVIDER_IDS,
   name: PROVIDER_NAMES,
   plan: [
+    "Enterprise",
     "GLM Coding Max",
     "Go Plus",
     "Google AI Ultra",
@@ -187,6 +188,8 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
     "Pay-as-you-go",
     "Pro 200",
     "SuperGrok Heavy",
+    "Team",
+    "Team 5x",
     "Ultra",
     "max",
   ],
@@ -248,6 +251,7 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   today: "amount",
   thisWeek: "amount",
   thisMonth: "amount",
+  prior30Days: "amount",
   schema: "small",
   generated_at: "timestamp",
   fetched_at: "timestamp",
@@ -275,6 +279,8 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   hubs_failed: "small",
   observedDays: "days",
   expectedDays: "days",
+  observed_days: "days",
+  expected_days: "days",
   exponent: "exponent",
   usd: "amount",
   required_pct_per_hour: "round2",
@@ -326,7 +332,6 @@ const EXTRA_FIELDS: Extras = {
   authMethod: "text",
   auto_renew: "bool",
   claw_enabled: "bool",
-  key_type: "text",
   model: "text",
   oldest_reset_at: "timestamp",
   period_start: "timestamp",
@@ -1145,7 +1150,9 @@ function keepsConstant(rules: Rules, role: Role, text: string): boolean {
       return numericText(text);
     case "value":
       return (
-        role.values?.has(text) === true || rules.vocab.get(role.field)?.has(text) === true
+        (role.field === "as_of" && isDay(text)) ||
+        role.values?.has(text) === true ||
+        rules.vocab.get(role.field)?.has(text) === true
       );
     case "key":
       switch (role.kind) {

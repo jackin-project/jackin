@@ -97,6 +97,58 @@
       ],
       "type": "string"
     },
+    "Activity": {
+      "properties": {
+        "as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "days": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Range"
+          },
+          "type": "object"
+        },
+        "expected_days": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_days": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "prior30Days": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Num"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "yesterday": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Catalog": {
       "properties": {
         "account_count": {
@@ -177,6 +229,22 @@
       },
       "required": [
         "generated_at"
+      ],
+      "type": "object"
+    },
+    "ExtraUsageCap": {
+      "properties": {
+        "limit": {
+          "format": "double",
+          "type": "number"
+        },
+        "unit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "unit"
       ],
       "type": "object"
     },
@@ -433,6 +501,13 @@
         }
       },
       "type": "object"
+    },
+    "KeyType": {
+      "enum": [
+        "standard",
+        "management"
+      ],
+      "type": "string"
     },
     "Kind": {
       "enum": [
@@ -883,6 +958,26 @@
     },
     "Usage": {
       "properties": {
+        "activity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Activity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extraUsageCap": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExtraUsageCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "history": {
           "anyOf": [
             {
@@ -891,6 +986,22 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "key_type": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/KeyType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
           ]
         },
         "period_spend": {

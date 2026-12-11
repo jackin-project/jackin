@@ -1655,3 +1655,213 @@ test("check accepts a vocabulary resource key with a placeholder uuid suffix", a
   );
   expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
 }, SLOW);
+
+test("details activity, extraUsageCap, key_type and notice pass check and reject leaks", async () => {
+  const validUsage = {
+    resources: {},
+    notice: "text-1",
+    key_type: "management",
+    extraUsageCap: { limit: 75.5, unit: "usd" },
+    activity: {
+      expected_days: 30,
+      observed_days: 15,
+      as_of: "2026-12-10",
+      days: {
+        "2026-12-10": {
+          observedDays: 1,
+          expectedDays: 1,
+          totals: { tokens: 100, spend: "1.25" },
+          by_model: { "key-1": { tokens: 100, spend: "1.25" } },
+        },
+      },
+      yesterday: {
+        observedDays: 1,
+        expectedDays: 1,
+        totals: { tokens: 50, spend: "0.50" },
+        by_model: { "key-2": { tokens: 50 } },
+      },
+      prior30Days: { tokens: 900, spend: "12.50" },
+    },
+  };
+  expect(await checkDoc(documentWith({}, { usage: validUsage }))).toMatchObject({
+    code: 0,
+    stderr: "",
+  });
+
+  for (const goodDate of ["2020-01-01", "2100-01-01"]) {
+    const doc = documentWith({}, { usage: { resources: {}, activity: { as_of: goodDate } } });
+    expect(await checkDoc(doc)).toMatchObject({ code: 0, stderr: "" });
+  }
+  expect(
+    await checkDoc(documentWith({}, { usage: { resources: {}, key_type: "standard" } })),
+  ).toMatchObject({ code: 0, stderr: "" });
+
+  const invalidCases: readonly [string, unknown][] = [
+    [
+      "expected_days over max",
+      { resources: {}, activity: { expected_days: 3661 } },
+    ],
+    [
+      "observed_days negative",
+      { resources: {}, activity: { observed_days: -1 } },
+    ],
+    [
+      "expected_days fractional",
+      { resources: {}, activity: { expected_days: 1.5 } },
+    ],
+    [
+      "expected_days 16-digit",
+      { resources: {}, activity: { expected_days: 1234567890123456 } },
+    ],
+    [
+      "extraUsageCap.limit negative",
+      { resources: {}, extraUsageCap: { limit: -1, unit: "usd" } },
+    ],
+    [
+      "extraUsageCap.limit 16-digit",
+      { resources: {}, extraUsageCap: { limit: 1234567890123456, unit: "usd" } },
+    ],
+    [
+      "extraUsageCap.unit secret",
+      { resources: {}, extraUsageCap: { limit: 50, unit: REAL_EMAIL } },
+    ],
+    [
+      "prior30Days over cap",
+      { resources: {}, activity: { prior30Days: { spend: "1234567890123" } } },
+    ],
+    [
+      "prior30Days negative",
+      { resources: {}, activity: { prior30Days: { spend: "-5" } } },
+    ],
+    [
+      "prior30Days huge exponent",
+      { resources: {}, activity: { prior30Days: { spend: "1e999" } } },
+    ],
+    [
+      "prior30Days unknown key",
+      { resources: {}, activity: { prior30Days: { secretMetric: 10 } } },
+    ],
+    [
+      "as_of before 2020",
+      { resources: {}, activity: { as_of: "2019-12-31" } },
+    ],
+    [
+      "as_of invalid feb 30",
+      { resources: {}, activity: { as_of: "2026-02-30" } },
+    ],
+    [
+      "as_of after 2100",
+      { resources: {}, activity: { as_of: "2100-01-02" } },
+    ],
+    [
+      "as_of email",
+      { resources: {}, activity: { as_of: REAL_EMAIL } },
+    ],
+    [
+      "days invalid key",
+      { resources: {}, activity: { days: { "2026-02-30": { totals: { tokens: 1 } } } } },
+    ],
+    [
+      "key_type unlisted",
+      { resources: {}, key_type: "enterprise" },
+    ],
+    [
+      "key_type email",
+      { resources: {}, key_type: REAL_EMAIL },
+    ],
+    [
+      "notice raw text",
+      { resources: {}, notice: "Team accounts have no personal quota" },
+    ],
+    [
+      "notice email",
+      { resources: {}, notice: REAL_EMAIL },
+    ],
+  ];
+  for (const [name, usage] of invalidCases) {
+    const { code, stdout, stderr } = await checkDoc(documentWith({}, { usage }));
+    expect({ name, code }).toEqual({ name, code: 1 });
+    expect(stderr).toContain("leaky.json:");
+    for (const secret of [REAL_EMAIL, TOKEN, "enterprise", "secretMetric", "Team accounts"]) {
+      expect(stderr + stdout).not.toContain(secret);
+    }
+  }
+}, SLOW);
+
+test("recording sanitizes details activity, extraUsageCap, key_type and notice and passes check", async () => {
+  const raw = documentWith(
+    {},
+    {
+      usage: {
+        resources: {},
+        notice: "text-9",
+        key_type: "enterprise",
+        extraUsageCap: { limit: 1234567890123456, unit: REAL_EMAIL },
+        activity: {
+          expected_days: 3661,
+          observed_days: 15,
+          as_of: "2026-02-30",
+          days: {
+            "2026-12-10": {
+              observedDays: 1,
+              expectedDays: 1,
+              totals: { tokens: 100, spend: "1.25" },
+              by_model: { [REAL_EMAIL]: { tokens: 100 } },
+            },
+            "not-a-day": { totals: { tokens: 1 } },
+          },
+          yesterday: {
+            totals: { tokens: 50 },
+            by_model: { [TOKEN]: { tokens: 50 } },
+          },
+          prior30Days: {
+            tokens: 900,
+            spend: "-5",
+            secretMetric: 1234567890123456,
+          },
+        },
+      },
+    },
+  );
+  (raw.accounts as Doc[])[1].usage = {
+    resources: {},
+    notice: REAL_EMAIL,
+    key_type: "management",
+    extraUsageCap: { limit: 75.5, unit: "usd" },
+    activity: {
+      expected_days: 30,
+      observed_days: 20,
+      as_of: "2026-12-10",
+      prior30Days: { tokens: 10, spend: "1.50" },
+    },
+  };
+  const { code, stderr, read } = await recordAllowing(raw);
+  expect([code, stderr]).toEqual([0, ""]);
+  const details = await read("details.json");
+  const written = JSON.stringify(details);
+  for (const secret of [REAL_EMAIL, TOKEN, "enterprise", "secretMetric"]) {
+    expect(written).not.toContain(secret);
+  }
+  const firstUsage = details.accounts[0].usage;
+  expect(firstUsage.notice).toMatch(SHAPE.text);
+  expect(firstUsage.notice).not.toBe("text-9");
+  expect(firstUsage.key_type).toMatch(SHAPE.text);
+  expect(firstUsage.extraUsageCap.limit).toBe(0);
+  expect(firstUsage.extraUsageCap.unit).toMatch(SHAPE.text);
+  expect(firstUsage.activity.expected_days).toBe(0);
+  expect(firstUsage.activity.observed_days).toBe(15);
+  expect(firstUsage.activity.as_of).toMatch(SHAPE.text);
+  expect(Object.keys(firstUsage.activity.days)).toContain("2026-12-10");
+  expect(Object.keys(firstUsage.activity.days).some((k) => SHAPE.key.test(k))).toBe(true);
+  expect(onlyKey(firstUsage.activity.days["2026-12-10"].by_model)).toMatch(SHAPE.key);
+  expect(onlyKey(firstUsage.activity.yesterday.by_model)).toMatch(SHAPE.key);
+  expect(firstUsage.activity.prior30Days.tokens).toBe(900);
+  expect(firstUsage.activity.prior30Days.spend).toBe("0");
+
+  const secondUsage = details.accounts[1].usage;
+  expect(secondUsage.notice).toMatch(SHAPE.text);
+  expect(secondUsage.key_type).toBe("management");
+  expect(secondUsage.extraUsageCap).toEqual({ limit: 75.5, unit: "usd" });
+  expect(secondUsage.activity.as_of).toBe("2026-12-10");
+  expect(secondUsage.activity.prior30Days).toEqual({ tokens: 10, spend: "1.50" });
+}, SLOW);
