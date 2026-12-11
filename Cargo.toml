@@ -38,6 +38,7 @@ publish = false
 
 [workspace.dependencies]
 jackin-core = { path = "crates/jackin-core", version = "0.1.0" }
+jackin-darwin-acl = { path = "crates/usage/jackin-darwin-acl", version = "0.1.0" }
 jackin-image = { path = "crates/jackin-image", version = "0.1.0" }
 jackin-openshell = { path = "crates/jackin-openshell", version = "0.1.0" }
 jackin-session = { path = "crates/jackin-session", version = "0.1.0" }
