@@ -194,9 +194,23 @@ struct PopoverFooter: View {
     }
 
     private func updateStatusText(now: Date) -> String {
+        Self.updateStatusText(
+            now: now,
+            lastRefreshAt: dataStore.lastRefreshAt,
+            interval: container.jackin.refreshInterval.interval,
+            isUpdating: isUpdating
+        )
+    }
+
+    nonisolated static func updateStatusText(
+        now: Date,
+        lastRefreshAt: Date?,
+        interval: TimeInterval,
+        isUpdating: Bool
+    ) -> String {
         if isUpdating { return String(localized: "Updating…") }
-        let base = dataStore.lastRefreshAt ?? now
-        let remaining = max(0, base.addingTimeInterval(RefreshSetting.interval).timeIntervalSince(now))
+        let base = lastRefreshAt ?? now
+        let remaining = max(0, base.addingTimeInterval(interval).timeIntervalSince(now))
         let totalSeconds = Int(remaining.rounded(.up))
         if totalSeconds >= 60 {
             let minutes = Int((Double(totalSeconds) / 60).rounded(.up))

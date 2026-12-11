@@ -8,11 +8,12 @@ struct RateLimitResetsDetail: View {
     let data: WidgetData
     var grants: [ResetGrantRow] = []
     var onRedeem: ((Int) -> Void)?
+    var now: () -> Date = Date.init
 
     private static let width: CGFloat = 250
 
     private var content: Content {
-        Self.content(count: data.resetCreditCount, expiries: data.expiriesAt, grants: grants)
+        Self.content(count: data.resetCreditCount, expiries: data.expiriesAt, grants: grants, now: now())
     }
 
     var body: some View {
@@ -102,8 +103,9 @@ struct RateLimitResetsDetail: View {
     private let firstLineHeight: CGFloat = 20
     private var firstLineCenterY: CGFloat { nodeTopPadding + firstLineHeight / 2 }
 
+    @ViewBuilder
     private func row(_ entry: Entry) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let base = VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(entry.grant.map { $0.kind.capitalized } ?? entry.expiry)
                     .font(.callout)
@@ -125,8 +127,13 @@ struct RateLimitResetsDetail: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(entry.accessibilityLabel)
-        .accessibilityAction(named: Text("Redeem in Terminal")) {
-            if let grant = entry.grant, grant.status == .ready { onRedeem?(grant.number) }
+
+        if case .redeem(let number) = entry.trailing(canRedeem: onRedeem != nil) {
+            base.accessibilityAction(named: Text("Redeem in Terminal")) {
+                onRedeem?(number)
+            }
+        } else {
+            base
         }
     }
 

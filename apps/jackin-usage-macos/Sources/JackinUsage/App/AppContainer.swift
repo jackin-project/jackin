@@ -22,6 +22,8 @@ final class AppContainer {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let quotaNotifications = QuotaNotificationEvaluator()
     @ObservationIgnored private var runtimesByID: [String: SourceRuntime] = [:]
     @ObservationIgnored private var syncTail: Task<Void, Never>?
@@ -31,10 +33,14 @@ final class AppContainer {
         scripts: any TerminalScriptProviding = NoTerminalScripts(),
         detailsSource: any AccountDetailsProviding = NoAccountDetails(),
         connection: any JackinConnectionProviding = NoJackinConnection(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        now: @escaping () -> Date = Date.init,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.source = source
         self.defaults = defaults
+        self.now = now
+        self.sleep = sleep
         let status = JackinConnectionStatus(provider: connection)
         self.connection = status
         let jackin = JackinSettings(defaults: defaults)
@@ -46,7 +52,12 @@ final class AppContainer {
         let registry = WidgetRegistry.from([])
         self.layout = LayoutStore(registry: registry, defaults: defaults)
         self.dataStore = WidgetDataStore(
-            registry: registry, providers: [], defaults: defaults, concealment: { hideFromScreenShare.concealment }
+            registry: registry,
+            providers: [],
+            defaults: defaults,
+            now: now,
+            concealment: { hideFromScreenShare.concealment },
+            refreshInterval: { jackin.refreshInterval.interval }
         )
         let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil })
         self.terminalRunner = runner
@@ -61,6 +72,10 @@ final class AppContainer {
                 await status.refresh(with: settings)
                 await self?.syncAccounts()
             }
+        }
+        jackin.didChangeRefreshInterval = { [weak self] _ in
+            guard let self, self.refreshTask != nil else { return }
+            self.startRefreshLoop(waitFirst: true)
         }
     }
 
@@ -82,11 +97,21 @@ final class AppContainer {
 
     func startRefreshing() {
         guard refreshTask == nil else { return }
-        refreshTask = Task { [weak self] in
+        startRefreshLoop(waitFirst: false)
+    }
+
+    private func startRefreshLoop(waitFirst: Bool) {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self, sleep] in
+            var shouldWaitFirst = waitFirst
             while !Task.isCancelled {
-                await self?.refreshPass()
-                guard self != nil else { return }
-                try? await Task.sleep(for: .seconds(RefreshSetting.interval))
+                if shouldWaitFirst {
+                    shouldWaitFirst = false
+                } else {
+                    await self?.refreshPass()
+                }
+                guard let interval = self?.jackin.refreshInterval.interval, !Task.isCancelled else { return }
+                try? await sleep(.seconds(interval))
             }
         }
     }
@@ -99,12 +124,12 @@ final class AppContainer {
             layout.visibleDescriptors,
             data: dataStore.concealed.data(for:),
             isOn: { [defaults] in defaults.bool(forKey: $0.settingKey) },
-            now: Date(),
+            now: now(),
             subtitle: { [dataStore] in dataStore.concealed.notificationSubtitle(for: $0) }
         )
         await quotaNotifications.evaluateSpend(
             { [dataStore] in dataStore.concealed.spendFirst }, lead: dataStore.spendLead,
-            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: Date()
+            isOn: defaults.bool(forKey: PaceMilestone.useItOrLoseIt.settingKey), now: now()
         )
     }
 

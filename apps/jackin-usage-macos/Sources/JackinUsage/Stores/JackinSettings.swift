@@ -28,7 +28,10 @@ final class JackinSettings {
     private(set) var configDirectory: String?
 
     var refreshInterval: RefreshInterval {
-        didSet { defaults.set(refreshInterval.rawValue, forKey: Self.refreshMinutesKey) }
+        didSet {
+            defaults.set(refreshInterval.rawValue, forKey: Self.refreshMinutesKey)
+            if oldValue != refreshInterval { didChangeRefreshInterval(refreshInterval) }
+        }
     }
 
     var connection: JackinConnectionSettings {
@@ -41,6 +44,7 @@ final class JackinSettings {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var didCommit: @MainActor (JackinConnectionSettings) -> Void = { _ in }
+    @ObservationIgnored var didChangeRefreshInterval: @MainActor (RefreshInterval) -> Void = { _ in }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
