@@ -137,15 +137,13 @@ extension WidgetDataStore {
         _ runtimes: [ProviderRuntime],
         registry: WidgetRegistry? = nil,
         defaults: UserDefaults,
-        now: @escaping () -> Date = Date.init,
-        refreshInterval: @escaping @MainActor () -> TimeInterval = { RefreshSetting.interval }
+        now: @escaping () -> Date = Date.init
     ) -> WidgetDataStore {
         WidgetDataStore(
             registry: registry ?? .from(runtimes),
             providers: runtimes,
             defaults: defaults,
-            now: now,
-            refreshInterval: refreshInterval
+            now: now
         )
     }
 }

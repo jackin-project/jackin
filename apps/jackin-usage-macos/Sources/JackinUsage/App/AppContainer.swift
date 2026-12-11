@@ -107,13 +107,25 @@ final class AppContainer {
             while !Task.isCancelled {
                 if shouldWaitFirst {
                     shouldWaitFirst = false
-                } else {
-                    await self?.refreshPass()
+                    let delay = self?.nextWaitDuration()
+                    guard self != nil, !Task.isCancelled else { return }
+                    if let delay {
+                        try? await sleep(delay)
+                        continue
+                    }
                 }
+                await self?.refreshPass()
                 guard let interval = self?.jackin.refreshInterval.interval, !Task.isCancelled else { return }
                 try? await sleep(.seconds(interval))
             }
         }
+    }
+
+    private func nextWaitDuration() -> Duration? {
+        let interval = jackin.refreshInterval.interval
+        guard let lastRefreshAt = dataStore.lastRefreshAt else { return .seconds(interval) }
+        let remaining = lastRefreshAt.addingTimeInterval(interval).timeIntervalSince(now())
+        return remaining > 0 ? .seconds(remaining) : nil
     }
 
     private func refreshPass() async {

@@ -18,13 +18,15 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             let account = Account(kind: .codex, label: "Work")
             let descriptor = account.provider.percent("session", "Session")
             let recordedSleeps = OSAllocatedUnfairLock<[Duration]>(initialState: [])
+            let snapshotCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
 
             let container = AppContainer(
                 source: StubUsageSource(
                     accountList: [account],
                     descriptorsByAccount: { _ in [descriptor] },
                     snapshotForAccount: { _ in
-                        .success(ProviderSnapshot(
+                        snapshotCalls.withLock { $0 += 1 }
+                        return .success(ProviderSnapshot(
                             provider: account.provider,
                             plan: "Pro",
                             lines: [.percent("Session", 42)],
@@ -46,8 +48,7 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             XCTAssertEqual(firstSleep, .seconds(interval.interval), "refresh loop sleep for \(interval.label)")
 
             await container.refreshNow()
-            let cachedOutcome = await container.dataStore.refresh(providerID: account.cardID)
-            XCTAssertEqual(cachedOutcome, .cacheHit)
+            let baselineCalls = snapshotCalls.withLock { $0 }
 
             let footer = PopoverFooter(screen: .dashboard)
                 .frame(width: PanelMetrics.width)
@@ -59,39 +60,37 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
                 self.accessibilityTexts(in: host).contains { $0 == "Next update in \(expectedMinutes)m" }
             }
 
-            let storeNow = TestClock(baseNow)
-            let runtime = StubRuntime(
-                provider: account.provider,
-                descriptors: [descriptor],
-                snapshot: ProviderSnapshot(
-                    provider: account.provider,
-                    plan: "Pro",
-                    lines: [.percent("Session", 50)],
-                    refreshedAt: baseNow
-                )
+            clock.set(baseNow.addingTimeInterval(interval.interval - 1))
+            let cachedOutcome = await container.dataStore.refresh(providerID: account.cardID)
+            XCTAssertEqual(cachedOutcome, .cacheHit, "still within \(interval.label) TTL")
+            XCTAssertEqual(snapshotCalls.withLock { $0 }, baselineCalls)
+            XCTAssertNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
+
+            clock.set(baseNow.addingTimeInterval(interval.interval + 1))
+            XCTAssertNil(
+                container.dataStore.concealed.stalenessHint(for: account.cardID),
+                "not stale before 2x \(interval.label)"
             )
-            let cacheTTLStore = WidgetDataStore.forTesting(
-                [runtime],
-                defaults: defaults,
-                now: { storeNow.now },
-                refreshInterval: { container.jackin.refreshInterval.interval }
-            )
-            await cacheTTLStore.refreshAll()
-            XCTAssertEqual(runtime.refreshCount, 0)
-            storeNow.set(baseNow.addingTimeInterval(interval.interval - 1))
-            await cacheTTLStore.refreshAll()
-            XCTAssertEqual(runtime.refreshCount, 0, "still within \(interval.label) TTL")
-            storeNow.set(baseNow.addingTimeInterval(interval.interval + 1))
-            await cacheTTLStore.refreshAll()
-            XCTAssertEqual(runtime.refreshCount, 1, "expired after \(interval.label) TTL")
+            let expiredOutcome = await container.dataStore.refresh(providerID: account.cardID)
+            XCTAssertEqual(expiredOutcome, .refreshed, "expired after \(interval.label) TTL")
+            XCTAssertEqual(snapshotCalls.withLock { $0 }, baselineCalls + 1)
+
+            let refreshedAt = clock.now
+            clock.set(refreshedAt.addingTimeInterval(interval.interval * 2 - 1))
+            XCTAssertNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
+            clock.set(refreshedAt.addingTimeInterval(interval.interval * 2))
+            XCTAssertNotNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
         }
     }
 
     func testChangingRefreshIntervalRestartsActiveRefreshLoopWithNewDuration() async throws {
         let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = TestClock(baseNow)
         let recordedSleeps = OSAllocatedUnfairLock<[Duration]>(initialState: [])
         let container = AppContainer(
             defaults: defaults,
+            now: { clock.now },
             sleep: { duration in
                 recordedSleeps.withLock { $0.append(duration) }
                 try await Task.sleep(for: .seconds(60))
@@ -101,9 +100,15 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         try await waitUntil { recordedSleeps.withLock { $0.count == 1 } }
         XCTAssertEqual(recordedSleeps.withLock { $0.first }, .seconds(RefreshInterval.minutes6.interval))
 
+        clock.set(baseNow.addingTimeInterval(300))
         container.jackin.refreshInterval = .minutes30
         try await waitUntil { recordedSleeps.withLock { $0.count >= 2 } }
-        XCTAssertEqual(recordedSleeps.withLock { $0.last }, .seconds(RefreshInterval.minutes30.interval))
+        XCTAssertEqual(recordedSleeps.withLock { $0.last }, .seconds(1_500))
+
+        clock.set(baseNow.addingTimeInterval(700))
+        container.jackin.refreshInterval = .minutes10
+        try await waitUntil { recordedSleeps.withLock { $0.count >= 3 } }
+        XCTAssertEqual(recordedSleeps.withLock { $0.last }, .seconds(RefreshInterval.minutes10.interval))
     }
 
     func testCachedSnapshotsAreRestoredWhenAccountsAreDiscoveredAfterRestart() async throws {
