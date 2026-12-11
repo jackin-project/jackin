@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 const POLICY_FILES = [
   ".gitleaksignore",
@@ -16,6 +17,12 @@ const POLICY_FILES = [
 type PolicyFile = (typeof POLICY_FILES)[number];
 
 const FALLBACK_GITLEAKS_CONFIG = "[extend]\nuseDefault = true\n";
+
+const GITLEAKS_DEFAULT = {
+  version: "8.30.1",
+  sha256: "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf",
+};
+const FETCH_ATTEMPTS = 3;
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 const KINGFISHER_FLAGS = [
   "--confidence",
@@ -434,6 +441,99 @@ async function jsonList(path: string): Promise<unknown[]> {
   return Array.isArray(parsed) ? parsed : [];
 }
 
+function extendsDefaultOnly(base: string): Record<string, unknown> {
+  const parsed = Bun.TOML.parse(base) as Record<string, unknown>;
+  const extend = parsed.extend as Record<string, unknown> | undefined;
+  if (extend === undefined || Object.keys(extend).length !== 1 || extend.useDefault !== true) {
+    throw new Error(".gitleaks.toml must extend the default rules with exactly [extend] useDefault = true; refusing to scan");
+  }
+  return parsed;
+}
+
+export function gitleaksScanConfig(base: string, rulesPath: string): string {
+  extendsDefaultOnly(base);
+  if (/['\n]/.test(rulesPath)) {
+    throw new Error(`the default rules path is not usable in a TOML literal string: ${JSON.stringify(rulesPath)}`);
+  }
+  const text = base.replace(/^useDefault[ \t]*=[ \t]*true[ \t]*$/m, `path = '${rulesPath}'`);
+  const extend = (Bun.TOML.parse(text) as { extend?: Record<string, unknown> }).extend ?? {};
+  if (extend.path !== rulesPath || "useDefault" in extend) {
+    throw new Error("could not point .gitleaks.toml at the default rules without their path allowlist; refusing to scan");
+  }
+  return text;
+}
+
+export function betterleaksScanConfig(base: string): string {
+  const parsed = extendsDefaultOnly(base);
+  if ("prefilter" in parsed) {
+    throw new Error(".gitleaks.toml sets a prefilter, which would skip files before they are scanned; refusing to scan");
+  }
+  return `prefilter = "false"\n${base}`;
+}
+
+export function withoutGlobalPathAllowlist(text: string): string {
+  const lines = text.split("\n");
+  const table = lines.indexOf("[allowlist]");
+  const first = lines.findIndex((line, index) => index > table && line === "paths = [");
+  const last = lines.findIndex((line, index) => index > first && line === "]");
+  const rules = lines.findIndex((line, index) => index > table && line.startsWith("[["));
+  if (table < 0 || first < 0 || last < 0 || rules < 0 || first > rules || last > rules) {
+    throw new Error("the gitleaks default rules have no [allowlist] paths array; refusing to scan");
+  }
+  const stripped = [...lines.slice(0, first), ...lines.slice(last + 1)].join("\n");
+  const before = Bun.TOML.parse(text) as { allowlist: Record<string, unknown> };
+  const after = Bun.TOML.parse(stripped) as { allowlist: Record<string, unknown> };
+  const { paths: _paths, ...kept } = before.allowlist;
+  const expected = { ...before, allowlist: kept };
+  if ("paths" in after.allowlist || JSON.stringify(after) !== JSON.stringify(expected)) {
+    throw new Error("removing the allowlist paths changed more than the paths; refusing to scan");
+  }
+  return stripped;
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+async function gitleaksDefaultRules(): Promise<string> {
+  const { version, sha256: expected } = GITLEAKS_DEFAULT;
+  const probe = await exec(["gitleaks", "version"], { cwd: sandbox.home });
+  const installed = probe.stdout.trim();
+  if (installed !== version) {
+    throw new Error(
+      `gitleaks ${installed || `(exit ${probe.code}: ${probe.stderr.trim()})`} is installed but the default rules are pinned for ${version}; update GITLEAKS_DEFAULT in ci/secrets-scan.ts with the version and the sha256 of its config/gitleaks.toml`,
+    );
+  }
+  const cached = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "jackin-secrets-scan", `gitleaks-${version}-${expected}.toml`);
+  const hit = await readFile(cached, "utf8").catch(() => null);
+  if (hit !== null && sha256(hit) === expected) {
+    return hit;
+  }
+  const url = `https://raw.githubusercontent.com/gitleaks/gitleaks/v${version}/config/gitleaks.toml`;
+  let failure = "";
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      const text = await response.text();
+      if (!response.ok) {
+        failure = `HTTP ${response.status}`;
+      } else if (sha256(text) !== expected) {
+        failure = `sha256 ${sha256(text)} is not the pinned ${expected}`;
+        break;
+      } else {
+        await mkdir(dirname(cached), { recursive: true });
+        const partial = `${cached}.${process.pid}`;
+        await writeFile(partial, text);
+        await rename(partial, cached);
+        return text;
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+  }
+  throw new Error(`could not fetch the pinned gitleaks default rules from ${url}: ${failure}`);
+}
+
 async function leakFingerprints(
   tool: "gitleaks" | "betterleaks",
   tree: string,
@@ -502,11 +602,16 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     const tree = join(work, "tree");
     const empty = join(work, "empty");
     await Promise.all([policy, empty].map((dir) => mkdir(dir)));
-    const gitleaksConfig = join(policy, ".gitleaks.toml");
     const applied = await appliedPolicy(ref);
     for (const file of POLICY_FILES) {
       await writeFile(join(policy, file), applied[file]);
     }
+    const defaultRules = join(policy, "gitleaks-default-rules.toml");
+    await writeFile(defaultRules, withoutGlobalPathAllowlist(await gitleaksDefaultRules()));
+    const gitleaksConfig = join(policy, "gitleaks.scan.toml");
+    const betterleaksConfig = join(policy, "betterleaks.scan.toml");
+    await writeFile(gitleaksConfig, gitleaksScanConfig(applied[".gitleaks.toml"], defaultRules));
+    await writeFile(betterleaksConfig, betterleaksScanConfig(applied[".gitleaks.toml"]));
     const dirIgnore = join(policy, ".gitleaks-dir-ignore");
     await mustGit(["worktree", "prune"]);
     const indexTree = await mustGit(["write-tree"]);
@@ -522,28 +627,28 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       await rm(join(tree, file), { force: true });
     }
 
-    const leakArgs = [
-      "--config", gitleaksConfig, "--ignore-gitleaks-allow", "--redact", "--no-banner",
+    const leakArgs = (config: string): string[] => [
+      "--config", config, "--ignore-gitleaks-allow", "--redact", "--no-banner",
     ];
     const scans: { label: string; command: string[]; cwd: string }[] = [
       {
         label: "gitleaks dir",
-        command: ["gitleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", dirIgnore],
+        command: ["gitleaks", "dir", ".", ...leakArgs(gitleaksConfig), "--gitleaks-ignore-path", dirIgnore],
         cwd: tree,
       },
       {
         label: "gitleaks git",
-        command: ["gitleaks", "git", gitDir, ...leakArgs, "--gitleaks-ignore-path", join(policy, ".gitleaksignore"), "--log-opts", `-m ${head}`],
+        command: ["gitleaks", "git", gitDir, ...leakArgs(gitleaksConfig), "--gitleaks-ignore-path", join(policy, ".gitleaksignore"), "--log-opts", `-m ${head}`],
         cwd: work,
       },
       {
         label: "betterleaks dir",
-        command: ["betterleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", dirIgnore],
+        command: ["betterleaks", "dir", ".", ...leakArgs(betterleaksConfig), "--gitleaks-ignore-path", dirIgnore],
         cwd: tree,
       },
       {
         label: "betterleaks git",
-        command: ["betterleaks", "git", gitDir, ...leakArgs, "--gitleaks-ignore-path", policy, "--log-opts", `-m ${head}`],
+        command: ["betterleaks", "git", gitDir, ...leakArgs(betterleaksConfig), "--gitleaks-ignore-path", policy, "--log-opts", `-m ${head}`],
         cwd: work,
       },
       {
@@ -570,7 +675,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       log("checking .gitleaks-dir-ignore against the current dir findings");
       const found = new Set([
         ...(await leakFingerprints("gitleaks", tree, gitleaksConfig, empty, join(work, "gitleaks-dir.json"))),
-        ...(await leakFingerprints("betterleaks", tree, gitleaksConfig, empty, join(work, "betterleaks-dir.json"))),
+        ...(await leakFingerprints("betterleaks", tree, betterleaksConfig, empty, join(work, "betterleaks-dir.json"))),
       ]);
       for (const { line } of dirEntries.filter(({ entry }) => !found.has(entry))) {
         fail(`.gitleaks-dir-ignore:${line} matches no current dir finding; remove the entry`);

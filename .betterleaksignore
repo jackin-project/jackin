@@ -259,3 +259,6 @@ f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.
 f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.rs:generic-password:234
 f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P13.3.md:generic-credential-uri:162
 f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P9.3.md:generic-password:31
+
+# Reason: the owner-controlled .gitleaks.toml allowlist regex for /etc/passwd listing lines (a pattern, not a credential), now scanned because the scan no longer inherits the default path allowlist that skipped any path containing gitleaks.toml.
+f683619b5f1607c56b23c400848e8f6a00e09037:.gitleaks.toml:generic-password:54

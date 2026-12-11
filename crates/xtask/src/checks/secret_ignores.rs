@@ -168,7 +168,7 @@ impl Policy<'_> {
 
     fn resolve_base(&self) -> Result<String, String> {
         if self.git(&["rev-parse", "--is-shallow-repository"])? == "true" {
-            return Err("the checkout is shallow, so commit ancestry cannot be checked; deepen it with `bun --no-env-file ci/secrets-scan.ts prepare`".to_owned());
+            return Err("the checkout is shallow, so commit ancestry cannot be checked; deepen it with `bun --no-env-file --config=/dev/null ci/secrets-scan.ts prepare`".to_owned());
         }
         let base = self.base.clone()?;
         let spec = format!("{base}^{{commit}}");

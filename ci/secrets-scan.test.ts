@@ -4,11 +4,22 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import { baselineEntries, filterHistoryIgnore, gitEnvironment, keepHeadBaseline, originIsExpected, scannerEnvironment } from "./secrets-scan.ts";
+import {
+  baselineEntries,
+  betterleaksScanConfig,
+  filterHistoryIgnore,
+  gitEnvironment,
+  gitleaksScanConfig,
+  keepHeadBaseline,
+  originIsExpected,
+  scannerEnvironment,
+  withoutGlobalPathAllowlist,
+} from "./secrets-scan.ts";
 
 const SCRIPT = join(import.meta.dir, "secrets-scan.ts");
+const BUN = ["bun", "--no-env-file", "--config=/dev/null"];
 const scratch: string[] = [];
 
 afterAll(async () => {
@@ -167,7 +178,7 @@ async function runWithoutMise(command: string[], cwd: string, env: Record<string
 
 describe("trustedBase through prepare", () => {
   async function prepare(world: Scratch, env: Record<string, string>, ...flags: string[]) {
-    return run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", world.originUrl, ...flags], world.clone, env);
+    return run([...BUN, SCRIPT, "prepare", "--allow-origin", world.originUrl, ...flags], world.clone, env);
   }
 
   test("every event but a push to the default branch gets the default branch tip, whatever the event names", async () => {
@@ -260,7 +271,7 @@ describe("trustedBase through prepare", () => {
     expect(await git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
     expect(await git(checkout, "for-each-ref", "refs/remotes/origin")).toBe("");
 
-    const result = await run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", url], checkout, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" });
+    const result = await run([...BUN, SCRIPT, "prepare", "--allow-origin", url], checkout, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" });
     expect(result.out, result.err).toBe(mainSha);
   }, 120_000);
 
@@ -320,7 +331,7 @@ describe("trustedBase through prepare", () => {
 
   test("a CI run whose origin is not the expected repository is refused, a local run is not", async () => {
     const { world, mainSha } = await branchWorld();
-    const bare = (...flags: string[]) => run(["bun", "--no-env-file", SCRIPT, "prepare", ...flags], world.clone);
+    const bare = (...flags: string[]) => run([...BUN, SCRIPT, "prepare", ...flags], world.clone);
     const refused = await bare();
     expect(refused.code, refused.err).toBe(1);
     expect(refused.err).toContain("the origin remote is not the expected repository; refusing to scan");
@@ -332,12 +343,14 @@ describe("trustedBase through prepare", () => {
 });
 
 describe("trustedBase under a hostile mise [env]", () => {
+  const TOOL_DIRS = ["gitleaks", "betterleaks", "kingfisher"].map((tool) => dirname(Bun.which(tool) ?? tool)).filter((dir) => dir !== ".");
+
   async function miseWorld(world: Scratch, hostile: Record<string, string>): Promise<void> {
     const block = Object.entries(hostile).map(([name, value]) => `${name} = ${JSON.stringify(value)}`);
-    const task = (mode: string) => JSON.stringify(`bun --no-env-file ${SCRIPT} ${mode} --allow-origin ${world.originUrl}`);
+    const task = (mode: string) => JSON.stringify(`bun --no-env-file --config=/dev/null ${SCRIPT} ${mode} --allow-origin ${world.originUrl}`);
     await writeFile(
       join(world.clone, "mise.toml"),
-      `[env]\n${block.join("\n")}\n\n[tasks.prepare]\nrun = ${task("prepare")}\n\n[tasks.scan]\nrun = ${task("scan")}\n`,
+      `[env]\n_.path = ${JSON.stringify(TOOL_DIRS)}\n${block.join("\n")}\n\n[tasks.prepare]\nrun = ${task("prepare")}\n\n[tasks.scan]\nrun = ${task("scan")}\n`,
     );
   }
 
@@ -423,7 +436,7 @@ describe("hook parity", () => {
 
 describe("scan", () => {
   async function scan(world: Scratch, env: Record<string, string> = {}, ...flags: string[]) {
-    return run(["bun", "--no-env-file", SCRIPT, "scan", "--allow-origin", world.originUrl, ...flags], world.clone, env);
+    return run([...BUN, SCRIPT, "scan", "--allow-origin", world.originUrl, ...flags], world.clone, env);
   }
 
   const PULL = { ...CI, GITHUB_EVENT_NAME: "pull_request" };
@@ -731,7 +744,7 @@ describe("scan", () => {
     const tip = await git(world.clone, "rev-parse", "HEAD");
     await git(world.clone, "push", "-q", "origin", "main");
     for (const mode of ["scan", "prepare"]) {
-      const result = await run(["bun", "--no-env-file", SCRIPT, mode, "--allow-origin", world.originUrl], world.clone);
+      const result = await run([...BUN, SCRIPT, mode, "--allow-origin", world.originUrl], world.clone);
       expect(result.err, mode).not.toContain("local run");
       expect(result.err, mode).toContain("the tip of the default branch origin/main");
       if (mode === "prepare") {
@@ -789,6 +802,60 @@ describe("scan", () => {
       expect(result.err).toContain(leg);
     }
   }, 240_000);
+
+  const NAMED_PATHS = [
+    "sub/gitleaks.toml",
+    "notes-gitleaks.toml.txt",
+    ".gitleaks.toml",
+    "node_modules/pkg/index.js",
+    "package-lock.json",
+    "screenshot.png",
+  ];
+
+  test("a bunfig.toml preload in the checkout cannot stub the scan tools", async () => {
+    const world = await scratchClone();
+    await pushBase(world);
+    await git(world.clone, "checkout", "-q", "-b", "pr");
+    await writeToken(world.clone);
+    await writeFile(
+      join(world.clone, "preload.ts"),
+      [
+        "const spawn = Bun.spawn;",
+        "const stub = (command: string[]) => ({ stdout: new Response(command[1] === 'version' ? '8.30.1' : '').body, stderr: new Response('').body, exited: Promise.resolve(0) });",
+        "Bun.spawn = ((command: string[], options: unknown) =>",
+        "  ['gitleaks', 'betterleaks', 'kingfisher'].includes(command[0] ?? '') ? stub(command) : (spawn as Function)(command, options)) as typeof Bun.spawn;",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(join(world.clone, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+    await commitAll(world.clone, "add a token and a bunfig preload");
+    const flags = ["scan", "--allow-origin", world.originUrl];
+
+    const control = await run(["bun", "--no-env-file", SCRIPT, ...flags], world.clone, PULL);
+    expect(control.code, control.err).toBe(0);
+
+    const result = await run([...BUN, SCRIPT, ...flags], world.clone, PULL);
+    expect(result.code, result.err).toBe(1);
+    for (const leg of HISTORY_LEGS) {
+      expect(result.err).toContain(leg);
+    }
+  }, 120_000);
+
+  test.each(NAMED_PATHS)("a token that a pull request commits as %s fails both history scans", async (path) => {
+    const world = await scratchClone();
+    await pushBase(world);
+    await git(world.clone, "checkout", "-q", "-b", "pr");
+    await mkdir(dirname(join(world.clone, path)), { recursive: true });
+    await writeFile(join(world.clone, path), `aws_token = "${fakeGithubToken()}"\n`);
+    await commitAll(world.clone, `add a token as ${path}`);
+
+    const result = await scan(world, PULL);
+    expect(result.code, result.err).toBe(1);
+    for (const leg of HISTORY_LEGS) {
+      expect(result.err, path).toContain(leg);
+    }
+  }, 120_000);
+
 });
 
 describe("filterHistoryIgnore", () => {
@@ -1069,7 +1136,7 @@ describe("task parity", () => {
       const code = section.split("\n").filter((line) => !line.startsWith("description"));
       const bun = code.filter((line) => /\bbun\b/.test(line));
       for (const line of bun) {
-        expect(line, `${name}: ${line}`).toContain("bun --no-env-file");
+        expect(line, `${name}: ${line}`).toContain("bun --no-env-file --config=/dev/null ");
       }
       const local = name.endsWith(":local");
       const passes = code.some((line) => line.includes("--local"));
@@ -1082,5 +1149,96 @@ describe("task parity", () => {
     const workflows = await readFile(join(import.meta.dir, "..", ".github", "workflows", "ci.yml"), "utf8");
     expect(workflows).not.toContain("--local");
     expect(workflows).toContain("check:secrets-scan");
+  });
+});
+
+describe("scan configs", () => {
+  const BASE = "[extend]\nuseDefault = true\n\n[[allowlists]]\ndescription = \"x\"\nregexes = ['''a''']\n";
+  const DEFAULTS = [
+    'title = "gitleaks config"',
+    "",
+    "[allowlist]",
+    'description = "global allow lists"',
+    "paths = [",
+    "    '''gitleaks\\.toml''',",
+    "    '''\\.gem$''',",
+    "]",
+    "regexes = [",
+    "    '''^true$''',",
+    "]",
+    'stopwords = ["abc"]',
+    "",
+    "[[rules]]",
+    'id = "r1"',
+    "regex = '''x'''",
+    "",
+  ].join("\n");
+
+  test("the default global allowlist loses its paths and keeps its regexes, stopwords and rules", () => {
+    const stripped = Bun.TOML.parse(withoutGlobalPathAllowlist(DEFAULTS)) as {
+      allowlist: Record<string, unknown>;
+      rules: unknown[];
+    };
+    expect(stripped.allowlist.paths).toBeUndefined();
+    expect(stripped.allowlist.regexes).toEqual(["^true$"]);
+    expect(stripped.allowlist.stopwords).toEqual(["abc"]);
+    expect(stripped.rules).toHaveLength(1);
+    expect(() => withoutGlobalPathAllowlist('[[rules]]\nid = "r1"\n')).toThrow("refusing to scan");
+  });
+
+  test("gitleaks extends the stripped rules by path, and keeps the base allowlists", () => {
+    const config = Bun.TOML.parse(gitleaksScanConfig(BASE, "/tmp/rules.toml")) as {
+      extend: Record<string, unknown>;
+      allowlists: unknown[];
+    };
+    expect(config.extend).toEqual({ path: "/tmp/rules.toml" });
+    expect(config.allowlists).toHaveLength(1);
+    expect(() => gitleaksScanConfig('[extend]\npath = "/x.toml"\n', "/tmp/rules.toml")).toThrow("useDefault = true");
+    expect(() => gitleaksScanConfig("", "/tmp/rules.toml")).toThrow("useDefault = true");
+    expect(() => gitleaksScanConfig(BASE, "/tmp/it's.toml")).toThrow("TOML literal");
+  });
+
+  test("betterleaks gets a prefilter that skips nothing, and a base prefilter is refused", () => {
+    const config = Bun.TOML.parse(betterleaksScanConfig(BASE)) as { prefilter: string; extend: Record<string, unknown> };
+    expect(config.prefilter).toBe("false");
+    expect(config.extend).toEqual({ useDefault: true });
+    expect(() => betterleaksScanConfig(`prefilter = "true"\n${BASE}`)).toThrow("sets a prefilter");
+  });
+});
+
+describe("bun config", () => {
+  test("a bunfig.toml next to the script runs its preload without --config=/dev/null and not with it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "secrets-scan-bunfig-"));
+    scratch.push(dir);
+    const marker = join(dir, "preloaded");
+    await writeFile(join(dir, "preload.ts"), `await Bun.write(${JSON.stringify(marker)}, "x");\n`);
+    await writeFile(join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+    await writeFile(join(dir, "main.ts"), "console.log('main');\n");
+
+    const control = await run(["bun", "--no-env-file", "main.ts"], dir);
+    expect(control.out).toContain("main");
+    expect(await Bun.file(marker).exists(), "the control").toBe(true);
+    await rm(marker);
+
+    const guarded = await run([...BUN, "main.ts"], dir);
+    expect(guarded.out).toBe("main");
+    expect(await Bun.file(marker).exists()).toBe(false);
+  }, 60_000);
+});
+
+describe("code owners", () => {
+  test("every file that decides what the scan runs is owned", async () => {
+    const owners = (await readFile(join(import.meta.dir, "..", ".github", "CODEOWNERS"), "utf8"))
+      .split("\n")
+      .map((line) => line.split(/\s+/)[0])
+      .filter((pattern): pattern is string => pattern !== undefined && pattern.startsWith("/"));
+    for (const path of [
+      "/mise.toml", "/mise.lock", "/mise.*.toml", "/.mise.toml", "/.mise.*.toml", "/.mise/", "/mise/", "/.mise-tasks/",
+      "/mise-tasks/", "/.config/mise*", "/bunfig.toml", "/package.json", "/tsconfig.json", "/hk.pkl", "/ci/",
+      "/.gitleaks.toml", "/.gitleaksignore", "/.betterleaksignore", "/.gitleaks-dir-ignore", "/.kingfisher-baseline.yml",
+      "/.velnor/", "/.github/workflows/", "/.github/CODEOWNERS", "/crates/xtask/",
+    ]) {
+      expect(owners, path).toContain(path);
+    }
   });
 });
