@@ -1,0 +1,15 @@
+# gitleaks and betterleaks `dir` baseline: reviewed false positives in the copy of the indexed tree that the `dir` scans read. A line that starts with `#` is a comment.
+# A `dir` finding has no commit id, so its fingerprint is `<file>:<rule>:<line>`, and an entry silences any content at exactly that file, rule and line in the `dir` scans, including a different secret that later lands there.
+# The history scans ignore this file and still report the same text in every commit that holds it; they read `.gitleaksignore` and `.betterleaksignore`.
+# Every CI event reads this file from a ref the scanned commits do not control (the pull request base, the merge queue base, the commit a push to the default branch replaced, or the default branch), never from the commits under scan. The `secret-ignores` step of `xtask ci` rejects any other line shape,
+# and `mise run check:secrets-scan` rejects an entry that matches no current `dir` finding. Owner review is requested through .github/CODEOWNERS and is enforced only once the protect-main ruleset requires code-owner review.
+# A possibly real credential is never listed here.
+
+# Reason: prose in the A14 decision log; the match is the evidence file name A14-t02-live-fixed.md that follows the word "auth" in the same cell; no credential.
+rewrite/decisions.tsv:generic-api-key:413
+
+# Reason: the fake userinfo URL of the P13.3 C2 test, quoted in the reconciliation record; not a credential.
+rewrite/reconciliation/P13.3.md:generic-credential-uri:162
+
+# Reason: the match is the quoted plan title in item 1 of the P9.3 reconciliation note ("login (plan 7.3, ...)"), which only names Session::sync_account; no credential.
+rewrite/reconciliation/P9.3.md:generic-password:31
