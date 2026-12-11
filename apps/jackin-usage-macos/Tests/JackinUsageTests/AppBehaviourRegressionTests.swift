@@ -14,41 +14,37 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         for interval in RefreshInterval.allCases {
             let defaults = isolatedDefaults()
             let baseNow = Date()
-            let clock = TestClock(baseNow)
+            let clock = ManualTimerClock(baseNow)
             let account = Account(kind: .codex, label: "Work")
             let descriptor = account.provider.percent("session", "Session")
-            let recordedSleeps = OSAllocatedUnfairLock<[Duration]>(initialState: [])
-            let snapshotCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+            let tick = OSAllocatedUnfairLock<Int>(initialState: 0)
 
             let container = AppContainer(
                 source: StubUsageSource(
                     accountList: [account],
                     descriptorsByAccount: { _ in [descriptor] },
                     snapshotForAccount: { _ in
-                        snapshotCalls.withLock { $0 += 1 }
+                        let generation = tick.withLock { value in
+                            value += 1
+                            return value
+                        }
                         return .success(ProviderSnapshot(
                             provider: account.provider,
                             plan: "Pro",
-                            lines: [.percent("Session", 42)],
+                            lines: [.percent("Session", Double(min(generation * 10, 100)))],
                             refreshedAt: clock.now
                         ))
                     }
                 ),
                 defaults: defaults,
                 now: { clock.now },
-                sleep: { duration in
-                    recordedSleeps.withLock { $0.append(duration) }
-                    try await Task.sleep(for: .seconds(60))
-                }
+                sleep: { duration in try await clock.sleep(for: duration) }
             )
             container.jackin.refreshInterval = interval
             container.startRefreshing()
-            try await waitUntil { recordedSleeps.withLock { !$0.isEmpty } }
-            let firstSleep = recordedSleeps.withLock { $0.first }
-            XCTAssertEqual(firstSleep, .seconds(interval.interval), "refresh loop sleep for \(interval.label)")
-
-            await container.refreshNow()
-            let baselineCalls = snapshotCalls.withLock { $0 }
+            try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+            XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                           .progress(label: "Session", used: 10, limit: 100, format: .percent))
 
             let footer = PopoverFooter(screen: .dashboard)
                 .frame(width: PanelMetrics.width)
@@ -60,55 +56,120 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
                 self.accessibilityTexts(in: host).contains { $0 == "Next update in \(expectedMinutes)m" }
             }
 
-            clock.set(baseNow.addingTimeInterval(interval.interval - 1))
+            clock.advance(by: interval.interval - 1)
+            await Task.yield()
+            XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow, "loop must not fire before \(interval.label)")
             let cachedOutcome = await container.dataStore.refresh(providerID: account.cardID)
             XCTAssertEqual(cachedOutcome, .cacheHit, "still within \(interval.label) TTL")
-            XCTAssertEqual(snapshotCalls.withLock { $0 }, baselineCalls)
+            XCTAssertEqual(tick.withLock { $0 }, 1)
             XCTAssertNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
 
-            clock.set(baseNow.addingTimeInterval(interval.interval + 1))
+            clock.advance(by: 1)
+            try await waitUntil { container.dataStore.lastRefreshAt == baseNow.addingTimeInterval(interval.interval) }
+            XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                           .progress(label: "Session", used: 20, limit: 100, format: .percent))
+
+            let ttlStoreCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+            let ttlContainer = AppContainer(
+                source: StubUsageSource(
+                    accountList: [account],
+                    descriptorsByAccount: { _ in [descriptor] },
+                    snapshotForAccount: { _ in
+                        ttlStoreCalls.withLock { $0 += 1 }
+                        return .success(ProviderSnapshot(
+                            provider: account.provider,
+                            plan: "Pro",
+                            lines: [.percent("Session", 30)],
+                            refreshedAt: clock.now
+                        ))
+                    }
+                ),
+                defaults: isolatedDefaults(),
+                now: { clock.now }
+            )
+            ttlContainer.jackin.refreshInterval = interval
+            await ttlContainer.refreshNow()
+            let ttlBase = clock.now
+            let callsAfterInit = ttlStoreCalls.withLock { $0 }
+
+            clock.advance(by: interval.interval + 1)
             XCTAssertNil(
-                container.dataStore.concealed.stalenessHint(for: account.cardID),
+                ttlContainer.dataStore.concealed.stalenessHint(for: account.cardID),
                 "not stale before 2x \(interval.label)"
             )
-            let expiredOutcome = await container.dataStore.refresh(providerID: account.cardID)
+            let expiredOutcome = await ttlContainer.dataStore.refresh(providerID: account.cardID)
             XCTAssertEqual(expiredOutcome, .refreshed, "expired after \(interval.label) TTL")
-            XCTAssertEqual(snapshotCalls.withLock { $0 }, baselineCalls + 1)
+            XCTAssertEqual(ttlStoreCalls.withLock { $0 }, callsAfterInit + 1)
 
             let refreshedAt = clock.now
-            clock.set(refreshedAt.addingTimeInterval(interval.interval * 2 - 1))
-            XCTAssertNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
-            clock.set(refreshedAt.addingTimeInterval(interval.interval * 2))
-            XCTAssertNotNil(container.dataStore.concealed.stalenessHint(for: account.cardID))
+            XCTAssertGreaterThan(refreshedAt, ttlBase)
+            clock.advance(by: interval.interval * 2 - 1)
+            XCTAssertNil(ttlContainer.dataStore.concealed.stalenessHint(for: account.cardID))
+            clock.advance(by: 1)
+            XCTAssertNotNil(ttlContainer.dataStore.concealed.stalenessHint(for: account.cardID))
         }
     }
 
     func testChangingRefreshIntervalRestartsActiveRefreshLoopWithNewDuration() async throws {
         let defaults = isolatedDefaults()
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
-        let clock = TestClock(baseNow)
-        let recordedSleeps = OSAllocatedUnfairLock<[Duration]>(initialState: [])
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("weekly", "Weekly")
+        let tick = OSAllocatedUnfairLock<Int>(initialState: 0)
+
         let container = AppContainer(
+            source: StubUsageSource(
+                accountList: [account],
+                descriptorsByAccount: { _ in [descriptor] },
+                snapshotForAccount: { _ in
+                    let count = tick.withLock { value in
+                        value += 1
+                        return value
+                    }
+                    return .success(ProviderSnapshot(
+                        provider: account.provider,
+                        plan: "Ultra",
+                        lines: [.percent("Weekly", Double(min(count * 10, 100)))],
+                        refreshedAt: clock.now
+                    ))
+                }
+            ),
             defaults: defaults,
             now: { clock.now },
-            sleep: { duration in
-                recordedSleeps.withLock { $0.append(duration) }
-                try await Task.sleep(for: .seconds(60))
-            }
+            sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
-        try await waitUntil { recordedSleeps.withLock { $0.count == 1 } }
-        XCTAssertEqual(recordedSleeps.withLock { $0.first }, .seconds(RefreshInterval.minutes6.interval))
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
 
-        clock.set(baseNow.addingTimeInterval(300))
+        clock.advance(by: 300)
         container.jackin.refreshInterval = .minutes30
-        try await waitUntil { recordedSleeps.withLock { $0.count >= 2 } }
-        XCTAssertEqual(recordedSleeps.withLock { $0.last }, .seconds(1_500))
+        try await waitUntil { clock.waiterCount == 1 }
 
-        clock.set(baseNow.addingTimeInterval(700))
+        clock.advance(by: 1_499)
+        await Task.yield()
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow, "must wait full 30m deadline from last refresh")
+
+        clock.advance(by: 1)
+        let secondRefresh = baseNow.addingTimeInterval(1_800)
+        try await waitUntil { container.dataStore.lastRefreshAt == secondRefresh && clock.waiterCount == 1 }
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Weekly"),
+                       .progress(label: "Weekly", used: 20, limit: 100, format: .percent))
+
+        clock.advance(by: 700)
         container.jackin.refreshInterval = .minutes10
-        try await waitUntil { recordedSleeps.withLock { $0.count >= 3 } }
-        XCTAssertEqual(recordedSleeps.withLock { $0.last }, .seconds(RefreshInterval.minutes10.interval))
+        let thirdRefresh = secondRefresh.addingTimeInterval(700)
+        try await waitUntil { container.dataStore.lastRefreshAt == thirdRefresh && clock.waiterCount == 1 }
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Weekly"),
+                       .progress(label: "Weekly", used: 30, limit: 100, format: .percent))
+
+        clock.advance(by: 599)
+        await Task.yield()
+        XCTAssertEqual(container.dataStore.lastRefreshAt, thirdRefresh)
+
+        clock.advance(by: 1)
+        let fourthRefresh = thirdRefresh.addingTimeInterval(600)
+        try await waitUntil { container.dataStore.lastRefreshAt == fourthRefresh }
     }
 
     func testCachedSnapshotsAreRestoredWhenAccountsAreDiscoveredAfterRestart() async throws {
@@ -243,6 +304,81 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             node.value(forKey: "accessibilityValue") as? String
                 ?? node.value(forKey: "accessibilityLabel") as? String
                 ?? node.value(forKey: "accessibilityTitle") as? String
+        }
+    }
+}
+
+private final class ManualTimerClock: @unchecked Sendable {
+    private struct State {
+        var now: Date
+        var nextID: UInt64 = 0
+        var waiters: [(id: UInt64, deadline: Date, continuation: CheckedContinuation<Void, any Error>)] = []
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(_ start: Date) {
+        self.state = OSAllocatedUnfairLock(initialState: State(now: start))
+    }
+
+    var now: Date { state.withLock { $0.now } }
+
+    var waiterCount: Int { state.withLock { $0.waiters.count } }
+
+    func advance(by seconds: TimeInterval) {
+        let due: [CheckedContinuation<Void, any Error>] = state.withLock { state in
+            state.now = state.now.addingTimeInterval(seconds)
+            let now = state.now
+            var fired: [CheckedContinuation<Void, any Error>] = []
+            state.waiters.removeAll { waiter in
+                if waiter.deadline <= now {
+                    fired.append(waiter.continuation)
+                    return true
+                }
+                return false
+            }
+            return fired
+        }
+        for continuation in due {
+            continuation.resume()
+        }
+    }
+
+    func sleep(for duration: Duration) async throws {
+        let seconds = TimeInterval(duration.components.seconds) + TimeInterval(duration.components.attoseconds) / 1e18
+        let id = state.withLock { state -> UInt64 in
+            state.nextID += 1
+            return state.nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                enum Action {
+                    case resume
+                    case cancel
+                    case parked
+                }
+                let action: Action = state.withLock { state in
+                    if Task.isCancelled { return .cancel }
+                    let deadline = state.now.addingTimeInterval(seconds)
+                    if deadline <= state.now { return .resume }
+                    state.waiters.append((id: id, deadline: deadline, continuation: continuation))
+                    return .parked
+                }
+                switch action {
+                case .resume:
+                    continuation.resume()
+                case .cancel:
+                    continuation.resume(throwing: CancellationError())
+                case .parked:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelled: CheckedContinuation<Void, any Error>? = state.withLock { state in
+                guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                return state.waiters.remove(at: index).continuation
+            }
+            cancelled?.resume(throwing: CancellationError())
         }
     }
 }
