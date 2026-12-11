@@ -48,8 +48,8 @@ run = "cargo shear --deny-warnings"
 [tasks."check:fixture-recorder"]
 description = "Test the usage fixture recorder and scan every committed usage fixture with its allowlist"
 run = """
-bun test crates/usage/jackin-usage-client/tools
-bun crates/usage/jackin-usage-client/tools/record-fixtures.ts --check
+bun --no-env-file test crates/usage/jackin-usage-client/tools
+bun --no-env-file crates/usage/jackin-usage-client/tools/record-fixtures.ts --check
 """
 
 [tasks."check:repository-steps"]
