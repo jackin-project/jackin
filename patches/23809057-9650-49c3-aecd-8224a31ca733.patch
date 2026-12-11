@@ -1,0 +1,74 @@
+diff --git a/crates/jackin-tui/src/project.rs b/crates/jackin-tui/src/project.rs
+index 0f5c8537d..cd835a1b1 100644
+--- a/crates/jackin-tui/src/project.rs
++++ b/crates/jackin-tui/src/project.rs
+@@ -476,17 +476,18 @@ fn session_record(
+         }
+         _ => return Vec::new(),
+     };
++    let lead = agent(
++        summary
++            .labels
++            .planned
++            .agents
++            .lead_opt()
++            .map_or(jackin_core::Agent::Codex, |i| i.agent),
++    );
+     vec![SessionRecord {
+         id: summary.labels.planned.launch.to_string(),
+-        agent: Some(agent(
+-            summary
+-                .labels
+-                .planned
+-                .agents
+-                .lead_opt()
+-                .map_or(jackin_core::Agent::Codex, |i| i.agent),
+-        )),
+-        label: Agent::Codex.label().to_owned(),
++        agent: Some(lead),
++        label: lead.label().to_owned(),
+         status,
+         started_secs: summary.created_at.map_or(0, |t| t.0),
+     }]
+@@ -902,6 +903,41 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn session_record_labels_the_lead_agent() -> Result<(), Box<dyn std::error::Error>> {
++        let digits = "a".repeat(64);
++        let labels = jackin_core::SandboxLabels {
++            planned: jackin_core::PlannedLabels {
++                workspace: WorkspaceName::parse("work")?,
++                role: RoleName::parse("lead")?,
++                agents: jackin_core::AgentInstances::new(vec![jackin_core::AgentInstance::new(
++                    CoreAgent::ClaudeCode,
++                    CoreProvider::Claude,
++                    jackin_core::AccountName::parse("work")?,
++                    "claude".to_owned(),
++                )])?,
++                policy: jackin_core::PolicyLabel::of("policy"),
++                launch: jackin_core::LaunchId::generate()?,
++            },
++            image: jackin_core::ImageId::parse(&format!("sha256:{digits}"))?.label_value(),
++            docker: jackin_core::DockerLabel::Off,
++        };
++        let summary = SandboxSummary {
++            name: SandboxName::parse("jackin-test")?,
++            labels,
++            phase: Phase::Ready,
++            created_at: None,
++        };
++        let supervisor = Some(SupervisorReading::Reported(SupervisorState::Running {
++            attempt: jackin_core::AttemptId::FIRST,
++        }));
++        let record = session_record(&summary, supervisor.as_ref());
++        assert_eq!(record.len(), 1);
++        assert_eq!(record[0].agent, Some(Agent::ClaudeCode));
++        assert_eq!(record[0].label, Agent::ClaudeCode.label());
++        Ok(())
++    }
++
+     #[test]
+     fn provider_maps_all_core_providers() {
+         assert_eq!(CoreProvider::ALL.len(), 15);

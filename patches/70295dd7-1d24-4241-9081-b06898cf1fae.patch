@@ -1,0 +1,186 @@
+diff --git a/crates/jackin-openshell/src/discovery.rs b/crates/jackin-openshell/src/discovery.rs
+index b9bf10b3a..8db6c862e 100644
+--- a/crates/jackin-openshell/src/discovery.rs
++++ b/crates/jackin-openshell/src/discovery.rs
+@@ -29,7 +29,7 @@ pub struct RegisteredGateway {
+ }
+ 
+ impl fmt::Debug for RegisteredGateway {
+-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("RegisteredGateway")
+             .field("name", &self.name)
+             .field("auth", &self.auth)
+@@ -127,23 +127,29 @@ fn unparsable(message: impl ToString) -> DiscoveryError {
+     }
+ }
+ 
++fn get_string_field(entry: &Value, key: &str) -> Option<&str> {
++    entry.get(key).and_then(Value::as_str)
++}
++
+ fn parse_entry(entry: &Value) -> Result<Option<RegisteredGateway>, DiscoveryError> {
+-    let field = |key: &str| {
+-        entry
+-            .get(key)
+-            .and_then(Value::as_str)
+-            .ok_or_else(|| unparsable(format!("a gateway entry has no string field {key}")))
+-    };
+-    let Ok(name) = GatewayName::parse(field("name")?) else {
+-        return Ok(None);
+-    };
+-    let auth = match field("auth")? {
++    let name_str = get_string_field(entry, "name")
++        .ok_or_else(|| unparsable("a gateway entry has no string field name"))?;
++    let name = GatewayName::parse(name_str)
++        .map_err(|e| unparsable(format!("gateway entry has invalid name {name_str:?}: {e}")))?;
++
++    let auth_str = get_string_field(entry, "auth")
++        .ok_or_else(|| unparsable("a gateway entry has no string field auth"))?;
++    let auth = match auth_str {
+         "mtls" => GatewayAuth::Mtls,
+         other => GatewayAuth::Other(other.to_owned()),
+     };
++
++    let endpoint = get_string_field(entry, "endpoint")
++        .ok_or_else(|| unparsable("a gateway entry has no string field endpoint"))?;
++
+     Ok(Some(RegisteredGateway {
+         name,
+-        endpoint: field("endpoint")?.to_owned(),
++        endpoint: endpoint.to_owned(),
+         auth,
+     }))
+ }
+@@ -165,7 +171,11 @@ pub async fn registered_gateways(
+     };
+     let mut gateways = Vec::new();
+     for entry in entries {
+-        gateways.extend(parse_entry(entry)?);
++        match parse_entry(entry) {
++            Ok(Some(gateway)) => gateways.push(gateway),
++            Ok(None) => {}
++            Err(e) => return Err(e),
++        }
+     }
+     Ok(gateways)
+ }
+@@ -254,9 +264,10 @@ pub async fn resolve_gateway(
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{GatewayAuth, RegisteredGateway};
++    use super::{GatewayAuth, RegisteredGateway, parse_entry};
+ 
+     use jackin_core::GatewayName;
++    use serde_json::json;
+ 
+     #[test]
+     fn the_registered_gateway_debug_omits_the_endpoint() {
+@@ -272,4 +283,106 @@ mod tests {
+         assert!(!debug.contains("example.com"), "{debug}");
+         assert!(!debug.contains("path-secret"), "{debug}");
+     }
++
++    #[test]
++    fn parse_entry_valid() {
++        let entry = json!({
++            "name": "jackin-local",
++            "auth": "mtls",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry).unwrap();
++        assert!(result.is_some());
++        let gateway = result.unwrap();
++        assert_eq!(gateway.name.as_str(), "jackin-local");
++        assert_eq!(gateway.endpoint, "https://example.com");
++        assert_eq!(gateway.auth, GatewayAuth::Mtls);
++    }
++
++    #[test]
++    fn parse_entry_missing_name_field() {
++        let entry = json!({
++            "auth": "mtls",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("no string field name"))
++        );
++    }
++
++    #[test]
++    fn parse_entry_missing_auth_field() {
++        let entry = json!({
++            "name": "jackin-local",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("no string field auth"))
++        );
++    }
++
++    #[test]
++    fn parse_entry_missing_endpoint_field() {
++        let entry = json!({
++            "name": "jackin-local",
++            "auth": "mtls"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("no string field endpoint"))
++        );
++    }
++
++    #[test]
++    fn parse_entry_invalid_name() {
++        let entry = json!({
++            "name": "invalid@name",
++            "auth": "mtls",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("invalid name"))
++        );
++    }
++
++    #[test]
++    fn parse_entry_empty_name() {
++        let entry = json!({
++            "name": "",
++            "auth": "mtls",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("invalid name"))
++        );
++    }
++
++    #[test]
++    fn parse_entry_non_string_fields() {
++        let entry = json!({
++            "name": 123,
++            "auth": "mtls",
++            "endpoint": "https://example.com"
++        });
++        let result = parse_entry(&entry);
++        assert!(result.is_err());
++        let err = result.unwrap_err();
++        assert!(
++            matches!(err, DiscoveryError::ListUnparsable { message } if message.contains("no string field name"))
++        );
++    }
+ }

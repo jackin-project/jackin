@@ -1,0 +1,1369 @@
+diff --git a/crates/jackin-core/Cargo.toml b/crates/jackin-core/Cargo.toml
+index e97f08896..fbe95ec73 100644
+--- a/crates/jackin-core/Cargo.toml
++++ b/crates/jackin-core/Cargo.toml
+@@ -17,6 +17,7 @@ getrandom = { workspace = true }
+ rustix = { workspace = true }
+ rustls = { workspace = true }
+ serde = { workspace = true }
++serde_json = { workspace = true }
+ sha2 = { workspace = true }
+ thiserror = { workspace = true }
+ tokio = { workspace = true, features = ["macros", "rt", "time"] }
+diff --git a/crates/jackin-core/src/docker.rs b/crates/jackin-core/src/docker.rs
+index 07960dc0b..4e2b2b374 100644
+--- a/crates/jackin-core/src/docker.rs
++++ b/crates/jackin-core/src/docker.rs
+@@ -4,6 +4,7 @@
+ use std::collections::BTreeMap;
+ use std::fmt;
+ use std::num::NonZeroU16;
++use std::path::Path;
+ 
+ use base64::Engine as _;
+ use base64::engine::general_purpose::STANDARD;
+@@ -12,14 +13,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
+ use sha2::{Digest, Sha256};
+ use thiserror::Error;
+ 
+-use crate::boundary::FileMode;
+-use crate::ids::EnvName;
++use crate::boundary::{EnvSnapshot, FileMode, FileSystem, FsError};
++use crate::ids::{EnvName, Sha256 as Sha256Digest};
+ use crate::paths::{HostPath, SandboxPath, sandbox_layout};
+ use crate::platform::Platform;
+ 
+ mod pair;
+ 
+ pub const ENGINE_HOST: &str = "host.openshell.internal";
++pub const DEFAULT_DOCKER_CONTEXT: &str = "default";
++pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
+ pub const HOST_GATEWAY_ALIASES: [&str; 3] = [
+     ENGINE_HOST,
+     "host.containers.internal",
+@@ -33,6 +36,192 @@ pub struct EngineConfig {
+     pub client_certs: HostPath,
+ }
+ 
++#[derive(Clone, PartialEq, Eq)]
++pub struct LocalEngine {
++    endpoint: String,
++    socket: Option<HostPath>,
++}
++
++impl fmt::Debug for LocalEngine {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("LocalEngine")
++            .field("scheme", &endpoint_scheme(&self.endpoint))
++            .finish()
++    }
++}
++
++pub fn endpoint_scheme(endpoint: &str) -> Option<&str> {
++    let (scheme, _) = endpoint.split_once("://")?;
++    let well_formed = !scheme.is_empty()
++        && scheme.len() <= 16
++        && scheme
++            .bytes()
++            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
++    well_formed.then_some(scheme)
++}
++
++impl LocalEngine {
++    pub fn from_endpoint(endpoint: &str) -> LocalEngine {
++        let socket = endpoint
++            .strip_prefix("unix://")
++            .and_then(|path| HostPath::parse(Path::new(path)).ok());
++        LocalEngine {
++            endpoint: endpoint.to_owned(),
++            socket,
++        }
++    }
++
++    pub fn endpoint(&self) -> &str {
++        &self.endpoint
++    }
++
++    pub fn socket(&self) -> Option<&HostPath> {
++        self.socket.as_ref()
++    }
++
++    pub async fn resolve(
++        env: &EnvSnapshot,
++        fs: &dyn FileSystem,
++    ) -> Result<LocalEngine, DockerContextProblem> {
++        if let Some(host) = variable(env, "DOCKER_HOST") {
++            return Ok(LocalEngine::from_endpoint(&host));
++        }
++        let context = match variable(env, "DOCKER_CONTEXT") {
++            Some(named) => named,
++            None => current_context(env, fs).await?,
++        };
++        let endpoint = context_endpoint(env, fs, &context).await?;
++        Ok(LocalEngine::from_endpoint(&endpoint))
++    }
++
++    pub async fn matches(&self, fs: &dyn FileSystem, endpoint: &str) -> Result<bool, FsError> {
++        let actual = endpoint
++            .strip_prefix("unix://")
++            .and_then(|path| HostPath::parse(Path::new(path)).ok());
++        let Some(expected) = self.socket.as_ref() else {
++            return Ok(self.endpoint == endpoint && actual.is_none());
++        };
++        let Some(actual) = actual else {
++            return Ok(false);
++        };
++        match (
++            fs.canonicalize(expected).await,
++            fs.canonicalize(&actual).await,
++        ) {
++            (Ok(Some(expected)), Ok(Some(actual))) => Ok(expected == actual),
++            (Ok(None), _) | (_, Ok(None)) => Ok(false),
++            (Err(source), _) | (_, Err(source)) => Err(source),
++        }
++    }
++}
++
++fn variable(env: &EnvSnapshot, name: &str) -> Option<String> {
++    EnvName::parse(name)
++        .ok()
++        .and_then(|name| env.get(&name).map(str::to_owned))
++        .filter(|value| !value.is_empty())
++}
++
++fn child(parent: &HostPath, relative: &str) -> Result<HostPath, DockerContextProblem> {
++    HostPath::parse(&parent.as_path().join(relative)).map_err(|_| DockerContextProblem::Root)
++}
++
++fn config_root(env: &EnvSnapshot) -> Result<HostPath, DockerContextProblem> {
++    match variable(env, "DOCKER_CONFIG") {
++        Some(dir) => HostPath::parse(Path::new(&dir)).map_err(|_| DockerContextProblem::Root),
++        None => {
++            let home = variable(env, "HOME").ok_or(DockerContextProblem::Root)?;
++            let home = HostPath::parse(Path::new(&home)).map_err(|_| DockerContextProblem::Root)?;
++            child(&home, ".docker")
++        }
++    }
++}
++
++fn config_problem(config: &HostPath, message: String) -> DockerContextProblem {
++    DockerContextProblem::Config {
++        config: config.clone(),
++        source: FsError::Io {
++            path: config.clone(),
++            kind: std::io::ErrorKind::InvalidData,
++            message,
++        },
++    }
++}
++
++async fn current_context(
++    env: &EnvSnapshot,
++    fs: &dyn FileSystem,
++) -> Result<String, DockerContextProblem> {
++    let config = child(&config_root(env)?, "config.json")?;
++    let bytes = fs
++        .read(&config)
++        .await
++        .map_err(|source| DockerContextProblem::Config {
++            config: config.clone(),
++            source,
++        })?;
++    let Some(bytes) = bytes else {
++        return Ok(DEFAULT_DOCKER_CONTEXT.to_owned());
++    };
++    let parsed: serde_json::Value = serde_json::from_slice(&bytes)
++        .map_err(|error| config_problem(&config, error.to_string()))?;
++    Ok(parsed
++        .get("currentContext")
++        .and_then(serde_json::Value::as_str)
++        .map_or_else(|| DEFAULT_DOCKER_CONTEXT.to_owned(), str::to_owned))
++}
++
++async fn context_endpoint(
++    env: &EnvSnapshot,
++    fs: &dyn FileSystem,
++    context: &str,
++) -> Result<String, DockerContextProblem> {
++    if context == DEFAULT_DOCKER_CONTEXT {
++        return Ok(format!("unix://{DEFAULT_DOCKER_SOCKET}"));
++    }
++    let meta = child(
++        &config_root(env)?,
++        &format!("contexts/meta/{}/meta.json", Sha256Digest::of(context.as_bytes()).as_str()),
++    )?;
++    let bytes = fs
++        .read(&meta)
++        .await
++        .map_err(|source| DockerContextProblem::Store {
++            context: context.to_owned(),
++            source,
++        })?;
++    let Some(bytes) = bytes else {
++        return Err(DockerContextProblem::Missing {
++            context: context.to_owned(),
++        });
++    };
++    let parsed: serde_json::Value = serde_json::from_slice(&bytes)
++        .map_err(|error| config_problem(&meta, error.to_string()))?;
++    parsed
++        .get("Endpoints")
++        .and_then(|endpoints| endpoints.get("docker"))
++        .and_then(|docker| docker.get("Host"))
++        .and_then(serde_json::Value::as_str)
++        .map(str::to_owned)
++        .ok_or_else(|| DockerContextProblem::Endpoint {
++            context: context.to_owned(),
++        })
++}
++
++#[derive(Debug, Error)]
++pub enum DockerContextProblem {
++    #[error("cannot read the current Docker context from {config}: {source}")]
++    Config { config: HostPath, source: FsError },
++    #[error("the Docker context {context} is not in the Docker context store")]
++    Missing { context: String },
++    #[error("cannot read the Docker context {context}: {source}")]
++    Store { context: String, source: FsError },
++    #[error("the Docker context {context} does not name a docker endpoint")]
++    Endpoint { context: String },
++    #[error("cannot resolve the Docker configuration directory")]
++    Root,
++}
++
+ impl EngineConfig {
+     pub fn port_refusal(port: NonZeroU16) -> Option<String> {
+         (port.get() == PLAINTEXT_DOCKER_PORT).then(|| {
+diff --git a/crates/jackin-core/tests/docker_local_engine.rs b/crates/jackin-core/tests/docker_local_engine.rs
+new file mode 100644
+index 000000000..261adf282
+--- /dev/null
++++ b/crates/jackin-core/tests/docker_local_engine.rs
+@@ -0,0 +1,176 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::error::Error;
++use std::path::Path;
++
++use jackin_core::{
++    EnvSnapshot, HostPath, LocalEngine, Sha256, StdFileSystem,
++};
++use jackin_testkit::MemFs;
++
++type TestResult = Result<(), Box<dyn Error>>;
++
++fn env(pairs: &[(&str, &str)]) -> EnvSnapshot {
++    EnvSnapshot::from_pairs(
++        pairs
++            .iter()
++            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
++    )
++}
++
++fn path(text: &str) -> Result<HostPath, Box<dyn Error>> {
++    Ok(HostPath::parse(Path::new(text))?)
++}
++
++fn store_dir(name: &str) -> String {
++    format!("contexts/meta/{}/meta.json", Sha256::of(name.as_bytes()).as_str())
++}
++
++fn context_meta(context: &str, endpoint: &str) -> Vec<u8> {
++    format!(
++        "{{\"Name\":\"{context}\",\"Metadata\":{{}},\"Endpoints\":{{\"docker\":{{\"Host\":\"{endpoint}\",\"SkipTLSVerify\":false}}}}}}\n"
++    )
++    .into_bytes()
++}
++
++#[tokio::test]
++async fn docker_host_wins_over_the_context_and_the_store() -> TestResult {
++    let fs = MemFs::new();
++    fs.create(
++        &path(&format!("/store/{}", store_dir("ctx")))?,
++        context_meta("ctx", "unix:///store/from-context.sock").to_vec(),
++    );
++    let resolved = LocalEngine::resolve(
++        &env(&[
++            ("DOCKER_HOST", "unix:///home/u/from-docker-host.sock"),
++            ("DOCKER_CONTEXT", "ctx"),
++            ("DOCKER_CONFIG", "/store"),
++        ]),
++        &fs,
++    )
++    .await?;
++    assert_eq!(resolved.endpoint(), "unix:///home/u/from-docker-host.sock");
++    assert_eq!(resolved.socket(), Some(&path("/home/u/from-docker-host.sock")?));
++    Ok(())
++}
++
++#[tokio::test]
++async fn docker_context_names_the_endpoint_of_the_store() -> TestResult {
++    let fs = MemFs::new();
++    fs.create(
++        &path("/store/config.json")?,
++        b"{\"currentContext\":\"other\"}".to_vec(),
++    );
++    fs.create(
++        &path(&format!("/store/{}", store_dir("ctx")))?,
++        context_meta("ctx", "unix:///store/orb.sock").to_vec(),
++    );
++    fs.create(
++        &path(&format!("/store/{}", store_dir("other")))?,
++        context_meta("other", "unix:///store/other.sock").to_vec(),
++    );
++    let resolved = LocalEngine::resolve(
++        &env(&[("DOCKER_CONTEXT", "ctx"), ("DOCKER_CONFIG", "/store")]),
++        &fs,
++    )
++    .await?;
++    assert_eq!(resolved.endpoint(), "unix:///store/orb.sock");
++    Ok(())
++}
++
++#[tokio::test]
++async fn the_current_context_comes_from_the_docker_configuration_at_home() -> TestResult {
++    let fs = MemFs::new();
++    fs.create(
++        &path("/home/u/.docker/config.json")?,
++        b"{\"currentContext\":\"ctx\"}".to_vec(),
++    );
++    fs.create(
++        &path(&format!("/home/u/.docker/{}", store_dir("ctx")))?,
++        context_meta("ctx", "unix:///home/u/.orbstack/run/docker.sock").to_vec(),
++    );
++    let resolved = LocalEngine::resolve(&env(&[("HOME", "/home/u")]), &fs).await?;
++    assert_eq!(resolved.endpoint(), "unix:///home/u/.orbstack/run/docker.sock");
++    Ok(())
++}
++
++#[tokio::test]
++async fn without_any_configuration_the_default_engine_names_the_default_socket() -> TestResult {
++    let fs = MemFs::new();
++    let resolved = LocalEngine::resolve(&env(&[("HOME", "/home/u")]), &fs).await?;
++    assert_eq!(resolved.endpoint(), "unix:///var/run/docker.sock");
++    assert_eq!(resolved.socket(), Some(&path("/var/run/docker.sock")?));
++    Ok(())
++}
++
++#[tokio::test]
++async fn a_context_missing_from_the_store_is_an_error_naming_the_context() -> TestResult {
++    let fs = MemFs::new();
++    let problem = LocalEngine::resolve(
++        &env(&[("DOCKER_CONTEXT", "absent"), ("DOCKER_CONFIG", "/store")]),
++        &fs,
++    )
++    .await
++    .err()
++    .ok_or("the missing context resolved")?;
++    let shown = problem.to_string();
++    assert!(shown.contains("absent"), "{shown}");
++    Ok(())
++}
++
++#[tokio::test]
++async fn the_default_engine_accepts_a_builder_behind_the_default_socket_symlink() -> TestResult {
++    let fs = MemFs::new();
++    fs.create(&path("/home/u/.orbstack/run/docker.sock")?, b"".to_vec());
++    fs.create(&path("/var/run/other.sock")?, b"".to_vec());
++    fs.link(
++        &path("/var/run/docker.sock")?,
++        &path("/home/u/.orbstack/run/docker.sock")?,
++    );
++    let local = LocalEngine::from_endpoint("unix:///var/run/docker.sock");
++    assert!(
++        local
++            .matches(&fs, "unix:///home/u/.orbstack/run/docker.sock")
++            .await?
++    );
++    assert!(!local.matches(&fs, "unix:///var/run/other.sock").await?);
++    Ok(())
++}
++
++#[tokio::test]
++async fn the_local_engine_of_a_missing_socket_rejects_even_the_default_endpoint() -> TestResult {
++    let fs = MemFs::new();
++    let local = LocalEngine::from_endpoint("unix:///var/run/docker.sock");
++    assert!(!local.matches(&fs, "unix:///var/run/docker.sock").await?);
++    Ok(())
++}
++
++#[tokio::test]
++async fn the_debug_of_the_local_engine_shows_the_scheme_but_no_endpoint() -> TestResult {
++    let local = LocalEngine::from_endpoint("unix:///Users/u/.orbstack/run/docker.sock");
++    let shown = format!("{local:?}");
++    assert!(shown.contains("unix"), "{shown}");
++    assert!(!shown.contains("/Users"), "{shown}");
++    assert!(!shown.contains(".sock"), "{shown}");
++    Ok(())
++}
++
++#[tokio::test]
++async fn the_standard_filesystem_resolves_a_real_symlinked_socket_to_its_target() -> TestResult {
++    let dir = tempfile::tempdir()?;
++    let base = dir.path().canonicalize()?;
++    std::fs::write(base.join("orb.sock"), b"")?;
++    std::os::unix::fs::symlink(base.join("orb.sock"), base.join("docker.sock"))?;
++    let fs = StdFileSystem::default();
++    let local = LocalEngine::from_endpoint(&format!(
++        "unix://{}",
++        base.join("docker.sock").display()
++    ));
++    assert!(
++        local
++            .matches(&fs, &format!("unix://{}", base.join("orb.sock").display()))
++            .await?
++    );
++    Ok(())
++}
+diff --git a/crates/jackin-image/src/buildx.rs b/crates/jackin-image/src/buildx.rs
+index bb0e4a8f0..81dced49d 100644
+--- a/crates/jackin-image/src/buildx.rs
++++ b/crates/jackin-image/src/buildx.rs
+@@ -10,8 +10,8 @@ use std::time::Duration;
+ use async_trait::async_trait;
+ use jackin_core::{
+     BuilderName, DockerSubcommand, FileKind, FileLock, FileMode, FileSystem, FsError, HostPath,
+-    ImageId, ImageTag, OutputLine, ProcessError, ProcessOutput, ProcessRunner, ProcessSpec,
+-    ProcessStatus, ProcessStdin, Program, RepoPath, SecretBytes, Sha256, TerminalText,
++    ImageId, ImageTag, LocalEngine, OutputLine, ProcessError, ProcessOutput, ProcessRunner,
++    ProcessSpec, ProcessStatus, ProcessStdin, Program, RepoPath, SecretBytes, Sha256, TerminalText,
+     write_atomic,
+ };
+ use rustix::io::Errno;
+@@ -43,6 +43,7 @@ pub struct BuildxEngine {
+     runner: Arc<dyn ProcessRunner>,
+     fs: Arc<dyn FileSystem>,
+     work_dir: HostPath,
++    local: LocalEngine,
+ }
+ 
+ fn invalid_path(path: &HostPath) -> EngineError {
+@@ -94,6 +95,13 @@ fn combined(output: &ProcessOutput) -> TerminalText {
+     TerminalText::sanitize(&bytes)
+ }
+ 
++fn endpoint_label(endpoint: &str) -> String {
++    match jackin_core::endpoint_scheme(endpoint) {
++        Some(scheme) => format!("the {scheme} scheme"),
++        None => "an endpoint without a scheme".to_owned(),
++    }
++}
++
+ fn mentions(bytes: &[u8], needle: &str) -> bool {
+     String::from_utf8_lossy(bytes).contains(needle)
+ }
+@@ -175,12 +183,14 @@ impl BuildxEngine {
+         runner: Arc<dyn ProcessRunner>,
+         fs: Arc<dyn FileSystem>,
+         work_dir: HostPath,
++        local: LocalEngine,
+     ) -> BuildxEngine {
+         sweep_stale_calls(&work_dir);
+         BuildxEngine {
+             runner,
+             fs,
+             work_dir,
++            local,
+         }
+     }
+ 
+@@ -342,13 +352,46 @@ impl ImageEngine for BuildxEngine {
+             .find_map(|line| line.strip_prefix("Driver:"))
+             .map(str::trim);
+         match driver {
+-            Some("docker") => Ok(()),
+-            Some(other) => Err(EngineError::BuilderDriver {
++            Some("docker") => {}
++            Some(other) => {
++                return Err(EngineError::BuilderDriver {
++                    builder: builder.clone(),
++                    driver: other.to_owned(),
++                });
++            }
++            None => return Err(unreadable()),
++        }
++        let endpoints: Vec<&str> = stdout
++            .lines()
++            .filter_map(|line| line.strip_prefix("Endpoint:"))
++            .map(str::trim)
++            .collect();
++        if endpoints.is_empty() {
++            return Err(EngineError::BuilderNoEndpoint {
+                 builder: builder.clone(),
+-                driver: other.to_owned(),
+-            }),
+-            None => Err(unreadable()),
++                status: output.status,
++                output: combined(&output),
++            });
+         }
++        for endpoint in endpoints {
++            match self.local.matches(self.fs.as_ref(), endpoint).await {
++                Ok(true) => {}
++                Ok(false) => {
++                    return Err(EngineError::BuilderEndpoint {
++                        builder: builder.clone(),
++                        endpoint: endpoint_label(endpoint),
++                        local: endpoint_label(self.local.endpoint()),
++                    });
++                }
++                Err(source) => {
++                    return Err(EngineError::BuilderUnverifiable {
++                        builder: builder.clone(),
++                        source,
++                    });
++                }
++            }
++        }
++        Ok(())
+     }
+ 
+     async fn attested(
+diff --git a/crates/jackin-image/src/engine.rs b/crates/jackin-image/src/engine.rs
+index 931289d76..b6de532cc 100644
+--- a/crates/jackin-image/src/engine.rs
++++ b/crates/jackin-image/src/engine.rs
+@@ -79,6 +79,30 @@ pub enum EngineError {
+         builder: BuilderName,
+         driver: String,
+     },
++    #[error(
++        "builder {builder} builds into {endpoint} but jackin inspects {local}; the builder must build into the engine that the gateway reads: the gateway looks the image up in the engine of its own DOCKER_HOST, or of the default socket when it sets none, which jackin assumes to be the engine it inspects",
++        endpoint = plain(.endpoint),
++        local = plain(.local)
++    )]
++    BuilderEndpoint {
++        builder: BuilderName,
++        endpoint: String,
++        local: String,
++    },
++    #[error(
++        "builder {builder} reports no node endpoint; its inspect command ended with {status}:\n{}",
++        .output.as_str()
++    )]
++    BuilderNoEndpoint {
++        builder: BuilderName,
++        status: ProcessStatus,
++        output: TerminalText,
++    },
++    #[error("cannot compare the engine of builder {builder} with the local engine: {source}")]
++    BuilderUnverifiable {
++        builder: BuilderName,
++        source: FsError,
++    },
+     #[error("the {stage} build failed with {status}:\n{}", .tail.as_str())]
+     BuildFailed {
+         stage: BuildStage,
+diff --git a/crates/jackin-image/src/key.rs b/crates/jackin-image/src/key.rs
+index 688da4dc3..6fc374711 100644
+--- a/crates/jackin-image/src/key.rs
++++ b/crates/jackin-image/src/key.rs
+@@ -248,8 +248,8 @@ impl ImageKey {
+             dockerfile,
+             hooks,
+             revision,
+-            agent,
+-            agents,
++            agent: _,
++            agents: _,
+             platform,
+             builder: _,
+             docker,
+@@ -263,16 +263,7 @@ impl ImageKey {
+         let HookFiles { setup, preflight } = hooks;
+         let mut fields = Fields::default();
+         fields.push(role.as_str());
+-        fields.push(agent.as_str());
+-        for sorted_agent in {
+-            let mut v = agents.clone();
+-            v.sort_by_key(|a| a.as_str());
+-            v.dedup();
+-            if v.len() <= 1 {
+-                v.clear();
+-            }
+-            v
+-        } {
++        for sorted_agent in request.sorted_agents() {
+             fields.push(sorted_agent.as_str());
+             fields.push(sorted_agent.spec().install.version);
+             for platform_item in PLATFORMS {
+diff --git a/crates/jackin-image/tests/engine_errors.rs b/crates/jackin-image/tests/engine_errors.rs
+index 4ef36ea88..e870dc3b5 100644
+--- a/crates/jackin-image/tests/engine_errors.rs
++++ b/crates/jackin-image/tests/engine_errors.rs
+@@ -3,7 +3,9 @@
+ 
+ use std::error::Error;
+ 
+-use jackin_core::{BuilderName, ImageId, ImageTag, ProcessStatus, RoleName, Sha256, TerminalText};
++use jackin_core::{
++    BuilderName, FsError, ImageId, ImageTag, ProcessStatus, RoleName, Sha256, TerminalText,
++};
+ use jackin_image::{BuildStage, ContextProblem, EngineError, ImageError};
+ 
+ type TestResult = Result<(), Box<dyn Error>>;
+@@ -152,3 +154,35 @@ fn engine_text_fields_are_shown_without_control_characters() -> TestResult {
+     );
+     Ok(())
+ }
++
++#[test]
++fn the_missing_endpoint_error_does_not_claim_a_driver_problem() -> TestResult {
++    let error = EngineError::BuilderNoEndpoint {
++        builder: BuilderName::parse("orbstack")?,
++        status: ProcessStatus::Exited(0),
++        output: TerminalText::sanitize(b"Driver: docker"),
++    };
++    let shown = error.to_string();
++    assert!(shown.contains("orbstack"), "{shown}");
++    assert!(shown.contains("endpoint"), "{shown}");
++    assert!(!shown.contains("cannot read the driver"), "{shown}");
++    assert!(shown.contains("Driver: docker"), "{shown}");
++    Ok(())
++}
++
++#[test]
++fn the_unverifiable_error_shows_the_file_system_cause() -> TestResult {
++    let error = EngineError::BuilderUnverifiable {
++        builder: BuilderName::parse("orbstack")?,
++        source: FsError::Io {
++            path: jackin_core::HostPath::parse(std::path::Path::new("/sockets/orb.sock"))?,
++            kind: std::io::ErrorKind::NotADirectory,
++            message: "not a directory".to_owned(),
++        },
++    };
++    let shown = error.to_string();
++    assert!(shown.contains("orbstack"), "{shown}");
++    assert!(shown.contains("compare"), "{shown}");
++    assert!(shown.contains("/sockets/orb.sock"), "{shown}");
++    Ok(())
++}
+diff --git a/crates/jackin-image/tests/image_io/buildx.rs b/crates/jackin-image/tests/image_io/buildx.rs
+index fdaf90060..af2e67f39 100644
+--- a/crates/jackin-image/tests/image_io/buildx.rs
++++ b/crates/jackin-image/tests/image_io/buildx.rs
+@@ -21,6 +21,7 @@ use jackin_image::{
+ use jackin_testkit::{
+     CancelsOn, CapturedFile, ProcessReply, ScriptedProcessRunner, SeenCall, SeenStdin,
+ };
++use tempfile::TempDir;
+ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -616,6 +617,7 @@ async fn buildx_failures_timeouts_and_cancel_are_typed_and_leave_no_directory()
+ fn standalone(
+     reply: ProcessReply,
+     sub: DockerSubcommand,
++    local: &jackin_core::LocalEngine,
+ ) -> Result<(BuildxEngine, Arc<ScriptedProcessRunner>), Box<dyn Error>> {
+     let runner = Arc::new(ScriptedProcessRunner::new());
+     runner.expect_docker(sub, &[], reply);
+@@ -624,10 +626,19 @@ fn standalone(
+         shared,
+         Arc::new(StdFileSystem::default()),
+         HostPath::parse(Path::new("/nonexistent-work"))?,
++        local.clone(),
+     );
+     Ok((engine, runner))
+ }
+ 
++fn local_socket() -> Result<(TempDir, jackin_core::LocalEngine), Box<dyn Error>> {
++    let dir = tempfile::tempdir()?;
++    let base = dir.path().canonicalize()?;
++    fs::write(base.join("docker.sock"), b"")?;
++    let socket = format!("unix://{}", base.join("docker.sock").display());
++    Ok((dir, jackin_core::LocalEngine::from_endpoint(&socket)))
++}
++
+ fn only_call(
+     runner: &ScriptedProcessRunner,
+     sub: DockerSubcommand,
+@@ -645,6 +656,7 @@ async fn buildx_find_reads_the_image_id_and_never_mistakes_a_failure_for_absence
+         let tag = ImageTag::parse("jackin.invalid/sentinel:0123456789abcdef")?;
+         let id = format!("sha256:{}", "a".repeat(64));
+         let sub = DockerSubcommand::ImageInspect;
++        let (_dir, local) = local_socket()?;
+         let rows: Vec<(&str, ProcessReply)> = vec![
+             (
+                 "found",
+@@ -676,7 +688,7 @@ async fn buildx_find_reads_the_image_id_and_never_mistakes_a_failure_for_absence
+             ("group fault", ProcessReply::group(still_alive())),
+         ];
+         for (label, reply) in rows {
+-            let (engine, runner) = standalone(reply, sub)?;
++            let (engine, runner) = standalone(reply, sub, &local)?;
+             let result = engine.find(&tag, &CancellationToken::new()).await;
+             let shown = result.as_ref().err().map(ToString::to_string);
+             let call = only_call(&runner, sub)?;
+@@ -728,8 +740,11 @@ async fn buildx_check_builder_reads_the_driver_line_of_the_inspect_output() -> T
+     guarded(async {
+         let builder = BuilderName::parse("orbstack")?;
+         let sub = DockerSubcommand::BuildxInspect;
+-        let inspect = |driver: &str| {
+-            let text = format!("Name:          orbstack\nDriver:        {driver}\n\nNodes:\nName:             orbstack\nStatus:           running\n");
++        let (_dir, local) = local_socket()?;
++        let local_endpoint = local.endpoint().to_owned();
++        let inspect = |driver: &str, endpoint: Option<&str>| {
++            let endpoint = endpoint.unwrap_or(&local_endpoint);
++            let text = format!("Name:          orbstack\nDriver:        {driver}\n\nNodes:\nName:             orbstack\nEndpoint:         {endpoint}\nStatus:           running\n");
+             ProcessReply::exited(0, text.as_bytes(), b"")
+         };
+         let trap = ProcessReply::exited(
+@@ -738,15 +753,27 @@ async fn buildx_check_builder_reads_the_driver_line_of_the_inspect_output() -> T
+             b"",
+         );
+         let rows: Vec<(&str, ProcessReply)> = vec![
+-            ("docker", inspect("docker")),
++            ("docker", inspect("docker", None)),
+             ("trap", trap),
+-            ("remote", inspect("remote")),
++            ("remote", inspect("remote", None)),
++            (
++                "foreign endpoint",
++                inspect("docker", Some("ssh://build@other.example:22")),
++            ),
+             ("missing", ProcessReply::exited(1, b"", b"ERROR: no builder \"x\" found\n")),
+             ("other failure", ProcessReply::exited(1, b"", b"ERROR: permission denied\n")),
+             ("no driver line", ProcessReply::exited(0, b"Name: orbstack\n", b"")),
++            (
++                "no endpoint line",
++                ProcessReply::exited(
++                    0,
++                    b"Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             orbstack\nStatus:           running\n",
++                    b"",
++                ),
++            ),
+         ];
+         for (label, reply) in rows {
+-            let (engine, runner) = standalone(reply, sub)?;
++            let (engine, runner) = standalone(reply, sub, &local)?;
+             let result = engine.check_builder(&builder, &CancellationToken::new()).await;
+             let call = only_call(&runner, sub)?;
+             assert_eq!(call.args.last(), Some(&builder.to_string()), "{label}: builder position");
+@@ -758,10 +785,21 @@ async fn buildx_check_builder_reads_the_driver_line_of_the_inspect_output() -> T
+                 ("remote", Err(EngineError::BuilderDriver { driver, .. })) => {
+                     assert_eq!(driver, "remote");
+                 }
++                (
++                    "foreign endpoint",
++                    Err(EngineError::BuilderEndpoint { endpoint, local, .. }),
++                ) => {
++                    assert_eq!(endpoint, "the ssh scheme");
++                    assert_eq!(local, "the unix scheme");
++                }
+                 ("missing", Err(EngineError::BuilderMissing { builder: found })) => {
+                     assert_eq!(found, builder);
+                 }
+-                ("other failure" | "no driver line", Err(EngineError::BuilderUnreadable { .. })) => {}
++                (
++                    "other failure" | "no driver line",
++                    Err(EngineError::BuilderUnreadable { .. }),
++                ) => {}
++                ("no endpoint line", Err(EngineError::BuilderNoEndpoint { .. })) => {}
+                 (_, other) => return Err(format!("{label}: got {other:?}").into()),
+             }
+         }
+@@ -770,6 +808,222 @@ async fn buildx_check_builder_reads_the_driver_line_of_the_inspect_output() -> T
+     .await
+ }
+ 
++fn builder_engine(
++    reply: ProcessReply,
++    local: jackin_core::LocalEngine,
++) -> Result<(BuildxEngine, Arc<ScriptedProcessRunner>), Box<dyn Error>> {
++    let runner = Arc::new(ScriptedProcessRunner::new());
++    runner.expect_docker(DockerSubcommand::BuildxInspect, &[], reply);
++    let shared: Arc<dyn ProcessRunner> = Arc::<ScriptedProcessRunner>::clone(&runner);
++    let engine = BuildxEngine::new(
++        shared,
++        Arc::new(StdFileSystem::default()),
++        HostPath::parse(Path::new("/nonexistent-work"))?,
++        local,
++    );
++    Ok((engine, runner))
++}
++
++#[tokio::test]
++async fn buildx_check_builder_requires_the_builder_engine_to_be_the_local_engine() -> TestResult {
++    guarded(async {
++        let builder = BuilderName::parse("orbstack")?;
++        let reply_with = |endpoint: &str| {
++            let text = format!("Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             orbstack\nEndpoint:         {endpoint}\nStatus:           running\n");
++            ProcessReply::exited(0, text.as_bytes(), b"")
++        };
++        let dir = tempfile::tempdir()?;
++        let base = dir.path().canonicalize()?;
++        fs::write(base.join("real.sock"), b"")?;
++        fs::write(base.join("other.sock"), b"")?;
++        symlink(base.join("real.sock"), base.join("link.sock"))?;
++        let socket = |name: &str| format!("unix://{}", base.join(name).display());
++        let local = |value: &str| jackin_core::LocalEngine::from_endpoint(value);
++
++        let (engine, runner) = builder_engine(
++            reply_with(&socket("real.sock")),
++            local(&socket("real.sock")),
++        )?;
++        engine.check_builder(&builder, &CancellationToken::new()).await?;
++        assert_eq!(only_call(&runner, DockerSubcommand::BuildxInspect)?.args.last(), Some(&builder.to_string()));
++
++        let (engine, _) = builder_engine(
++            reply_with(&socket("real.sock")),
++            local(&socket("link.sock")),
++        )?;
++        engine.check_builder(&builder, &CancellationToken::new()).await?;
++
++        let (engine, _) = builder_engine(
++            reply_with("ssh://build@other.example:22"),
++            local(&socket("real.sock")),
++        )?;
++        let seen = engine.check_builder(&builder, &CancellationToken::new()).await;
++        match seen {
++            Err(EngineError::BuilderEndpoint { endpoint, .. }) => {
++                assert_eq!(endpoint, "the ssh scheme");
++            }
++            other => return Err(format!("remote endpoint: got {other:?}").into()),
++        }
++
++        let (engine, _) = builder_engine(
++            reply_with(&socket("other.sock")),
++            local(&socket("real.sock")),
++        )?;
++        assert!(matches!(
++            engine.check_builder(&builder, &CancellationToken::new()).await,
++            Err(EngineError::BuilderEndpoint { .. })
++        ));
++
++        let (engine, _) = builder_engine(
++            reply_with("unix:///nonexistent/jackin/x.sock"),
++            local(&socket("missing.sock")),
++        )?;
++        assert!(matches!(
++            engine.check_builder(&builder, &CancellationToken::new()).await,
++            Err(EngineError::BuilderEndpoint { .. })
++        ));
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn buildx_check_builder_rejects_a_missing_socket_even_on_an_exact_endpoint_match() -> TestResult
++{
++    guarded(async {
++        let builder = BuilderName::parse("orbstack")?;
++        let dir = tempfile::tempdir()?;
++        let base = dir.path().canonicalize()?;
++        fs::write(base.join("present.sock"), b"")?;
++        let socket = |name: &str| format!("unix://{}", base.join(name).display());
++        let text = |endpoint: &str| {
++            format!("Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             orbstack\nEndpoint:         {endpoint}\nStatus:           running\n")
++        };
++        let (engine, _) = builder_engine(
++            ProcessReply::exited(0, text(&socket("absent.sock")).as_bytes(), b""),
++            jackin_core::LocalEngine::from_endpoint(&socket("absent.sock")),
++        )?;
++        assert!(matches!(
++            engine.check_builder(&builder, &CancellationToken::new()).await,
++            Err(EngineError::BuilderEndpoint { .. })
++        ));
++        let (engine, _) = builder_engine(
++            ProcessReply::exited(0, text(&socket("present.sock")).as_bytes(), b""),
++            jackin_core::LocalEngine::from_endpoint(&socket("present.sock")),
++        )?;
++        engine.check_builder(&builder, &CancellationToken::new()).await?;
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn buildx_check_builder_requires_every_node_endpoint_to_name_the_local_engine() -> TestResult {
++    guarded(async {
++        let builder = BuilderName::parse("orbstack")?;
++        let dir = tempfile::tempdir()?;
++        let base = dir.path().canonicalize()?;
++        fs::write(base.join("real.sock"), b"")?;
++        fs::write(base.join("foreign.sock"), b"")?;
++        let socket = |name: &str| format!("unix://{}", base.join(name).display());
++        let text = format!(
++            "Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             node0\nEndpoint:         {}\nStatus:           running\nName:             node1\nEndpoint:         {}\nStatus:           running\n",
++            socket("real.sock"),
++            socket("foreign.sock")
++        );
++        let (engine, _) = builder_engine(
++            ProcessReply::exited(0, text.as_bytes(), b""),
++            jackin_core::LocalEngine::from_endpoint(&socket("real.sock")),
++        )?;
++        assert!(matches!(
++            engine.check_builder(&builder, &CancellationToken::new()).await,
++            Err(EngineError::BuilderEndpoint { .. })
++        ));
++        let both = format!(
++            "Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             node0\nEndpoint:         {}\nStatus:           running\nName:             node1\nEndpoint:         {}\nStatus:           running\n",
++            socket("real.sock"),
++            socket("real.sock")
++        );
++        let (engine, _) = builder_engine(
++            ProcessReply::exited(0, both.as_bytes(), b""),
++            jackin_core::LocalEngine::from_endpoint(&socket("real.sock")),
++        )?;
++        engine.check_builder(&builder, &CancellationToken::new()).await?;
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn buildx_check_builder_reports_an_unreadable_socket_instead_of_a_mismatch() -> TestResult {
++    guarded(async {
++        let builder = BuilderName::parse("orbstack")?;
++        let dir = tempfile::tempdir()?;
++        let base = dir.path().canonicalize()?;
++        fs::write(base.join("real.sock"), b"")?;
++        fs::write(base.join("blocked"), b"")?;
++        let socket = |name: &str| format!("unix://{}", base.join(name).display());
++        let text = |endpoint: &str| {
++            format!("Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             orbstack\nEndpoint:         {endpoint}\nStatus:           running\n")
++        };
++        let blocked = socket("blocked/none.sock");
++        let real = socket("real.sock");
++        for (label, local, endpoint) in [
++            ("builder socket", jackin_core::LocalEngine::from_endpoint(&real), blocked.clone()),
++            ("local socket", jackin_core::LocalEngine::from_endpoint(&blocked), real.clone()),
++        ] {
++            let (engine, _) = builder_engine(
++                ProcessReply::exited(0, text(&endpoint).as_bytes(), b""),
++                local,
++            )?;
++            match engine.check_builder(&builder, &CancellationToken::new()).await {
++                Err(EngineError::BuilderUnverifiable { builder: found, .. }) => {
++                    assert_eq!(found, builder, "{label}");
++                }
++                other => return Err(format!("{label}: got {other:?}").into()),
++            }
++        }
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn buildx_check_builder_names_schemes_and_the_gateway_assumption_instead_of_endpoints()
++-> TestResult {
++    guarded(async {
++        let builder = BuilderName::parse("orbstack")?;
++        let dir = tempfile::tempdir()?;
++        let base = dir.path().canonicalize()?;
++        fs::write(base.join("real.sock"), b"")?;
++        let local_endpoint = format!("unix://{}", base.join("real.sock").display());
++        let text = format!(
++            "Name:          orbstack\nDriver:        docker\n\nNodes:\nName:             orbstack\nEndpoint:         ssh://build@other.example:22\nStatus:           running\n"
++        );
++        let (engine, _) = builder_engine(
++            ProcessReply::exited(0, text.as_bytes(), b""),
++            jackin_core::LocalEngine::from_endpoint(&local_endpoint),
++        )?;
++        let error = engine
++            .check_builder(&builder, &CancellationToken::new())
++            .await
++            .err()
++            .ok_or("the foreign engine passed")?;
++        let shown = error.to_string();
++        assert!(shown.contains("the ssh scheme"), "{shown}");
++        assert!(shown.contains("the unix scheme"), "{shown}");
++        assert!(shown.contains("its own DOCKER_HOST"), "{shown}");
++        assert!(!shown.contains("other.example"), "{shown}");
++        assert!(!shown.contains("build@"), "{shown}");
++        assert!(!shown.contains(&base.display().to_string()), "{shown}");
++        let structured = format!("{error:?}");
++        assert!(!structured.contains("other.example"), "{structured}");
++        assert!(!structured.contains(&base.display().to_string()), "{structured}");
++        Ok(())
++    })
++    .await
++}
++
+ fn cancelling(
+     reply: ProcessReply,
+     sub: DockerSubcommand,
+@@ -783,6 +1037,7 @@ fn cancelling(
+         wrapped,
+         Arc::new(StdFileSystem::default()),
+         HostPath::parse(Path::new("/nonexistent-work"))?,
++        jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+     ))
+ }
+ 
+@@ -795,7 +1050,13 @@ async fn buildx_find_and_check_builder_end_when_the_callers_token_is_cancelled()
+         let builder = BuilderName::parse(BUILDER)?;
+         let id = format!("sha256:{}", "a".repeat(64));
+         let found = || ProcessReply::exited(0, format!("{id}\n").as_bytes(), b"");
+-        let inspected = || ProcessReply::exited(0, b"Driver:        docker\n", b"");
++        let inspected = || {
++            ProcessReply::exited(
++                0,
++                b"Driver:        docker\nEndpoint:         unix:///var/run/docker.sock\n",
++                b"",
++            )
++        };
+ 
+         let token = CancellationToken::new();
+         let engine = cancelling(found(), DockerSubcommand::ImageInspect, TAG, &token)?;
+@@ -887,6 +1148,7 @@ fn a_new_engine_removes_per_call_directories_of_dead_processes_and_nothing_else(
+         Arc::new(ScriptedProcessRunner::new()),
+         Arc::new(StdFileSystem::default()),
+         HostPath::parse(&work)?,
++        jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+     );
+     let mut left: Vec<String> = fs::read_dir(&work)?
+         .filter_map(Result::ok)
+@@ -903,6 +1165,7 @@ fn a_new_engine_removes_per_call_directories_of_dead_processes_and_nothing_else(
+         Arc::new(ScriptedProcessRunner::new()),
+         Arc::new(StdFileSystem::default()),
+         HostPath::parse(&base.join("absent"))?,
++        jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+     );
+     drop(absent);
+     Ok(())
+diff --git a/crates/jackin-image/tests/image_io/ensure.rs b/crates/jackin-image/tests/image_io/ensure.rs
+index 0f62aef91..b81d4768f 100644
+--- a/crates/jackin-image/tests/image_io/ensure.rs
++++ b/crates/jackin-image/tests/image_io/ensure.rs
+@@ -321,6 +321,38 @@ async fn the_builder_is_checked_once_before_the_first_build_and_never_on_a_cache
+     .await
+ }
+ 
++#[tokio::test]
++async fn ensure_image_refuses_a_foreign_builder_engine_before_any_build() -> TestResult {
++    guarded(async {
++        let stack = Stack::new()?;
++        stack.model.endpoint("ssh://build@other.example:22");
++        let request = stack.fixture.request()?;
++        let (result, _) = ensure(&stack.engine, &request).await?;
++        match result {
++            Err(ImageError::Engine(EngineError::BuilderEndpoint {
++                builder,
++                endpoint,
++                local,
++            })) => {
++                assert_eq!(builder.as_str(), "orbstack");
++                assert_eq!(endpoint, "the ssh scheme");
++                assert_eq!(local, "the unix scheme");
++            }
++            other => return Err(format!("got {other:?}").into()),
++        }
++        assert!(
++            stack.calls(DockerSubcommand::BuildxBuild).is_empty(),
++            "the foreign builder engine built"
++        );
++        assert!(
++            stack.model.images().is_empty(),
++            "the foreign builder engine stored an image"
++        );
++        Ok(())
++    })
++    .await
++}
++
+ fn role_lines(texts: &[(OutputStream, &str)]) -> Script {
+     Script {
+         lines: texts
+@@ -949,6 +981,7 @@ async fn a_cancel_whose_group_stop_failed_reaches_the_image_error_with_its_fault
+                 shared,
+                 Arc::new(StdFileSystem::default()),
+                 fixture.work.clone(),
++                jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+             );
+             let (result, _) = ensure(&engine, &request).await?;
+             let shown = result.as_ref().err().map(ToString::to_string);
+diff --git a/crates/jackin-image/tests/image_io/lock.rs b/crates/jackin-image/tests/image_io/lock.rs
+index 0de036a72..07e5602ec 100644
+--- a/crates/jackin-image/tests/image_io/lock.rs
++++ b/crates/jackin-image/tests/image_io/lock.rs
+@@ -229,6 +229,7 @@ impl Rig {
+                 contended: self.contended_tx.clone(),
+             }),
+             self.fixture.work.clone(),
++            jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+         )
+     }
+ 
+diff --git a/crates/jackin-image/tests/image_io/support.rs b/crates/jackin-image/tests/image_io/support.rs
+index 3dded33b7..7fb98df6a 100644
+--- a/crates/jackin-image/tests/image_io/support.rs
++++ b/crates/jackin-image/tests/image_io/support.rs
+@@ -70,6 +70,7 @@ pub(crate) struct Fixture {
+     pub(crate) dir: TempDir,
+     pub(crate) role: HostPath,
+     pub(crate) work: HostPath,
++    pub(crate) socket: String,
+ }
+ 
+ impl Fixture {
+@@ -80,9 +81,13 @@ impl Fixture {
+         fs::create_dir_all(role.join("src"))?;
+         fs::write(role.join("Dockerfile"), ROLE_DOCKERFILE)?;
+         fs::write(role.join("src/a.rs"), b"fn a() {}\n")?;
++        let socket = base.join("docker.sock");
++        fs::write(&socket, b"")?;
++        let socket = format!("unix://{}", socket.display());
+         Ok(Fixture {
+             role: HostPath::parse(&role)?,
+             work: HostPath::parse(&base.join("work"))?,
++            socket,
+             dir,
+         })
+     }
+@@ -186,6 +191,7 @@ impl Default for Script {
+ struct ModelState {
+     images: BTreeMap<String, String>,
+     driver: String,
++    endpoint: String,
+     scripts: HashMap<BuildStage, Script>,
+     bodies: HashMap<BuildStage, Reply>,
+     delivery: Delivery,
+@@ -224,6 +230,7 @@ impl DockerModel {
+             state: Arc::new(Mutex::new(ModelState {
+                 images: BTreeMap::new(),
+                 driver: "docker".to_owned(),
++                endpoint: "unix:///var/run/docker.sock".to_owned(),
+                 scripts: HashMap::new(),
+                 bodies: HashMap::new(),
+                 delivery: Delivery::Normal,
+@@ -247,6 +254,10 @@ impl DockerModel {
+         driver.clone_into(&mut locked(&self.state).driver);
+     }
+ 
++    pub(crate) fn endpoint(&self, endpoint: &str) {
++        endpoint.clone_into(&mut locked(&self.state).endpoint);
++    }
++
+     pub(crate) fn script(&self, stage: BuildStage, script: Script) {
+         locked(&self.state).scripts.insert(stage, script);
+     }
+@@ -399,9 +410,10 @@ impl DockerModel {
+     }
+ 
+     fn builder(&self) -> ProcessReply {
+-        let driver = locked(&self.state).driver.clone();
++        let state = locked(&self.state);
+         let text = format!(
+-            "Name:          orbstack\nDriver:        {driver}\nLast Activity: 2026-11-02 08:00:00 +0000 UTC\n\nNodes:\nName:             orbstack\nEndpoint:         orbstack\nStatus:           running\n"
++            "Name:          orbstack\nDriver:        {}\nLast Activity: 2026-11-02 08:00:00 +0000 UTC\n\nNodes:\nName:             orbstack\nEndpoint:         {}\nStatus:           running\n",
++            state.driver, state.endpoint
+         );
+         ProcessReply::exited(0, text.as_bytes(), b"")
+     }
+@@ -423,9 +435,15 @@ impl Stack {
+         let fixture = Fixture::new()?;
+         let runner = Arc::new(ScriptedProcessRunner::new());
+         let model = DockerModel::new();
++        model.endpoint(&fixture.socket);
+         model.install(&runner);
+         let shared: Arc<dyn ProcessRunner> = Arc::<ScriptedProcessRunner>::clone(&runner);
+-        let engine = BuildxEngine::new(shared, fs, fixture.work.clone());
++        let engine = BuildxEngine::new(
++            shared,
++            fs,
++            fixture.work.clone(),
++            jackin_core::LocalEngine::from_endpoint(&fixture.socket),
++        );
+         Ok(Stack {
+             fixture,
+             runner,
+diff --git a/crates/jackin-image/tests/image_key.rs b/crates/jackin-image/tests/image_key.rs
+index cb1bedff9..5db30247e 100644
+--- a/crates/jackin-image/tests/image_key.rs
++++ b/crates/jackin-image/tests/image_key.rs
+@@ -221,6 +221,29 @@ fn each_input_changes_the_key_and_unused_inputs_do_not() -> TestResult {
+     Ok(())
+ }
+ 
++#[test]
++fn the_lead_does_not_change_the_key_when_the_agent_set_is_the_same() -> TestResult {
++    let mut first = base()?;
++    first.agents = vec![Agent::Codex, Agent::ClaudeCode];
++    first.agent = Agent::ClaudeCode;
++    let mut second = first.clone();
++    second.agent = Agent::Codex;
++    let key = derive(&first, &c1())?;
++    assert_eq!(derive(&second, &c1())?, key, "the lead changed the key");
++    let mut smaller = first.clone();
++    smaller.agents = vec![Agent::Codex];
++    assert_ne!(
++        derive(&smaller, &c1())?,
++        key,
++        "the agent set did not change the key"
++    );
++    let planned = ImagePlan::new(&first)?.final_builds(&ImageId::parse(&c1())?);
++    let other = ImagePlan::new(&second)?.final_builds(&ImageId::parse(&c1())?);
++    assert_eq!(planned.key, other.key, "the plan key");
++    assert_eq!(planned.derived.tag, other.derived.tag, "the final tag");
++    Ok(())
++}
++
+ fn hex(bytes: &[u8]) -> String {
+     sha2::Sha256::digest(bytes)
+         .iter()
+@@ -250,6 +273,12 @@ fn expected_key(expect: &Expect<'_>) -> String {
+     let mut out = Vec::new();
+     field(&mut out, expect.role.as_bytes());
+     field(&mut out, b"codex");
++    field(&mut out, Agent::Codex.spec().install.version.as_bytes());
++    for platform in [Platform::LinuxArm64, Platform::LinuxAmd64] {
++        if let Some(target) = Agent::Codex.spec().install_target(platform) {
++            field(&mut out, target.sha256.as_bytes());
++        }
++    }
+     field(&mut out, expect.revision.0.as_bytes());
+     field(&mut out, expect.revision.1.as_bytes());
+     field(&mut out, hex(expect.dockerfile).as_bytes());
+diff --git a/crates/jackin-session/examples/build_images.rs b/crates/jackin-session/examples/build_images.rs
+index 908063871..bf1adc444 100644
+--- a/crates/jackin-session/examples/build_images.rs
++++ b/crates/jackin-session/examples/build_images.rs
+@@ -10,9 +10,9 @@ use std::sync::Arc;
+ use std::time::Duration;
+ 
+ use jackin_core::{
+-    Agent, BuilderName, CommitId, DockerLayer, FileSystem, HostPath, Platform, ProcessRunner,
+-    ProcessSpec, ProcessStatus, ProcessStdin, Program, RepoPath, RoleName, SandboxPath, Sha256,
+-    StdFileSystem,
++    Agent, BuilderName, CommitId, DockerLayer, FileSystem, HostPath, LocalEngine, Platform,
++    ProcessRunner, ProcessSpec, ProcessStatus, ProcessStdin, Program, RepoPath, RoleName,
++    SandboxPath, Sha256, StdFileSystem,
+ };
+ use jackin_image::{
+     BuildxEngine, ContextEntry, HookFiles, ImageEvent, ImageRequest, Rebuild, RoleRevision,
+@@ -261,7 +261,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
+     };
+     let request = request(runner.as_ref(), &role_dir, &options).await?;
+     let fs: Arc<dyn FileSystem> = Arc::new(StdFileSystem::default());
+-    let engine = BuildxEngine::new(runner, fs, HostPath::parse(&work.join("engine"))?);
++    let env = jackin_core::EnvSnapshot::from_pairs(std::env::vars());
++    let local = LocalEngine::resolve(&env, fs.as_ref()).await?;
++    let engine = BuildxEngine::new(
++        runner,
++        fs,
++        HostPath::parse(&work.join("engine"))?,
++        local,
++    );
+     let cancel = CancellationToken::new();
+     for call in 1..=options.calls {
+         let (tx, mut rx) = mpsc::channel::<ImageEvent>(256);
+diff --git a/crates/jackin-session/tests/plan/roles_inputs.rs b/crates/jackin-session/tests/plan/roles_inputs.rs
+index ff25b07c0..466e335b1 100644
+--- a/crates/jackin-session/tests/plan/roles_inputs.rs
++++ b/crates/jackin-session/tests/plan/roles_inputs.rs
+@@ -357,6 +357,7 @@ async fn the_bytes_the_image_build_stages_are_the_bytes_the_image_key_covers() -
+             shared,
+             Arc::new(StdFileSystem::default()),
+             HostPath::parse(&std::fs::canonicalize(work.path())?)?,
++            jackin_core::LocalEngine::from_endpoint("unix:///var/run/docker.sock"),
+         );
+         let (tx, _rx) = mpsc::channel(8);
+         engine.build(&build, &tx, &CancellationToken::new()).await?;
+diff --git a/crates/jackin/src/main.rs b/crates/jackin/src/main.rs
+index 812d96de3..f5c72c4fa 100644
+--- a/crates/jackin/src/main.rs
++++ b/crates/jackin/src/main.rs
+@@ -9,7 +9,7 @@ use jackin::{
+     AppEnv, Deps, ExitClass, GrpcConnector, Signals, SystemTerminal, Terminal, launch_limits,
+     locations,
+ };
+-use jackin_core::{EnvSnapshot, HostPath, StdFileSystem};
++use jackin_core::{EnvSnapshot, HostPath, LocalEngine, StdFileSystem};
+ use jackin_image::BuildxEngine;
+ use jackin_session::HostPorts;
+ use jackin_tui::TerminalConsole;
+@@ -60,11 +60,16 @@ async fn start() -> ExitClass {
+         Ok(dir) => dir,
+         Err(error) => return fail(&error.to_string()),
+     };
++    let local = match LocalEngine::resolve(&env, host.fs.as_ref()).await {
++        Ok(local) => local,
++        Err(error) => return fail(&error.to_string()),
++    };
+     let deps = Deps {
+         engine: Arc::new(BuildxEngine::new(
+             Arc::clone(&host.runner),
+             Arc::clone(&host.fs),
+             build_dir,
++            local,
+         )),
+         connect: Arc::new(GrpcConnector::new(
+             Arc::clone(&host.runner),
+diff --git a/crates/jackin/src/system.rs b/crates/jackin/src/system.rs
+index be16fcf97..b558e93fa 100644
+--- a/crates/jackin/src/system.rs
++++ b/crates/jackin/src/system.rs
+@@ -35,7 +35,6 @@ const CRITICAL_WRITE_LIMIT: Duration = Duration::from_secs(120);
+ const CRITICAL_WRITE_NOTICE: Duration = Duration::from_secs(1);
+ const READ_CHUNK: usize = 4096;
+ const FALLBACK_SIZE: (u16, u16) = (80, 24);
+-const DOCKER_SOCKET: &str = "/var/run/docker.sock";
+ const PANE_INBOX_BYTES: usize = 1024 * 1024;
+ const UNIX_SCHEME: &str = "unix://";
+ 
+@@ -195,7 +194,7 @@ fn below(base: &HostPath, relative: &str) -> Result<HostPath, CommandError> {
+ pub(crate) fn engine_socket(env: &EnvSnapshot) -> Result<HostPath, CommandError> {
+     let socket = variable(env, "DOCKER_HOST")
+         .and_then(|host| host.strip_prefix(UNIX_SCHEME).map(str::to_owned))
+-        .unwrap_or_else(|| DOCKER_SOCKET.to_owned());
++        .unwrap_or_else(|| jackin_core::DEFAULT_DOCKER_SOCKET.to_owned());
+     Ok(HostPath::parse(Path::new(&socket))?)
+ }
+ 
+diff --git a/crates/xtask/src/e2e/engine.rs b/crates/xtask/src/e2e/engine.rs
+index 42d786652..8be29818b 100644
+--- a/crates/xtask/src/e2e/engine.rs
++++ b/crates/xtask/src/e2e/engine.rs
+@@ -34,7 +34,10 @@ impl SocketEngine {
+     pub fn from_docker_host(docker_host: Option<&str>) -> SocketEngine {
+         let socket = docker_host
+             .and_then(|host| host.strip_prefix("unix://"))
+-            .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from);
++            .map_or_else(
++                || PathBuf::from(jackin_core::DEFAULT_DOCKER_SOCKET),
++                PathBuf::from,
++            );
+         SocketEngine::new(socket)
+     }
+ 
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..8e99de649 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -1379,11 +1379,11 @@ Semantics.
+ 
+ - `validate_dockerfile` parses stages (`FROM ... AS name`), ignores `ARG` before the first `FROM` and parser directives, and requires that the final stage's base is exactly `construct` (D05 step 1). It runs in `RoleCatalog`, `jackin role check`, and `ImagePlan::new`, so the same error appears in all three.
+ - `ImagePlan::new` is pure. The construct build exists at once: `-f` the embedded Dockerfile, a materialized context, and a tag that hashes the embedded construct Dockerfile, its pinned base digest, and the platform. The role and derived builds depend on the construct image ID, so they come from `final_builds(&construct)`.
+-- `ImageKey::derive` is the SHA-256 of a length-prefixed concatenation of: role name, `RoleRevision` (commit, plus the content digest when dirty), the role Dockerfile digest, the built construct image ID, the Codex version and the archive checksum of the platform from the `AgentSpec`, the platform, the `DockerLayer`, the digest of the embedded `jackin-start`, the digest of the embedded derived Dockerfile, the digest of the embedded `scan`, and the path and digest of each hook file. The function destructures `ImageRequest` exhaustively, so a new request field that does not feed the key does not compile. The construct image ID, not the construct Dockerfile or its base digest, is the input (D05): a rebuilt construct with a new ID changes every final tag.
++- `ImageKey::derive` is the SHA-256 of a length-prefixed concatenation of: role name, `RoleRevision` (commit, plus the content digest when dirty), the role Dockerfile digest, the built construct image ID, each selected agent in sorted order with its `AgentSpec` version and the archive checksum of the platform, the platform, the `DockerLayer`, the digest of the embedded `jackin-start`, the digest of the embedded derived Dockerfile, the digest of the embedded `scan`, and the path and digest of each hook file. The lead instance is not an input: permuting the lead over the same agent set keeps the key (D05). The function destructures `ImageRequest` exhaustively, so a new request field that does not feed the key does not compile. The construct image ID, not the construct Dockerfile or its base digest, is the input (D05): a rebuilt construct with a new ID changes every final tag.
+ - The final tag is `ImageTag::for_image(role, key)`, and the role-stage tag is `jackin-role/<role>:<16 hex>`. Both come from the key, so tag equals cache key.
+ - `final_builds` renders two `PlannedBuild` values: role (`--build-context construct=docker-image://<construct tag>`, context is the role repository) and derived (`--build-context role=docker-image://<role tag>` and `--build-context construct=docker-image://<construct tag>`, context materialized with `jackin-start`, `scan`, and the hook files). Each carries `--builder <name>`, `--platform <platform>`, `--provenance=false`, `--sbom=false`, `--load`, `--progress=plain`, and `--no-cache` when `Rebuild::Yes` (D05). The derived build passes `CODEX_VERSION`, `CODEX_BIN_DIR`, and both archive checksums from the `AgentSpec` row, and the Docker client argument only for `DockerLayer::Client` (D06).
+ - `ensure_image` runs in this order. Validate the Dockerfile. `find` the construct tag, or build it when absent or when `Rebuild::Yes`, and take its ID. Derive the final tag. `find` the final tag and return `ImageSource::Cache` on a hit unless `Rebuild::Yes`. Otherwise `check_builder` once, build the role stage, build the derived stage, and return `ImageSource::Built` with the ID that the derived build returned. Build lines stream to `progress` as `Line` events. A cancel kills the build and returns `ImageError::Cancelled`. Each final-stage build re-reads its source tags before it starts and after it ends. The role build fences the construct tag, and the derived build fences the role tag and the construct tag. A tag that no longer holds the ID that `ensure_image` read fails that stage with `ImageError::SourceMoved`, and no later stage starts.
+-- `BuildxEngine::check_builder` runs `docker buildx inspect <builder>` and requires the driver `docker` (`EngineError::BuilderDriver`, D05 step 3). `build` writes the materialized context into a fresh per-call directory under `work_dir` through `FileSystem::write_new`, runs `docker buildx build` with a metadata file, reads the image ID, and removes the directory on every exit path. `find` runs `docker image inspect --format {{.Id}}`.
++- `BuildxEngine::check_builder` runs `docker buildx inspect <builder>` and requires the driver `docker` (`EngineError::BuilderDriver`, D05 step 3) and every node `Endpoint:` line to name the same local engine that the inspect commands read (`EngineError::BuilderEndpoint`, D23): two `unix://` endpoints match when their socket paths canonicalize through the engine's file system to the same existing path, so the default socket resolves through its symlink; any non-unix endpoint matches only on text equality. A missing or nonexistent socket rejects, a socket that cannot be canonicalized is `EngineError::BuilderUnverifiable` with the underlying file-system error, and a missing `Endpoint:` line is `EngineError::BuilderNoEndpoint`. The error names the two schemes, never the endpoint values, so user information in an endpoint cannot reach a log. It says that the gateway looks the image up in the engine of its own `DOCKER_HOST`, or of the default socket when it sets none (D23), and that jackin assumes its own engine is that engine; jackin cannot read the gateway's environment. `BuildxEngine::new` takes the local engine from the caller, which resolves it the way the Docker CLI does (`LocalEngine::resolve`): the captured `DOCKER_HOST`, else `DOCKER_CONTEXT`, else the `currentContext` of the Docker configuration, else the default `unix:///var/run/docker.sock`, reading the context store at `DOCKER_CONFIG` or `~/.docker`. A named context that the store does not hold is an error (`DockerContextProblem`). `build` writes the materialized context into a fresh per-call directory under `work_dir` through `FileSystem::write_new`, runs `docker buildx build` with a metadata file, reads the image ID, and removes the directory on every exit path. `find` runs `docker image inspect --format {{.Id}}`.
+ - The derived Dockerfile has four stages after the archive stages. `codex` (from `construct`) installs the pinned Codex files and `/etc/codex/config.toml` and checks `--version`. `assembled` (from `role`) copies the Codex files from `codex` as root with mode 0755, the config with `--chmod=u=rwX,go=rX` so that the created `/etc/codex` stays searchable, then adds `jackin-start` and the hooks and repairs the owner and mode of their directories. `scan` (from `construct`, as root) mounts `assembled` read-only at `/image` and `codex` at `/trusted`, runs `/bin/sh /jackin-scan`, and writes its output to `/verdict`. The final stage (from `assembled`) copies the verdict to `/usr/local/lib/jackin/image-scan` and sets `USER sandbox`. The scan runs only tools from the construct image, so a role cannot replace them. Its exit status gates the stage, and the `COPY --from=scan` of the final stage makes BuildKit build it.
+ - `images/derived/scan` refuses a setuid or setgid file, a file capability, one of 19 tool names anywhere in the tree as an executable file or a symlink (`sudo`, `su-exec`, `gosu`, `doas`, `iptables`, `ip6tables`, `nft`, `ufw`, `docker`, `podman`, `nerdctl`, `dockerd`, `containerd`, `containerd-shim`, `containerd-shim-runc-v2`, `runc`, `crun`, `buildkitd`, `rootlesskit`), and a Codex file that differs (`cmp`) from the copy in the `codex` stage. Each protected path (`jackin-start`, both hooks, and the two Codex files) must be a regular executable file, and each of its ancestors a real directory with no symlink, owned by `0:0` and not writable by group or others. A failing or missing `find` or `getcap` fails the build. It never runs a file under its root argument. Because the Codex files are installed in the trusted stage and compared, a planted `codex` file or symlink in the role is replaced or refused.
+ - `ensure_image` is idempotent. The tag is the key, so a second call with equal inputs finds the tag and builds nothing. Two concurrent calls for one key may both build and both succeed with the same ID; the cost is a duplicate build, never a wrong image.
+@@ -4837,3 +4837,17 @@ Changes without a test row of their own: the bundle digest comes from `download_
+ | P52-WS-MATRIX (was "not run") | `work_state::what_jackin_cannot_inspect_is_unknown_and_a_forged_supervisor_changes_nothing` | `work_state` reads `RUN_STATE` and turns `exited` into `Unexported` | `work_state.rs:136 "exited 1 0\n" left: Unexported { uncommitted: true, branches: [], .. } right: Unexported { uncommitted: false, branches: [BranchName("main")], .. }` |
+ 
+ The launch suite ran green on the shared Rig before and after these mutations (46 of 46 in the `launch` binary; 231 of 231 in `jackin-session` and `jackin-testkit` after the migration commit).
++
++### Fix round: the builder engine pair and the cache-key lead (2026-11-29)
++
++Two findings of the image review round (`plans/crv-image` class): `check_builder` validated the builder driver but not the engine the builder builds into, while the cache and delivery checks read the ambient engine with plain `image inspect`, so a `docker`-driver builder pointing at another daemon built successfully and failed late with `NotDelivered` or `SourceMoved` (D23). And `ImageKey::compute` hashed the launch lead separately from the sorted agent set, so two requests with the same agents and a different lead rebuilt identical content. `LocalEngine` (core) now names the gateway-visible engine; `check_builder` requires every node `Endpoint:` to name that engine (canonicalized unix-socket equality with an existing socket, or text equality otherwise, fail-closed) with `EngineError::BuilderEndpoint`; the key holds only the sorted selected agents (D05). The API changes above record the semantics.
++
++A review round of that work (`zr-image-builder`) found that `LocalEngine` resolved the inspect engine from `DOCKER_HOST` only, so with `DOCKER_CONTEXT` or a current context the check compared the builder against an engine that `docker image inspect` never read, and the default case left the socket unset, so the `/var/run/docker.sock` symlink to the OrbStack socket never canonicalized. It also carried raw endpoint values in `BuilderEndpoint` and the derived `Debug`, accepted an exact endpoint match with a missing socket, reported a missing `Endpoint:` line as a driver error, and collapsed unreadable sockets into a mismatch. `LocalEngine::resolve` now walks `DOCKER_HOST`, `DOCKER_CONTEXT`, the `currentContext` of the Docker configuration, and the default socket; `matches` requires an existing socket on every unix match and reports unreadable sockets through `EngineError::BuilderUnverifiable`; `BuilderEndpoint` carries schemes and names the D23 gateway assumption instead of endpoint values; a missing `Endpoint:` line is `EngineError::BuilderNoEndpoint`; and the system, doctor, and e2e sockets share `DEFAULT_DOCKER_SOCKET`.
++
++| Test | Mutation | Red line |
++|---|---|---|
++| `image_key::the_lead_does_not_change_the_key_when_the_agent_set_is_the_same` | the old key computation (the lead hashed separately, the single-agent set dropped) | exit 101: `assertion left == right failed: the lead changed the key` (`image_key.rs:232`, keys `ecc0fe5b…` vs `8d3e5de4…`); the documented-encoding test failed red with it |
++| `image_io::buildx::buildx_check_builder_reads_the_driver_line_of_the_inspect_output` | `LocalEngine::matches` replaced by `let _ = (fs, endpoint); true` (API and parsing intact) | exit 101: the `foreign endpoint` row got `Ok(())` for `ssh://build@other.example:22` |
++| `image_io::ensure::ensure_image_refuses_a_foreign_builder_engine_before_any_build` | the same | exit 101: `Error: "got Ok(BuiltImage { …, source: Built })"` — the build ran on the foreign engine |
++
++Green: `mise exec -- cargo nextest run -p jackin-image -p jackin-core --locked`, 480 of 480, exit 0.

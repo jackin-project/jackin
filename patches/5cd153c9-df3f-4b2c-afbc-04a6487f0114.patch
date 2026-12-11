@@ -1,0 +1,187 @@
+diff --git a/crates/usage/jackin-usage/src/antigravity_quota.rs b/crates/usage/jackin-usage/src/antigravity_quota.rs
+index da11ade65..a61202238 100644
+--- a/crates/usage/jackin-usage/src/antigravity_quota.rs
++++ b/crates/usage/jackin-usage/src/antigravity_quota.rs
+@@ -43,6 +43,7 @@ pub(crate) fn is_complete(body: &Value) -> bool {
+         return false;
+     };
+     let present: Vec<&str> = shared_buckets(&groups)
++        .filter(|bucket| disabled(bucket) == Disabled::Open)
+         .filter_map(|bucket| {
+             finite_fraction(bucket)?;
+             bucket_id(bucket)
+@@ -66,6 +67,9 @@ pub(crate) fn merge(bodies: &[Value]) -> Result<Map<String, Value>, ProviderErro
+             let Some(id) = bucket_id(bucket).filter(|id| window_id(id).is_some()) else {
+                 continue;
+             };
++            if disabled(bucket) != Disabled::Open {
++                continue;
++            }
+             if pooled.iter().any(|(found, _, _)| *found == id) {
+                 continue;
+             }
+diff --git a/crates/usage/jackin-usage/src/quota/codex.rs b/crates/usage/jackin-usage/src/quota/codex.rs
+index 97e599d11..7e2cd4f73 100644
+--- a/crates/usage/jackin-usage/src/quota/codex.rs
++++ b/crates/usage/jackin-usage/src/quota/codex.rs
+@@ -97,13 +97,12 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
+     if ctx.due("resetsReadAt", 3600, 0) {
+         let mut extra = headers.clone();
+         extra.extend([("OpenAI-Beta", "codex-1"), ("originator", "Codex Desktop")]);
+-        out["resetDetail"] = ctx
+-            .get(RESET_URL, &extra)
+-            .await
+-            .ok()
+-            .and_then(|details| inventory(&details))
+-            .unwrap_or(Value::Null);
+-        out["resetsReadAt"] = json!(ctx.now);
++        if let Ok(details) = ctx.get(RESET_URL, &extra).await
++            && let Some(detail) = inventory(&details)
++        {
++            out["resetDetail"] = detail;
++            out["resetsReadAt"] = json!(ctx.now);
++        }
+     }
+     let embedded = inventory(&body["rate_limit_reset_credits"]);
+     let detailed = &out["resetDetail"];
+diff --git a/crates/usage/jackin-usage/tests/connected_accounts/antigravity_direct.rs b/crates/usage/jackin-usage/tests/connected_accounts/antigravity_direct.rs
+index e2df6291c..49e2ffc60 100644
+--- a/crates/usage/jackin-usage/tests/connected_accounts/antigravity_direct.rs
++++ b/crates/usage/jackin-usage/tests/connected_accounts/antigravity_direct.rs
+@@ -1462,7 +1462,7 @@ async fn a_renewed_grant_is_stored_before_a_failed_quota_read() -> Result<()> {
+ }
+ 
+ #[tokio::test]
+-async fn disabled_shared_windows_keep_the_daily_fraction() -> Result<()> {
++async fn disabled_shared_windows_yield_no_window_and_keep_the_previous_reading() -> Result<()> {
+     let turn = gate().lock().await;
+     let _pin = std::ptr::from_ref(&turn);
+     let fixture = Fixture::open().await?;
+@@ -1502,6 +1502,7 @@ async fn disabled_shared_windows_keep_the_daily_fraction() -> Result<()> {
+         .service
+         .refresh(&account, &CancellationToken::new())
+         .await?;
++    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 1);
+     let stored = db(&fixture.path, &fixture.vault)?
+         .snapshots()?
+         .into_iter()
+@@ -1509,14 +1510,14 @@ async fn disabled_shared_windows_keep_the_daily_fraction() -> Result<()> {
+         .ok_or("missing snapshot")?;
+     let observed = stored.1.ok_or("missing time")?;
+     let body = stored.2.ok_or("empty snapshot")?;
+-    assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 1.0);
++    assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 0.99965);
++    assert_eq!(body["resources"]["gemini-weekly"]["remaining_fraction"], 0.9742);
++    assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.5);
++    assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.5);
+     assert_eq!(
+-        body["resources"]["gemini-weekly"]["remaining_fraction"],
+-        1.0
++        body["resources"]["gemini-argon-wtu-weekly"]["remaining_fraction"],
++        0.8
+     );
+-    assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.5);
+-    assert!(body["resources"].get("gemini-argon-wtu-weekly").is_none());
+-    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 0);
+ 
+     fixture.clock.advance(std::time::Duration::from_secs(5));
+     fixture.replace(
+@@ -1529,29 +1530,21 @@ async fn disabled_shared_windows_keep_the_daily_fraction() -> Result<()> {
+         "/production/v1internal:retrieveUserQuotaSummary",
+         Route::json(200, &all_disabled()),
+     );
+-    fixture
++    let error = fixture
+         .service
+         .refresh(&account, &CancellationToken::new())
+-        .await?;
+-    let (_, at, published) = db(&fixture.path, &fixture.vault)?
++        .await
++        .expect_err("a summary with only disabled buckets has no usable windows");
++    assert_clean(&error.to_string());
++    let (_, at, kept) = db(&fixture.path, &fixture.vault)?
+         .snapshots()?
+         .into_iter()
+         .find(|(row, _, _)| row.id == id)
+         .ok_or("missing snapshot")?;
+-    assert_eq!(at, Some(observed + 5));
+-    let published = published.ok_or("empty snapshot")?;
+-    assert_eq!(
+-        published["resources"]["gemini-5h"]["remaining_fraction"],
+-        0.25
+-    );
+-    assert_eq!(
+-        published["resources"]["gemini-weekly"]["remaining_fraction"],
+-        0.75
+-    );
+-    assert_eq!(published["resources"]["3p-5h"]["remaining_fraction"], 0.125);
++    assert_eq!(at, Some(observed));
+     assert_eq!(
+-        published["resources"]["3p-weekly"]["remaining_fraction"],
+-        0.875
++        kept.ok_or("empty snapshot")?["resources"]["gemini-5h"]["remaining_fraction"],
++        0.99965
+     );
+ 
+     fixture.clock.advance(std::time::Duration::from_secs(5));
+@@ -1580,3 +1573,60 @@ async fn disabled_shared_windows_keep_the_daily_fraction() -> Result<()> {
+     assert!(map.is_empty());
+     Ok(())
+ }
++
++#[tokio::test]
++async fn disabled_daily_buckets_do_not_suppress_the_production_buckets() -> Result<()> {
++    let turn = gate().lock().await;
++    let _pin = std::ptr::from_ref(&turn);
++    let fixture = Fixture::open().await?;
++    let id = seeded(
++        &fixture,
++        EMAIL,
++        "old-access",
++        fixture.clock.now().0 + 10_000,
++    )?;
++    let account = db(&fixture.path, &fixture.vault)?.list()?.remove(0);
++    fixture.serve(
++        Method::Post,
++        "/production/v1internal:loadCodeAssist",
++        Route::json(200, &load_body(r#"{"id":"g1-ultra-tier","name":"x"}"#)),
++    );
++    let zeroed = summary(
++        &[
++            marked("gemini-5h", "0", "true"),
++            marked("gemini-weekly", "0", "true"),
++            marked("3p-5h", "0", "true"),
++            marked("3p-weekly", "0", "true"),
++        ]
++        .join(","),
++    );
++    fixture.serve(
++        Method::Post,
++        "/daily/v1internal:retrieveUserQuotaSummary",
++        Route::json(200, &zeroed),
++    );
++    production_quota_hits().store(0, Ordering::SeqCst);
++    fixture.serve(
++        Method::Post,
++        "/production/v1internal:retrieveUserQuotaSummary",
++        Route::json(200, "{}").responding_with(counted_production),
++    );
++    fixture
++        .service
++        .refresh(&account, &CancellationToken::new())
++        .await?;
++    assert_eq!(production_quota_hits().load(Ordering::SeqCst), 1);
++    let stored = db(&fixture.path, &fixture.vault)?
++        .snapshots()?
++        .into_iter()
++        .find(|(row, _, _)| row.id == id)
++        .ok_or("missing snapshot")?;
++    let body = stored.2.ok_or("empty snapshot")?;
++    assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 0.99965);
++    assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.5);
++    assert_eq!(
++        body["resources"]["gemini-argon-wtu-weekly"]["remaining_fraction"],
++        0.8
++    );
++    Ok(())
++}

@@ -1,0 +1,537 @@
+diff --git a/.mise-state/cache/aqua-betterleaks-betterleaks/1.10.0/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/aqua-betterleaks-betterleaks/1.10.0/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/aqua-gitleaks-gitleaks/8.30.1/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/aqua-gitleaks-gitleaks/8.30.1/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/aqua-nextest-rs-nextest-cargo-nextest/0.9.151/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/aqua-nextest-rs-nextest-cargo-nextest/0.9.151/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/cargo-binstall/1.26.2/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/cargo-binstall/1.26.2/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/cargo-deny/0.20.2/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/cargo-deny/0.20.2/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 000000000..30f142d97
+--- /dev/null
++++ b/.mise-state/cache/cargo-deny/0.20.2/bin_paths-4e3a3.msgpack.z
+@@ -0,0 +1 @@
++x›rS-9±(=_7%5¯R×@ÏÈ@ÏH71±(9ÃÌD7±  'U7%±¨<3ï¦¦ºÒ¼Ì²Ô¢âÄT•êH*Ëð©‰E!v3^Q;W
+\ No newline at end of file
+diff --git a/.mise-state/cache/gh/2.103.3/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/gh/2.103.3/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a0a2d06d7d9b6f8b17ad1570606c75af351402e
+GIT binary patch
+literal 36
+scmb<moV`QaR{5UC`3nak&Rf`-8{V|Hu-m9{{fvvfrZGQ5&mPVq03W#yod5s;
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/lockfiles/1e5b0df8f3cbf3e84111211cb4839d7350ba825ffdf215b8d1143869dedc1d95-8f144.msgpack.z b/.mise-state/cache/lockfiles/1e5b0df8f3cbf3e84111211cb4839d7350ba825ffdf215b8d1143869dedc1d95-8f144.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7ef43ff15213a79391564490c84f7d8e508d93f
+GIT binary patch
+literal 12455
+zcmWk!30#u*|1S^9g32Qj?C=1T2F3B<QFfS0fS?7ol#U4^0+CB=EvvQEq%dgsU<@9e
+zQv(XSJg{=L%@mmwlp;1Q+tx8xt(|VI?YHg!|IXLT*Nfu;eZJq%_w&9!2WG178;l<}
+zePps2@o$;L`AwFOzqsKftXp^X_0pQ5W>>#I>%27p!-2M@fa|67J;E#3XWwqZ+(!S7
+z#{7mhB@#)cXQyo6jP<l%i)E!Tsmz{p2jcU;zE|Dkf}MZ2O-es)^4{>zdFX1}&NP}9
+zdT<WU#GtJ=<>5(Ygr4uapc8ooRKC$D6!<9uZ=`6{E7W6rUY*~|Hwuk>BVT7kWB58M
+zI?_kM7`-qBZA1%vBBLLM(J)3Q#D0kVcG7z*iA+wq;{P)5F2$21@aNpQoBe9xoa;%f
+zL{?{NPr*9k=jkgG*U_^-M?c;o+w#kT)&m_6p4=?^@(nJ<pL1EfQ``{wae<+7biTY)
+znqglGf12$G{WD2Yr@pjy@|ElH;{YsuZ*OMs+{ny?xyCJ_*?*QeDz%j!$8C7}By)6n
+zzXY@4;iUg@)5sn|+~Slo$BRSn9aC7O7PC}U)YK$Jq!NQvQLj*{m1>ntCO4^@OifJ+
+zRfAk%fE5<mOrf#Kq>@YJN{L0LP%EVd)12HBxQ?u<hFC+_qF2`Shc{fHF<VO*&=qKa
+zuQ}8a@^P6^TCU2K?_6#=mWn^6DHtf9b!CsM-m-CE!J+7{@?8s0oFPYuEyXLNJMA3n
+zs#PiUw9lhUm+V%W5i_DtmX#G*q-u3hy}GPSAybvX3YA<YFH)&3YB^$RkQT|yWMvA4
+zO5JQ$$m^vlxd~Co)dm@Q1-@Ik1+o*cr%R_sTH)j`gsbAWtT51AJA2JBB-~kCj2RbQ
+zXhv)Z4u^{_AjDV-2so0(oQNY5@dycrvz)aM@X;}6#RQwpO2nH<c$}Toc-D-Msm`Ps
+z-Eo{J_Xme27r*^O(EN3WD=VQ`0lE`K5Xx8F_2zh1uDmzc9A%6c74r2FM%c*bqhWmn
+z#w(1}`-FTEX4LQ3p?!LcKm?;BB8>u!Pvk=jy#k?+59?r<GK!}1y_7yK{i8Rz;V)ht
+z*d)Gii_#+4^<XlJ8TVsmfU+s&X#f1Tgo`np1og~b%;e|%yOgSZD<o)Zv#qwdv#L4n
+zLa8=$4e#TKwqUZh=6@xIzuIx#c@`C{kV={nRWsP`W@(e6S>BAOizISY8Q5d9LM<<n
+z%hk=WS*DapWeS6=$&7#nSCtt|GFVn5nUVWgTL7nenJq_1u0ub+z>b_ao{GIhSla)^
+zm#2R_T3FljhV~1gBGErS**`u$)E8Ks_hC6?{_WAtWBJO=2w|-y%=9yz#o{w_a<0&F
+z1rVK;M`!XNPN$Q`NY2aU@#zpv!0+aOYf@;mWE!}V&S&Pb@^Ya(MlO><PvHoH63-kc
+zn2i5@_Ajoade7|q^fvv*O>cx3e)Gf6dQ>EIx$v8pclD@n%83)tF6mKNN{2y}!pVtF
+ze{q6%80MoRjOYlFKmZn<Pxa|UdLMsO=fy-)g*ve2!ciE;_%IQX7$0~Q?HxtyMgH{*
+zKQ57~;KDZYwE|vSMdz{0k?f1GC&DqQ2?>8yv6@I78}6fx5Qv_kp#Vgk=no7J#nLCz
+zeW`;((3or7l{Aq$F%+BTn{+XJN#N1QaDQJvjqV%v2Zkp5A{MU?bB4v@v6F62XiEBl
+zZ!iUvFr`%!Da_4Oy(q@r;?uhzh|c8-a+tYLH;3<pa&rar<XkS7+fCy#@^ZMSZ&%j1
+z8lsG@tQsg%lvx~{W0Y+wrqHPqgm>1cuOxhy`nfYH?Va6a^78f-`>JixP2R`nn!GJb
+z`=71bOq`F8LADvb%EMy@rSCn}tV)V{yS@4lx6-kY=oln^l0Ep>Ci{^J>E?r<t!Oy@
+z45FqCcL$hI?H|YqXh!d%P-YPM&rI>>-_)UUeoe_`B@22u%x(zE<#$62Ru6{<b@1sa
+z5KF*J;et20U_WUz23Nq$&F$=fAZBt3xD`H&E8yqyxN-4+UM=GOyXo_US##to=Mv5P
+zTB~aC2WXogx?F8f(agw){u?iE{QYbCjuV$hr+Fja3DYH)Zr-0i@ZAc<-$+b!BQ6?=
+z#y@_3LXX-vC3q1E35_!%E{@Oo6fNSzB0WY2Q*>xpfF9+;6pB$W3R8@*NWdRO`_V8}
+zK%wYhjBylA@xyu_8jb{yV4+Xw6Z!ckIJbNquA0Eez=yJL)~pf26}7d6>Hi43s(M5J
+z{VLYvOvn2T-_A0W%y=C!qrx(Cj<RV9kJ73($z&2(YBIqprM%1ln`9<Lr7$3~kyJj9
+zcZDYChFDB`E<Kmo1A*e^(di6MCymEqut2#(Ii&bCqc(*bY0faVImw9LE8uINHJn1F
+z_S7jh9Zl#-iG3Kc{Re&2K-6?paKdPm(dv}lb`mm0#-~wxyIp~-;+)9a)~LO6Ma7YG
+z6K-b(i{{>TSp&|j?)*_uE`bI@=BDCfC$b)LKG^UHv@$Z_&hw54C`m)yvD)ACO1KT<
+z<Li9&FV=Hr6kiVBShL7U(OD~Si*FpbK2}gyH?oJcvZ?-7m|`Us3O-IeDiUCfLYNQp
+zsT3VpGm2lQ7wD;IqmJU$`=~+@tmE@_7^*+Q=;KF<FcG4NQ7=pp`6zk{Rmb<jsGPK!
+z7yq6Eza#nAM_rL)=cY-D<Pv4>!7tx~tlZpN-xzi_<s-+RU0=xxFh`hGzIQKi?yThX
+z@Rs{Be{9Tbi2Zg3rxdkalq|{JLn4w8A`#bUv*7J!8zMF%I6FR?NVJi}(H4C4HiFo0
+zwU`mB#S(MYY%@1D+QbB+t<Y>MBs6X_<JaF?j*>d&X5?&o=OpttBX4>^&Xz}OPFwxy
+z4;dY$>*uumqfq=LzP!A9M&9K`ClmR;Q8e0!)`2_2VDv^G+DO$4Ms;8XsIXobX{7Ke
+zBE6C7!w4gcI`k+7_JT%4^%~KDN$@c(15Qc)?;!`usY8jJEz1d{<z9ZrfjF`+J}r$*
+z^(1*>J^g*d0mfLYk1;|S9EK(Wf$`yVI&rYSZ*np)P9Tyeyu;(MBdIK+Cy+!<OY@BT
+zAzXUMvz#R>kFrhY8FLM)H?G}&RMS^*!=NgXN==ANrBW(YWn~SBOes;q4M>AoWl@+K
+zRBC{uN(rK<2N+NW+P^|3l}b!<r4oDyfu&`rS3#$xt^MARAM-a+zIhog`DJ69vMsx!
+zqD$G{%jH$TwYBBqc3UqOX{}ebRSJ1<IjohmJ6df@Rh<N`?agTKEk{}_Rbp{nxeDG4
+zZ=N&0EF=HqoCCc0w(C`cDRPI&<DNp9uw1suZDOOe4l*0dRdVebEtgF~IoNVC+s##y
+z$tEsW>F{vfS~7`^)p|5?xt(O<8jdX#?D)DR3nSbds@(f{c{{A<18f~d!$u<o1M9uI
+zNGhK)3Iph+7`+*{S9o<8Aw`eY3n)U7HzIOW2sQ>(CEw>W!U9a(E_%|bMV!dR$q}=8
+z+c;^9AJ2T5HW`Q=8F%?<zR6TNc_N8A)<5i>9A5x^`5%xrNShke4NYo=Tw-WyLYmAl
+zSkETV04!!$URI_on@3hY+7@ciXgJH2t#`igKHhV7AYoRHlt<@6pilC-IlLS?XpJm^
+zfRW1sfOv(^%7s{TF7pc11?AE6pl%uy%Aw~br=;}onan&sLy%0*t0LI<@FFAo=kK{%
+z{dguh?xr|nyf{8>FlizdRK&z&ybqMe7|j=mO&jSSN*@`9e0^T<(#UY?AYpJpR7p$E
+zIg*mp;v=x#WUQPttjv3#_g>Xgw&D9Q$kCCd$w2BeD%vfUUTz&1*~}AGbY*ub>l`Iw
+z9%3s&Dur!YC6e7$4tH8A+cOYHZ>^+4C~oV_Xp?mHX4esA6^!b-uhwhz?-*_lS-m$N
+z!>*>qSut`;YjeG&Is8I+_x$wtsy3mQR33kxS$2Q@JMn`|>&~D>(FNi^Q0ys^8{6U;
+z&!3LE9hFn#divC5wGx6O0o@&t&1DvM%OZmlL{Ff-%$oe1Gx>9kPoXnVPK`6r(BO(1
+zl0K1AW*!^uDG;wJS@2U^<=i)q6g6_!-^WGG=wAFi6cm2v=qWT(h#=;w`{A7P3sW-d
+z7CdxC47)Z<x$+}B>CN&*rk@26BN;SiPA(mwF29@4WB#`-0J)MGP!5AnPtIWlvv%?Y
+zdJ$jbrBZwXzF+6{Q79rH2J}L2-@=kG@5u$<9ZlID{)m1c2e$rPtDEJg9MuczQ{Ixy
+zEwX+R1n=*h-(j}m3auo-LL2ch7P|!y(Zogqv5;UFn+wf_c*GiQD=4tqNcL#UHc|`$
+z^ebz04BmpbSghtm1dp%EymBHrZtf4eq?VvFTdpDC&2Y}O0}t8@;2#w;5<Wy{h0yMx
+zAX8rtpT%L(m|Ui_gYV>rQ2)5X;RXxpafvaB+oJJSyM>e(Beo+kIJ~VuEG9H2A{N3n
+zJNWyJc+1)KriCNtCI^v&%54;Lv^e&1#20T;7K}KTVZJ-Oqu|Vp&Av9PwEvMVu<xkz
+z-SXrmeu_va^rCe_pprz9KE5BVixe0!R0=Gh`uG`*i$SZTh>RlG==Y=fd>HUCpZ-5U
+z!3gy&|7-YFA)1kSoV)34h~eGTO;^W?lx5tOpR?Nov8{EV3UeR`;<6aDJSRVw4naA=
+zKLmAim{5v<2MJhQCMV=#dvZ=rH$Rz65BcE_fV;^|I@m9+AeWiK3Eryeb%u!)oktnB
+zH+09c0QV#;uyTIKrE?znc2Tl#D#o$j*TnQ@9is~4js|88M4SWtX-Z2nO-(74WNwSD
+zOjQp{WpZ_q3XwI)ftoTkC?sV~YPkhS6jOsqEjKhEKsCu!a)qR6_Vaa7!_dvP4_=S1
+z@FC{-p9)=XYQvx1JcXh;-_V_T6~DOeeC$7M4S^dx>yOT==K7g!t3O>d`O$u#fJeDC
+zZv|Q4@vhYDUz2fv)4|aNdQR_5f5ObI+Jbwp#bSiCEt+V<Tdj6tV<J8p?4TVfAmNE5
+zP#tE%Spa=z(l!#lhU5h#2&1E7yhdMyp28PVVPD)p+rom1;1yrQ_lJEoQIm@EWPY+B
+zeDOmi=lZ<gJ20=WVeYM9Nv^KnwwN@fv74}NlKsFZ-ZNDvkiQm$*DXE4q0Z*SyFOd|
+zHN!WY#2O?_xcvTc%2*%6;|hWnl{CmyN(8jQkX4)nY8rWvF*r#eQt4^okVrZke?PeA
+zE<cWXq5@CMP(%jxyv3i6Qpgn5fj5uNT6*K+Q7Yz?M!Nj)5*A@u3=a9`<u|7^vAl)V
+z36bF0f)VW!OiuhjgyT((^Z&}nZYdq|DKeI=)u6~&yJ<@62DspslRVrhw_EF0nmis2
+zSE*E*P;L!(O6wrW-B^;=q-1NS*eDaqV@O_prG7&{EAE#b2Jh;e-Q8r?_r=5G4B?ib
+zu(X$3wDsC-URx#NsBP`7=eBEmtEzfiZMKZAs@iO^xXYpJs%>qxfj3)~2)6>@U%jK&
+zQZEt1y(LICTp2HW`HA7mmatE&ef{Hs#g2%oSuvmSWYFJz$1i2H&o373wW3dcE>bGX
+z5QR*pkg8?!29s1)CM`2b6&6HQWB_7UE(bUwk;+UesX=9i5tR}~5Kw9jW>{rzl1rL5
+zcn|JUi<Sq5?hIq+9sJm+!QJ=wHRyWeXEJm>)5kxZLWTa)_8U6uctvl0b8A&+GhJQ1
+zA9HP^rOD{{xXGxUtU5-{;{9cKm3Zw^zyD#LfR)VSG8xH?+$$Y4dLA?M;(2~9BZt9d
+zbn|nelpb0arw2;z;yXD^29L>1Nue?L%sfVNGA$>URTJ29v*6bDb59m5J+@U)vgz)#
+zv!$*~%j;8jJ8E#JdiI`>V4N|<;Fc6hm7K3Q8j`oQ9CEHdySvSsov`JpL00=-{sdv7
+zzt8JmoWJWVo^+Pf7*hbGcuX`AL2Tw20;$nPK&&`1iD*X>?Sw?ciYJK)BwVz)YX8?_
+z{00s2oatPJh<102HEA=ho+d=kCmk5n6ASgf{oFrsHwN>Dj>5_MpbQGoHeeiUk3qKb
+zvE$?^6pD?Sa<qhYIZRlkgU!X7>~6b<?LlFuJg6xwz)6yvjrFwL8gzO6&<Hfrm(KEy
+z57Q?4&|SBJ*G?S2aRenSj4WI>MI!xgR_6RQS<UNOtdoqCSP2nLXy{n<la{RnP^-Zz
+zNp3q}I)M8)JaQD-jzXchWaSi~G*fIW$t^dL<XY2|(!-uoI_xNiT<e&!v*p<Qc?o-d
+z$-PKpbVK%6ly5lmC|32xmRW$p8JbLrGNrUEMEq@&6ckGnpl%`e{RXp1-rOLaxyn5p
+z?;DQwQ3lgT`o;s^corayu_HrC3;$Rp)xC=QN}d#`|3#ZG$e*&KLLwGEAKhn4SlzdO
+z1Mkf@&i?&a7f65hR8-DZNyFPlLsp&tDx}=Kri?nYB<UQ<dTg%p=A-tNz$g=WDHxv*
+z0H7Ytr||iDiq|Uy91P7Dp^d;u69_OsC3ppT9Zb>dghn93FkY`OQsARd{juNep6dG~
+zb-`OzUv88Bh2AzMIajJ^D?R%1{l%kYgpZF`-94gMb~^x+bYQrDxO)8y(!~!>OC?S6
+zW;G%!YEZ*!nYvk8Bvk>ws#&dQfaOI}K)_}!NBjLkqY)Enj1YKXpAZB1p8yy&UQyif
+z=hAI(_1%ppgjLTL_^8x7al2ENt)0~pN)EeyDE4{eApz!o#cqjwhIlz}%9JXJs@Wtr
+z14ByM)TAymNM#1~9I+KJXvLgWOTVU($I{b){HL%ysbdh?7jomqtOp}^Uf-xrp|n2P
+zVry7(ulnx6fPrvrLy*$2a4G!yFV&e09*x6&ey0#0ZMIr1R#3q)B;bVMqAkQ4w*-hL
+zAsPr)0bj323-sPdpVug)W}MxFvk+?hj`|W_SJ=MG30rRGT_87@EDxjp{6?)ld0^=K
+zU-g;`p*IcL?Nf0}mTn(A-0sMLZJoVJSki7QudA=Om3P%vb=J0)bhWnDc6L@GlJ;yd
+zLorv{u5Ar{R#9&y)Ig*8!E=Kn2V~E>y7!6mr(ct-KQD7-9gb6Fo%^Q_S}{9p<IAzl
+zs<sRsQfn&_t19Xw(ss}Z3+o)U*<H3um5`@W0e&b^)oE)hrCpUgq`tRGB859k>Z%-7
+zmh!e<8{K;PW43S8G5P+3A#L>5uTq49koj4MStANX_5Q-@OZok8D&k9aD=yFbqB2sW
+z#I^({QZT@l)xp5Gp$d#fJ{tIKd>A9Zc+q;FmjZ~q5D0!ya};AFCNdIZ6p4f)J}5H9
+zhe;#f{bu+g_1x)hec0F<>mU4$1Ceia9s7O5-sx%ov<UvKn>p<tWt?ORPm*2@tSn{v
+znb5$?Yf@Fl^J^Pe-!3}(E++ZXZ2^UQXULoL!AhPW@8Y%R3y*j3wgz|YxQd#5JQf(6
+zvGovZp`3)!4-%hmS<V`&tMAG~E4E&kBfJ+BGb7Eh?Do06V5!=x9Gly!TC=-a>njn9
+zh1+f`M0yLmB+@z0UeCPk%pbOY1??SZAmj`@b-A)4nP&jU&C0p$3Pf?Xu9%Zk`2j9!
+zeAO3*1sQXs;}&eo?HB9+J@)mws&%U$bz|;7pmjqtb|A%^htJ(3Ki^Ig#Fqy7{po2$
+z^4R2LA7x~6D2X-F*AETS#`;r7`eH}?@t)W*ziT{+IuVHX3@vb`uUfcoyv`<pm0hh`
+zZDC#7wXaX^j!FK^di2>Jk9h}Lmi$ZPtY$bGUh1f`F^ghZ)YvrapOkqN+`G`<n~Y1i
+zYwnLYkHaONm!F=}#PgEk$9fHSW?sAHhTrk&VNAp*#k)THqt?zU;<=5d71FR<BW@DO
+z;dW!)N~K0iZV3efkSs@`JSK;dtTB;HT91;X{ibdHg9*k{?0W_~%Bo*~lJ}*zdbk1|
+zf9R~7Ytov4VD!kfO0LGkX4~atjogFMIOG~K7fZ&X+)4+Di$b|gB#%<7Ay07~a=RAD
+zN|RQpv>R-j>T%|G$Ar-pP&><e?z2bb(2NoB8ypMP5w0hWilglaf-kh&Nn(IK=4g_o
+zCifRQmqBBIpDVN+rhvg@vS>LuUHn`o{|a;!$h8!x8)EX3XMU6ve8(A3CncmU3Oqf#
+zKXYQJX&74l{GU4`w5+!&D{l=okJn5(pbh($zq^n?DqZxQ3|kQAOOxC3pOwna{IOjB
+z8`==Tu>N!6{3|+#$z{<yX|$jn?M;AOO66vmTwWxRNfc^TlUb!uN@1A<PzObW90ppn
+zNnWpNP|3jql}g@#B4>6kVTYFEPwi~3Z>~DRPQGcmThemqs_10dC)iT^q7R=gvb~rp
+zwG*~U$epcMGFJY3Z{^*Uw{mX-b6YcUd8?(dd*0!DYB~4F=90s5Uip*dA@AF4_4STc
+zZL1?(Df$@8p0Z=PCi#?xOX9la0Jt<jxqGkxN>OeuS7VoZ*lw)J%_S)T=CL*GDS&TS
+zjfX^Llh_Wsp*2bU5PR-@+Dh?^i-UtP2RV_;f)^a-uu=#QCCj$va)Si6ZTQ5(f@mAg
+zY$3$hEr}#z;x@!)AtWZo#Ms5r2x7HG107|xoGnC-V#{%jF{Bt`qt!;RA3d3;KD#&~
+zvTQg`ww;LtFHl)uy<*p_{QO)*eJS_(OJX7k2R<1?XvBdW!W@mq6D>#a4@@Y4!Cc@*
+zkjdH>)Vp1sj?F@88&}#^TUn=+3dL~i<}TcCpKPhPz4`+A?II?n@}o~jHieAEpNKk<
+z|M2loFL9PaQVddK`m~_HOo$Pa>;y|=&59mI55&srp|Q9*$%35Z9EcD7r&ah62NE!x
+z5IvdC;^pvp)fd+G@Bf=b4_$VT`F3o~2dI|e%sEV}`wi2TE1-WM;je{HWz4;|pStp=
+zomOj<Xd2o(Dmz0k=8wvTKMmn>!B({BSF{WaMq&g2bol@WsiUzQA?fNJ7Bj6zUPuwG
+z4qhO$UhUjCFz;T+wvSGm(TKw1@xGBkN!zZnmR2i@zs`4$4YB>Y$@?0`MxMvOo`1=G
+z1u){)&Q4q0v-Zm2U)q!;yB$TAd$4l3!!f0qBHJBWl1IztnpzfW$##;q<%uZc>U$Q%
+zj>l!3+S#{1GCqlzkQRRL1@+#>rH@e;S7!;M=D%8H(r@oL_CsF&`4~^ud+ENPvTpqF
+z(-sX0MKaknZY&|WZ(}C(dGxLiP~<GF+8AT8SqVgNHVHsIS6z8K29MxkkVaCBImT)S
+zWY8XsM}Q#0S*-}cg2%<!aMAVxQq_tdpk!X>(Zv_}jjphrlX~%H4F55qr*$pfe$1Fi
+zzWB$;&xFOzPkWwi%rxy8iXWSPz3opo$<#7%7wA->P{-G2B&rGs)uo9P0Tu0CfBZ#E
+z0r)qN#Kgo#T;n!Eq77%WM&n6H<5_#5b%VS+vK+lPZtJyzFOGM7Ic+Fh@@!tu%}u8G
+zEjfl^*V_D$RkK%9)5iM83BLXzZ+aM1RgB2g4YS3?O=d*{qBg75GPAl~UWCHe<uT|%
+z58p0QOC)N<tO&zN&ulK3=RO#=)b#qz_){p=Ozy;z_h*d}#$qSZ!}dKo&J|1BI+a3T
+z$JG`}kwS5sMcI}SulVbWbQUoU$TcrvjNnTj8>RqzC}>~d_V(5^*`bp3ce+;x22beA
+zgCDdfe)`=i{JD^rSGy`s?lb=S24mWv^Xs&MbPD~u4r5r=v;5kso}v5ohk9<uqGGqa
+z`}%rMOIeWOHE=0ieT1>a`*xt7Ve@lF^D`4p%I1pZ?#-MVe7nIZ6AcRwogtjb-;_+J
+zLqR{x<Fbxl!1Md-|E*u5z4+GL^7BW^grOs&T-WbQHc{N8-NfNeRx+KI0?r02akt##
+z@9XP#5j_5WV2_Ta66wCl$@szX_>p1%45#HGEp1{P8ta=J?u#E`O!N=Y$Sf)gv(I+A
+zR$ItJ;$-JyEpJNdO1uY)f)+Z$XL8Ss$Al|MCKH=WLTP}Kv;*$Wo$|;XQzR71<aU$U
+z8kC%@Wuxp|a1{w<m$Nlw6c&pD{-j%@#VXxOLj-<nLJ+aFNLe3e+w@Ek-|9G96_z7h
+zef3OL-SzO9cYnA3R+e#Qxz^-nlK|IOl1Xj=cy@bBakU_Flt1dl2m~Upj=~oJ&m=++
+z=@WpoP{h}J`GQfjk0Rv9Ze6>nb@3p=n<X$MUVeWy{)!{Z`lfaHGXDpCEchcSFm>mw
+z`ZI1K-h<vZe=}l}bd|JM#wXeAB!E~T$83zYG!hUTuySG$E6D}|Ae;T@y<LsSdXwHI
+zynL{~Ynjf8TFHyct-ZgLOlTF9FTQTk3B4GKfZsR$zSd6GI!tylIEYgwt=8n2a@eQr
+z9%V~R4*+x_A4HoXp}_0=FAnzs$JOhPwXD_rYB(l8m>#(!SoB8yS9_x|n<;NJy@~5T
+zZzWd#Np_qdcYMp1AJn){{M*m_xfbN~L+=Hdms|H?lzXajW>Xe@Uv=qlCm*$A$%jp_
+z+@vs>fcPzw&R#{s?t9)^US}!n;tH2Pi#nBGT$2^K_leWxdP>L)o{k!>-EPRON}%kh
+zX)<oP@Znnxmp+CIx3|58ddInzvtf}t^Wln+wOvc|&c~cQGpZ8_BYc3BL||ads16o+
+zfmRTB{a&F_4-(n`h5)=i@96rI-%>CbAXK~}ksnRPh<rY(*Q<}M5s+ycKb-pZtgVDp
+zN}75`IxU~FMtxtkeeN{-NafDlBhon+@-mNo82h1lgZsx0*5S?rLxFx*Kd|%rz40Db
+zU(#T-^F$xy>GOkN5bb<9I62u5tY&|#FUYxTS$<m#uypVRpn>7dX7dK#qC@86hL7@S
+z*uL{EH_MM+m82Cc(RV-64Bqs}JyUL=S?$2~a67oDmg^cl>=*LkNDL-p?{yEB3k0lO
+zi6yZ?&9WWZDU?QTZ^6@jfuMu$Fm60z56Xh?vyKJ!B(yz;j=gt0ABtn`>^P7F&J}qO
+z8iPiXh{Uup3YqMIfW`qSCuMAC#=g|`yf$u~Ln0Q7+bylY^tV)s>pJUaKKr#SviLSM
+z)H#+*kk1)<y;{9BH1)06ZzU&cI=^<RR5C<uk;yC#vLczhNeb)>SS2?o;HEjBklq-f
+z5Iy~ql#zIrr*C{{+{+jXO!^^K+Q=krEPY};Y8Cza_04-b<<e`#k21XlL6v*1;mLwn
+z)<8#U3K4fWzPY5Ws#j~V0gKvZtFmz0sw7=i;pYf^I*Z#$qcgfV$=wh?m&;=YVHOcc
+zF^Lv&^`&c}mpQeU`J}EE%3W`8&zy|8ufm|csMeEP7s{~t1q*E^?Acs(Emi!M%6>f1
+zuwGa_X*!xD&KKWvT4Os2PweeG|I1pB<Q}Qm-??@ue@BPoucGc3XfFkn6^u67WcIVz
+z4=4AnyfedRD+GIrw~}ITL~+4U_L4{pRRjhAj7GoC2P%)x=L`5oosTNgMT&%=G6i~}
+zP>%+&nSk$$z~}|S4+oNWuFScZMCMVxYG|r2$Zrz2HG(>CG#d*~i=7u*x(EsD-j*)&
+z9=fgj9W4m|Bjh3~<#cSFVa@C<nugbg`@DinZ_|KrlZ<+Ju(V00wt!GbA~6Jsi{Dn3
+z$&1QhQ<J(0j0rSIE$Sv&QIpglld2UGm0TV23Hjk<Y`FiWdDiVmoc{$!oXn|<*t-uz
+zW^t#EIWza2%!!y5M(q7{S}3_V-+Foj8^xAu!0%t4O=}jc+cn@SpWppr!%y<MyLWFp
+zbSqboZ&8vsf~uvx+5grT7X*2S{1N-$n$}iso1?I;q(azkYi*Sv*=-JGdv@FAc1v$>
+zr?N{TMwGCU*Cr7HiOEB%3M(qQ>I->7I4t$*on_-Qg2!$*9E%qIFq6Au{3iu%){+3I
+zGKF%ccv?MA{HPe1Bw)w{3`T%Ch%z-Y`xE}Kt3N(%!nHV%?4&`glw=^F7{JTQ37R#w
+z{b1-q=b}3LdLDQEquocO-0f%LG~GX(BsxK((~a`={EP?N{@Wq}$otS#^nXF8P6R@M
+zQFP>}jv8SE-36`ZgDxWim&OzeMHCPfqIG@GPnMM|y7ybQGMCU+xCXx`<ka6)PV&u~
+zu!8<uG!M<wmr6|=34%T^Q~byEi<-bWQ4|>v6-bt3%?d;c{6cBH35>}UmB}S$z!S_0
+zlR_djnS%<0)*5%#7D%O=D>N4EieFm@#L#FVcYYY@CGpcjRacd^Q(FjwxW?irgh8I;
+zAS(7|fThkrw7tFM(h60)Vn=nAHoF4O7Pn_qNW040ZJWD#t2Rp+sfl-5w#H`cjqmB7
+z?Jyia9)9CcH8ETNtZ#$L9RGV=$1%8SbGxH+Gi(8&UwwwOt-P+cvc1<)$xu{nYcHwj
+zvS}S!EjW*kTF^AwELuxvXQ8-@_>55+TpS!Z6#JEWRU+9Lr{+~Gt=c)EI3a0z@VWCG
+zltP>}QY==rl<J<*cF%aLMwD-AK+ev8^Tgz?>ZEL5qd`u+mfP1wO(GM)s-=&3`;vV9
+z{!}V?3<`yoAu7P2%0Qi)<x=3Wnn7OIBv(rikj*P33Z*h^Rr9!uu@EF1%S}%0({#$i
+zGmMVov6sHA-LvP96D{v8dtG+;bxZiY^W`04^y<sE`U4^R$RCma{3nS5R^FsGfxyo!
+zH>+WJgJR~YJeMn$?(s8x@neCcu|CQeg&69r_+lJTJQ{A_1vcF3$gb;jl-I@W!_R;4
+z=c$5EtH*U4_C;4C^8EQ(q7AcF$8Wi2fKC)|(K_lY>ssm0UeQOR<|cH@GMNd}PXjK(
+zlc)hGvO8Y{B7WxFy~Am}COg;8)v&d0t<ugmaoyx8lf&RU{PRSRwQTkC)>#(?^uGjw
+z`KwhQZ$F)kKVgZsCEb}9ZAw?Gm53V5RLx#>^&T`b6d3QLO{9B(J4hJur%n(?yy$&x
+zn?TstsjaVU>#dA9r^yZ7@xh1cdW8a=w(i8LZ)5M}a~di9XGgci|0O#k33G^M@7!ON
+zPt3f3?^^rQtbsuOFqcnew_M5=w`n&c85M1|?7DKKwin<xsEcx>L?r}YEbhuyAsMPV
+zOD$cob8Of@>5pbSII(*!?s;hZm9^1hbHSYl_0Wac|M~F?xxhkFBK2AaFi+a5ES<et
+z;9#}Z_qJL#tAObw<Sl<T<DJZD*+BjiuxxvcQ1BUOfRGcM!;BO$i$$Efm<K@>{s9b9
+zTYtSIe|~cN$HgrCk#lF4#g`OV|6OAG^-e#ipz$HEHy-5felKGreb7Hl@eK_VMuy_S
+zlW}j9bKgKbYr;E3@dRAy<iX(~SL#^bIOJhWq+_~nncKtWUz|oE_%qV)Eq@(P{6G_{
+z@^2I7i?=fzp=%}bbEQg0>Fn#Mg<V%>TSI!ETt&CfUKRJ{jpb?UuEwrg$+~Pku%jYZ
+zo{?dj$H@_wd48>K``hVl3VhpZskHQJ({ATPob-!w>fZjV@75t5wqu?%D?u0(5Vv0c
+zUe9^=pLSr^HZ?uf1)i$2N)K78np@+f#4qRVd3*Khb@W7f3O#RGYcTQWxPyi|H0Q%v
+z+rKEreM5tI01kc+(F@`K!f+#6Zybd|Y^TF`Vf25qjgeHqiM$jM7^uPMz!;SmEsBf;
+zV{Ar@fKQG6s2NRpSVsBL_0>P9%5V>}B{!ABng6nEjbc;v8yD-AADDO)+8w^@Zp`I}
+z!%MH#_u8r)7F%anGqL2%qtoIGA1vL;(Z}wIsxqY)g(VGNX$6vDn6=&R(SY0yMe?vs
+z4!36t>v3R#7lf57K^$e5V>K;Lj`KmL&o@$hMuAWd#=59+VRIkommEk~RLKu&sN0iB
+z;iPTo-d7?$1|7r9PduDCp0KuW&ntMNXwktH5Iw#vGaaus-_+!<+;DKuwHMi<?yTYc
+z@1KkszS%K_HIc|3;1YRSaxc$(wm)R<-Y38n9sag(N~`61+`zpjp{B@gB?-$#X{QY2
+zTl@lQEfmcu|0T4rlJmd1k=c%x<Hr`hs^mS9&Ar_~0OL1LU4-eU(10vq+UkTd_s*R=
+z_e_2bu!<6<p=p=10TLPW=ZbDSvw-dDe43S6;|y5yjk2L%a}Z~2OI-F7_^a_54(st*
+zQJ=v_AeW&lu4?J-c*U37rSQyar&TkNNCpdpFc1%n*wMiN8PiG2W6u0&=dPkMOA}%O
+z9J&Ekm{F^^{gbZPch+3v?%0mRyw&uUxS{D2tP|RNmC|!AmAUS6bb9uwAAZ|d$0Yx{
+zBO`y;dBnWH+~-Or(C|lzgMSUXKht{J{EWcAr#qX|E~H!!pZt8og-!}J^QQvb_m%|P
+zcFy^E+pCJg4(uI%-lxQp-5&WAo1}4IQBzzK8QU`Uklk`pDG-3FqJoL6|E8|IA~dKu
+z9~jo6`h;i^7^RJ^IXa$P9k+Tx&Ih+<IRE#>_RpQV*GhhA0jsu$S^IFU;&R{Q4CnXv
+zUAkc?qB$39>R|HdxuLr|I1ne9o6PB<f#{wW^zcBlS}HA?xyrW+997VQM^edSu^!4o
+zXHt@nLG^h3L#f1tpX|jx*q`<CNY%Ue*|kd)(9Fr=^`B&Fe(mdyg><#~;hFx$uO#2e
+zL<tE4PH6b~?^vJ~K{mq%L1T+?uNRF*>(>{*PXbvDmShK_(ScIhL7bx`DcyEcOMdCh
+z377VVsj#+8jBxaYROj2Y#!J!7{^+d_@)HLJ&^r^0xfN%swhCeKc6jzGQFnA{9y+HF
+zS7>f5z}vx8>RB8S*=7bAn3Y();sun;;&;<Josg5040bx`^t&ytQc0OfCXp#XDkv*c
+zhOD`Bx~*c~uJ$wBH+yKr{5#<z)EG==P`8@1g<?(9pReno@w;dcAB>%`=u8Hvlso}F
+zm(NdzI%f!!1$cb4wLn~5#^QAHxw$MFhc8HGf%(H^Ug+h9<CM~Ydw(Z<(pPgTw~d0a
+z9h8(xH`pq<2{p3F>HOj6f6Lt{ZcFy0Qi%oUR-**gERc+D6iVq(np!gd1U?Ey5Sh^^
+zp~8SBQM^V`MBI1dlGXN)pZ#1d-*R}gKI+S}Q&Y#VTjItrh7i>Kt(Jy@Cd6p@u#S4@
+zlqTkyc>OK&>qEOy9<s;I{f6q)Vl{HCgDlsw?N|*7EWDQF_O!fnSmP#>-I|tf^IMi|
+z=DMeVrf>00I8bbZj;lYWdHb*WUysST&#rL&*LR(Xo29IxoWFJ9mT%>T7w2&=a0xp;
+z?#4`Rtw{>{;r{4x+U8a21xq+utbc)POCuo>hv11g+|jaq^w5X8-OVP2Sq&zqq;dr;
+zmn&3d63LAFUzVzssv?z4StKb^BC0Yl3}lj8OhFSp$9Mlia49*LT>f2e)TClxU>;vD
+zTYBJn*#WiYkFRy$SWxw0J07vc|F;`Tx-FdEvqLA4y}g3$86J)WQ$1+spAQ&mgXt_V
+zCpI?J50E-QA&&+8lfcmF>l;c3QgSlZH|!nvrw{gfXYZ?SvN_UZXO>-g=jefm&>IOl
+z)8f{#<eNv9^avALU(FMS&hw0hEdP0=!}ZZ(?(^^UnuH(s5H5e0f^WN)83pV-XtaE6
+zQtnVX$QrDNWOtjia=BXx&NLSIA8amg1>E2%D0{hw<dBo(WD`jvXSW2$W7f}FV<zCO
+z(U}@?=aN}m_GT{s1A};w&`PIS5mdy{@h>nS_XA;^&gjedV-XQ4G@D6CAt|xZY6XLP
+zU>F65*b9*u#DcTgNN0h~W{b91wnc9%up*?h)h1kZ>E;gVG%?|I3k&nvy!f6C9}L5L
+ztvuAygRj{OHrCKj_t}g7{>UA*>4AIrzqy1#2GK`I8%vt#>jM#J`dGRrz#tC>#zAn`
+z=T9ZGMgo(=@guafvDy1nC$%N8qohtt#K3W%{g`kXZVhh@&-VY%aAsy$^u1%VXDs<P
+G$oBu-pR(Ej
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/rumdl/0.3.2/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/rumdl/0.3.2/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/shellcheck/0.11.0/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/shellcheck/0.11.0/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f8ca1521ffb0bc6fd1cd854e0964fd49bee142d
+GIT binary patch
+literal 33
+pcmb<moV{hEg|ex-x}~zIW%PB2^A`fnCkRjSkaXc-koMx$0|3WR3Zwu4
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/uv-install-identity/2026.11.14/5a10ec22a8804e7a19ef19cbf366f644545b379d3ade2ba52de209e7456a134e b/.mise-state/cache/uv-install-identity/2026.11.14/5a10ec22a8804e7a19ef19cbf366f644545b379d3ade2ba52de209e7456a134e
+new file mode 100644
+index 000000000..5ea4b9403
+--- /dev/null
++++ b/.mise-state/cache/uv-install-identity/2026.11.14/5a10ec22a8804e7a19ef19cbf366f644545b379d3ade2ba52de209e7456a134e
+@@ -0,0 +1 @@
++sha256:6703a5053416b514a3c8c99d7737f6db1fb6d99c226e4ba03fc1b05e24893f0a
+\ No newline at end of file
+diff --git a/.mise-state/cache/uv/0.13.7/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/uv/0.13.7/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..36ebe631adb2417b564090af90901fb13c25dd10
+GIT binary patch
+literal 48
+zcmb<moV{i579VrNjT)AR&$yUxT%e#HYOcC*g^h83dgjc$%(%43tiZw~zAhdH;Tn-}
+E0Om9j6951J
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/cache/zizmor/1.32.0/bin_paths-4e3a3.msgpack.z b/.mise-state/cache/zizmor/1.32.0/bin_paths-4e3a3.msgpack.z
+new file mode 100644
+index 0000000000000000000000000000000000000000..9468289144ca435136d68f49bd0d77e8157b5ac6
+GIT binary patch
+literal 10
+Rcmb<moV|mAf$<2V5daY<0>uCT
+
+literal 0
+HcmV?d00001
+
+diff --git a/.mise-state/incomplete-installs/.migrated b/.mise-state/incomplete-installs/.migrated
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/.mise-state/tracked-configs/192817b4b6a7abca b/.mise-state/tracked-configs/192817b4b6a7abca
+new file mode 120000
+index 000000000..bd7180a6a
+--- /dev/null
++++ b/.mise-state/tracked-configs/192817b4b6a7abca
+@@ -0,0 +1 @@
++/Users/donbeave/.local/state/agent-workers/jobs/cffbc605-5a74-4f18-8f5f-737626e241c1/worktree/mise.toml
+\ No newline at end of file
+diff --git a/.mise-state/tracked-configs/93090e61aead0479 b/.mise-state/tracked-configs/93090e61aead0479
+new file mode 120000
+index 000000000..ec649d76c
+--- /dev/null
++++ b/.mise-state/tracked-configs/93090e61aead0479
+@@ -0,0 +1 @@
++/Users/donbeave/.local/state/agent-workers/jobs/cffbc605-5a74-4f18-8f5f-737626e241c1/worktree/rust-toolchain.toml
+\ No newline at end of file
+diff --git a/.mise-state/trusted-configs/cffbc605-5a74-4f18-8-worktree-7f3ced736c8b8cb7 b/.mise-state/trusted-configs/cffbc605-5a74-4f18-8-worktree-7f3ced736c8b8cb7
+new file mode 120000
+index 000000000..d7980ab27
+--- /dev/null
++++ b/.mise-state/trusted-configs/cffbc605-5a74-4f18-8-worktree-7f3ced736c8b8cb7
+@@ -0,0 +1 @@
++/Users/donbeave/.local/state/agent-workers/jobs/cffbc605-5a74-4f18-8f5f-737626e241c1/worktree
+\ No newline at end of file
+diff --git a/crates/jackin-testkit/src/host/working_fs.rs b/crates/jackin-testkit/src/host/working_fs.rs
+index 1b4a89954..1b2e8e16a 100644
+--- a/crates/jackin-testkit/src/host/working_fs.rs
++++ b/crates/jackin-testkit/src/host/working_fs.rs
+@@ -26,6 +26,7 @@ pub struct WorkingFs {
+     clock: Arc<FakeClock>,
+     fault: Mutex<Option<FsFault>>,
+     cancel: Mutex<Option<(FsFault, CancellationToken)>>,
++    rewrite: Mutex<Option<(HostPath, Vec<u8>)>>,
+ }
+ 
+ impl WorkingFs {
+@@ -35,9 +36,37 @@ impl WorkingFs {
+             clock: Arc::clone(clock),
+             fault: Mutex::new(None),
+             cancel: Mutex::new(None),
++            rewrite: Mutex::new(None),
+         }
+     }
+ 
++    pub fn rewrite_after_read(&self, path: HostPath, bytes: Vec<u8>) {
++        *self
++            .rewrite
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner) = Some((path, bytes));
++    }
++
++    fn rewritten(&self, root: &HostPath, file: &RepoPath) -> Result<(), FsError> {
++        let armed = {
++            let mut slot = self.rewrite.lock().unwrap_or_else(PoisonError::into_inner);
++            match slot.as_ref() {
++                Some((path, _)) if root.as_path().join(file.as_str()) == path.as_path() => {
++                    slot.take()
++                }
++                _ => None,
++            }
++        };
++        if let Some((path, bytes)) = armed {
++            std::fs::write(path.as_path(), bytes).map_err(|error| FsError::Io {
++                kind: error.kind(),
++                message: error.to_string(),
++                path,
++            })?;
++        }
++        Ok(())
++    }
++
+     pub fn cancel_next(&self, fault: FsFault, token: &CancellationToken) {
+         *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some((fault, token.clone()));
+     }
+@@ -201,7 +230,11 @@ impl FileSystem for WorkingFs {
+         max_bytes: usize,
+     ) -> Result<Result<RegularFile, RegularFileProblem>, FsError> {
+         let _working = self.clock.working();
+-        self.inner.read_regular(root, file, max_bytes).await
++        let read = self.inner.read_regular(root, file, max_bytes).await;
++        if matches!(read, Ok(Ok(_))) {
++            self.rewritten(root, file)?;
++        }
++        read
+     }
+ 
+     async fn read_regular_holding(
+diff --git a/crates/jackin-testkit/src/world.rs b/crates/jackin-testkit/src/world.rs
+index 31ca7cee1..fbbaab692 100644
+--- a/crates/jackin-testkit/src/world.rs
++++ b/crates/jackin-testkit/src/world.rs
+@@ -86,6 +86,10 @@ impl World {
+         self.working_fs.cancel_next(fault, token);
+     }
+ 
++    pub fn rewrite_fs_after_read(&self, path: HostPath, bytes: Vec<u8>) {
++        self.working_fs.rewrite_after_read(path, bytes);
++    }
++
+     pub fn desk(&self) -> AccountDesk {
+         self.desk_over(self.config.clone())
+     }
+diff --git a/crates/jackin-tui/src/effects.rs b/crates/jackin-tui/src/effects.rs
+index e5be20dfd..de6ae3e4e 100644
+--- a/crates/jackin-tui/src/effects.rs
++++ b/crates/jackin-tui/src/effects.rs
+@@ -70,6 +70,8 @@ enum Refused {
+     ManifestCancelled,
+     #[error("another jackin process is saving this role manifest")]
+     ManifestBusy,
++    #[error("the role manifest changed while it was checked; check it again")]
++    ManifestChanged,
+     #[error("{}", .0.iter().map(|error| text(error)).collect::<Vec<_>>().join("; "))]
+     RoleErrors(Vec<RoleError>),
+     #[error(transparent)]
+@@ -991,14 +993,16 @@ impl Inputs {
+                     }
+                 }
+             };
+-            let unchanged = match (&first, self.roles.read_manifest(&root).await) {
+-                (Ok(before), Ok(after)) => *before == after,
++            let second = self.roles.read_manifest(&root).await;
++            let unchanged = match (&first, &second) {
++                (Ok(before), Ok(after)) => *before == *after,
+                 (Err(_), Err(_)) => true,
+                 _ => false,
+             };
+-            if unchanged {
+-                locked(&self.checks).insert(name, found);
++            if !unchanged {
++                return Err(Refused::ManifestChanged);
+             }
++            locked(&self.checks).insert(name, found);
+             Ok::<_, Refused>(self.snapshot_of(&config).await)
+         }
+         .await;
+diff --git a/crates/jackin-tui/tests/console/roles.rs b/crates/jackin-tui/tests/console/roles.rs
+index 454ee8a20..e5ffa5ca4 100644
+--- a/crates/jackin-tui/tests/console/roles.rs
++++ b/crates/jackin-tui/tests/console/roles.rs
+@@ -1,8 +1,10 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
++use std::path::Path;
++
+ use jackin_console::backend::Effect;
+-use jackin_core::{ConfigEdit, RoleManifest, RoleName, RoleSource, WorkspaceName};
++use jackin_core::{ConfigEdit, HostPath, RoleManifest, RoleName, RoleSource, WorkspaceName};
+ use jackin_testkit::{RoleFixture, TestResult, guard};
+ 
+ use super::support::Lab;
+@@ -340,6 +342,34 @@ async fn check_passes_an_edit_that_points_at_a_good_file_when_the_saved_file_is_
+ 
+ const REFRESH_WINDOW_SECS: u64 = 12;
+ 
++#[tokio::test]
++async fn a_check_that_sees_the_manifest_change_is_discarded_and_re_run() -> TestResult {
++    guard(async {
++        let mut lab = Lab::open().await?;
++        lab.console.keys("R")?;
++        lab.console.settle().await?;
++        let file = HostPath::resolve(Path::new("jackin.role.toml"), lab.rig.loaded.root())?;
++        let original = tokio::fs::read_to_string(file.as_path()).await?;
++        let changed = format!("{original}\n[env.SWAPPED]\ndefault = \"mid-check\"\n");
++        lab.rig
++            .world
++            .rewrite_fs_after_read(file.clone(), changed.into_bytes());
++        lab.console.keys("v")?;
++        lab.console.settle().await?;
++        let status = lab.console.status_line();
++        assert!(
++            status.contains("changed while it was checked"),
++            "the check of a manifest that changed under it reported {status}"
++        );
++        tokio::fs::write(file.as_path(), original).await?;
++        lab.console.keys("v")?;
++        lab.console.settle().await?;
++        assert_eq!(lab.console.status_line(), "Role sentinel: check passed");
++        Ok(())
++    })
++    .await
++}
++
+ type Failure = Box<dyn std::error::Error>;
+ 
+ async fn after_refresh(lab: &mut Lab) -> TestResult {

@@ -1,0 +1,442 @@
+diff --git a/crates/jackin-session/src/launch/run.rs b/crates/jackin-session/src/launch/run.rs
+index 4253e29b3..3fe95ad76 100644
+--- a/crates/jackin-session/src/launch/run.rs
++++ b/crates/jackin-session/src/launch/run.rs
+@@ -175,6 +175,27 @@ impl Run<'_> {
+         for warning in self.plan.warnings() {
+             self.events.emit(LaunchEvent::Warning(*warning)).await;
+         }
++        let _held = match lock::hold(
++            &deps.host,
++            &deps.cache_dir,
++            &lock::sandbox_lock(self.plan.draft().name()),
++            self.cancel,
++        )
++        .await
++        {
++            Ok(held) => held,
++            Err(LockError::Cancelled) => return Ok(self.cancelled().await),
++            Err(LockError::Fs(error)) => {
++                return self
++                    .stopped(failed(LaunchStep::Sandbox, LaunchError::Fs(error)))
++                    .await;
++            }
++            Err(LockError::Path(error)) => {
++                return self
++                    .stopped(failed(LaunchStep::Sandbox, LaunchError::Path(error)))
++                    .await;
++            }
++        };
+         self.drive(&bound).await
+     }
+ 
+diff --git a/crates/jackin-session/src/lifecycle.rs b/crates/jackin-session/src/lifecycle.rs
+index 93aeecd9b..8614bc045 100644
+--- a/crates/jackin-session/src/lifecycle.rs
++++ b/crates/jackin-session/src/lifecycle.rs
+@@ -9,7 +9,7 @@ use jackin_core::{
+     SupervisorReading, WorkspaceName, plain_duration,
+ };
+ use jackin_openshell::{
+-    ClosureViolation, GatewayError, GatewayOp, PolicyError, PowerAction, ProfileEndpoint,
++    ClosureViolation, GatewayError, GatewayOp, Missing, PolicyError, PowerAction, ProfileEndpoint,
+     ProviderProfile, RuleKey, SandboxQuery, SandboxView,
+ };
+ use thiserror::Error;
+@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
+ 
+ use crate::export::WorkState;
+ use crate::launch::RECOVERY_LOOKUP_BUDGET;
++use crate::lock::{self, LockError};
+ use crate::service::{Located, POLL, Session, read_until_cancelled};
+ 
+ #[derive(Debug)]
+@@ -76,6 +77,8 @@ pub enum PurgeError {
+     #[error("cancelled before {sandbox} was deleted; nothing was deleted")]
+     Cancelled { sandbox: SandboxName },
+     #[error(transparent)]
++    Lock(#[from] LockError),
++    #[error(transparent)]
+     Gateway(#[from] GatewayError),
+ }
+ 
+@@ -173,6 +176,18 @@ impl Session {
+         let cancelled = || PurgeError::Cancelled {
+             sandbox: sandbox.clone(),
+         };
++        let _held = match lock::hold(
++            &self.deps.host,
++            &self.deps.cache_dir,
++            &lock::sandbox_lock(sandbox),
++            cancel,
++        )
++        .await
++        {
++            Ok(held) => held,
++            Err(LockError::Cancelled) => return Err(cancelled()),
++            Err(error) => return Err(error.into()),
++        };
+         let view = match self.locate(sandbox, cancel).await {
+             Ok(Located::Found(view)) if view.phase != Phase::Deleting => *view,
+             Ok(Located::Found(_) | Located::Absent) => {
+@@ -233,6 +248,11 @@ impl Session {
+                 sandbox: sandbox.clone(),
+                 was,
+             }),
++            Err(GatewayError::NotFound {
++                what: Missing::Sandbox(gone),
++            }) if gone == *sandbox => Ok(PurgeOutcome::AlreadyGone {
++                sandbox: sandbox.clone(),
++            }),
+             Err(error) if error.outcome_unknown() => {
+                 self.settle_delete(sandbox, &view, was, error).await
+             }
+diff --git a/crates/jackin-session/src/lock.rs b/crates/jackin-session/src/lock.rs
+index d0327e5a4..e68c7e58b 100644
+--- a/crates/jackin-session/src/lock.rs
++++ b/crates/jackin-session/src/lock.rs
+@@ -4,7 +4,7 @@
+ use std::path::Path;
+ use std::time::Duration;
+ 
+-use jackin_core::{FileLock, FsError, HostPath, PathError};
++use jackin_core::{FileLock, FsError, HostPath, PathError, SandboxName};
+ use thiserror::Error;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -12,6 +12,10 @@ use crate::service::HostPorts;
+ 
+ const LOCK_POLL: Duration = Duration::from_millis(100);
+ 
++pub(crate) fn sandbox_lock(name: &SandboxName) -> String {
++    format!("sandbox-{name}.lock")
++}
++
+ #[derive(Debug, Error)]
+ pub enum LockError {
+     #[error("cancelled while waiting for a host lock")]
+diff --git a/crates/jackin-session/tests/export/purge.rs b/crates/jackin-session/tests/export/purge.rs
+index 42937b2e5..7b2b8c0e4 100644
+--- a/crates/jackin-session/tests/export/purge.rs
++++ b/crates/jackin-session/tests/export/purge.rs
+@@ -4,14 +4,23 @@
+ use std::time::Duration;
+ 
+ use jackin_core::{Config, Phase, SandboxName, sandbox_layout};
+-use jackin_openshell::{Gateway, GatewayError, GatewayOp, SandboxQuery};
++use jackin_openshell::{Gateway, GatewayError, GatewayOp, Missing, SandboxQuery};
+ use jackin_session::{LaunchStep, PurgeError, PurgeMode, PurgeOutcome, UnknownReason, WorkState};
+-use jackin_testkit::{Fault, Rig, TestResult, Trigger, default_limits, guard};
++use jackin_testkit::{FakeGateway, Fault, Rig, TestResult, Trigger, default_limits, guard};
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::support::{digests, export, snapshot, state};
+ use super::tap::Tap;
+ 
++async fn joined_probe(gateway: &FakeGateway, reads: u32) {
++    while gateway.calls(GatewayOp::ReadFiles) == reads {
++        tokio::task::yield_now().await;
++    }
++    for _ in 0..50 {
++        tokio::task::yield_now().await;
++    }
++}
++
+ async fn refused(rig: &Rig, config: &Config, name: &SandboxName, case: &str) -> TestResult {
+     let handle = rig
+         .world
+@@ -289,6 +298,7 @@ async fn a_guarded_purge_never_deletes_a_sandbox_that_replaced_the_one_it_inspec
+         let rig = Rig::new().await?;
+         rig.launch(1).await?;
+         let name = rig.handle(1).await?.name();
++        let elsewhere = rig.session_on_another_host()?;
+         let gateway = &rig.world.gateway;
+         let held = Trigger::Op(GatewayOp::Program);
+         gateway.inject(Fault::HoldAt {
+@@ -305,7 +315,10 @@ async fn a_guarded_purge_never_deletes_a_sandbox_that_replaced_the_one_it_inspec
+             assert!(gateway.until_held(&held).await);
+             gateway.delete_sandbox(&name).await?;
+             rig.world.clock.advance(Duration::from_secs(60));
+-            rig.launch(1).await?;
++            rig.run_on(&elsewhere, rig.request(1)?, CancellationToken::new())
++                .await?
++                .result
++                .map_err(|failure| format!("the replacement launch failed: {failure:?}"))?;
+             gateway.release(&held);
+             Ok::<_, Box<dyn std::error::Error>>(())
+         };
+@@ -329,6 +342,7 @@ async fn a_guarded_purge_never_deletes_a_replacement_created_within_the_same_sec
+         let rig = Rig::new().await?;
+         rig.launch(1).await?;
+         let name = rig.handle(1).await?.name();
++        let elsewhere = rig.session_on_another_host()?;
+         let gateway = &rig.world.gateway;
+         let held = Trigger::Op(GatewayOp::Program);
+         gateway.inject(Fault::HoldAt {
+@@ -345,7 +359,10 @@ async fn a_guarded_purge_never_deletes_a_replacement_created_within_the_same_sec
+             assert!(gateway.until_held(&held).await);
+             gateway.delete_sandbox(&name).await?;
+             rig.world.clock.advance(Duration::from_millis(1));
+-            rig.launch(1).await?;
++            rig.run_on(&elsewhere, rig.request(1)?, CancellationToken::new())
++                .await?
++                .result
++                .map_err(|failure| format!("the replacement launch failed: {failure:?}"))?;
+             gateway.release(&held);
+             Ok::<_, Box<dyn std::error::Error>>(())
+         };
+@@ -434,7 +451,7 @@ async fn a_forced_purge_never_deletes_a_replacement_when_the_creation_time_was_u
+             assert!(gateway.until_held(&held).await);
+             gateway.delete_sandbox(&name).await?;
+             rig.world.clock.advance(Duration::from_secs(60));
+-            rig.launch(1).await?;
++            rig.foreign_sandbox(name.clone(), 1).await?;
+             gateway.release(&held);
+             Ok::<_, Box<dyn std::error::Error>>(())
+         };
+@@ -473,7 +490,7 @@ async fn a_forced_purge_never_deletes_a_sandbox_that_replaced_the_one_it_inspect
+             assert!(gateway.until_held(&held).await);
+             gateway.delete_sandbox(&name).await?;
+             rig.world.clock.advance(Duration::from_secs(60));
+-            rig.launch(1).await?;
++            rig.foreign_sandbox(name.clone(), 1).await?;
+             gateway.release(&held);
+             Ok::<_, Box<dyn std::error::Error>>(())
+         };
+@@ -490,6 +507,170 @@ async fn a_forced_purge_never_deletes_a_sandbox_that_replaced_the_one_it_inspect
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_relaunch_during_a_purge_waits_and_creates_a_fresh_sandbox_after_it() -> TestResult {
++    guard(async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let name = rig.handle(1).await?.name();
++        export(&rig, &name).await?;
++        let gateway = &rig.world.gateway;
++        let query = SandboxQuery::Name(name.clone());
++        let original = gateway
++            .find_sandboxes(&query)
++            .await?
++            .pop()
++            .ok_or("no sandbox before the purge")?
++            .created_at;
++        assert!(original.is_some());
++        let reads = gateway.calls(GatewayOp::ReadFiles);
++        let held = Trigger::Op(GatewayOp::Program);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let launching = async {
++            assert!(gateway.until_held(&held).await);
++            rig.launch(1).await
++        };
++        let releasing = async {
++            assert!(gateway.until_held(&held).await);
++            drop(tokio::time::timeout(Duration::from_secs(2), joined_probe(gateway, reads)).await);
++            rig.world.clock.advance(Duration::from_secs(60));
++            gateway.release(&held);
++        };
++        let (purged, launched, ()) = tokio::join!(purging, launching, releasing);
++
++        assert_eq!(
++            purged?,
++            PurgeOutcome::Deleted {
++                sandbox: name.clone(),
++                was: WorkState::Exported
++            }
++        );
++        launched?;
++        let after = gateway
++            .find_sandboxes(&query)
++            .await?
++            .pop()
++            .ok_or("the relaunch created no sandbox")?;
++        assert!(after.created_at.is_some());
++        assert_ne!(after.created_at, original);
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_purge_during_a_launch_waits_and_deletes_the_launched_sandbox() -> TestResult {
++    guard(async {
++        let rig = Rig::new().await?;
++        let name = rig.sandbox_name(1)?;
++        let gateway = &rig.world.gateway;
++        let held = Trigger::Op(GatewayOp::Create);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++
++        let launching = rig.launch(1);
++        let purging = async {
++            assert!(gateway.until_held(&held).await);
++            rig.world
++                .session
++                .purge(&rig.config, &name, PurgeMode::Guarded, &cancel)
++                .await
++        };
++        let releasing = async {
++            assert!(gateway.until_held(&held).await);
++            tokio::time::sleep(Duration::from_millis(200)).await;
++            gateway.release(&held);
++        };
++        let (launched, purged, ()) = tokio::join!(launching, purging, releasing);
++
++        launched?;
++        assert_eq!(
++            purged?,
++            PurgeOutcome::Deleted {
++                sandbox: name.clone(),
++                was: WorkState::Exported
++            }
++        );
++        assert!(gateway.sandbox(&name).is_none());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_purge_whose_delete_finds_the_sandbox_gone_reports_already_gone() -> TestResult {
++    guard(async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let name = rig.sandbox_name(1)?;
++        let gateway = &rig.world.gateway;
++
++        gateway.inject(Fault::FailNext {
++            op: GatewayOp::Delete,
++            error: GatewayError::NotFound {
++                what: Missing::Sandbox(name.clone()),
++            },
++        });
++        let gone = rig
++            .world
++            .session
++            .purge(
++                &rig.config,
++                &name,
++                PurgeMode::Forced,
++                &CancellationToken::new(),
++            )
++            .await?;
++        assert_eq!(
++            gone,
++            PurgeOutcome::AlreadyGone {
++                sandbox: name.clone()
++            }
++        );
++        assert!(gateway.sandbox(&name).is_some());
++
++        let other = rig.sandbox_name(2)?;
++        gateway.inject(Fault::FailNext {
++            op: GatewayOp::Delete,
++            error: GatewayError::NotFound {
++                what: Missing::Sandbox(other),
++            },
++        });
++        let failed = rig
++            .world
++            .session
++            .purge(
++                &rig.config,
++                &name,
++                PurgeMode::Forced,
++                &CancellationToken::new(),
++            )
++            .await;
++        assert!(
++            matches!(
++                &failed,
++                Err(PurgeError::Gateway(GatewayError::NotFound { .. }))
++            ),
++            "{failed:?}"
++        );
++        assert!(gateway.sandbox(&name).is_some());
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn a_forced_purge_cancelled_before_dispatch_preserves_the_sandbox() -> TestResult {
+     guard(async {
+diff --git a/crates/jackin-testkit/src/rig.rs b/crates/jackin-testkit/src/rig.rs
+index 918635e90..4b0f8ef21 100644
+--- a/crates/jackin-testkit/src/rig.rs
++++ b/crates/jackin-testkit/src/rig.rs
+@@ -263,7 +263,25 @@ impl Rig {
+         self.session_of(self.limits, runner)
+     }
+ 
++    pub fn session_on_another_host(&self) -> Result<Session, FixtureError> {
++        let cache_dir = HostPath::parse(&self.world.home().as_path().join("another-host"))?;
++        Ok(self.session_in(
++            self.limits,
++            Arc::<TestRunner>::clone(&self.world.runner),
++            cache_dir,
++        ))
++    }
++
+     fn session_of(&self, limits: LaunchLimits, runner: Arc<dyn ProcessRunner>) -> Session {
++        self.session_in(limits, runner, self.world.cache_dir().clone())
++    }
++
++    fn session_in(
++        &self,
++        limits: LaunchLimits,
++        runner: Arc<dyn ProcessRunner>,
++        cache_dir: HostPath,
++    ) -> Session {
+         let world = &self.world;
+         let gateway: Arc<dyn Gateway> = Arc::<FakeGateway>::clone(&world.gateway);
+         let engine: Arc<dyn ImageEngine> = Arc::<FakeEngine>::clone(&world.engine);
+@@ -278,7 +296,7 @@ impl Rig {
+                 runner,
+                 home: world.home().clone(),
+             },
+-            cache_dir: world.cache_dir().clone(),
++            cache_dir,
+             config: world.config.clone(),
+             limits,
+         })
+diff --git a/crates/jackin/src/error.rs b/crates/jackin/src/error.rs
+index 7ee3ce819..aeec10431 100644
+--- a/crates/jackin/src/error.rs
++++ b/crates/jackin/src/error.rs
+@@ -194,7 +194,9 @@ impl CommandError {
+                 | LifecycleError::Gateway(GatewayError::Cancelled { .. }),
+             )
+             | CommandError::Purge(
+-                PurgeError::Cancelled { .. } | PurgeError::Gateway(GatewayError::Cancelled { .. }),
++                PurgeError::Cancelled { .. }
++                | PurgeError::Lock(LockError::Cancelled)
++                | PurgeError::Gateway(GatewayError::Cancelled { .. }),
+             )
+             | CommandError::WorkspaceInUse(WorkspaceGuardError::Listing {
+                 source: LifecycleError::Cancelled,
+diff --git a/crates/jackin/src/report.rs b/crates/jackin/src/report.rs
+index 43d18d90b..425ed5613 100644
+--- a/crates/jackin/src/report.rs
++++ b/crates/jackin/src/report.rs
+@@ -106,6 +106,7 @@ fn purge_error(error: &PurgeError) -> String {
+             sandbox, gateway, ..
+         } => format!("{error}. {}", sandbox_recovery(sandbox, gateway)),
+         PurgeError::Cancelled { .. } => error.to_string(),
++        PurgeError::Lock(error) => error_chain(error),
+         PurgeError::Gateway(error) => error_chain(error),
+     }
+ }

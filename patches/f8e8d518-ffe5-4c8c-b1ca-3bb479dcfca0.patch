@@ -1,0 +1,37 @@
+diff --git a/crates/usage/jackin-usage/src/view/build.rs b/crates/usage/jackin-usage/src/view/build.rs
+index 9ccd93fbb..1d09cb619 100644
+--- a/crates/usage/jackin-usage/src/view/build.rs
++++ b/crates/usage/jackin-usage/src/view/build.rs
+@@ -406,12 +406,6 @@ fn used_of(resource: &Value) -> Option<Used> {
+     if unavailable(resource) {
+         return None;
+     }
+-    if let Some(left) = float(&resource["remaining_fraction"]) {
+-        return Some(Used::Fraction(UsedFraction::new(1.0 - left)));
+-    }
+-    if let Some(left) = float(&resource["remaining_percent"]) {
+-        return Some(Used::Fraction(UsedFraction::new(1.0 - left / 100.0)));
+-    }
+     let scale = scale_of(resource);
+     let limit = float(&resource["limit"])
+         .map(|limit| limit / scale)
+@@ -428,7 +422,15 @@ fn used_of(resource: &Value) -> Option<Used> {
+             },
+             _ => Used::Fraction(UsedFraction::new(used / limit.get())),
+         }),
+-        _ => float(&resource["utilization"]).map(|used| Used::Fraction(UsedFraction::new(used))),
++        _ => {
++            if let Some(left) = float(&resource["remaining_fraction"]) {
++                return Some(Used::Fraction(UsedFraction::new(1.0 - left)));
++            }
++            if let Some(left) = float(&resource["remaining_percent"]) {
++                return Some(Used::Fraction(UsedFraction::new(1.0 - left / 100.0)));
++            }
++            float(&resource["utilization"]).map(|used| Used::Fraction(UsedFraction::new(used)))
++        }
+     }
+ }
+ 
+diff --git a/fix.patch b/fix.patch
+new file mode 100644
+index 000000000..e69de29bb

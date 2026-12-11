@@ -1,0 +1,167 @@
+diff --git a/crates/jackin-session/src/attach.rs b/crates/jackin-session/src/attach.rs
+index a93a1a637..d6f527f63 100644
+--- a/crates/jackin-session/src/attach.rs
++++ b/crates/jackin-session/src/attach.rs
+@@ -170,6 +170,12 @@ pub enum AttachError {
+ 
+ #[derive(Debug, Error)]
+ pub enum SecondaryAttachError {
++    #[error("another attach of this instance is in progress")]
++    Busy,
++    #[error(transparent)]
++    Fs(#[from] FsError),
++    #[error(transparent)]
++    Path(#[from] PathError),
+     #[error("cancelled after stopping the previous instance")]
+     CancelledAfterStop,
+     #[error("could not confirm whether the previous instance stopped")]
+@@ -539,6 +545,33 @@ impl Session {
+         })
+     }
+ 
++    async fn instance_lock(
++        &self,
++        sandbox: &SandboxName,
++        agent: Agent,
++    ) -> Result<FileLock, AttachError> {
++        let failed = |failure| AttachError::Secondary {
++            sandbox: sandbox.clone(),
++            agent,
++            gateway: self.gateway_name().clone(),
++            failure,
++        };
++        let fs = self.deps.host.fs.as_ref();
++        fs.create_dir_all(&self.deps.cache_dir)
++            .await
++            .map_err(|error| failed(SecondaryAttachError::Fs(error)))?;
++        let path = HostPath::resolve(
++            Path::new(&format!("instance-{sandbox}-{}.lock", agent.as_str())),
++            &self.deps.cache_dir,
++        )
++        .map_err(|error| failed(SecondaryAttachError::Path(error)))?;
++        match fs.lock(&path).await {
++            Err(FsError::LockHeld(_)) => Err(failed(SecondaryAttachError::Busy)),
++            Ok(lock) => Ok(lock),
++            Err(error) => Err(failed(SecondaryAttachError::Fs(error))),
++        }
++    }
++
+     async fn attach_secondary(
+         &self,
+         view: &SandboxView,
+@@ -548,6 +581,7 @@ impl Session {
+         progress: &AttachProgress,
+     ) -> Result<AttachedTerminal, AttachError> {
+         let sandbox = &view.name;
++        let _held = self.instance_lock(sandbox, agent).await?;
+         let gateway = self.deps.gateway.as_ref();
+         let mut env = self.attach_env(view, cancel).await?;
+         env.insert(
+diff --git a/crates/jackin-session/tests/launch/instance_identity.rs b/crates/jackin-session/tests/launch/instance_identity.rs
+index 3a45a57c9..e52b85424 100644
+--- a/crates/jackin-session/tests/launch/instance_identity.rs
++++ b/crates/jackin-session/tests/launch/instance_identity.rs
+@@ -8,7 +8,7 @@ use jackin_core::{
+     Account, AccountName, Agent, AgentInstance, AgentInstances, ConfigEdit, CredentialSource,
+     EnvName, FileMode, HostPath, Provider, SandboxPath, Sha256, sandbox_layout,
+ };
+-use jackin_openshell::{GatewayError, TermSize};
++use jackin_openshell::{GatewayError, GatewayOp, TermSize};
+ use jackin_session::{
+     AgentNamesError, AttachError, AttachRequest, IntegrateError, LaunchError, LaunchRequest,
+     SecondaryAttachError, plan_launch,
+@@ -161,6 +161,54 @@ async fn nonlexical_lead_attach_routes_main_and_secondary_terminal_contexts() ->
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_second_secondary_attach_is_refused_while_the_first_replaces_the_instance() -> TestResult
++{
++    guard(async {
++        let rig = configured().await?;
++        let request = rig.request(53)?.instances(members(Agent::ClaudeCode)?);
++        let target = ready(run(&rig, request).await?)?;
++        let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
++        let terminal = Trigger::Op(GatewayOp::Terminal);
++        rig.gateway().inject(Fault::HoldAt {
++            trigger: terminal.clone(),
++        });
++        let mut request = AttachRequest::owner(target.clone(), size()?);
++        request.agent = Some(Agent::Codex);
++
++        let first_cancel = CancellationToken::new();
++        let first = {
++            let session = rig.world.session.clone();
++            let request = request.clone();
++            tokio::spawn(async move { session.attach(request, &first_cancel).await })
++        };
++        assert!(rig.gateway().until_held(&terminal).await);
++        let refused = rig
++            .world
++            .session
++            .attach(request.clone(), &CancellationToken::new())
++            .await;
++        assert!(
++            matches!(
++                refused,
++                Err(AttachError::Secondary {
++                    failure: SecondaryAttachError::Busy,
++                    ..
++                })
++            ),
++            "{refused:?}"
++        );
++        assert!(handle.shells().is_empty());
++
++        rig.gateway().release(&terminal);
++        let attached = first.await??;
++        assert_eq!(handle.shells().len(), 1);
++        attached.detach().await?;
++        Ok(())
++    })
++    .await
++}
++
+ async fn align_non_agents_gateway_labels(
+     rig: &Rig,
+     handle: &SandboxHandle,
+diff --git a/crates/jackin-tui/src/panes.rs b/crates/jackin-tui/src/panes.rs
+index d693e53b2..900fe8a54 100644
+--- a/crates/jackin-tui/src/panes.rs
++++ b/crates/jackin-tui/src/panes.rs
+@@ -429,7 +429,11 @@ fn attach_fault(error: &AttachError) -> LinkFault {
+         | AttachError::MainProcessEnded { .. }
+         | AttachError::EnvFile { .. }
+         | AttachError::Secondary {
+-            failure: SecondaryAttachError::CancelledAfterStop,
++            failure:
++                SecondaryAttachError::Busy
++                | SecondaryAttachError::Fs(_)
++                | SecondaryAttachError::Path(_)
++                | SecondaryAttachError::CancelledAfterStop,
+             ..
+         } => fault(error, None),
+     }
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..28577f161 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -2250,6 +2250,9 @@ pub enum AttachError {
+     Secondary { sandbox: SandboxName, agent: Agent, gateway: GatewayName, failure: SecondaryAttachError },
+ }
+ pub enum SecondaryAttachError {
++    Busy,
++    Fs(FsError),
++    Path(PathError),
+     CancelledAfterStop,
+     StopUnconfirmed(Box<GatewayError>),
+     RecordCleanup(Box<GatewayError>),
+@@ -2272,7 +2275,7 @@ pub enum RestartError {
+ }
+ ```
+ 
+-`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
++`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. A secondary attach holds a per-instance lock for the whole replacement: `FileSystem::lock` (a try-lock) on `<cache_dir>/instance-<sandbox>-<agent>.lock`. A held lock is `SecondaryAttachError::Busy`, and the guard releases on every return path, so two concurrent attaches cannot both stop and start the same instance. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
+ 
+ `sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::TerminalCleanupUnconfirmed`. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
+ 

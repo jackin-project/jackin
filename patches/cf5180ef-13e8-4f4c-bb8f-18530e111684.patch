@@ -1,0 +1,198 @@
+diff --git a/crates/jackin-tui/src/project.rs b/crates/jackin-tui/src/project.rs
+index 0f5c8537d..cd835a1b1 100644
+--- a/crates/jackin-tui/src/project.rs
++++ b/crates/jackin-tui/src/project.rs
+@@ -476,17 +476,18 @@ fn session_record(
+         }
+         _ => return Vec::new(),
+     };
++    let lead = agent(
++        summary
++            .labels
++            .planned
++            .agents
++            .lead_opt()
++            .map_or(jackin_core::Agent::Codex, |i| i.agent),
++    );
+     vec![SessionRecord {
+         id: summary.labels.planned.launch.to_string(),
+-        agent: Some(agent(
+-            summary
+-                .labels
+-                .planned
+-                .agents
+-                .lead_opt()
+-                .map_or(jackin_core::Agent::Codex, |i| i.agent),
+-        )),
+-        label: Agent::Codex.label().to_owned(),
++        agent: Some(lead),
++        label: lead.label().to_owned(),
+         status,
+         started_secs: summary.created_at.map_or(0, |t| t.0),
+     }]
+@@ -902,6 +903,41 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn session_record_labels_the_lead_agent() -> Result<(), Box<dyn std::error::Error>> {
++        let digits = "a".repeat(64);
++        let labels = jackin_core::SandboxLabels {
++            planned: jackin_core::PlannedLabels {
++                workspace: WorkspaceName::parse("work")?,
++                role: RoleName::parse("lead")?,
++                agents: jackin_core::AgentInstances::new(vec![jackin_core::AgentInstance::new(
++                    CoreAgent::ClaudeCode,
++                    CoreProvider::Claude,
++                    jackin_core::AccountName::parse("work")?,
++                    "claude".to_owned(),
++                )])?,
++                policy: jackin_core::PolicyLabel::of("policy"),
++                launch: jackin_core::LaunchId::generate()?,
++            },
++            image: jackin_core::ImageId::parse(&format!("sha256:{digits}"))?.label_value(),
++            docker: jackin_core::DockerLabel::Off,
++        };
++        let summary = SandboxSummary {
++            name: SandboxName::parse("jackin-test")?,
++            labels,
++            phase: Phase::Ready,
++            created_at: None,
++        };
++        let supervisor = Some(SupervisorReading::Reported(SupervisorState::Running {
++            attempt: jackin_core::AttemptId::FIRST,
++        }));
++        let record = session_record(&summary, supervisor.as_ref());
++        assert_eq!(record.len(), 1);
++        assert_eq!(record[0].agent, Some(Agent::ClaudeCode));
++        assert_eq!(record[0].label, Agent::ClaudeCode.label());
++        Ok(())
++    }
++
+     #[test]
+     fn provider_maps_all_core_providers() {
+         assert_eq!(CoreProvider::ALL.len(), 15);
+diff --git a/crates/usage/jackin-usage/src/connected/zai.rs b/crates/usage/jackin-usage/src/connected/zai.rs
+index 83d526774..14b95d638 100644
+--- a/crates/usage/jackin-usage/src/connected/zai.rs
++++ b/crates/usage/jackin-usage/src/connected/zai.rs
+@@ -51,14 +51,14 @@ pub(super) async fn read(
+                 2_592_000,
+             ),
+             Some("TOKENS_LIMIT" | "CREDIT_LIMIT") => {
+-                let n = json_integer(&row["number"])
+-                    .filter(|n| *n > 0)
+-                    .ok_or(invalid.clone())?;
+-                let seconds = match json_integer(&row["unit"]).ok_or(invalid.clone())? {
+-                    3 => 3600,
+-                    4 => 86400,
+-                    5 => 2_592_000,
+-                    6 => 604800,
++                let Some(n) = json_integer(&row["number"]).filter(|n| *n > 0) else {
++                    continue;
++                };
++                let seconds = match json_integer(&row["unit"]) {
++                    Some(3) => 3600,
++                    Some(4) => 86400,
++                    Some(5) => 2_592_000,
++                    Some(6) => 604800,
+                     _ => continue,
+                 };
+                 let span = n.checked_mul(seconds).ok_or(invalid.clone())?;
+diff --git a/crates/usage/jackin-usage/tests/connected_accounts.rs b/crates/usage/jackin-usage/tests/connected_accounts.rs
+index b67102263..9799352ef 100644
+--- a/crates/usage/jackin-usage/tests/connected_accounts.rs
++++ b/crates/usage/jackin-usage/tests/connected_accounts.rs
+@@ -643,6 +643,8 @@ mod antigravity_direct;
+ mod leases;
+ #[path = "connected_accounts/stalled_store.rs"]
+ mod stalled_store;
++#[path = "connected_accounts/zai_quota.rs"]
++mod zai_quota;
+ 
+ #[path = "connected_accounts/claude_budget.rs"]
+ mod claude_budget_tests;
+diff --git a/crates/usage/jackin-usage/tests/connected_accounts/zai_quota.rs b/crates/usage/jackin-usage/tests/connected_accounts/zai_quota.rs
+new file mode 100644
+index 000000000..51fc79802
+--- /dev/null
++++ b/crates/usage/jackin-usage/tests/connected_accounts/zai_quota.rs
+@@ -0,0 +1,78 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::sync::Arc;
++
++use jackin_core::{Provider, Secret};
++use jackin_testkit::{FakeClock, Method, Route, UsageServer};
++use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
++use jackin_usage::connected::KeyConnection;
++use jackin_usage::onboarding::OwnedLogin;
++use serde_json::json;
++use tokio_util::sync::CancellationToken;
++
++use super::{Result, Vault, db};
++
++#[tokio::test]
++async fn a_percentage_only_tokens_limit_is_skipped_instead_of_failing_the_account() -> Result<()> {
++    let temp = tempfile::tempdir()?;
++    let path = temp.path().join("usage/accounts.db");
++    let vault = Arc::new(Vault::default());
++    let mut registry = db(&path, &vault)?;
++    let key = Secret::new("percentage-only".into());
++    let id = registry.add(
++        &jackin_core::CriticalWrite::begin(),
++        UsageProvider::Zai,
++        "work",
++        &CandidateIdentity::api_key(&key),
++        &KeyConnection::Zai.encode(&key)?,
++    )?;
++    let server = UsageServer::start().await?;
++    server.serve(
++        Provider::Zai,
++        Method::Get,
++        "/api/monitor/usage/quota/limit",
++        Route::json(
++            200,
++            &json!({"success":true,"code":200,"data":{"limits":[
++                {"type":"TOKENS_LIMIT","percentage":42},
++                {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":12}
++            ]}})
++            .to_string(),
++        )
++        .requires_header("authorization", "Bearer percentage-only"),
++    );
++    for (route, body) in [
++        ("/api/biz/subscription/list", r#"{"data":[]}"#),
++        (
++            "/api/biz/customer-package-reset/list?targetType=PERSONAL",
++            r#"{"data":{}}"#,
++        ),
++    ] {
++        server.serve(Provider::Zai, Method::Get, route, Route::json(200, body));
++    }
++    let service = OwnedLogin::new(
++        path,
++        server.endpoints(),
++        Arc::new(FakeClock::new()),
++        vault,
++    );
++    let account = registry
++        .list()?
++        .into_iter()
++        .find(|account| account.id == id)
++        .ok_or("missing account")?;
++    service
++        .refresh(&account, &CancellationToken::new())
++        .await?;
++    let snapshot = registry
++        .snapshots()?
++        .into_iter()
++        .find(|(account, _, _)| account.id == id)
++        .and_then(|(_, _, snapshot)| snapshot)
++        .ok_or("missing refreshed quota")?;
++    assert_eq!(snapshot["resources"]["weekly"]["used"], 12.0);
++    assert!(snapshot["resources"].get("session").is_none());
++    assert!(server.mismatches().is_empty());
++    Ok(())
++}

@@ -1,0 +1,448 @@
+diff --git a/crates/jackin-core/src/ids.rs b/crates/jackin-core/src/ids.rs
+index d29113c41..21ddd6c53 100644
+--- a/crates/jackin-core/src/ids.rs
++++ b/crates/jackin-core/src/ids.rs
+@@ -626,6 +626,12 @@ string_id!(ImageTag, "image tag", with check_image_tag);
+ string_id!(RoleUrl, "role URL", with check_role_url);
+ string_id!(RoleRev, "role revision", with check_role_rev);
+ 
++impl AsRef<str> for GatewayName {
++    fn as_ref(&self) -> &str {
++        self.as_str()
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+ #[serde(try_from = "String")]
+ pub struct ImageId(Sha256);
+diff --git a/crates/jackin-openshell/src/discovery.rs b/crates/jackin-openshell/src/discovery.rs
+index b9bf10b3a..bf134c32d 100644
+--- a/crates/jackin-openshell/src/discovery.rs
++++ b/crates/jackin-openshell/src/discovery.rs
+@@ -7,7 +7,7 @@ use std::time::Duration;
+ 
+ use jackin_core::{
+     CredentialFileProblem, FileSystem, GatewayName, HostPath, ProcessOutput, ProcessRunner,
+-    ProcessSpec, ProcessStatus, ProcessStdin, Program, SecretBytes, TerminalText,
++    ProcessSpec, ProcessStatus, ProcessStdin, Program, SecretBytes, TerminalText, plain,
+     read_credential_file,
+ };
+ use serde_json::Value;
+@@ -43,6 +43,27 @@ pub enum GatewayAuth {
+     Other(String),
+ }
+ 
++#[derive(Clone, PartialEq, Eq)]
++pub struct SkippedGateway {
++    pub name: Option<String>,
++    pub reason: String,
++}
++
++impl fmt::Debug for SkippedGateway {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("SkippedGateway")
++            .field("name", &self.name.as_deref().map(plain))
++            .field("reason", &plain(&self.reason))
++            .finish()
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GatewayListing {
++    pub gateways: Vec<RegisteredGateway>,
++    pub skipped: Vec<SkippedGateway>,
++}
++
+ pub struct ResolvedGateway {
+     name: GatewayName,
+     endpoint: String,
+@@ -127,31 +148,46 @@ fn unparsable(message: impl ToString) -> DiscoveryError {
+     }
+ }
+ 
+-fn parse_entry(entry: &Value) -> Result<Option<RegisteredGateway>, DiscoveryError> {
+-    let field = |key: &str| {
++enum EntryProblem {
++    MissingField(&'static str),
++    InvalidName(String),
++}
++
++impl EntryProblem {
++    fn reason(&self) -> String {
++        match self {
++            EntryProblem::MissingField(field) => format!("the entry has no string field {field}"),
++            EntryProblem::InvalidName(reason) => {
++                format!("the name is not a valid gateway name: {reason}")
++            }
++        }
++    }
++}
++
++fn parse_entry(entry: &Value) -> Result<RegisteredGateway, EntryProblem> {
++    let field = |key: &'static str| {
+         entry
+             .get(key)
+             .and_then(Value::as_str)
+-            .ok_or_else(|| unparsable(format!("a gateway entry has no string field {key}")))
+-    };
+-    let Ok(name) = GatewayName::parse(field("name")?) else {
+-        return Ok(None);
++            .ok_or(EntryProblem::MissingField(key))
+     };
++    let name = GatewayName::parse(field("name")?)
++        .map_err(|error| EntryProblem::InvalidName(error.to_string()))?;
+     let auth = match field("auth")? {
+         "mtls" => GatewayAuth::Mtls,
+         other => GatewayAuth::Other(other.to_owned()),
+     };
+-    Ok(Some(RegisteredGateway {
++    Ok(RegisteredGateway {
+         name,
+         endpoint: field("endpoint")?.to_owned(),
+         auth,
+-    }))
++    })
+ }
+ 
+-pub async fn registered_gateways(
++pub async fn gateway_listing(
+     runner: &dyn ProcessRunner,
+     cancel: &CancellationToken,
+-) -> Result<Vec<RegisteredGateway>, DiscoveryError> {
++) -> Result<GatewayListing, DiscoveryError> {
+     let output = runner.run(&list_spec(), None, cancel).await?;
+     if output.status != ProcessStatus::Exited(0) {
+         return Err(DiscoveryError::ListFailed {
+@@ -163,11 +199,27 @@ pub async fn registered_gateways(
+     let Some(entries) = parsed.as_array() else {
+         return Err(unparsable("the output is not a list"));
+     };
+-    let mut gateways = Vec::new();
++    let mut listing = GatewayListing {
++        gateways: Vec::new(),
++        skipped: Vec::new(),
++    };
+     for entry in entries {
+-        gateways.extend(parse_entry(entry)?);
++        match parse_entry(entry) {
++            Ok(gateway) => listing.gateways.push(gateway),
++            Err(problem) => listing.skipped.push(SkippedGateway {
++                name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
++                reason: problem.reason(),
++            }),
++        }
+     }
+-    Ok(gateways)
++    Ok(listing)
++}
++
++pub async fn registered_gateways(
++    runner: &dyn ProcessRunner,
++    cancel: &CancellationToken,
++) -> Result<Vec<RegisteredGateway>, DiscoveryError> {
++    Ok(gateway_listing(runner, cancel).await?.gateways)
+ }
+ 
+ async fn read_material(
+@@ -230,19 +282,38 @@ pub async fn resolve_gateway(
+     runner: &dyn ProcessRunner,
+     fs: &dyn FileSystem,
+     openshell_config_home: &HostPath,
+-    name: &GatewayName,
++    name: impl AsRef<str>,
+     cancel: &CancellationToken,
+ ) -> Result<ResolvedGateway, DiscoveryError> {
+-    let registered = registered_gateways(runner, cancel).await?;
+-    let entry = registered
+-        .into_iter()
+-        .find(|entry| &entry.name == name)
+-        .ok_or_else(|| DiscoveryError::UnknownGateway(name.clone()))?;
++    let text = name.as_ref();
++    let name = GatewayName::parse(text).map_err(|error| DiscoveryError::RejectedGatewayName {
++        name: text.to_owned(),
++        reason: error.to_string(),
++    })?;
++    let listing = gateway_listing(runner, cancel).await?;
++    let Some(entry) = listing
++        .gateways
++        .iter()
++        .find(|entry| entry.name == name)
++        .cloned()
++    else {
++        if let Some(skipped) = listing
++            .skipped
++            .iter()
++            .find(|skipped| skipped.name.as_deref() == Some(text))
++        {
++            return Err(DiscoveryError::UnusableGateway {
++                name,
++                reason: skipped.reason.clone(),
++            });
++        }
++        return Err(DiscoveryError::UnknownGateway(name));
++    };
+     require_secure(&entry)?;
+     let home = openshell_config_home;
+-    let ca = read_material(fs, home, name, "ca.crt").await?;
+-    let certificate = read_material(fs, home, name, "tls.crt").await?;
+-    let key = read_material(fs, home, name, "tls.key").await?;
++    let ca = read_material(fs, home, &name, "ca.crt").await?;
++    let certificate = read_material(fs, home, &name, "tls.crt").await?;
++    let key = read_material(fs, home, &name, "tls.key").await?;
+     Ok(ResolvedGateway {
+         name: entry.name,
+         endpoint: entry.endpoint,
+diff --git a/crates/jackin-openshell/src/error.rs b/crates/jackin-openshell/src/error.rs
+index d3279053a..c580b4f06 100644
+--- a/crates/jackin-openshell/src/error.rs
++++ b/crates/jackin-openshell/src/error.rs
+@@ -193,6 +193,10 @@ pub enum DiscoveryError {
+     ListUnparsable { message: String },
+     #[error("gateway {0} is not registered")]
+     UnknownGateway(GatewayName),
++    #[error("the gateway name {} is not valid: {}", plain(.name), plain(.reason))]
++    RejectedGatewayName { name: String, reason: String },
++    #[error("the gateway {name} is registered but unusable: {}", plain(.reason))]
++    UnusableGateway { name: GatewayName, reason: String },
+     #[error("gateway {name} has {}; only https is accepted", scheme_text(.scheme.as_deref()))]
+     InsecureEndpoint {
+         name: GatewayName,
+diff --git a/crates/jackin-openshell/tests/gateway/discovery.rs b/crates/jackin-openshell/tests/gateway/discovery.rs
+index ca05b8a6a..0cbe84f66 100644
+--- a/crates/jackin-openshell/tests/gateway/discovery.rs
++++ b/crates/jackin-openshell/tests/gateway/discovery.rs
+@@ -4,11 +4,12 @@
+ use std::time::Duration;
+ 
+ use jackin_core::{
+-    CREDENTIAL_FILE_MAX_BYTES, FsError, HostPath, ProcessError, ProcessStatus, Program,
+-    StdFileSystem,
++    CREDENTIAL_FILE_MAX_BYTES, FsError, GatewayName, HostPath, ProcessError, ProcessStatus,
++    Program, StdFileSystem,
+ };
+ use jackin_openshell::{
+-    DiscoveryError, GatewayAuth, RegisteredGateway, registered_gateways, resolve_gateway,
++    DiscoveryError, GatewayAuth, RegisteredGateway, SkippedGateway, gateway_listing,
++    registered_gateways, resolve_gateway,
+ };
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -35,6 +36,16 @@ const THREE: &str = r#"[
+   {"name": "other", "endpoint": "https://other.example.com:8443", "auth": "mtls"}
+ ]"#;
+ 
++const MIXED: &str = r#"[
++  {"name": "jackin-local", "endpoint": "https://localhost:17670", "auth": "mtls"},
++  {"name": "broken", "auth": "mtls"}
++]"#;
++
++const REJECTED: &str = r#"[
++  {"name": "bad name", "endpoint": "https://localhost:17670", "auth": "mtls"},
++  {"name": "jackin-local", "endpoint": "https://localhost:17670", "auth": "mtls"}
++]"#;
++
+ fn entry(name_text: &str, endpoint: &str, auth: GatewayAuth) -> RegisteredGateway {
+     RegisteredGateway {
+         name: name(name_text),
+@@ -91,6 +102,118 @@ async fn registered_gateways_parses_the_cli_json_without_connecting() {
+     );
+ }
+ 
++#[tokio::test]
++async fn a_malformed_entry_does_not_stop_the_valid_ones() {
++    let cancel = CancellationToken::new();
++    let home = host("/home/test/.config/openshell");
++    let fs = RegistryFs::default();
++    for file in ["ca.crt", "tls.crt", "tls.key"] {
++        fs.put(
++            &host(&format!(
++                "/home/test/.config/openshell/gateways/{GATEWAY}/mtls/{file}"
++            )),
++            file.as_bytes(),
++        );
++    }
++    let runner = ScriptedRunner::always(exited(0, MIXED.as_bytes(), b""));
++
++    let resolved = resolve_gateway(&runner, &fs, &home, &name(GATEWAY), &cancel)
++        .await
++        .unwrap();
++    assert_eq!(resolved.name().as_str(), GATEWAY);
++    assert_eq!(resolved.endpoint(), "https://localhost:17670");
++
++    assert_eq!(
++        registered_gateways(&runner, &cancel).await.unwrap(),
++        vec![entry(
++            "jackin-local",
++            "https://localhost:17670",
++            GatewayAuth::Mtls
++        )]
++    );
++
++    let listing = gateway_listing(&runner, &cancel).await.unwrap();
++    assert_eq!(
++        listing.gateways,
++        vec![entry(
++            "jackin-local",
++            "https://localhost:17670",
++            GatewayAuth::Mtls
++        )]
++    );
++    assert_eq!(
++        listing.skipped,
++        vec![SkippedGateway {
++            name: Some("broken".to_owned()),
++            reason: "the entry has no string field endpoint".to_owned(),
++        }]
++    );
++
++    let error = resolve_gateway(&runner, &fs, &home, "broken", &cancel)
++        .await
++        .unwrap_err();
++    let unusable = match &error {
++        DiscoveryError::UnusableGateway { name, reason } => (name.as_str(), reason.as_str()),
++        other => panic!("{other:?}"),
++    };
++    assert_eq!(
++        unusable,
++        ("broken", "the entry has no string field endpoint")
++    );
++    assert!(!error.to_string().contains("not registered"), "{error}");
++
++    let nameless = ScriptedRunner::always(exited(0, b"[{\"auth\": \"mtls\"}]", b""));
++    let listing = gateway_listing(&nameless, &cancel).await.unwrap();
++    assert_eq!(
++        listing.skipped,
++        vec![SkippedGateway {
++            name: None,
++            reason: "the entry has no string field name".to_owned(),
++        }]
++    );
++}
++
++#[tokio::test]
++async fn a_gateway_name_the_rule_rejects_is_reported_distinctly() {
++    let cancel = CancellationToken::new();
++    let home = host("/home/test/.config/openshell");
++    let fs = RegistryFs::default();
++    let runner = ScriptedRunner::always(exited(0, REJECTED.as_bytes(), b""));
++
++    let error = resolve_gateway(&runner, &fs, &home, "bad name", &cancel)
++        .await
++        .unwrap_err();
++    let rejected = match &error {
++        DiscoveryError::RejectedGatewayName { name, reason } => (name.as_str(), reason.as_str()),
++        other => panic!("{other:?}"),
++    };
++    let rule = GatewayName::parse("bad name").unwrap_err().to_string();
++    assert_eq!(rejected, ("bad name", rule.as_str()));
++    let shown = format!("{error} {error:?}");
++    assert!(shown.contains("is not valid"), "{shown}");
++    assert!(!shown.contains("not registered"), "{shown}");
++
++    let listing = gateway_listing(&runner, &cancel).await.unwrap();
++    assert_eq!(
++        listing.gateways,
++        vec![entry(
++            "jackin-local",
++            "https://localhost:17670",
++            GatewayAuth::Mtls
++        )]
++    );
++    assert_eq!(
++        listing.skipped,
++        vec![SkippedGateway {
++            name: Some("bad name".to_owned()),
++            reason: format!(
++                "the name is not a valid gateway name: {}",
++                GatewayName::parse("bad name").unwrap_err()
++            ),
++        }]
++    );
++}
++
+ #[tokio::test]
+ async fn registered_gateways_failure_modes() {
+     let cancel = CancellationToken::new();
+diff --git a/crates/jackin-openshell/tests/gateway/error_text.rs b/crates/jackin-openshell/tests/gateway/error_text.rs
+index 5468813ac..fb10bdb9c 100644
+--- a/crates/jackin-openshell/tests/gateway/error_text.rs
++++ b/crates/jackin-openshell/tests/gateway/error_text.rs
+@@ -353,6 +353,22 @@ fn policy_and_registry_text_fields_are_shown_without_control_characters() {
+             DiscoveryError::ListUnparsable { message: hostile() }.to_string(),
+             format!("gateway list output cannot be parsed: {shown}"),
+         ),
++        (
++            DiscoveryError::RejectedGatewayName {
++                name: hostile(),
++                reason: hostile(),
++            }
++            .to_string(),
++            format!("the gateway name {shown} is not valid: {shown}"),
++        ),
++        (
++            DiscoveryError::UnusableGateway {
++                name: name(GATEWAY),
++                reason: hostile(),
++            }
++            .to_string(),
++            format!("the gateway {GATEWAY} is registered but unusable: {shown}"),
++        ),
+         (
+             PolicyError::Syntax { message: hostile() }.to_string(),
+             format!("policy syntax error: {shown}"),
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..984ef122e 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -1623,6 +1623,8 @@ Main-process transport (`grpc/main_pty.rs`): `CreateSshSession` (one token per t
+ ```rust
+ pub struct RegisteredGateway { pub name: GatewayName, pub endpoint: String, pub auth: GatewayAuth }
+ pub enum GatewayAuth { Mtls, Other(String) }
++pub struct SkippedGateway { pub name: Option<String>, pub reason: String }
++pub struct GatewayListing { pub gateways: Vec<RegisteredGateway>, pub skipped: Vec<SkippedGateway> }
+ pub struct ResolvedGateway { }
+ 
+ impl ResolvedGateway {
+@@ -1630,13 +1632,14 @@ impl ResolvedGateway {
+     pub fn endpoint(&self) -> &str;
+ }
+ 
++pub async fn gateway_listing(runner: &dyn ProcessRunner, cancel: &CancellationToken) -> Result<GatewayListing, DiscoveryError>;
+ pub async fn registered_gateways(runner: &dyn ProcessRunner, cancel: &CancellationToken) -> Result<Vec<RegisteredGateway>, DiscoveryError>;
+ 
+ pub async fn resolve_gateway(
+     runner: &dyn ProcessRunner,
+     fs: &dyn FileSystem,
+     openshell_config_home: &HostPath,
+-    name: &GatewayName,
++    name: impl AsRef<str>,
+     cancel: &CancellationToken,
+ ) -> Result<ResolvedGateway, DiscoveryError>;
+ 
+@@ -1654,7 +1657,7 @@ impl GrpcGateway {
+ }
+ ```
+ 
+-`registered_gateways` runs `openshell gateway list -o json` through the runner (stdin from `/dev/null`, hard timeout) and needs no connection, so `jackin doctor` can tell "not registered" from "registered but down". `resolve_gateway` selects the entry by name from the same list and reads `ca.crt`, `tls.crt`, and `tls.key` of that entry through `FileSystem`. It does not write the registry and does not change the active gateway (D03). `GrpcGateway::connect` builds the SDK client from the parsed material once; every pane clones the shared HTTP/2 connection inside the adapter.
++`gateway_listing` runs `openshell gateway list -o json` through the runner (stdin from `/dev/null`, hard timeout) and needs no connection, so `jackin doctor` can tell "not registered" from "registered but down". It returns the usable entries and the entries it skipped with the reason for each. `registered_gateways` returns only the usable entries. `resolve_gateway` applies the `GatewayName` rule to the requested name, selects the entry by name from the same list, and reads `ca.crt`, `tls.crt`, and `tls.key` of that entry through `FileSystem`. It does not write the registry and does not change the active gateway (D03). `GrpcGateway::connect` builds the SDK client from the parsed material once; every pane clones the shared HTTP/2 connection inside the adapter.
+ 
+ ### Policy model (D10, D12, D24)
+ 
+@@ -1831,7 +1834,7 @@ Location: `crates/jackin-openshell/tests/*.rs`. Boundaries faked: the gateway ne
+ | Repaint nudge | with `NudgeAfter(600ms)` the server sees one resize to `rows-1` and one to `rows`, in that order, after the delay in paused time, with the size the pane last set | `Never` sends none; a pane resize before the timer changes what the nudge restores |
+ | Terminal shell (J12) | the start message carries `workdir` and `env`; the exit code arrives as `Exited` | dropping the session closes the stream and the server observes the process kill |
+ | Limits | a fourth stream on one token surfaces `ResourceExhausted` | none |
+-| Discovery (fix 6) | `registered_gateways` parses a `gateway list -o json` sample without any connection; `resolve_gateway` reads three certificate files | unknown name; missing `tls.key`; invalid JSON each give the right `DiscoveryError`; the registry is never written (no `write_new` reaches the fs fake) |
++| Discovery (fix 6) | `registered_gateways` parses a `gateway list -o json` sample without any connection; `resolve_gateway` reads three certificate files | unknown name; missing `tls.key`; invalid JSON each give the right `DiscoveryError`; an entry without a string field is skipped with its reason and the other entries still resolve; a name the `GatewayName` rule rejects gives `RejectedGatewayName`; the registry is never written (no `write_new` reaches the fs fake) |
+ | Policy and closure (D10) | an authored role policy parses and `with_rule(docker_engine(p))` adds exactly one rule and keeps every other node; a live policy that holds `_provider_jackin-work-codex` passes when that key is in `generated` | `AuthoredPolicy::parse` rejects `_provider_x`; a rule with host `*.openai.com`, a rule with `api.openai.com` on port 8080, and a rule with host `**.openai.com` each give a `ClosureViolation`; `**`, `*`, `*.com`, and `[c]hatgpt.com` give `InvalidHost`; a policy with `landlock.compatibility: best_effort`, with no `landlock` section, or with no filesystem path is refused by `AuthoredPolicy::parse` and accepted by `parse`; a live rule named `_provider_other` that matches a Codex host is still reported |
+ | Contract suite | `contract::run(.., Core)` passes against `GrpcGateway` on the in-process server | a deliberately broken server (drops labels) makes `ContractReport` list the failed check |
+ | Name limit | `SandboxName::parse` accepts 19 characters (core) | a raw 20-character name sent through the tonic client gives `InvalidArgument { field: "name" }` |
+@@ -3840,7 +3843,7 @@ This file records where U5 differs from `rewrite/API.md` section 3, and how each
+ - Module map. The status mapper is in `grpc/status.rs`, not `grpc/sandbox.rs`. `policy/yaml.rs` holds the YAML work. The CLI argv builders are in `cli.rs` and the transfer in `transfer.rs` as planned.
+ - `GatewayError::MainProcessFailed` is built from the returned phase of `Stop`; no RPC returns it (R4).
+ - Sandbox views from a label listing skip a sandbox whose name is not a valid `SandboxName` or whose labels do not parse, because such a sandbox cannot be a jackin sandbox. `find_sandboxes(Name)`, `sandbox_detail`, `set_power`, and `create_sandbox` report `Protocol` instead.
+-- `gateway list` entries whose name is not a valid `GatewayName` are skipped. A missing string field in an entry is `ListUnparsable`.
++- `gateway list` entries are parsed one by one. An entry whose name is not a valid `GatewayName`, or that lacks a string field, is skipped and recorded in the listing with its reason; the reason names the missing field or the rule and never a field value, so an endpoint that carries credentials never reaches it. The usable entries are still listed and still resolve. A requested name that the `GatewayName` rule rejects is `RejectedGatewayName`, and a requested entry that was skipped is `UnusableGateway`; both are distinct from `UnknownGateway` ("not registered").
+ - `Phase::Completed` with no exit code in the reply is read as exit code 0.
+ - `PolicyDocument::network_rules` maps the protocols `""` and `tcp` to `EndpointProtocol::Tcp` and every L7 protocol to `Rest`. It drops binaries that are not absolute paths, and it expands `ports` into one `RuleEndpoint` each. Closure checks ignore ports and binaries (D10).
+ - `HostPattern::overlaps` treats `*` inside a label as one label and `**` as one or more labels. A label with a partial `*` (for example `a*`) counts as one wildcard label, which can flag more than the real matcher would.

@@ -1,0 +1,230 @@
+diff --git a/crates/jackin-session/src/launch/decide.rs b/crates/jackin-session/src/launch/decide.rs
+index 8e1f96d28..c141aef4b 100644
+--- a/crates/jackin-session/src/launch/decide.rs
++++ b/crates/jackin-session/src/launch/decide.rs
+@@ -204,7 +204,8 @@ fn stale(
+ 
+ fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision {
+     let sandbox = view.name.clone();
+-    let recreatable = done.created >= 1 && !done.steps.contains(&LaunchStep::Ready);
++    let created_here = done.created >= 1;
++    let served = done.steps.contains(&LaunchStep::Ready);
+     let wait_ready = |phase: Phase| {
+         waiting(done.waited.ready, limits.ready, Wait::Ready, |after| {
+             (
+@@ -231,24 +232,27 @@ fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision
+                 sandbox: sandbox.clone(),
+             },
+         ),
+-        Phase::Error { exit_code: None } if recreatable => {
++        Phase::Error { exit_code: None } => {
++            if served {
++                return ended(view);
++            }
+             let Provisioning::Failed { message } = &view.provisioning else {
+                 return ended(view);
+             };
+-            if done.created < limits.create_attempts.get() {
+-                Decision::Run(Act::Replace(sandbox.clone()))
+-            } else {
+-                Decision::Fail(
+-                    LaunchStep::Sandbox,
+-                    LaunchError::ProvisioningFailed {
+-                        sandbox: sandbox.clone(),
+-                        attempts: done.created,
+-                        message: message.clone(),
+-                    },
+-                )
++            if created_here && done.created < limits.create_attempts.get() {
++                return Decision::Run(Act::Replace(sandbox.clone()));
+             }
++            let attempts = if created_here { done.created } else { 1 };
++            Decision::Fail(
++                LaunchStep::Sandbox,
++                LaunchError::ProvisioningFailed {
++                    sandbox: sandbox.clone(),
++                    attempts,
++                    message: message.clone(),
++                },
++            )
+         }
+-        Phase::Deleting if recreatable => wait_ready(Phase::Deleting),
++        Phase::Deleting if !served => wait_ready(Phase::Deleting),
+         Phase::Ready | Phase::Completed { .. } | Phase::Error { .. } | Phase::Deleting => {
+             ended(view)
+         }
+diff --git a/crates/jackin-session/tests/launch/phases.rs b/crates/jackin-session/tests/launch/phases.rs
+index 09c3c2a3f..d3dc50dd2 100644
+--- a/crates/jackin-session/tests/launch/phases.rs
++++ b/crates/jackin-session/tests/launch/phases.rs
+@@ -1,10 +1,11 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
++use std::sync::Arc;
+ use std::time::Duration;
+ 
+ use jackin_core::{AttemptId, HookKind, Phase, SupervisorState, sandbox_layout};
+-use jackin_openshell::{Gateway, PowerAction, Provisioning};
++use jackin_openshell::{Gateway, GatewayOp, PowerAction, Provisioning};
+ use jackin_session::{LaunchError, LaunchStep};
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -22,13 +23,12 @@ fn setup() -> jackin_core::SandboxPath {
+ }
+ 
+ #[tokio::test]
+-async fn an_ended_suspended_or_deleting_sandbox_stops_the_launch_and_stays() -> TestResult {
++async fn an_ended_or_suspended_sandbox_stops_the_launch_and_stays() -> TestResult {
+     guard(async {
+         let rows = [
+             (0_u8, Phase::Completed { exit_code: 0 }),
+             (1, Phase::Error { exit_code: Some(3) }),
+             (2, Phase::Suspended),
+-            (3, Phase::Deleting),
+         ];
+         for (row, phase) in rows {
+             let rig = launch_rig().await?;
+@@ -44,7 +44,7 @@ async fn an_ended_suspended_or_deleting_sandbox_stops_the_launch_and_stays() ->
+             assert_eq!(failed.step, LaunchStep::Ready);
+             assert_eq!(failed.sandbox, Some(handle.name()));
+             match (&*failed.error, row) {
+-                (LaunchError::MainProcessEnded { phase: found, .. }, 0 | 1 | 3) => {
++                (LaunchError::MainProcessEnded { phase: found, .. }, 0 | 1) => {
+                     assert_eq!(*found, phase);
+                 }
+                 (LaunchError::SandboxSuspended { sandbox }, 2) => {
+@@ -77,6 +77,86 @@ async fn a_settling_sandbox_is_waited_for_on_the_clock_until_ready() -> TestResu
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_retry_against_a_deleting_sandbox_waits_for_it_and_creates_a_new_one() -> TestResult {
++    guard(async {
++        let rig = launch_rig().await?;
++        ready(rig.launch_observed(1).await?)?;
++        let name = rig.sandbox_name(1)?;
++        rig.gateway().force_phase(&name, Phase::Deleting);
++        let creates = rig.gateway().calls(GatewayOp::Create);
++        let poll = Duration::from_millis(500);
++        let polls = rig
++            .world
++            .clock
++            .slept()
++            .iter()
++            .filter(|d| **d == poll)
++            .count();
++        let clock = Arc::clone(&rig.world.clock);
++        let gateway = Arc::clone(&rig.world.gateway);
++        let leftover = name.clone();
++        let peer = tokio::spawn(async move {
++            while clock.slept().iter().filter(|d| **d == poll).count() <= polls {
++                tokio::task::yield_now().await;
++            }
++            gateway.delete_sandbox(&leftover).await
++        });
++        let outcome = rig.launch_observed(1).await?;
++        peer.abort();
++        let target = ready(outcome)?;
++        assert!(
++            rig.gateway().calls(GatewayOp::Create) == creates + 1,
++            "the retry did not create a new sandbox"
++        );
++        assert!(
++            rig.world
++                .clock
++                .slept()
++                .iter()
++                .filter(|d| **d == poll)
++                .count()
++                > polls,
++            "the retry did not wait for the deleting sandbox"
++        );
++        assert_eq!(target.sandbox, name);
++        assert_eq!(rig.gateway().sandboxes().len(), 1);
++        let handle = rig.handle(1).await?;
++        assert_eq!(handle.phase(), Phase::Ready);
++        converged(&rig, &handle, 1)
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_retry_against_a_deleting_sandbox_that_stays_deleting_times_out_on_the_clock()
++-> TestResult {
++    guard(async {
++        let rig = launch_rig().await?;
++        ready(rig.launch_observed(1).await?)?;
++        let handle = rig.handle(1).await?;
++        rig.gateway().force_phase(&handle.name(), Phase::Deleting);
++        let failed = failure(rig.launch_observed(1).await?)?;
++        assert_eq!(failed.step, LaunchStep::Ready);
++        assert_eq!(failed.sandbox, Some(handle.name()));
++        assert!(
++            matches!(
++                &*failed.error,
++                LaunchError::ReadyTimeout {
++                    phase: Phase::Deleting,
++                    ..
++                }
++            ),
++            "{:?}",
++            failed.error
++        );
++        assert_eq!(rig.gateway().sandboxes().len(), 1);
++        assert_eq!(handle.phase(), Phase::Deleting);
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn a_sandbox_that_settles_too_slowly_times_out_on_the_clock_and_a_patient_launch_joins_it()
+ -> TestResult {
+@@ -198,8 +278,9 @@ async fn a_transient_provisioning_failure_is_deleted_and_recreated_up_to_create_
+         let handle = rig.handle(1).await?;
+         assert_eq!(handle.phase(), Phase::Error { exit_code: None });
+         let again = failure(rig.launch_observed(1).await?)?;
++        assert_eq!(again.step, LaunchStep::Sandbox);
+         assert!(
+-            matches!(&*again.error, LaunchError::MainProcessEnded { phase: Phase::Error { exit_code: None }, .. }),
++            matches!(&*again.error, LaunchError::ProvisioningFailed { sandbox, attempts: 1, message } if *sandbox == name && !message.as_str().is_empty()),
+             "{:?}",
+             again.error
+         );
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..958ce1976 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -2173,7 +2173,7 @@ pub(crate) enum Decision { Run(LaunchStep), Finish(AttachTarget), Fail(LaunchErr
+ pub(crate) fn decide(plan: &LaunchPlan, observed: &Observed, done: &Done, limits: &LaunchLimits) -> Decision;
+ ```
+ 
+-`Done` is the per-run memory. `steps` holds the steps this run finished (`Provider`, `Ready`, `Credentials`, `Hooks`), `created` counts the creates this run issued, and `boot` is `Powered` after this run called `set_power(Start)`. Its flags are sets and enums, not booleans (`struct_excessive_bools`).
++`Done` is the per-run memory. `steps` holds the steps this run finished (`Provider`, `Ready`, `Credentials`, `Hooks`), `created` counts the creates this run issued, and `boot` is `Powered` after this run called `set_power(Start)`. Its flags are sets and enums, not booleans (`struct_excessive_bools`). The sandbox belongs to the launch, not to the run: a retry with the same launch ID inherits the sandbox it finds by the launch label, so `created == 0` marks an inherited sandbox and the run never deletes a sandbox it did not create.
+ 
+ `decide` is a table over `(observed phase, probe, done)`. It is the Launch sequence of DESIGN.md made executable. Hooks run only when the hook file exists in the image (`HookPresence`, read from `hook_path`). They run with `ProgramRun.env` set to the parsed env file of the launch, read with `read_files(env_file)`, never from the gateway (D11). The Credentials step writes that file first, in every run, so a retry with new values replaces it.
+ 
+@@ -2188,8 +2188,9 @@ pub(crate) fn decide(plan: &LaunchPlan, observed: &Observed, done: &Done, limits
+ | phase `Suspended` | fail | none; `StartSandbox` discards the retained memory and `ResumeSandbox` is the operator's call, so jackin does neither | `SandboxSuspended` |
+ | phase `Error { exit_code: None }`, `Provisioning::Failed`, `created >= 1`, `Ready` not in `steps`, `created < limits.create_attempts` | `Sandbox` | `delete_sandbox`, poll `find_sandboxes(Name)` until empty, then create again (P7.4 F8) | none |
+ | the same, with `created == limits.create_attempts` | fail | none; the last sandbox remains | `ProvisioningFailed` |
+-| phase `Deleting`, `created >= 1`, `Ready` not in `steps` | `Sandbox` | poll until the sandbox is gone, then create | none |
+-| phase `Completed`, other `Error`, other `Deleting` | fail | none; the sandbox is never deleted here | `MainProcessEnded` |
++| phase `Error { exit_code: None }`, `Provisioning::Failed`, `created == 0`, which is a retry of an earlier run of the same launch | fail | none; the sandbox of the earlier run is not deleted | `ProvisioningFailed` with the attempts observable for that sandbox: 1 for an inherited sandbox, `created` for one this run created |
++| phase `Deleting`, `Ready` not in `steps` | `Sandbox` | poll until the sandbox is gone, then create; a retry waits for the deletion of the sandbox it inherits. The wait is bounded by `limits.ready`, and a sandbox that never goes away ends the launch with `ReadyTimeout` and that phase | none |
++| phase `Completed`, other `Error`, `Deleting` with `Ready` in `steps` | fail | none; the sandbox is never deleted here, and a run that already served the sandbox does not take its place again | `MainProcessEnded` |
+ | `Ready`, credentials not done | `Credentials` | `run_program(printenv)` for the access token placeholder; `write_file` `auth.json` (mode 0600) with the placeholder, an empty refresh token, and the real account ID; `write_file` of `files().codex_config` and `files().env`; when Docker is enabled, `write_file` of `ca.pem`, `cert.pem`, and `key.pem` into the Docker client directory (key mode 0600). Overwrite is safe | none |
+ | `Ready`, `uploaded` marker absent | `Upload` | the D08 project upload (empty the project directory, `upload_tree`, `upload_file` of the bundle, build the sandbox repository, tree-id gate), then `write_file` of the marker last | `AlreadyUploaded` |
+ | uploaded, supervisor unreadable, or `Running` while `boot` is `Powered` | `Supervisor` | poll `read_files(RUN_STATE)` until a valid state (`limits.supervisor`). After this run started the sandbox, a `running` reading is the file of the earlier boot, so it is not accepted until `waiting` has been read (`boot = Observed`) | none |
+@@ -2563,8 +2564,8 @@ Location: `crates/jackin-session/tests/*.rs`. Boundaries faked: the gateway (`Fa
+ | Planned files (P7.4 F1, `[codex] model`) | `files().codex_config` is at `/sandbox/.codex/config.toml` and equals the exact text with the `[projects."/sandbox/project"]` trust entry; with `[codex] model` the text starts with `model = "<name>"`; `files().env` parses back to the role values and the `DOCKER_*` names | without `[codex] model` there is no `model` line |
+ | Image identity in the cache (decision 3) | a second launch of the same role with a changed construct image ID in the fake engine builds a new final image and creates a sandbox with a different image label | an unchanged construct leaves the image and its label unchanged |
+ | Crash and resume | fault the gateway after `create_sandbox`, then call again: the run continues from the observed row and ends `Ready`; fault after upload before the marker: the second run uploads again and ends `Ready` | a fault in `ensure_image` leaves no sandbox; a fault in the upload leaves the sandbox and `LaunchFailure.sandbox` names it |
+-| Observed phases | a `Stopped` sandbox is started and waited; `Provisioning` becomes `Ready` under the fake clock; a `Stopped` sandbox whose old `run/state` says `running 1` is not finished early: the run waits for `waiting` and then starts attempt 1 | `Completed { exit_code: 0 }`, `Error { exit_code: Some(3) }`, and `Suspended` stop with `MainProcessEnded` or `SandboxSuspended` and the sandbox is still there; two sandboxes with the launch label give `AmbiguousLaunch` |
+-| Transient create failure (P7.4 F8) | with `Fault::ProvisionFails { creates: 1 }` the run deletes the failed sandbox, creates again, and ends `Ready` with one sandbox | with `creates` above `create_attempts` the run fails with `ProvisioningFailed` naming the last sandbox, which remains; an `Error { exit_code: None }` sandbox from an earlier run is not deleted |
++| Observed phases | a `Stopped` sandbox is started and waited; `Provisioning` becomes `Ready` under the fake clock; a `Stopped` sandbox whose old `run/state` says `running 1` is not finished early: the run waits for `waiting` and then starts attempt 1; a retry against a sandbox that is still `Deleting` waits for the deletion, creates a new sandbox, and ends `Ready` | `Completed { exit_code: 0 }`, `Error { exit_code: Some(3) }`, and `Suspended` stop with `MainProcessEnded` or `SandboxSuspended` and the sandbox is still there; two sandboxes with the launch label give `AmbiguousLaunch` |
++| Transient create failure (P7.4 F8) | with `Fault::ProvisionFails { creates: 1 }` the run deletes the failed sandbox, creates again, and ends `Ready` with one sandbox | with `creates` above `create_attempts` the run fails with `ProvisioningFailed` naming the last sandbox, which remains; an `Error { exit_code: None }` sandbox from an earlier run is not deleted, and the retry fails with `ProvisioningFailed` naming its message |
+ | Hooks and env (J06, ADR-009, D11) | the env file in the fake sandbox holds the `[env]` values; setup runs once across two launches of one ID and preflight at every start (`SandboxHandle::runs`), and each run saw the `[env]` values; a retry with a new `--env` value replaces the file | a failing preflight returns `HookFailed` with sanitized output, the sandbox stays `Ready`, `export` still works, and the retry without the fault ends in `Running`; a failing setup writes no marker and runs again |
+ | Supervisor protocol (J07, D09) | after `Start`, the fake state is `running 1` and `run/start` holds `1`; `restart_agent` after `exited 1 3` runs preflight and writes `2`, and the state becomes `running 2`; after a stop and a start the state is `waiting` and the next request is `1` again | `restart_agent` on `running` returns `AlreadyRunning` and writes nothing; invalid state text gives `SupervisorReading::Invalid` and the `Supervisor` row waits then times out; a request `0` and a repeated `2` start nothing (fake model) |
+ | Cancel | cancel during the upload ends with `Cancelled(RestoreCandidate)` naming the sandbox, and `list` shows it | cancel before `create` leaves no sandbox; cancel during a hook stops the fake program run |

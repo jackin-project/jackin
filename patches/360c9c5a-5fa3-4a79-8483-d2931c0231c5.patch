@@ -1,0 +1,110 @@
+diff --git a/crates/usage/jackin-usage-provider-claude/src/lib.rs b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+index a8da41591..25f7e0de5 100644
+--- a/crates/usage/jackin-usage-provider-claude/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-claude/src/lib.rs
+@@ -34,9 +34,13 @@ pub async fn fetch(
+             &[("anthropic-beta", "oauth-2025-04-20")],
+         )
+         .await?;
+-    let mut buckets = windows::buckets(&body);
+-    buckets.extend(spend::bucket(&body)?);
+-    buckets.extend(grants(&body, now)?);
++    buckets(&body, now)
++}
++
++pub fn buckets(body: &Value, now: i64) -> Result<Vec<Bucket>, ProviderError> {
++    let mut buckets = windows::buckets(body);
++    buckets.extend(spend::bucket(body)?);
++    buckets.extend(grants(body, now)?);
+     Ok(buckets)
+ }
+ 
+@@ -91,20 +95,7 @@ fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError
+     else {
+         return Ok(None);
+     };
+-    let ends_at = match grant.get("ends_at").filter(|value| !value.is_null()) {
+-        Some(value) => match value
+-            .as_str()
+-            .map(str::trim)
+-            .filter(|text| !text.is_empty())
+-        {
+-            Some(text) => match parse_iso_epoch(text) {
+-                Some(at) if at > now => Some(at),
+-                _ => return Ok(None),
+-            },
+-            None => return Ok(None),
+-        },
+-        None => None,
+-    };
++    let ends_at = ends_at(grant, now)?;
+     let resets = Money::new(left, 0, "resets").ok_or(ProviderError::OUT_OF_RANGE)?;
+     Ok(Some(
+         Bucket::named(BucketKind::Other, format!("{} resets", scope(grant)))
+@@ -113,6 +104,19 @@ fn grant_bucket(grant: &Value, now: i64) -> Result<Option<Bucket>, ProviderError
+     ))
+ }
+ 
++fn ends_at(grant: &Value, now: i64) -> Result<Option<i64>, ProviderError> {
++    let Some(value) = grant.get("ends_at").filter(|value| !value.is_null()) else {
++        return Ok(None);
++    };
++    let at = value
++        .as_str()
++        .and_then(parse_iso_epoch)
++        .ok_or(ProviderError::Decode(
++            "a Claude grant ends_at is not a valid timestamp",
++        ))?;
++    Ok((at > now).then_some(at))
++}
++
+ fn scope(grant: &Value) -> &'static str {
+     if grant.get("gives_back_weekly").and_then(Value::as_bool) == Some(true) {
+         return "fable";
+diff --git a/crates/usage/jackin-usage-provider-claude/tests/grants.rs b/crates/usage/jackin-usage-provider-claude/tests/grants.rs
+new file mode 100644
+index 000000000..02064285e
+--- /dev/null
++++ b/crates/usage/jackin-usage-provider-claude/tests/grants.rs
+@@ -0,0 +1,41 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use std::error::Error;
++
++use jackin_usage_provider_claude::buckets;
++use jackin_usage_provider_core::{BucketKind, Money, ProviderError, Remaining};
++use serde_json::Value;
++
++const NOW: i64 = 1_767_225_600;
++const EXPIRES: i64 = 1_767_312_000;
++
++fn grant_body(resets_left: i64, ends_at: &str) -> Result<Value, Box<dyn Error>> {
++    let body = format!(
++        r#"{{"cedar_ember":{{"eligible":true,"grants":[{{"type":"session","paused":false,"resets_left":{resets_left},"ends_at":"{ends_at}","clears":["five_hour"]}}]}}}}"#
++    );
++    Ok(serde_json::from_str(&body)?)
++}
++
++#[test]
++fn a_malformed_grant_expiry_is_a_decode_error() -> Result<(), Box<dyn Error>> {
++    let malformed = buckets(&grant_body(3, "not-a-date")?, NOW);
++    assert!(
++        matches!(malformed, Err(ProviderError::Decode(_))),
++        "{malformed:?}"
++    );
++    let valid = buckets(&grant_body(3, "2026-01-02T00:00:00Z")?, NOW)?;
++    assert_eq!(valid.len(), 1);
++    assert_eq!(valid[0].kind, BucketKind::Other);
++    assert_eq!(valid[0].label, "session resets");
++    assert_eq!(valid[0].resets_at, Some(EXPIRES));
++    assert_eq!(
++        valid[0].remaining,
++        Some(Remaining::Amount(
++            Money::new(3, 0, "resets").ok_or("missing money")?
++        ))
++    );
++    let empty = buckets(&grant_body(0, "2026-01-02T00:00:00Z")?, NOW)?;
++    assert!(empty.is_empty());
++    Ok(())
++}

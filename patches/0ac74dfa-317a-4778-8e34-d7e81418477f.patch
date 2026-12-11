@@ -1,0 +1,135 @@
+diff --git a/crates/jackin-tui/src/backend.rs b/crates/jackin-tui/src/backend.rs
+index 4ba8dbe32..2dca7b199 100644
+--- a/crates/jackin-tui/src/backend.rs
++++ b/crates/jackin-tui/src/backend.rs
+@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
+ use jackin_console::backend::{Backend, Completion, Effect, FileSource, Ticket};
+ use jackin_console::domain::instance::{Instance, InstanceId, InstanceStatus};
+ use jackin_console::domain::launch::LaunchContent;
+-use jackin_console::domain::vocabulary::Vocabulary;
+ use jackin_console::launch::{LaunchFeed, LaunchTarget};
+ use jackin_console::panes::{
+     PaneBody, PaneKind, PaneRefusal, PaneRequest, PaneSpawn, PaneTiming, TerminalPane,
+@@ -30,7 +29,6 @@ const NEVER: i64 = i64::MIN;
+ pub(crate) struct JackinBackend {
+     pub(crate) inputs: Arc<Inputs>,
+     pub(crate) bridge: Bridge,
+-    words: Vocabulary,
+     panes: PaneHub,
+     pub(crate) usage_schedule: Arc<crate::connections::Schedule>,
+     pub(crate) dashboard: Arc<std::sync::Mutex<jackin_usage::dashboard::DashboardMemory>>,
+@@ -45,16 +43,10 @@ impl fmt::Debug for JackinBackend {
+ }
+ 
+ impl JackinBackend {
+-    pub(crate) fn new(
+-        inputs: Arc<Inputs>,
+-        bridge: Bridge,
+-        words: Vocabulary,
+-        panes: PaneHub,
+-    ) -> JackinBackend {
++    pub(crate) fn new(inputs: Arc<Inputs>, bridge: Bridge, panes: PaneHub) -> JackinBackend {
+         JackinBackend {
+             inputs,
+             bridge,
+-            words,
+             panes,
+             usage_attempt: Arc::default(),
+             dashboard: Arc::default(),
+@@ -198,12 +190,8 @@ impl JackinBackend {
+ 
+     fn observe(&self, ticket: Ticket) {
+         let inputs = Arc::clone(&self.inputs);
+-        let words = self.words.clone();
+         self.bridge.spawn(crashed::refresh(ticket), async move {
+             let result = match inputs.observe().await {
+-                Ok(observation) if observation.snapshot.index_error.is_some() => {
+-                    Err(observation.status(&words).unwrap_or_default())
+-                }
+                 Ok(observation) => Ok(Box::new(observation.snapshot)),
+                 Err(error) => Err(error.to_string()),
+             };
+diff --git a/crates/jackin-tui/src/console.rs b/crates/jackin-tui/src/console.rs
+index c0426a404..adaa722e4 100644
+--- a/crates/jackin-tui/src/console.rs
++++ b/crates/jackin-tui/src/console.rs
+@@ -334,7 +334,6 @@ fn assemble_console(parts: ConsoleParts) -> Console {
+     let backend = Arc::new(JackinBackend::new(
+         Arc::clone(&inputs),
+         bridge,
+-        first.snapshot.surfaces.vocabulary.clone(),
+         panes.clone(),
+     ));
+     let status = first.status(&first.snapshot.surfaces.vocabulary);
+diff --git a/crates/jackin-tui/tests/console/projection.rs b/crates/jackin-tui/tests/console/projection.rs
+index b55ed5c70..f591c0ce7 100644
+--- a/crates/jackin-tui/tests/console/projection.rs
++++ b/crates/jackin-tui/tests/console/projection.rs
+@@ -337,6 +337,67 @@ async fn list_failure_on_every_gateway() -> TestResult {
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_total_gateway_outage_during_refresh_replaces_the_world_snapshot() -> TestResult {
++    guard(async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let mut console = ConsoleRig::seeded(&rig).await?;
++        {
++            let world = &console.console().app().world;
++            assert_eq!(
++                world.daemon_health,
++                jackin_console::world::DaemonHealth::Healthy
++            );
++            assert_eq!(world.arbiter.discovery, Ok(1));
++            assert_eq!(world.instances.len(), 1);
++        }
++        assert_eq!(status_of(&mut console, 1), Some(InstanceStatus::Running));
++        rig.world.gateway.inject(Fault::FailNext {
++            op: GatewayOp::Find,
++            error: GatewayError::Unreachable {
++                endpoint: "10.0.0.9:8080".to_owned(),
++                message: "connection refused".to_owned(),
++            },
++        });
++        console.elapse(5);
++        console.tick(5);
++        console.settle().await?;
++        {
++            let world = &console.console().app().world;
++            assert_eq!(
++                world.daemon_health,
++                jackin_console::world::DaemonHealth::Stale
++            );
++            assert_eq!(
++                world.arbiter.discovery,
++                Err(jackin_console::arbiter::DiscoveryError::IndexUnreadable)
++            );
++            assert!(world.instances.is_empty());
++        }
++        let status = console.status_line();
++        assert!(
++            status.contains("Could not confirm running instances"),
++            "{status}"
++        );
++        console.elapse(5);
++        console.tick(5);
++        console.settle().await?;
++        {
++            let world = &console.console().app().world;
++            assert_eq!(
++                world.daemon_health,
++                jackin_console::world::DaemonHealth::Healthy
++            );
++            assert_eq!(world.arbiter.discovery, Ok(1));
++            assert_eq!(world.instances.len(), 1);
++        }
++        assert_eq!(status_of(&mut console, 1), Some(InstanceStatus::Running));
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn empty_config_and_fleet() -> TestResult {
+     guard(async {

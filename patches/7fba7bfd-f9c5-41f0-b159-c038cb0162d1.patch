@@ -1,0 +1,691 @@
+diff --git a/crates/jackin-session/src/attach.rs b/crates/jackin-session/src/attach.rs
+index a93a1a637..1d0502aef 100644
+--- a/crates/jackin-session/src/attach.rs
++++ b/crates/jackin-session/src/attach.rs
+@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
+ 
+ use crate::launch::hooks::{self, HookRun};
+ use crate::launch::{AttachTarget, LaunchEvent, LaunchEvents, LaunchStep, StepResult};
++use crate::lock::sandbox_lock;
+ use crate::multi_session::{InstanceStop, InstanceStopError, instance_argv};
+ use crate::service::{POLL, Session, read_until_cancelled};
+ use crate::state::{EnvReadError, env_file, run_state};
+@@ -733,10 +734,7 @@ impl Session {
+     async fn restart_lock(&self, sandbox: &SandboxName) -> Result<FileLock, RestartError> {
+         let fs = self.deps.host.fs.as_ref();
+         fs.create_dir_all(&self.deps.cache_dir).await?;
+-        let path = HostPath::resolve(
+-            Path::new(&format!("restart-{sandbox}.lock")),
+-            &self.deps.cache_dir,
+-        )?;
++        let path = HostPath::resolve(Path::new(&sandbox_lock(sandbox)), &self.deps.cache_dir)?;
+         match fs.lock(&path).await {
+             Err(FsError::LockHeld(_)) => Err(RestartError::Busy {
+                 sandbox: sandbox.clone(),
+diff --git a/crates/jackin-session/src/lifecycle.rs b/crates/jackin-session/src/lifecycle.rs
+index 93aeecd9b..fe083420a 100644
+--- a/crates/jackin-session/src/lifecycle.rs
++++ b/crates/jackin-session/src/lifecycle.rs
+@@ -9,7 +9,7 @@ use jackin_core::{
+     SupervisorReading, WorkspaceName, plain_duration,
+ };
+ use jackin_openshell::{
+-    ClosureViolation, GatewayError, GatewayOp, PolicyError, PowerAction, ProfileEndpoint,
++    ClosureViolation, GatewayError, GatewayOp, Missing, PolicyError, PowerAction, ProfileEndpoint,
+     ProviderProfile, RuleKey, SandboxQuery, SandboxView,
+ };
+ use thiserror::Error;
+@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
+ 
+ use crate::export::WorkState;
+ use crate::launch::RECOVERY_LOOKUP_BUDGET;
++use crate::lock::{self, LockError, sandbox_lock};
+ use crate::service::{Located, POLL, Session, read_until_cancelled};
+ 
+ #[derive(Debug)]
+@@ -63,6 +64,11 @@ pub enum PurgeError {
+         "{sandbox} was replaced, or cannot be told apart from a replacement, while its work was inspected; nothing was deleted"
+     )]
+     Replaced { sandbox: SandboxName },
++    #[error("the sandbox lock of {sandbox} could not be taken: {source}")]
++    Lock {
++        sandbox: SandboxName,
++        source: LockError,
++    },
+     #[error("{sandbox} exists but is not a jackin sandbox; nothing was deleted")]
+     NotManaged { sandbox: SandboxName },
+     #[error(
+@@ -188,21 +194,95 @@ impl Session {
+             Err(GatewayError::Cancelled { .. }) => return Err(cancelled()),
+             Err(error) => return Err(error.into()),
+         };
++        if cancel.is_cancelled() {
++            return Err(cancelled());
++        }
++        let _held = match self.hold_sandbox(sandbox, cancel).await {
++            Ok(held) => held,
++            Err(LockError::Cancelled) => return Err(cancelled()),
++            Err(error) => {
++                return Err(PurgeError::Lock {
++                    sandbox: sandbox.clone(),
++                    source: error,
++                });
++            }
++        };
++        let Some(confirmed) = self.confirmed(sandbox, &view, cancel).await? else {
++            return Ok(PurgeOutcome::AlreadyGone {
++                sandbox: sandbox.clone(),
++            });
++        };
++        if cancel.is_cancelled() {
++            return Err(cancelled());
++        }
+         let was = self
+-            .work_state_of(config, sandbox, view.phase, &view.labels, cancel)
++            .work_state_of(config, sandbox, confirmed.phase, &confirmed.labels, cancel)
+             .await;
+         if cancel.is_cancelled() {
+             return Err(cancelled());
+         }
+         if mode == PurgeMode::Guarded && was != WorkState::Exported {
++            if self.confirmed(sandbox, &confirmed, cancel).await?.is_none() {
++                return Ok(PurgeOutcome::AlreadyGone {
++                    sandbox: sandbox.clone(),
++                });
++            }
++            if cancel.is_cancelled() {
++                return Err(cancelled());
++            }
+             return Err(PurgeError::WorkNotExported {
+                 sandbox: sandbox.clone(),
+                 state: Box::new(was),
+             });
+         }
++        if self.confirmed(sandbox, &confirmed, cancel).await?.is_none() {
++            return Ok(PurgeOutcome::AlreadyGone {
++                sandbox: sandbox.clone(),
++            });
++        }
++        if cancel.is_cancelled() {
++            return Err(cancelled());
++        }
++        match self.deps.gateway.delete_sandbox(sandbox).await {
++            Ok(()) => Ok(PurgeOutcome::Deleted {
++                sandbox: sandbox.clone(),
++                was,
++            }),
++            Err(GatewayError::NotFound {
++                what: Missing::Sandbox(gone),
++            }) if gone == *sandbox => Ok(PurgeOutcome::AlreadyGone {
++                sandbox: sandbox.clone(),
++            }),
++            Err(error) if error.outcome_unknown() => {
++                self.settle_delete(sandbox, &view, was, error).await
++            }
++            Err(error) => Err(error.into()),
++        }
++    }
++
++    async fn hold_sandbox(
++        &self,
++        sandbox: &SandboxName,
++        cancel: &CancellationToken,
++    ) -> Result<jackin_core::FileLock, LockError> {
++        lock::hold(
++            &self.deps.host,
++            &self.deps.cache_dir,
++            &sandbox_lock(sandbox),
++            cancel,
++        )
++        .await
++    }
++
++    async fn confirmed(
++        &self,
++        sandbox: &SandboxName,
++        before: &SandboxView,
++        cancel: &CancellationToken,
++    ) -> Result<Option<SandboxView>, PurgeError> {
+         match self.locate(sandbox, cancel).await {
+             Ok(Located::Found(now)) if now.phase != Phase::Deleting => {
+-                let replaced = match (view.created_at, now.created_at) {
++                let replaced = match (before.created_at, now.created_at) {
+                     (Some(before), Some(current)) => current != before,
+                     _ => true,
+                 };
+@@ -211,31 +291,15 @@ impl Session {
+                         sandbox: sandbox.clone(),
+                     });
+                 }
++                Ok(Some(*now))
+             }
+-            Ok(Located::Found(_) | Located::Absent) => {
+-                return Ok(PurgeOutcome::AlreadyGone {
+-                    sandbox: sandbox.clone(),
+-                });
+-            }
+-            Ok(Located::Unmanaged) => {
+-                return Err(PurgeError::Replaced {
+-                    sandbox: sandbox.clone(),
+-                });
+-            }
+-            Err(GatewayError::Cancelled { .. }) => return Err(cancelled()),
+-            Err(error) => return Err(error.into()),
+-        }
+-        if cancel.is_cancelled() {
+-            return Err(cancelled());
+-        }
+-        match self.deps.gateway.delete_sandbox(sandbox).await {
+-            Ok(()) => Ok(PurgeOutcome::Deleted {
++            Ok(Located::Found(_) | Located::Absent) => Ok(None),
++            Ok(Located::Unmanaged) => Err(PurgeError::Replaced {
++                sandbox: sandbox.clone(),
++            }),
++            Err(GatewayError::Cancelled { .. }) => Err(PurgeError::Cancelled {
+                 sandbox: sandbox.clone(),
+-                was,
+             }),
+-            Err(error) if error.outcome_unknown() => {
+-                self.settle_delete(sandbox, &view, was, error).await
+-            }
+             Err(error) => Err(error.into()),
+         }
+     }
+diff --git a/crates/jackin-session/src/lock.rs b/crates/jackin-session/src/lock.rs
+index d0327e5a4..e68c7e58b 100644
+--- a/crates/jackin-session/src/lock.rs
++++ b/crates/jackin-session/src/lock.rs
+@@ -4,7 +4,7 @@
+ use std::path::Path;
+ use std::time::Duration;
+ 
+-use jackin_core::{FileLock, FsError, HostPath, PathError};
++use jackin_core::{FileLock, FsError, HostPath, PathError, SandboxName};
+ use thiserror::Error;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -12,6 +12,10 @@ use crate::service::HostPorts;
+ 
+ const LOCK_POLL: Duration = Duration::from_millis(100);
+ 
++pub(crate) fn sandbox_lock(name: &SandboxName) -> String {
++    format!("sandbox-{name}.lock")
++}
++
+ #[derive(Debug, Error)]
+ pub enum LockError {
+     #[error("cancelled while waiting for a host lock")]
+diff --git a/crates/jackin-session/src/multi_session.rs b/crates/jackin-session/src/multi_session.rs
+index 4375172db..bc3dfc87d 100644
+--- a/crates/jackin-session/src/multi_session.rs
++++ b/crates/jackin-session/src/multi_session.rs
+@@ -15,6 +15,7 @@ use jackin_openshell::{
+ use thiserror::Error;
+ use tokio_util::sync::CancellationToken;
+ 
++use crate::lock::{self, LockError};
+ use crate::service::{Located, Session, read_until_cancelled};
+ 
+ const KILL_POLL: Duration = Duration::from_millis(100);
+@@ -128,6 +129,13 @@ pub enum IntegrateError {
+     Conflict { branch: String },
+     #[error("agent {} is not in this sandbox", plain(.agent))]
+     UnknownAgent { agent: String },
++    #[error("the sandbox lock of {sandbox} could not be taken: {source}")]
++    Lock {
++        sandbox: SandboxName,
++        source: LockError,
++    },
++    #[error("cancelled while waiting for the sandbox lock of {sandbox}")]
++    Cancelled { sandbox: SandboxName },
+ }
+ 
+ impl From<AgentNamesError> for IntegrateError {
+@@ -765,6 +773,22 @@ impl Session {
+         sandbox: &SandboxName,
+         cancel: &CancellationToken,
+     ) -> Result<Vec<String>, IntegrateError> {
++        let _held = lock::hold(
++            &self.deps.host,
++            &self.deps.cache_dir,
++            &lock::sandbox_lock(sandbox),
++            cancel,
++        )
++        .await
++        .map_err(|source| match source {
++            LockError::Cancelled => IntegrateError::Cancelled {
++                sandbox: sandbox.clone(),
++            },
++            source => IntegrateError::Lock {
++                sandbox: sandbox.clone(),
++                source,
++            },
++        })?;
+         let names = self.sandbox_agent_names(sandbox, cancel).await?;
+         let mut merged = Vec::new();
+         for (index, name) in names.iter().enumerate() {
+diff --git a/crates/jackin-session/tests/export/purge.rs b/crates/jackin-session/tests/export/purge.rs
+index 42937b2e5..9f513108a 100644
+--- a/crates/jackin-session/tests/export/purge.rs
++++ b/crates/jackin-session/tests/export/purge.rs
+@@ -5,8 +5,11 @@ use std::time::Duration;
+ 
+ use jackin_core::{Config, Phase, SandboxName, sandbox_layout};
+ use jackin_openshell::{Gateway, GatewayError, GatewayOp, SandboxQuery};
+-use jackin_session::{LaunchStep, PurgeError, PurgeMode, PurgeOutcome, UnknownReason, WorkState};
+-use jackin_testkit::{Fault, Rig, TestResult, Trigger, default_limits, guard};
++use jackin_session::{
++    LaunchStep, LineDelivery, PurgeError, PurgeMode, PurgeOutcome, RestartError, UnknownReason,
++    WorkState, launch_events,
++};
++use jackin_testkit::{Fault, Rig, TestResult, Trigger, default_limits, guard, guard_within};
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::support::{digests, export, snapshot, state};
+@@ -106,6 +109,294 @@ async fn a_guarded_purge_refuses_every_state_that_is_not_exported_and_changes_no
+     .await
+ }
+ 
++#[tokio::test]
++async fn a_guarded_purge_rejects_work_committed_during_the_final_lookup() -> TestResult {
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let handle = rig.handle(1).await?;
++        let name = handle.name();
++        export(&rig, &name).await?;
++        assert_eq!(state(&rig, &name).await, WorkState::Exported);
++        let gateway = &rig.world.gateway;
++        let find = Trigger::Op(GatewayOp::Find);
++        gateway.inject(Fault::HoldAt {
++            trigger: find.clone(),
++        });
++        gateway.inject(Fault::HoldAt {
++            trigger: find.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let seeding = async {
++            assert!(gateway.until_held(&find).await);
++            gateway.release(&find);
++            assert!(gateway.until_held(&find).await);
++            handle.commit_in_project("w.txt", b"w", "work").await?;
++            gateway.release(&find);
++            Ok::<_, Box<dyn std::error::Error>>(())
++        };
++        let (purged, seeded) = tokio::join!(purging, seeding);
++
++        seeded?;
++        let Err(PurgeError::WorkNotExported {
++            sandbox,
++            state: seen,
++        }) = purged
++        else {
++            return Err(format!("expected a refusal, saw {purged:?}").into());
++        };
++        assert_eq!(sandbox, name);
++        assert!(gateway.sandbox(&name).is_some());
++        let survivor = gateway.sandbox(&name).ok_or("the sandbox is gone")?;
++        assert!(
++            digests(&survivor)
++                .keys()
++                .any(|path| path.as_str().ends_with("project/w.txt"))
++        );
++        let shown = state(&rig, &name).await;
++        assert!(matches!(shown, WorkState::Unexported(_)), "{shown:?}");
++        assert_eq!(*seen, shown);
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_guarded_purge_reports_a_replacement_whose_work_is_unexported() -> TestResult {
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let name = rig.sandbox_name(1)?;
++        let gateway = &rig.world.gateway;
++        let held = Trigger::Op(GatewayOp::Program);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let swapping = async {
++            assert!(gateway.until_held(&held).await);
++            gateway.delete_sandbox(&name).await?;
++            rig.world.clock.advance(Duration::from_secs(60));
++            rig.launch(1).await?;
++            rig.handle(1)
++                .await?
++                .commit_in_project("r.txt", b"r", "replacement")
++                .await?;
++            gateway.release(&held);
++            Ok::<_, Box<dyn std::error::Error>>(())
++        };
++        let (purged, swapped) = tokio::join!(purging, swapping);
++
++        swapped?;
++        let Err(PurgeError::Replaced { sandbox }) = purged else {
++            return Err(format!("expected a replacement refusal, saw {purged:?}").into());
++        };
++        assert_eq!(sandbox, name);
++        let replacement = rig.handle(1).await?;
++        assert_eq!(replacement.name(), name);
++        assert!(matches!(state(&rig, &name).await, WorkState::Unexported(_)));
++        assert!(
++            digests(&replacement)
++                .keys()
++                .any(|path| path.as_str().ends_with("project/r.txt"))
++        );
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_guarded_purge_reports_a_sandbox_deleted_during_the_final_check() -> TestResult {
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let handle = rig.handle(1).await?;
++        let name = handle.name();
++        handle.commit_in_project("w.txt", b"w", "work").await?;
++        assert!(matches!(state(&rig, &name).await, WorkState::Unexported(_)));
++        let gateway = &rig.world.gateway;
++        let held = Trigger::Op(GatewayOp::Program);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let deleting = async {
++            assert!(gateway.until_held(&held).await);
++            gateway.delete_sandbox(&name).await?;
++            gateway.release(&held);
++            Ok::<_, Box<dyn std::error::Error>>(())
++        };
++        let (purged, deleted) = tokio::join!(purging, deleting);
++
++        deleted?;
++        assert!(
++            matches!(&purged, Ok(PurgeOutcome::AlreadyGone { sandbox }) if *sandbox == name),
++            "{purged:?}"
++        );
++        assert!(gateway.sandbox(&name).is_none());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_guarded_purge_reports_a_sandbox_that_began_deleting_during_the_final_check() -> TestResult
++{
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let handle = rig.handle(1).await?;
++        let name = handle.name();
++        handle.commit_in_project("w.txt", b"w", "work").await?;
++        let gateway = &rig.world.gateway;
++        let held = Trigger::Op(GatewayOp::Program);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let leaving = async {
++            assert!(gateway.until_held(&held).await);
++            gateway.force_phase(&name, Phase::Deleting);
++            gateway.release(&held);
++        };
++        let (purged, _) = tokio::join!(purging, leaving);
++
++        assert!(
++            matches!(&purged, Ok(PurgeOutcome::AlreadyGone { sandbox }) if *sandbox == name),
++            "{purged:?}"
++        );
++        assert!(gateway.sandbox(&name).is_some());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_restart_cannot_start_an_instance_while_a_purge_holds_the_sandbox_lock() -> TestResult {
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let name = rig.sandbox_name(1)?;
++        let gateway = &rig.world.gateway;
++        let held = Trigger::Op(GatewayOp::Program);
++        gateway.inject(Fault::HoldAt {
++            trigger: held.clone(),
++        });
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let restarting = async {
++            assert!(gateway.until_held(&held).await);
++            let events = launch_events(LineDelivery::Reliable).0;
++            let restarted = rig
++                .world
++                .session
++                .restart_agent(&name, events, CancellationToken::new())
++                .await;
++            gateway.release(&held);
++            restarted
++        };
++        let (purged, restarted) = tokio::join!(purging, restarting);
++
++        assert!(
++            matches!(
++                &restarted,
++                Err(RestartError::Busy { sandbox }) if *sandbox == name
++            ),
++            "{restarted:?}"
++        );
++        assert!(
++            matches!(&purged, Ok(PurgeOutcome::Deleted { sandbox, .. }) if *sandbox == name),
++            "{purged:?}"
++        );
++        assert!(gateway.sandbox(&name).is_none());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn work_committed_during_the_refusal_lookup_keeps_the_sandbox() -> TestResult {
++    guard_within(Duration::from_secs(90), async {
++        let rig = Rig::new().await?;
++        rig.launch(1).await?;
++        let handle = rig.handle(1).await?;
++        let name = handle.name();
++        handle.commit_in_project("w.txt", b"w", "work").await?;
++        assert!(matches!(state(&rig, &name).await, WorkState::Unexported(_)));
++        let gateway = &rig.world.gateway;
++        let find = Trigger::Op(GatewayOp::Find);
++        for _ in 0..3 {
++            gateway.inject(Fault::HoldAt {
++                trigger: find.clone(),
++            });
++        }
++
++        let cancel = CancellationToken::new();
++        let purging = rig
++            .world
++            .session
++            .purge(&rig.config, &name, PurgeMode::Guarded, &cancel);
++        let seeding = async {
++            for _ in 0..2 {
++                assert!(gateway.until_held(&find).await);
++                gateway.release(&find);
++            }
++            assert!(gateway.until_held(&find).await);
++            handle.commit_in_project("later.txt", b"l", "later").await?;
++            gateway.release(&find);
++            Ok::<_, Box<dyn std::error::Error>>(())
++        };
++        let (purged, seeded) = tokio::join!(purging, seeding);
++
++        seeded?;
++        assert!(
++            matches!(
++                &purged,
++                Err(PurgeError::WorkNotExported { sandbox, .. }) if *sandbox == name
++            ),
++            "{purged:?}"
++        );
++        let survivor = gateway.sandbox(&name).ok_or("the sandbox is gone")?;
++        let files = digests(&survivor);
++        assert!(
++            files
++                .keys()
++                .any(|path| path.as_str().ends_with("project/w.txt"))
++        );
++        assert!(
++            files
++                .keys()
++                .any(|path| path.as_str().ends_with("project/later.txt"))
++        );
++        Ok(())
++    })
++    .await
++}
++
+ #[tokio::test]
+ async fn a_launch_without_a_repository_is_refused_too() -> TestResult {
+     guard(async {
+@@ -418,34 +709,23 @@ async fn a_forced_purge_never_deletes_a_replacement_when_the_creation_time_was_u
+         let handle = rig.handle(1).await?;
+         let name = handle.name();
+         handle.forget_created_at();
+-        let gateway = &rig.world.gateway;
+-        let held = Trigger::Op(GatewayOp::Program);
+-        gateway.inject(Fault::HoldAt {
+-            trigger: held.clone(),
+-        });
+ 
+-        let cancel = CancellationToken::new();
+-
+-        let purging = rig
++        let forced = rig
+             .world
+             .session
+-            .purge(&rig.config, &name, PurgeMode::Forced, &cancel);
+-        let swapping = async {
+-            assert!(gateway.until_held(&held).await);
+-            gateway.delete_sandbox(&name).await?;
+-            rig.world.clock.advance(Duration::from_secs(60));
+-            rig.launch(1).await?;
+-            gateway.release(&held);
+-            Ok::<_, Box<dyn std::error::Error>>(())
+-        };
+-        let (purged, swapped) = tokio::join!(purging, swapping);
++            .purge(
++                &rig.config,
++                &name,
++                PurgeMode::Forced,
++                &CancellationToken::new(),
++            )
++            .await;
+ 
+-        swapped?;
+-        let Err(PurgeError::Replaced { sandbox }) = purged else {
+-            return Err(format!("expected a refusal, saw {purged:?}").into());
++        let Err(PurgeError::Replaced { sandbox }) = forced else {
++            return Err(format!("expected a refusal, saw {forced:?}").into());
+         };
+         assert_eq!(sandbox, name);
+-        assert!(gateway.sandbox(&name).is_some());
++        assert!(rig.world.gateway.sandbox(&name).is_some());
+         Ok(())
+     })
+     .await
+diff --git a/crates/jackin/src/error.rs b/crates/jackin/src/error.rs
+index 7ee3ce819..6f8de7391 100644
+--- a/crates/jackin/src/error.rs
++++ b/crates/jackin/src/error.rs
+@@ -188,6 +188,7 @@ impl CommandError {
+             CommandError::Cancelled(_)
+             | CommandError::Usage(UsageError::Cancelled)
+             | CommandError::Role(RoleError::Cancelled)
++            | CommandError::Integrate(IntegrateError::Cancelled { .. })
+             | CommandError::Lifecycle(
+                 LifecycleError::Cancelled
+                 | LifecycleError::PowerCancelled { .. }
+diff --git a/crates/jackin/src/report.rs b/crates/jackin/src/report.rs
+index 43d18d90b..9d62ba3ff 100644
+--- a/crates/jackin/src/report.rs
++++ b/crates/jackin/src/report.rs
+@@ -106,6 +106,7 @@ fn purge_error(error: &PurgeError) -> String {
+             sandbox, gateway, ..
+         } => format!("{error}. {}", sandbox_recovery(sandbox, gateway)),
+         PurgeError::Cancelled { .. } => error.to_string(),
++        PurgeError::Lock { .. } => error_chain(error),
+         PurgeError::Gateway(error) => error_chain(error),
+     }
+ }
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..50f88c7a5 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -1864,7 +1864,7 @@ crates/jackin-session/src/
+   export/{bundle,host,sandbox}.rs   pub(super): bundle header and pack walker; host git import and publish; sandbox repository reader
+   project.rs        UnsupportedProject, HostGitError, TreeId, ObjectFormat; pub(crate): hold, precheck, stage
+   project/{bundle,facts,gate,git,listing,refuse,sandbox,shadow,version}.rs   pub(super): the D08 upload; git.rs holds HostGit, version.rs the git floor table, shadow.rs the git directory of the host gate
+-  lock.rs           LockError; pub(crate) hold: lock files under cache_dir
++  lock.rs           LockError; pub(crate) hold and sandbox_lock: lock files under cache_dir
+   state.rs          pub(crate): run_state, env_file, reading (the supervisor state and env file readers)
+   lifecycle.rs      list, inspect, power, purge, PurgeMode, PurgeOutcome, errors
+   doctor.rs         doctor, DoctorInput, GatewayAccess, DoctorReport, CheckId
+@@ -2272,7 +2272,7 @@ pub enum RestartError {
+ }
+ ```
+ 
+-`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
++`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/sandbox-<sandbox>.lock`, the same lock that `purge` holds across its final work inspection and its delete, so an instance cannot start while a purge is about to delete the sandbox. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
+ 
+ `sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::TerminalCleanupUnconfirmed`. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
+ 
+@@ -2383,7 +2383,10 @@ pub enum LifecycleError {
+ Bundle checks. The header is read through `FileSystem::read_at` in 64 KiB chunks and is bounded at 1 MiB and 1,024 heads. It accepts a v2 header, or a v3 header with at most one `@object-format` capability that equals the object format of the host repository (`git rev-parse --show-object-format`). It refuses a prerequisite line and any other capability. The heads of the header must equal the requested set exactly (`BundleHeads { extra, missing }`). The walker then reads the pack through the same chunks: the `PACK` magic, version 2, the object count (`export_objects`), every entry (blob, tree, commit, tag, and both delta forms), each zlib stream inflated into a fixed 64 KiB buffer whose length must equal the declared size, the trailer hash (SHA-1 or SHA-256, the format of the host repository), and no byte after the trailer. An entry above `export_entry_bytes`, a delta whose declared base or result is above it, or a running total of declared content above `export_total_bytes` is refused. Every refusal is `BundleRefused(BundleRefusal)` and happens before host git reads the bundle, so a refused export leaves the host refs and the host object store unchanged. The walker never loads a whole entry, and it checks the cancel token after every read.
+ `export` is idempotent: repeating it moves the same refs to the same tips.
+ 
+-`work_state` follows D08. It is `Exported` when the sandbox is `Ready`, no worktree has uncommitted work, and every head has been exported to its host ref or equals the host branch. `git status --porcelain --untracked-files=all` runs in every non-prunable worktree, and a stash counts as uncommitted work; the stash is detected from `refs/stash`, so a stash whose reflog has expired still counts (as one entry at least). `Unexported` lists the count of uncommitted entries, the branches, the detached HEAD, the detached linked worktrees, and the unusable names. Anything jackin cannot inspect (not `Ready`, git failed, workspace gone, an unreadable record or a non-UTF-8 worktree path) is `Unknown(..)` and counts as not exported. A corrupt sandbox index does not stop `export` from landing the branches, but the work state is `Unknown(InspectionFailed)`. `purge(Guarded)` deletes only for `Exported` and otherwise returns `PurgeError::WorkNotExported { state }` with nothing deleted. `purge(Forced)` deletes after computing the state for the report. A missing sandbox or one already in `Deleting` returns `AlreadyGone`. A foreign sandbox gives `NotManaged`. Before deletion, `purge` compares the creation timestamp from both lookups and refuses with `Replaced` if it cannot confirm they refer to the same sandbox. Cancellation before dispatch gives `PurgeError::Cancelled`. A delete request with an unknown outcome triggers a bounded lookup on a fresh token. `Deleted` means the original sandbox is gone or deleting. If the lookup cannot establish that, the result is `DeleteUnconfirmed`. `work_state` reports a cancelled inspection as `Unknown(Cancelled)`. A power command refuses an unreadable label set before it changes the phase. The supervisor state file is never read here.
++`work_state` follows D08. It is `Exported` when the sandbox is `Ready`, no worktree has uncommitted work, and every head has been exported to its host ref or equals the host branch. `git status --porcelain --untracked-files=all` runs in every non-prunable worktree, and a stash counts as uncommitted work; the stash is detected from `refs/stash`, so a stash whose reflog has expired still counts (as one entry at least). `Unexported` lists the count of uncommitted entries, the branches, the detached HEAD, the detached linked worktrees, and the unusable names. Anything jackin cannot inspect (not `Ready`, git failed, workspace gone, an unreadable record or a non-UTF-8 worktree path) is `Unknown(..)` and counts as not exported. A corrupt sandbox index does not stop `export` from landing the branches, but the work state is `Unknown(InspectionFailed)`. `purge(Guarded)` deletes only for `Exported` and otherwise returns `PurgeError::WorkNotExported { state }` with nothing deleted. `purge(Forced)` deletes after computing the state for the report. A missing sandbox or one already in `Deleting` returns `AlreadyGone`. A foreign sandbox gives `NotManaged`. A delete that the gateway reports as `NotFound` also returns `AlreadyGone`. Cancellation before dispatch gives `PurgeError::Cancelled`. A delete request with an unknown outcome triggers a bounded lookup on a fresh token. `Deleted` means the original sandbox is gone or deleting. If the lookup cannot establish that, the result is `DeleteUnconfirmed`. `work_state` reports a cancelled inspection as `Unknown(Cancelled)`. A power command refuses an unreadable label set before it changes the phase. The supervisor state file is never read here.
++
++`purge` serializes with every other lifecycle operation on the same sandbox through the host lock `<cache_dir>/sandbox-<sandbox>.lock`. It takes the lock (a blocking, cancellable wait) after the first lookup and holds it across the final work inspection, the last identity lookup and the delete. `restart_agent` takes the same lock as a try-lock, so it refuses with `RestartError::Busy` while a purge holds it, and `integrate` waits on it before it merges an agent branch. The purge flow is: look the sandbox up once; take the lock; look it up again and refuse `Replaced` when the creation timestamp differs or `AlreadyGone` when it is absent or `Deleting`; inspect the work; look it up a third time and compare the timestamp again, so a replacement or a vanish that appeared during the inspection reports `Replaced` or `AlreadyGone` and never `WorkNotExported`; then refuse unexported work or delete. The first lookup is the cheap pre-lock baseline: it reports `AlreadyGone` or `NotManaged` without touching the lock, and it supplies the creation timestamp the second lookup compares. The second lookup is the one the lock makes authoritative against a peer purge or restart. The third lookup orders a replacement or a vanish ahead of the work refusal and runs before the delete, and the lock keeps a peer purge, a restart and an integrate from landing between the inspection and the delete. The agent inside the sandbox runs no jackin lock, so work it writes during the final inspection is still the accepted point-in-time residual of D08; the lock closes the jackin-mediated window, not the agent's own writes.
++
+ 
+ `power` refuses before it calls the gateway when the sandbox phase is `Completed` or `Error`: it returns `LifecycleError::MainProcessEnded { sandbox, phase }`, and `phase` carries the exit code. OpenShell 0.1.6 cannot stop or restart such a sandbox (D09), and export needs a `Ready` sandbox, so the operator can only purge it with `--force`. `inspect` checks ownership by name before it reads the live policy. It compares the sandbox creation timestamp before and after the policy read and fails if it cannot confirm the sandbox identity. `inspect` builds the D10 closure report from the live policy: for each attached OpenShell provider it passes `RuleKey::provider_rule` in `generated`, so the generated `_provider_<name>` rule is not a violation. A profile of an agent that does not parse is `LifecycleError::Profile`, not a skipped profile.
+ 
+@@ -2575,6 +2578,7 @@ Location: `crates/jackin-session/tests/*.rs`. Boundaries faked: the gateway (`Fa
+ | Reply filter (P7.4 F3, D09) | the fake main process replays `ESC [ 6 n` while the state is `waiting`; a CPR reply, a DA1 reply, and an OSC 11 reply sent through `AttachedTerminal::input` never reach `SandboxHandle::main_input()`, and the plain bytes sent with them do; once the state is `running 1` the same replies arrive; after `exit_codex(3)` they are dropped again | a reply with an unreadable or invalid state file is dropped; typed text passes in every state |
+ | Export (J13) | a branch committed in the fake sandbox repository appears at `refs/heads/jackin/<sandbox>/<branch>` in the host repository with the same tip; the host working tree and index are byte-equal before and after; repeating gives the same refs | sandbox not `Ready`; workspace removed from config; ref collision gives `RefConflict` and writes nothing; a corrupted bundle (fault `CorruptDownload`) fails and leaves no ref |
+ | Work state and purge (J14, ADR-010) | after export `work_state` is `Exported` and `purge(Guarded)` deletes; `purge(Forced)` deletes unexported work; a repeated purge returns `AlreadyGone` | an uncommitted file gives `Unexported`; a stopped sandbox gives `Unknown(NotRunning)` and guarded purge refuses; `list` and `purge` leave other sandboxes unchanged |
++| Purge fence and ordering (J14) | the guarded and forced purge hold `<cache_dir>/sandbox-<sandbox>.lock` from the last identity lookup through the delete, so a `restart_agent` that starts during the inspection returns `Busy`; work committed during the last lookup is caught by the inspection and the sandbox survives with the work; a replacement during the inspection reports `Replaced`, a sandbox deleted during it reports `AlreadyGone`, and a sandbox that began `Deleting` during it reports `AlreadyGone`, never `WorkNotExported`; work committed during the refusal lookup is kept | a replacement whose work is unexported reports `Replaced` and is not deleted; a delete the gateway reports as `NotFound` reports `AlreadyGone`; the sandbox that began deleting is still present |
+ | List by label | `list` returns summaries from labels only, with no hook run recorded in any fake sandbox | a sandbox without jackin labels is absent |
+ | Lifecycle (J14, fix 4) | `power(Stop)` then `power(Start)` keep fake files and reset the supervisor state to `waiting` | `power(Stop)` and `power(Start)` on `Error` and on `Completed` return `MainProcessEnded` with the phase and exit code, and the fake sandbox phase is unchanged afterwards (a call would have moved `Error` to `Starting`) |
+ | Inspect closure (decision 14) | a live policy with the generated `_provider_<name>` rule reports no violation | a live policy with an extra rule on a Codex host reports it |

@@ -1,0 +1,152 @@
+diff --git a/crates/usage/jackin-usage/src/view/card.rs b/crates/usage/jackin-usage/src/view/card.rs
+index 4d1378576..8d9a07b58 100644
+--- a/crates/usage/jackin-usage/src/view/card.rs
++++ b/crates/usage/jackin-usage/src/view/card.rs
+@@ -225,8 +225,9 @@ fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+     let (name, parts) = note_parts(note, view);
+     let name = text::truncate(&name, SIDE_NAME);
+     let prefix = vec![Span::plain(format!(
+-        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
+-        ""
++        "{}{} ",
++        " ".repeat(SIDE_INDENT),
++        text::pad(&name, SIDE_NAME)
+     ))];
+     let parts: Vec<Part> = parts
+         .into_iter()
+@@ -245,9 +246,9 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
+             ..
+         } => {
+             let mut parts = vec![if *rolled_over {
+-                format!("{amount} left at fetch")
++                format!("{} left at fetch", text::number(*amount))
+             } else {
+-                format!("{amount} left")
++                format!("{} left", text::number(*amount))
+             }];
+             if resets_at.is_some() {
+                 parts.push(reset_phrase(*resets_at, view, true));
+diff --git a/crates/usage/jackin-usage/tests/view/main.rs b/crates/usage/jackin-usage/tests/view/main.rs
+index 0a264ccec..1db7eefcf 100644
+--- a/crates/usage/jackin-usage/tests/view/main.rs
++++ b/crates/usage/jackin-usage/tests/view/main.rs
+@@ -3,6 +3,7 @@
+ 
+ mod details;
+ mod model;
++mod quota_cjk;
+ mod render;
+ mod rows;
+ mod width;
+diff --git a/crates/usage/jackin-usage/tests/view/quota_cjk.rs b/crates/usage/jackin-usage/tests/view/quota_cjk.rs
+new file mode 100644
+index 000000000..c637335e2
+--- /dev/null
++++ b/crates/usage/jackin-usage/tests/view/quota_cjk.rs
+@@ -0,0 +1,106 @@
++// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
++// SPDX-License-Identifier: Apache-2.0
++
++use jackin_core::Timestamp;
++use jackin_testkit::{MemoryVault, SeedRow, seed_usage_rows};
++use jackin_usage::accounts::{AccountPreferences, AccountRegistry, DATABASE_PATH, UsageProvider};
++use jackin_usage::view::{AccountQuota, Ctx, Depth, UsageView, ViewFilter, build, card};
++use jackin_usage::view::render::{self, plain};
++use serde_json::json;
++use std::sync::Arc;
++use tempfile::tempdir;
++use unicode_width::UnicodeWidthStr;
++use uuid::Uuid;
++
++const NOW: Timestamp = Timestamp(1_795_534_620);
++
++fn crafted_view(
++    provider: UsageProvider,
++    snapshot: serde_json::Value,
++    hidden: &[&str],
++) -> (UsageView, Uuid) {
++    let dir = tempdir().unwrap();
++    let path = dir.path().join(DATABASE_PATH);
++    let seeded = seed_usage_rows(
++        &path,
++        vec![SeedRow {
++            provider,
++            label: "Account",
++            identity: None,
++            fetched_at: NOW.0 - 60,
++            snapshot,
++            failure: None,
++        }],
++    ).unwrap();
++    let id = seeded[0].id;
++    let registry = AccountRegistry::with_vault(&path, Arc::new(MemoryVault::default())).unwrap();
++    registry.set_preferences(
++        id,
++        &AccountPreferences {
++            hidden: hidden.iter().map(|key| (*key).to_owned()).collect(),
++            ..AccountPreferences::default()
++        },
++    ).unwrap();
++    drop(registry);
++    let registry = AccountRegistry::open_read_only_with_vault(&path, MemoryVault::shared()).unwrap().unwrap();
++    let view = build(&registry, &ViewFilter::default(), NOW, 0).unwrap();
++    (view, id)
++}
++
++fn find_account(view: &UsageView, id: Uuid) -> AccountQuota {
++    view.account(id).map(|(_, a)| a.clone()).unwrap()
++}
++
++#[test]
++fn cjk_label_with_large_quota_renders_compact_number_and_aligned_columns() {
++    let snapshot = json!({
++        "plan": "Test Plan",
++        "resources": {
++            "my-quota": {
++                "kind": "quota",
++                "unit": "count",
++                "label": "日本語クォータ",
++                "remaining": 2100000.0,
++                "window_seconds": 604800
++            }
++        }
++    });
++    let (view, id) = crafted_view(UsageProvider::Antigravity, snapshot, &[]);
++    let account = find_account(&view, id);
++
++    let ctx = Ctx::new(80);
++    let lines = card(&account, &view, &ctx, Depth::Full);
++
++    let plain_text = plain(&lines);
++
++    let cjk_line = plain_text.lines().find(|l| l.contains("日本語クォータ")).expect("CJK label line not found");
++    assert!(cjk_line.contains("2.1M left"), "CJK line should contain compact number: {}", cjk_line);
++
++    let ascii_snapshot = json!({
++        "plan": "Test Plan",
++        "resources": {
++            "my-quota": {
++                "kind": "quota",
++                "unit": "count",
++                "label": "ascii_quota",
++                "remaining": 2100000.0,
++                "window_seconds": 604800
++            }
++        }
++    });
++    let (ascii_view, ascii_id) = crafted_view(UsageProvider::Antigravity, ascii_snapshot, &[]);
++    let ascii_account = find_account(&ascii_view, ascii_id);
++    let ascii_lines = card(&ascii_account, &ascii_view, &ctx, Depth::Full);
++    let ascii_plain = plain(&ascii_lines);
++
++    let ascii_line = ascii_plain.lines().find(|l| l.contains("ascii_quota")).expect("ASCII label line not found");
++
++    let cjk_value_start = cjk_line.find("2.1M left").unwrap();
++    let ascii_value_start = ascii_line.find("2.1M left").unwrap();
++
++    assert_eq!(cjk_value_start, ascii_value_start, "Value column must start at same display column: CJK={}, ASCII={}", cjk_value_start, ascii_value_start);
++
++    let cjk_name_width = cjk_line[..cjk_value_start].width();
++    let ascii_name_width = ascii_line[..ascii_value_start].width();
++    assert_eq!(cjk_name_width, ascii_name_width, "Name column display width must match: CJK={}, ASCII={}", cjk_name_width, ascii_name_width);
++}

@@ -1,0 +1,80 @@
+diff --git a/crates/usage/jackin-usage/src/view/build.rs b/crates/usage/jackin-usage/src/view/build.rs
+index 9ccd93fbb..545b1c210 100644
+--- a/crates/usage/jackin-usage/src/view/build.rs
++++ b/crates/usage/jackin-usage/src/view/build.rs
+@@ -481,15 +481,29 @@ fn remaining_quota(
+         return None;
+     }
+     let resets_at = visible_resource_reset(provider, key, resource, now.0).map(Timestamp);
++    let unit = infer_quota_unit(key);
+     Some(Note::RemainingQuota {
+         key: plain(key),
+         label: identify(key, resource).0,
+         amount,
++        unit,
+         resets_at,
+         rolled_over: rolled_over(fetched_at, resets_at, now),
+     })
+ }
+ 
++fn infer_quota_unit(key: &str) -> Unit {
++    if key.contains("token") || key.contains("credit") {
++        Unit::Credits
++    } else if key.contains("request") {
++        Unit::Requests
++    } else if key.contains("search") {
++        Unit::Searches
++    } else {
++        Unit::Credits
++    }
++}
++
+ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
+     if hidden.contains("payAsYouGo") {
+         return None;
+diff --git a/crates/usage/jackin-usage/src/view/card.rs b/crates/usage/jackin-usage/src/view/card.rs
+index 4d1378576..cd5837920 100644
+--- a/crates/usage/jackin-usage/src/view/card.rs
++++ b/crates/usage/jackin-usage/src/view/card.rs
+@@ -225,8 +225,9 @@ fn note_block(note: &Note, view: &UsageView, ctx: Ctx) -> Vec<Line> {
+     let (name, parts) = note_parts(note, view);
+     let name = text::truncate(&name, SIDE_NAME);
+     let prefix = vec![Span::plain(format!(
+-        "{:SIDE_INDENT$}{name:<SIDE_NAME$} ",
+-        ""
++        "{}{}",
++        " ".repeat(SIDE_INDENT),
++        text::pad(&name, SIDE_NAME)
+     ))];
+     let parts: Vec<Part> = parts
+         .into_iter()
+@@ -240,14 +241,15 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
+         Note::RemainingQuota {
+             label,
+             amount,
++            unit,
+             resets_at,
+             rolled_over,
+             ..
+         } => {
+             let mut parts = vec![if *rolled_over {
+-                format!("{amount} left at fetch")
++                format!("{} left at fetch", text::amount(*amount, *unit))
+             } else {
+-                format!("{amount} left")
++                format!("{} left", text::amount(*amount, *unit))
+             }];
+             if resets_at.is_some() {
+                 parts.push(reset_phrase(*resets_at, view, true));
+diff --git a/crates/usage/jackin-usage/src/view/model.rs b/crates/usage/jackin-usage/src/view/model.rs
+index b7d1988f3..1bea2d04d 100644
+--- a/crates/usage/jackin-usage/src/view/model.rs
++++ b/crates/usage/jackin-usage/src/view/model.rs
+@@ -126,6 +126,7 @@ pub enum Note {
+         key: String,
+         label: String,
+         amount: f64,
++        unit: Unit,
+         resets_at: Option<Timestamp>,
+         rolled_over: bool,
+     },

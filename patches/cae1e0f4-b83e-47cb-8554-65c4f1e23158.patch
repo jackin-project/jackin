@@ -1,0 +1,108 @@
+diff --git a/crates/xtask/src/e2e/redact.rs b/crates/xtask/src/e2e/redact.rs
+index 3d261f6f0..3b102be67 100644
+--- a/crates/xtask/src/e2e/redact.rs
++++ b/crates/xtask/src/e2e/redact.rs
+@@ -5,8 +5,6 @@ use std::sync::Arc;
+ 
+ use jackin_core::Secret;
+ 
+-const NEEDLE_MIN: usize = 16;
+-
+ #[derive(Clone, Debug)]
+ pub struct Redactor {
+     inner: Arc<Inner>,
+@@ -23,14 +21,14 @@ impl Redactor {
+     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Redactor {
+         let mut texts: Vec<String> = Vec::new();
+         for value in values {
+-            if value.len() >= NEEDLE_MIN {
++            if !value.is_empty() {
+                 texts.push(value.to_owned());
+             }
+             if value.matches('.').count() == 2 {
+                 texts.extend(
+                     value
+                         .split('.')
+-                        .filter(|segment| segment.len() >= NEEDLE_MIN)
++                        .filter(|segment| !segment.is_empty())
+                         .map(str::to_owned),
+                 );
+             }
+diff --git a/crates/xtask/tests/e2e/d_secrets.rs b/crates/xtask/tests/e2e/d_secrets.rs
+index abc7ad462..d8913a636 100644
+--- a/crates/xtask/tests/e2e/d_secrets.rs
++++ b/crates/xtask/tests/e2e/d_secrets.rs
+@@ -107,26 +107,25 @@ async fn no_output_channel_carries_a_secret() {
+ }
+ 
+ #[test]
+-fn short_strings_are_not_needles() {
+-    let short = "eyJhbGciOiJSUzI";
+-    let long = "eyJhbGciOiJSUzI1";
+-    assert_eq!(short.len(), 15);
+-    assert_eq!(long.len(), 16);
+-    let redactor = Redactor::new([short, long, "Bearer"]);
++fn short_secrets_are_scrubbed_and_scanned() {
++    let short = "short-secret";
++    let fifteen = "eyJhbGciOiJSUzI";
++    assert_eq!(short.len(), 12);
++    assert_eq!(fifteen.len(), 15);
++    let redactor = Redactor::new([short, fifteen, ""]);
+     assert_eq!(redactor.scrub("a Bearer b"), "a Bearer b");
+-    assert_eq!(
+-        redactor.scrub(&format!("x {short} y")),
+-        format!("x {short} y")
+-    );
+-    assert!(!redactor.scrub(&format!("x {long} y")).contains(long));
+-    let jwt =
+-        Redactor::new([format!("{short}.AAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB").as_str()]);
+-    assert_eq!(
+-        jwt.scrub(short),
+-        short,
+-        "the short header part alone survives"
++    assert!(!redactor.scrub(&format!("x {short} y")).contains(short));
++    assert!(!redactor.scrub(&format!("x {fifteen} y")).contains(fifteen));
++    assert_eq!(redactor.scan(b"clean bytes only"), None);
++    let leak = format!("debug {short}\n");
++    assert_eq!(redactor.scan(leak.as_bytes()), Some(6));
++    let jwt = Redactor::new([format!("{short}.{fifteen}.BBBBBBBBBBBBBBBBBBBB").as_str()]);
++    assert!(
++        !jwt.scrub(short).contains(short),
++        "the short header part is a needle"
+     );
+-    assert!(!jwt.scrub("AAAAAAAAAAAAAAAAAAAA").contains("AAAA"));
++    assert_eq!(jwt.scan(short.as_bytes()), Some(0));
++    assert!(!jwt.scrub(fifteen).contains(fifteen));
+ }
+ 
+ fn codex_home(dir: &Path, text: &str) {
+diff --git a/crates/xtask/tests/e2e/j_supported.rs b/crates/xtask/tests/e2e/j_supported.rs
+index 05d9eb92a..be47626d4 100644
+--- a/crates/xtask/tests/e2e/j_supported.rs
++++ b/crates/xtask/tests/e2e/j_supported.rs
+@@ -222,6 +222,25 @@ fn expect_full_success(id: &str, ran: &Ran) {
+     assert!(ran.stdout.contains("CLEAN PASS"), "{id}");
+ }
+ 
++#[tokio::test]
++async fn a_short_selected_credential_leak_fails_the_run() {
++    let short = "zai-short-key";
++    assert_eq!(short.len(), 13);
++    let scenario = zai_scenario("T09").await;
++    scenario.knobs().leak_in_load_stderr = Some(short.to_owned());
++    let ran = scenario.run_with_env(&[("ZAI_API_KEY", short)]).await;
++    assert_eq!(ran.status_of("J08"), "FAIL", "{}", ran.stdout);
++    assert!(
++        ran.reason_of("J08").contains("needle found"),
++        "{}",
++        ran.stdout
++    );
++    assert!(
++        !ran.stdout.contains(short),
++        "the raw secret is scrubbed from the report"
++    );
++}
++
+ #[test]
+ fn supported_target_resolution_matches_catalog_and_selection_defaults() {
+     let default = E2eTarget::resolve(&E2eArgs::default(), Some(Path::new("/home/test")))

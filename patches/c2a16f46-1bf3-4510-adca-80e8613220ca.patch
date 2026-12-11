@@ -1,0 +1,134 @@
+diff --git a/crates/usage/jackin-usage/src/view/build.rs b/crates/usage/jackin-usage/src/view/build.rs
+index 9ccd93fbb..94bf7698e 100644
+--- a/crates/usage/jackin-usage/src/view/build.rs
++++ b/crates/usage/jackin-usage/src/view/build.rs
+@@ -406,12 +406,6 @@ fn used_of(resource: &Value) -> Option<Used> {
+     if unavailable(resource) {
+         return None;
+     }
+-    if let Some(left) = float(&resource["remaining_fraction"]) {
+-        return Some(Used::Fraction(UsedFraction::new(1.0 - left)));
+-    }
+-    if let Some(left) = float(&resource["remaining_percent"]) {
+-        return Some(Used::Fraction(UsedFraction::new(1.0 - left / 100.0)));
+-    }
+     let scale = scale_of(resource);
+     let limit = float(&resource["limit"])
+         .map(|limit| limit / scale)
+@@ -428,7 +422,15 @@ fn used_of(resource: &Value) -> Option<Used> {
+             },
+             _ => Used::Fraction(UsedFraction::new(used / limit.get())),
+         }),
+-        _ => float(&resource["utilization"]).map(|used| Used::Fraction(UsedFraction::new(used))),
++        _ => {
++            if let Some(left) = float(&resource["remaining_fraction"]) {
++                return Some(Used::Fraction(UsedFraction::new(1.0 - left)));
++            }
++            if let Some(left) = float(&resource["remaining_percent"]) {
++                return Some(Used::Fraction(UsedFraction::new(1.0 - left / 100.0)));
++            }
++            float(&resource["utilization"]).map(|used| Used::Fraction(UsedFraction::new(used)))
++        }
+     }
+ }
+ 
+@@ -852,3 +854,96 @@ fn duplicates(groups: &[ProviderGroup]) -> Vec<Attention> {
+     }
+     entries
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::dashboard::reading::decode;
++    use serde_json::json;
++
++    #[test]
++    fn minimax_boosted_weekly_uses_base_used_over_limit_not_remaining_percent() {
++        let resource = json!({
++            "kind": "consumption",
++            "model": "MiniMax-Text-01",
++            "window": "weekly",
++            "unit": "count",
++            "status": "limited",
++            "limit": 1000.0,
++            "remaining": 750.0,
++            "remaining_percent": 150.0,
++            "base_remaining_percent": 75.0,
++            "boost_permille": 2000,
++            "used": 250.0,
++            "starts_at": 1700000000,
++            "resets_at": 1700604800,
++            "remaining_ms": 604800000,
++        });
++
++        let used = used_of(&resource).expect("should parse");
++        match used {
++            Used::Fraction(frac) => {
++                assert!(
++                    (frac.get() - 0.25).abs() < 0.001,
++                    "expected 0.25, got {}",
++                    frac.get()
++                );
++            }
++            _ => panic!("expected Used::Fraction"),
++        }
++
++        let measure = decode("minimax-text-01/weekly", &resource).expect("dashboard should decode");
++        assert_eq!(measure.unit, "percent");
++        let dash_used = measure.used.expect("dashboard should have used");
++        let dash_limit = measure.limit.expect("dashboard should have limit");
++        assert!(
++            (dash_used / dash_limit - 0.25).abs() < 0.001,
++            "dashboard parity failed"
++        );
++    }
++
++    #[test]
++    fn antigravity_remaining_fraction_only_yields_one_minus_fraction() {
++        let resource = json!({
++            "kind": "quota",
++            "unit": "percent",
++            "remaining_fraction": 0.75,
++            "resets_at": 1700003600,
++            "window_seconds": 18000,
++        });
++
++        let used = used_of(&resource).expect("should parse");
++        match used {
++            Used::Fraction(frac) => {
++                assert!(
++                    (frac.get() - 0.25).abs() < 0.001,
++                    "expected 0.25, got {}",
++                    frac.get()
++                );
++            }
++            _ => panic!("expected Used::Fraction"),
++        }
++    }
++
++    #[test]
++    fn remaining_percent_only_fallback_works() {
++        let resource = json!({
++            "kind": "consumption",
++            "unit": "percent",
++            "remaining_percent": 30.0,
++            "resets_at": 1700003600,
++        });
++
++        let used = used_of(&resource).expect("should parse");
++        match used {
++            Used::Fraction(frac) => {
++                assert!(
++                    (frac.get() - 0.7).abs() < 0.001,
++                    "expected 0.7, got {}",
++                    frac.get()
++                );
++            }
++            _ => panic!("expected Used::Fraction"),
++        }
++    }
++}
+diff --git a/fix.patch b/fix.patch
+new file mode 100644
+index 000000000..e69de29bb

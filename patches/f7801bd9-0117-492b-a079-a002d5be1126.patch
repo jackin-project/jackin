@@ -1,0 +1,1171 @@
+diff --git a/crates/jackin-session/src/attach.rs b/crates/jackin-session/src/attach.rs
+index a93a1a637..72714aea5 100644
+--- a/crates/jackin-session/src/attach.rs
++++ b/crates/jackin-session/src/attach.rs
+@@ -24,11 +24,14 @@ use tokio_util::sync::CancellationToken;
+ 
+ use crate::launch::hooks::{self, HookRun};
+ use crate::launch::{AttachTarget, LaunchEvent, LaunchEvents, LaunchStep, StepResult};
+-use crate::multi_session::{InstanceStop, InstanceStopError, instance_argv};
++use crate::multi_session::{
++    InstanceLockError, InstanceStop, InstanceStopError, KILL_EXIT, instance_argv,
++};
+ use crate::service::{POLL, Session, read_until_cancelled};
+ use crate::state::{EnvReadError, env_file, run_state};
+ 
+ pub const REPAINT_NUDGE: Duration = Duration::from_millis(600);
++const RECORD_POLL: Duration = Duration::from_millis(10);
+ const REQUEST_MODE: jackin_core::FileMode = jackin_core::FileMode(0o600);
+ const ESC: u8 = 0x1b;
+ const BEL: u8 = 0x07;
+@@ -170,6 +173,12 @@ pub enum AttachError {
+ 
+ #[derive(Debug, Error)]
+ pub enum SecondaryAttachError {
++    #[error("another operation on this instance is in progress")]
++    Busy,
++    #[error(transparent)]
++    Fs(#[from] FsError),
++    #[error(transparent)]
++    Path(#[from] PathError),
+     #[error("cancelled after stopping the previous instance")]
+     CancelledAfterStop,
+     #[error("could not confirm whether the previous instance stopped")]
+@@ -178,6 +187,8 @@ pub enum SecondaryAttachError {
+     RecordCleanup(#[source] Box<GatewayError>),
+     #[error("could not confirm whether the replacement terminal opened")]
+     OpenUnconfirmed(#[source] Box<GatewayError>),
++    #[error("the previous instance stopped, but the replacement did not record its identity")]
++    RecordMissing(#[source] Box<GatewayError>),
+     #[error("the previous instance stopped, but the replacement terminal could not be opened")]
+     OpenFailedAfterStop(#[source] Box<GatewayError>),
+ }
+@@ -539,6 +550,26 @@ impl Session {
+         })
+     }
+ 
++    async fn instance_lock(
++        &self,
++        sandbox: &SandboxName,
++        agent: Agent,
++    ) -> Result<FileLock, AttachError> {
++        let failed = |failure| AttachError::Secondary {
++            sandbox: sandbox.clone(),
++            agent,
++            gateway: self.gateway_name().clone(),
++            failure,
++        };
++        self.lock_instance(sandbox, agent)
++            .await
++            .map_err(|error| match error {
++                InstanceLockError::Busy => failed(SecondaryAttachError::Busy),
++                InstanceLockError::Fs(error) => failed(SecondaryAttachError::Fs(error)),
++                InstanceLockError::Path(error) => failed(SecondaryAttachError::Path(error)),
++            })
++    }
++
+     async fn attach_secondary(
+         &self,
+         view: &SandboxView,
+@@ -548,6 +579,7 @@ impl Session {
+         progress: &AttachProgress,
+     ) -> Result<AttachedTerminal, AttachError> {
+         let sandbox = &view.name;
++        let held = self.instance_lock(sandbox, agent).await?;
+         let gateway = self.deps.gateway.as_ref();
+         let mut env = self.attach_env(view, cancel).await?;
+         env.insert(
+@@ -613,26 +645,119 @@ impl Session {
+         }
+         check_cancel()?;
+         progress.mark_secondary_dispatch();
+-        let session = self
++        let settle = CancellationToken::new();
++        let opened = self
+             .instance_deadline(
+                 GatewayOp::Terminal,
+-                gateway.open_terminal(&request, &CancellationToken::new()),
++                gateway.open_terminal(&request, &settle),
+             )
+-            .await
+-            .map_err(|cause| {
++            .await;
++        let session = match opened {
++            Ok(session) => session,
++            Err(cause) => {
+                 if cause.outcome_unknown() {
+-                    return failed(SecondaryAttachError::OpenUnconfirmed(Box::new(cause)));
++                    if self
++                        .await_instance_record(sandbox, agent, &settle)
++                        .await
++                        .is_ok()
++                    {
++                        drop(self.kill_instance(view, agent, &settle, || {}).await);
++                    }
++                    return Err(failed(SecondaryAttachError::OpenUnconfirmed(Box::new(
++                        cause,
++                    ))));
+                 }
+-                open_failed(cause)
+-            })?;
+-        check_cancel()?;
+-        Ok(AttachedTerminal {
+-            session,
+-            gateway: Arc::clone(&self.deps.gateway),
+-            sandbox: sandbox.clone(),
+-            supervisor,
+-            held: Vec::new(),
+-        })
++                return Err(open_failed(cause));
++            }
++        };
++        let recorded = self.await_instance_record(sandbox, agent, &settle).await;
++        match recorded {
++            Ok(()) => {
++                check_cancel()?;
++                Ok(AttachedTerminal {
++                    session,
++                    gateway: Arc::clone(&self.deps.gateway),
++                    sandbox: sandbox.clone(),
++                    supervisor,
++                    held: Vec::new(),
++                })
++            }
++            Err(cause) => {
++                self.settle_replacement(view.clone(), agent, session, held);
++                check_cancel()?;
++                Err(failed(SecondaryAttachError::RecordMissing(Box::new(cause))))
++            }
++        }
++    }
++
++    fn settle_replacement(
++        &self,
++        view: SandboxView,
++        agent: Agent,
++        mut session: TerminalSession,
++        held: FileLock,
++    ) {
++        let session_handle = self.clone();
++        tokio::spawn(async move {
++            let _held = held;
++            let cancel = CancellationToken::new();
++            let mut events = true;
++            loop {
++                tokio::select! {
++                    biased;
++                    () = tokio::time::sleep(RECORD_POLL) => {
++                        let recorded = session_handle
++                            .instance_recorded(&view.name, agent, &cancel)
++                            .await
++                            .unwrap_or(false);
++                        if recorded {
++                            drop(
++                                session_handle
++                                    .kill_instance(&view, agent, &cancel, || {})
++                                    .await,
++                            );
++                            return;
++                        }
++                    }
++                    event = session.next_event(), if events => match event {
++                        Some(TerminalEvent::Exited(_)) => return,
++                        None => events = false,
++                        Some(_) => {}
++                    },
++                }
++            }
++        });
++    }
++
++    async fn await_instance_record(
++        &self,
++        sandbox: &SandboxName,
++        agent: Agent,
++        cancel: &CancellationToken,
++    ) -> Result<(), GatewayError> {
++        let wait = async {
++            loop {
++                if self.instance_recorded(sandbox, agent, cancel).await? {
++                    return Ok(());
++                }
++                tokio::time::sleep(RECORD_POLL).await;
++            }
++        };
++        tokio::select! {
++            biased;
++            () = cancel.cancelled() => Err(GatewayError::Cancelled {
++                op: GatewayOp::ReadFiles,
++                group: None,
++            }),
++            reached = tokio::time::timeout(KILL_EXIT, wait) => match reached {
++                Ok(result) => result,
++                Err(_) => Err(GatewayError::Timeout {
++                    op: GatewayOp::ReadFiles,
++                    after: KILL_EXIT,
++                    group: None,
++                }),
++            },
++        }
+     }
+ 
+     async fn attach_env(
+diff --git a/crates/jackin-session/src/multi_session.rs b/crates/jackin-session/src/multi_session.rs
+index 4375172db..1dba4e615 100644
+--- a/crates/jackin-session/src/multi_session.rs
++++ b/crates/jackin-session/src/multi_session.rs
+@@ -3,11 +3,12 @@
+ 
+ use std::collections::BTreeMap;
+ use std::future::Future;
++use std::path::Path;
+ use std::time::Duration;
+ 
+ use jackin_core::{
+-    Agent, AgentInstance, AgentInstances, SandboxLabels, SandboxName, SandboxPath, TerminalText,
+-    plain,
++    Agent, AgentInstance, AgentInstances, FileLock, FsError, HostPath, PathError, SandboxLabels,
++    SandboxName, SandboxPath, TerminalText, plain,
+ };
+ use jackin_openshell::{
+     GatewayError, GatewayOp, Missing, ProgramOutcome, ProgramRun, ProgramStdin, SandboxView,
+@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
+ use crate::service::{Located, Session, read_until_cancelled};
+ 
+ const KILL_POLL: Duration = Duration::from_millis(100);
+-const KILL_EXIT: Duration = Duration::from_secs(30);
++pub(crate) const KILL_EXIT: Duration = Duration::from_secs(30);
+ 
+ const INSTANCE_WRAPPER: &str = r#"token=''
+ for candidate in /usr/bin/ps /bin/ps; do
+@@ -128,6 +129,25 @@ pub enum IntegrateError {
+     Conflict { branch: String },
+     #[error("agent {} is not in this sandbox", plain(.agent))]
+     UnknownAgent { agent: String },
++    #[error(
++        "another operation on {} in sandbox {sandbox} is in progress; retry after it finishes",
++        .agent.as_str()
++    )]
++    Busy { sandbox: SandboxName, agent: Agent },
++    #[error(transparent)]
++    Fs(#[from] FsError),
++    #[error(transparent)]
++    Path(#[from] PathError),
++}
++
++#[derive(Debug, Error)]
++pub(crate) enum InstanceLockError {
++    #[error("another operation on this instance is in progress")]
++    Busy,
++    #[error(transparent)]
++    Fs(#[from] FsError),
++    #[error(transparent)]
++    Path(#[from] PathError),
+ }
+ 
+ impl From<AgentNamesError> for IntegrateError {
+@@ -149,7 +169,7 @@ fn invalid_instance_identity() -> GatewayError {
+     }
+ }
+ 
+-fn instance_record(agent: Agent) -> SandboxPath {
++pub(crate) fn instance_record(agent: Agent) -> SandboxPath {
+     SandboxPath::parse(&format!(
+         "/sandbox/.jackin/run/{}/instance.pid",
+         agent.as_str()
+@@ -503,6 +523,19 @@ impl Session {
+         parse_instance_identity(held).map(Some)
+     }
+ 
++    pub(crate) async fn instance_recorded(
++        &self,
++        sandbox: &SandboxName,
++        agent: Agent,
++        cancel: &CancellationToken,
++    ) -> Result<bool, GatewayError> {
++        let record = instance_record(agent);
++        Ok(self
++            .read_instance_identity(sandbox, &record, cancel)
++            .await?
++            .is_some())
++    }
++
+     pub(crate) async fn kill_instance(
+         &self,
+         view: &SandboxView,
+@@ -731,6 +764,26 @@ impl Session {
+             .await
+     }
+ 
++    pub(crate) async fn lock_instance(
++        &self,
++        sandbox: &SandboxName,
++        agent: Agent,
++    ) -> Result<FileLock, InstanceLockError> {
++        let fs = self.deps.host.fs.as_ref();
++        fs.create_private_dir_all(&self.deps.cache_dir).await?;
++        let file = format!(
++            "instance-{}-{sandbox}-{}.lock",
++            self.gateway_name().as_str(),
++            agent.as_str()
++        );
++        let path = HostPath::resolve(Path::new(&file), &self.deps.cache_dir)?;
++        match fs.lock(&path).await {
++            Ok(lock) => Ok(lock),
++            Err(FsError::LockHeld(_)) => Err(InstanceLockError::Busy),
++            Err(error) => Err(InstanceLockError::Fs(error)),
++        }
++    }
++
+     pub async fn stop_instance(
+         &self,
+         sandbox: &SandboxName,
+@@ -744,6 +797,17 @@ impl Session {
+                 agent: agent.as_str().to_owned(),
+             });
+         }
++        let _held = self
++            .lock_instance(sandbox, agent)
++            .await
++            .map_err(|error| match error {
++                InstanceLockError::Busy => IntegrateError::Busy {
++                    sandbox: sandbox.clone(),
++                    agent,
++                },
++                InstanceLockError::Fs(error) => IntegrateError::Fs(error),
++                InstanceLockError::Path(error) => IntegrateError::Path(error),
++            })?;
+         self.kill_instance(&view, agent, cancel, || {})
+             .await
+             .map(drop)
+diff --git a/crates/jackin-session/tests/launch/instance_identity.rs b/crates/jackin-session/tests/launch/instance_identity.rs
+index 3a45a57c9..b97445d88 100644
+--- a/crates/jackin-session/tests/launch/instance_identity.rs
++++ b/crates/jackin-session/tests/launch/instance_identity.rs
+@@ -2,13 +2,14 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use std::num::NonZeroU16;
++use std::os::unix::fs::PermissionsExt;
+ use std::time::Duration;
+ 
+ use jackin_core::{
+     Account, AccountName, Agent, AgentInstance, AgentInstances, ConfigEdit, CredentialSource,
+     EnvName, FileMode, HostPath, Provider, SandboxPath, Sha256, sandbox_layout,
+ };
+-use jackin_openshell::{GatewayError, TermSize};
++use jackin_openshell::{GatewayError, GatewayOp, TermSize};
+ use jackin_session::{
+     AgentNamesError, AttachError, AttachRequest, IntegrateError, LaunchError, LaunchRequest,
+     SecondaryAttachError, plan_launch,
+@@ -104,6 +105,11 @@ async fn nonlexical_lead_attach_routes_main_and_secondary_terminal_contexts() ->
+         let request = rig.request(31)?.instances(members(Agent::ClaudeCode)?);
+         let target = ready(run(&rig, request).await?)?;
+         let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
++        let shims = handle.root().join("bin");
++        std::fs::create_dir_all(&shims)?;
++        let codex = shims.join("codex");
++        std::fs::write(&codex, b"#!/bin/sh\nexec cat\n")?;
++        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755))?;
+         let mut owner = AttachRequest::owner(target.clone(), size()?);
+         owner.agent = Some(Agent::ClaudeCode);
+         let mut lead = rig
+@@ -143,7 +149,7 @@ async fn nonlexical_lead_attach_routes_main_and_secondary_terminal_contexts() ->
+             .input(b"printf secondary-input\n".to_vec())
+             .await?;
+         assert_eq!(handle.main_input(), b"lead-identity-input");
+-        secondary.detach().await?;
++        drop(secondary);
+         lead.detach().await?;
+         let mut absent = AttachRequest::owner(target, size()?);
+         absent.agent = Some(Agent::GrokBuild);
+@@ -161,6 +167,324 @@ async fn nonlexical_lead_attach_routes_main_and_secondary_terminal_contexts() ->
+     .await
+ }
+ 
++fn attach_variant(error: &AttachError) -> &'static str {
++    match error {
++        AttachError::Gateway(_) => "Gateway",
++        AttachError::NotFound(_) => "NotFound",
++        AttachError::NotManaged(_) => "NotManaged",
++        AttachError::MainProcessEnded { .. } => "MainProcessEnded",
++        AttachError::EnvFile { .. } => "EnvFile",
++        AttachError::Secondary { failure, .. } => match failure {
++            SecondaryAttachError::Busy => "Secondary::Busy",
++            SecondaryAttachError::Fs(_) => "Secondary::Fs",
++            SecondaryAttachError::Path(_) => "Secondary::Path",
++            SecondaryAttachError::CancelledAfterStop => "Secondary::CancelledAfterStop",
++            SecondaryAttachError::StopUnconfirmed(_) => "Secondary::StopUnconfirmed",
++            SecondaryAttachError::RecordCleanup(_) => "Secondary::RecordCleanup",
++            SecondaryAttachError::OpenUnconfirmed(_) => "Secondary::OpenUnconfirmed",
++            SecondaryAttachError::RecordMissing(_) => "Secondary::RecordMissing",
++            SecondaryAttachError::OpenFailedAfterStop(_) => "Secondary::OpenFailedAfterStop",
++        },
++    }
++}
++
++fn integrate_variant(error: &IntegrateError) -> &'static str {
++    match error {
++        IntegrateError::Gateway(_) => "Gateway",
++        IntegrateError::NotManaged(_) => "NotManaged",
++        IntegrateError::Conflict { .. } => "Conflict",
++        IntegrateError::UnknownAgent { .. } => "UnknownAgent",
++        IntegrateError::Busy { .. } => "Busy",
++        IntegrateError::Fs(_) => "Fs",
++        IntegrateError::Path(_) => "Path",
++    }
++}
++
++#[tokio::test]
++async fn a_second_secondary_attach_and_a_stop_are_refused_until_the_replacement_records_itself()
++-> TestResult {
++    guard(async {
++        let rig = configured().await?;
++        let request = rig.request(53)?.instances(members(Agent::ClaudeCode)?);
++        let target = ready(run(&rig, request).await?)?;
++        let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
++        let live = LiveInstance::spawn()?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        let stopped = live.record().await?;
++        std::fs::write(&record, &stopped)?;
++        for (program, code) in [("/usr/bin/kill", 0), ("/usr/bin/ps", 1)] {
++            rig.gateway().script_program(
++                &SandboxPath::from_static(program),
++                ProgramScript {
++                    exit_code: code,
++                    stdout: Vec::new(),
++                    stderr: Vec::new(),
++                },
++            );
++        }
++        let stop = Trigger::Program(SandboxPath::from_static("/bin/sh"));
++        let exec = Trigger::Exec;
++        for trigger in [stop.clone(), exec.clone()] {
++            rig.gateway().inject(Fault::HoldAt { trigger });
++        }
++        let mut request = AttachRequest::owner(target.clone(), size()?);
++        request.agent = Some(Agent::Codex);
++
++        let first = {
++            let session = rig.world.session.clone();
++            let request = request.clone();
++            tokio::spawn(async move { session.attach(request, &CancellationToken::new()).await })
++        };
++        assert!(rig.gateway().until_held(&stop).await);
++
++        let refused = tokio::time::timeout(
++            Duration::from_secs(20),
++            rig.world
++                .session
++                .attach(request.clone(), &CancellationToken::new()),
++        )
++        .await
++        .expect("the second attach did not answer");
++        match &refused {
++            Err(AttachError::Secondary {
++                sandbox,
++                agent,
++                gateway,
++                failure: SecondaryAttachError::Busy,
++            }) => {
++                assert_eq!(sandbox, &target.sandbox);
++                assert_eq!(*agent, Agent::Codex);
++                assert_eq!(gateway, rig.world.session.gateway_name());
++            }
++            other => panic!(
++                "expected a busy secondary attach, saw {}",
++                other.as_ref().err().map_or("Ok", attach_variant)
++            ),
++        }
++
++        let stopped_while_attached = tokio::time::timeout(
++            Duration::from_secs(20),
++            rig.world.session.stop_instance(
++                &target.sandbox,
++                Agent::Codex,
++                &CancellationToken::new(),
++            ),
++        )
++        .await
++        .expect("the stop did not answer");
++        match &stopped_while_attached {
++            Err(IntegrateError::Busy { sandbox, agent }) => {
++                assert_eq!(sandbox, &target.sandbox);
++                assert_eq!(*agent, Agent::Codex);
++            }
++            other => panic!(
++                "expected a busy stop, saw {}",
++                other.as_ref().err().map_or("Ok", integrate_variant)
++            ),
++        }
++        assert!(handle.shells().is_empty());
++
++        assert!(rig.gateway().release(&stop));
++        assert!(rig.gateway().until_held(&exec).await);
++        assert!(
++            !record.exists(),
++            "the replacement recorded itself too early"
++        );
++        let reads = rig.gateway().calls(GatewayOp::ReadFiles);
++        let waited = tokio::time::timeout(Duration::from_secs(10), async {
++            while rig.gateway().calls(GatewayOp::ReadFiles) == reads {
++                tokio::time::sleep(Duration::from_millis(1)).await;
++            }
++        })
++        .await;
++        assert!(
++            waited.is_ok(),
++            "the attach returned without waiting for the replacement record"
++        );
++        assert!(
++            !first.is_finished(),
++            "the attach returned before the replacement recorded its identity"
++        );
++        assert!(rig.gateway().release(&exec));
++
++        let attached = first.await??;
++        assert_eq!(handle.shells().len(), 1);
++        let replacement = std::fs::read_to_string(&record)?;
++        assert_ne!(replacement, stopped);
++        assert!(!replacement.trim().is_empty());
++
++        let reattached = rig
++            .world
++            .session
++            .attach(request, &CancellationToken::new())
++            .await?;
++        assert_eq!(handle.shells().len(), 2);
++        drop(attached);
++        drop(reattached);
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_cancelled_secondary_attach_settles_the_replacement_before_it_releases_the_instance()
++-> TestResult {
++    guard(async {
++        let rig = configured().await?;
++        let request = rig.request(54)?.instances(members(Agent::ClaudeCode)?);
++        let target = ready(run(&rig, request).await?)?;
++        let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
++        let live = LiveInstance::spawn()?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        std::fs::write(&record, live.record().await?)?;
++        script_secondary_stop(&rig);
++        let exec = Trigger::Exec;
++        rig.gateway().inject(Fault::HoldAt {
++            trigger: exec.clone(),
++        });
++        let mut request = AttachRequest::owner(target.clone(), size()?);
++        request.agent = Some(Agent::Codex);
++        let cancel = CancellationToken::new();
++        let mut first = {
++            let session = rig.world.session.clone();
++            let request = request.clone();
++            let cancel = cancel.clone();
++            tokio::spawn(async move { session.attach(request, &cancel).await })
++        };
++        assert!(rig.gateway().until_held(&exec).await);
++        cancel.cancel();
++        let stalling = tokio::time::timeout(Duration::from_secs(1), &mut first).await;
++        assert!(
++            stalling.is_err(),
++            "the cancelled attach released the instance before the replacement settled"
++        );
++        assert!(
++            !record.exists(),
++            "the replacement recorded itself too early"
++        );
++        assert!(rig.gateway().release(&exec));
++
++        let result = first.await?;
++        match &result {
++            Err(AttachError::Secondary {
++                sandbox,
++                agent: Agent::Codex,
++                failure: SecondaryAttachError::CancelledAfterStop,
++                ..
++            }) => assert_eq!(sandbox, &target.sandbox),
++            other => panic!(
++                "expected a cancelled secondary attach, saw {}",
++                other.as_ref().err().map_or("Ok", attach_variant)
++            ),
++        }
++        assert!(record.exists(), "the settled replacement left no record");
++
++        rig.world
++            .session
++            .stop_instance(&target.sandbox, Agent::Codex, &CancellationToken::new())
++            .await?;
++        assert!(!record.exists());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn a_failed_record_wait_settles_the_replacement_before_it_releases_the_instance() -> TestResult
++{
++    guard(async {
++        let rig = configured().await?;
++        let request = rig.request(55)?.instances(members(Agent::ClaudeCode)?);
++        let target = ready(run(&rig, request).await?)?;
++        let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
++        let live = LiveInstance::spawn()?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        std::fs::write(&record, live.record().await?)?;
++        script_secondary_stop(&rig);
++        let exec = Trigger::Exec;
++        rig.gateway().inject(Fault::HoldAt {
++            trigger: exec.clone(),
++        });
++        let mut request = AttachRequest::owner(target.clone(), size()?);
++        request.agent = Some(Agent::Codex);
++        let first = {
++            let session = rig.world.session.clone();
++            let request = request.clone();
++            tokio::spawn(async move { session.attach(request, &CancellationToken::new()).await })
++        };
++        assert!(rig.gateway().until_held(&exec).await);
++        rig.gateway().inject(Fault::FailNext {
++            op: GatewayOp::ReadFiles,
++            error: GatewayError::Protocol {
++                message: "injected record read".to_owned(),
++            },
++        });
++
++        let result = first.await?;
++        match &result {
++            Err(AttachError::Secondary {
++                sandbox,
++                agent: Agent::Codex,
++                failure: SecondaryAttachError::RecordMissing(_),
++                ..
++            }) => assert_eq!(sandbox, &target.sandbox),
++            other => panic!(
++                "expected a missing instance record, saw {}",
++                other.as_ref().err().map_or("Ok", attach_variant)
++            ),
++        }
++
++        let while_gated = rig
++            .world
++            .session
++            .stop_instance(&target.sandbox, Agent::Codex, &CancellationToken::new())
++            .await;
++        match &while_gated {
++            Err(IntegrateError::Busy { sandbox, agent }) => {
++                assert_eq!(sandbox, &target.sandbox);
++                assert_eq!(*agent, Agent::Codex);
++            }
++            other => panic!(
++                "expected the settlement to hold the instance, saw {}",
++                other.as_ref().err().map_or("Ok", integrate_variant)
++            ),
++        }
++
++        assert!(rig.gateway().release(&exec));
++        let settled = tokio::time::timeout(Duration::from_secs(10), async {
++            loop {
++                match rig
++                    .world
++                    .session
++                    .stop_instance(&target.sandbox, Agent::Codex, &CancellationToken::new())
++                    .await
++                {
++                    Err(IntegrateError::Busy { .. }) => {
++                        tokio::time::sleep(Duration::from_millis(10)).await;
++                    }
++                    other => return other,
++                }
++            }
++        })
++        .await
++        .expect("the replacement settlement did not finish");
++        settled?;
++        assert!(
++            !record.exists(),
++            "the settled replacement left its record after the stop"
++        );
++        let reattached = rig
++            .world
++            .session
++            .attach(request, &CancellationToken::new())
++            .await?;
++        assert_eq!(handle.shells().len(), 2);
++        drop(reattached);
++        Ok(())
++    })
++    .await
++}
++
+ async fn align_non_agents_gateway_labels(
+     rig: &Rig,
+     handle: &SandboxHandle,
+@@ -821,10 +1145,11 @@ async fn a_cancelled_attach_stops_the_pre_attach_kill_at_once() -> TestResult {
+         let refused = rig.world.session.attach(request, &cancel).await;
+         assert!(
+             matches!(
+-                refused,
++                &refused,
+                 Err(AttachError::Gateway(GatewayError::Cancelled { .. }))
+             ),
+-            "{refused:?}"
++            "{}",
++            refused.as_ref().err().map_or("Ok", attach_variant)
+         );
+         assert!(handle.shells().is_empty());
+         assert!(
+@@ -845,10 +1170,9 @@ async fn secondary_attach_stops_the_detached_instance_and_carries_the_launch_env
+         let target = ready(run(&rig, request).await?)?;
+         let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
+         let live = LiveInstance::spawn()?;
+-        std::fs::write(
+-            handle.root().join(".jackin/run/codex/instance.pid"),
+-            live.record().await?,
+-        )?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        let stopped = live.record().await?;
++        std::fs::write(&record, &stopped)?;
+         rig.gateway().script_program(
+             &SandboxPath::from_static("/usr/bin/kill"),
+             ProgramScript {
+@@ -882,12 +1206,9 @@ async fn secondary_attach_stops_the_detached_instance_and_carries_the_launch_env
+         let queries = identity_queries(&handle);
+         assert_eq!(queries.len(), 1, "{queries:?}");
+         assert!(queries[0].iter().any(|arg| arg == &pid), "{queries:?}");
+-        assert!(
+-            !handle
+-                .root()
+-                .join(".jackin/run/codex/instance.pid")
+-                .exists()
+-        );
++        let replacement = std::fs::read_to_string(&record)?;
++        assert_ne!(replacement, stopped);
++        assert!(!replacement.trim().is_empty());
+         let shells = handle.shells();
+         assert_eq!(shells.len(), 1);
+         assert_eq!(
+@@ -936,7 +1257,11 @@ async fn secondary_attach_refuses_when_the_detached_instance_cannot_be_stopped()
+             .session
+             .attach(request, &CancellationToken::new())
+             .await;
+-        assert!(refused.is_err(), "{refused:?}");
++        assert!(
++            refused.is_err(),
++            "{}",
++            refused.as_ref().err().map_or("Ok", attach_variant)
++        );
+         assert!(handle.shells().is_empty());
+         assert!(
+             handle
+@@ -979,7 +1304,11 @@ async fn secondary_attach_waits_for_the_detached_instance_to_exit_before_the_rep
+             .session
+             .attach(request, &CancellationToken::new())
+             .await;
+-        assert!(refused.is_err(), "{refused:?}");
++        assert!(
++            refused.is_err(),
++            "{}",
++            refused.as_ref().err().map_or("Ok", attach_variant)
++        );
+         assert!(handle.shells().is_empty());
+         let probed = handle.runs(&SandboxPath::from_static("/usr/bin/ps"));
+         assert!(probed.len() > 1, "{probed:?}");
+@@ -996,10 +1325,9 @@ async fn secondary_attach_refuses_to_signal_a_stale_instance_identity() -> TestR
+         let target = ready(run(&rig, request).await?)?;
+         let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
+         let pid = stale_pid()?;
+-        std::fs::write(
+-            handle.root().join(".jackin/run/codex/instance.pid"),
+-            format!("{pid} retired"),
+-        )?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        let stale = format!("{pid} retired");
++        std::fs::write(&record, &stale)?;
+         let mut request = AttachRequest::owner(target.clone(), size()?);
+         request.agent = Some(Agent::Codex);
+         rig.world
+@@ -1014,12 +1342,9 @@ async fn secondary_attach_refuses_to_signal_a_stale_instance_identity() -> TestR
+             queries[0].iter().any(|arg| arg == &pid.to_string()),
+             "{queries:?}"
+         );
+-        assert!(
+-            !handle
+-                .root()
+-                .join(".jackin/run/codex/instance.pid")
+-                .exists()
+-        );
++        let replacement = std::fs::read_to_string(&record)?;
++        assert_ne!(replacement, stale);
++        assert!(!replacement.trim().is_empty());
+         Ok(())
+     })
+     .await
+@@ -1034,10 +1359,9 @@ async fn secondary_attach_refuses_to_signal_a_reused_instance_identity() -> Test
+         let handle = rig.gateway().sandbox(&target.sandbox).ok_or("sandbox")?;
+         let mut taken = LiveInstance::spawn()?;
+         let mut sibling = LiveInstance::spawn()?;
+-        std::fs::write(
+-            handle.root().join(".jackin/run/codex/instance.pid"),
+-            format!("{} retired", taken.pid()),
+-        )?;
++        let record = handle.root().join(".jackin/run/codex/instance.pid");
++        let reused = format!("{} retired", taken.pid());
++        std::fs::write(&record, &reused)?;
+         let mut request = AttachRequest::owner(target.clone(), size()?);
+         request.agent = Some(Agent::Codex);
+         rig.world
+@@ -1051,12 +1375,9 @@ async fn secondary_attach_refuses_to_signal_a_reused_instance_identity() -> Test
+             "the process that took the pid was signalled"
+         );
+         assert!(sibling.running(), "a sibling process was signalled");
+-        assert!(
+-            !handle
+-                .root()
+-                .join(".jackin/run/codex/instance.pid")
+-                .exists()
+-        );
++        let replacement = std::fs::read_to_string(&record)?;
++        assert_ne!(replacement, reused);
++        assert!(!replacement.trim().is_empty());
+         Ok(())
+     })
+     .await
+@@ -1079,11 +1400,12 @@ async fn secondary_attach_refuses_a_record_that_names_no_process() -> TestResult
+             .await;
+         assert!(
+             matches!(
+-                refused,
+-                Err(AttachError::Gateway(GatewayError::Protocol { ref message }))
++                &refused,
++                Err(AttachError::Gateway(GatewayError::Protocol { message }))
+                     if message.contains("not a process")
+             ),
+-            "{refused:?}"
++            "{}",
++            refused.as_ref().err().map_or("Ok", attach_variant)
+         );
+         let signalled = handle.runs(&SandboxPath::from_static("/usr/bin/kill"));
+         assert!(signalled.is_empty(), "{signalled:?}");
+@@ -1157,7 +1479,8 @@ async fn secondary_attach_settles_a_sent_stop_when_cancelled_before_opening() ->
+                 failure: SecondaryAttachError::CancelledAfterStop,
+                 ..
+             }) if *sandbox == target.sandbox),
+-            "{result:?}"
++            "{}",
++            result.as_ref().err().map_or("Ok", attach_variant)
+         );
+         assert!(!record.exists());
+         assert!(handle.shells().is_empty());
+@@ -1166,7 +1489,7 @@ async fn secondary_attach_settles_a_sent_stop_when_cancelled_before_opening() ->
+             .session
+             .attach(request, &CancellationToken::new())
+             .await?;
+-        attached.detach().await?;
++        drop(attached);
+         assert_eq!(handle.shells().len(), 1);
+         Ok(())
+     })
+@@ -1194,7 +1517,8 @@ async fn secondary_attach_checks_the_launch_environment_before_stopping() -> Tes
+ 
+         assert!(
+             matches!(&result, Err(AttachError::EnvFile { sandbox, .. }) if *sandbox == target.sandbox),
+-            "{result:?}"
++            "{}",
++            result.as_ref().err().map_or("Ok", attach_variant)
+         );
+         assert_eq!(std::fs::read_to_string(&record)?, identity);
+         assert!(handle.shells().is_empty());
+diff --git a/crates/jackin-testkit/src/gateway.rs b/crates/jackin-testkit/src/gateway.rs
+index 6542cee4c..27aa3fc2e 100644
+--- a/crates/jackin-testkit/src/gateway.rs
++++ b/crates/jackin-testkit/src/gateway.rs
+@@ -79,6 +79,7 @@ pub enum Trigger {
+     Op(GatewayOp),
+     Write(SandboxPath),
+     Program(SandboxPath),
++    Exec,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq)]
+@@ -1133,7 +1134,16 @@ impl Gateway for FakeGateway {
+                     return Err(GatewayError::NotReady { phase });
+                 }
+                 let host = exec::workdir_path(&cell, workdir.as_str()).map_err(protocol)?;
+-                terminal::spawn_shell(&cell, request.kind.clone(), host, request.size)
++                let gate = if matches!(request.kind, TerminalKind::Exec { .. }) {
++                    let gate = self.registry().arrive_exec();
++                    if gate.is_some() {
++                        self.holds_changed.notify_waiters();
++                    }
++                    gate
++                } else {
++                    None
++                };
++                terminal::spawn_shell(&cell, request.kind.clone(), host, request.size, gate)
+             }
+         }
+     }
+diff --git a/crates/jackin-testkit/src/gateway/exec.rs b/crates/jackin-testkit/src/gateway/exec.rs
+index 315ef621a..c3e017067 100644
+--- a/crates/jackin-testkit/src/gateway/exec.rs
++++ b/crates/jackin-testkit/src/gateway/exec.rs
+@@ -34,7 +34,7 @@ fn is_name_byte(byte: u8) -> bool {
+     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+ }
+ 
+-fn map_argument(root: &Path, argument: &str) -> String {
++pub(super) fn map_argument(root: &Path, argument: &str) -> String {
+     let bytes = argument.as_bytes();
+     let target = root.to_string_lossy();
+     let mut mapped = String::with_capacity(argument.len());
+diff --git a/crates/jackin-testkit/src/gateway/state.rs b/crates/jackin-testkit/src/gateway/state.rs
+index a9cacc8b2..5b675d18d 100644
+--- a/crates/jackin-testkit/src/gateway/state.rs
++++ b/crates/jackin-testkit/src/gateway/state.rs
+@@ -198,6 +198,14 @@ impl Registry {
+         Some(Arc::clone(&hold.gate))
+     }
+ 
++    pub(super) fn arrive_exec(&mut self) -> Option<Arc<Gate>> {
++        let hold = self.holds.iter().find(|hold| {
++            !hold.gate.reached.load(Ordering::SeqCst) && hold.trigger == Trigger::Exec
++        })?;
++        hold.gate.reached.store(true, Ordering::SeqCst);
++        Some(Arc::clone(&hold.gate))
++    }
++
+     pub(super) fn release(&mut self, trigger: &Trigger) -> bool {
+         let Some(index) = self.holds.iter().position(|hold| hold.trigger == *trigger) else {
+             return false;
+diff --git a/crates/jackin-testkit/src/gateway/terminal.rs b/crates/jackin-testkit/src/gateway/terminal.rs
+index 11ca54520..5662f710d 100644
+--- a/crates/jackin-testkit/src/gateway/terminal.rs
++++ b/crates/jackin-testkit/src/gateway/terminal.rs
+@@ -12,14 +12,15 @@ use jackin_openshell::{
+     TerminalKind, TerminalSession,
+ };
+ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+-use tokio::process::Child;
++use tokio::process::{Child, Command};
+ use tokio::sync::mpsc::UnboundedReceiver;
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::ShellWitness;
++use super::exec::map_argument;
+ use super::main_process::Seat;
+-use super::state::Cell;
+-use crate::exec::{HostProgram, status_of};
++use super::state::{Cell, Gate};
++use crate::exec::{HostProgram, SANDBOX_PATH, status_of};
+ use crate::sync::locked;
+ 
+ const CAPACITY: usize = 256;
+@@ -106,27 +107,46 @@ pub(super) fn spawn_shell(
+     kind: TerminalKind,
+     workdir: PathBuf,
+     size: TermSize,
++    gate: Option<Arc<Gate>>,
+ ) -> Result<TerminalSession, GatewayError> {
+-    let (sandbox_workdir, env) = match kind.clone() {
+-        TerminalKind::Shell { workdir, env } => (workdir, env),
+-        TerminalKind::Exec { workdir, env, .. } => (workdir, env),
++    let (sandbox_workdir, env, argv) = match kind.clone() {
++        TerminalKind::Shell { workdir, env } => (workdir, env, Vec::new()),
++        TerminalKind::Exec { workdir, env, argv } => (workdir, env, argv),
+         TerminalKind::MainProcess { .. } => {
+             return Err(GatewayError::Protocol {
+                 message: "the fake attached the main process as a shell".to_owned(),
+             });
+         }
+     };
+-    let mut command = HostProgram::Shell.command();
++    let root = cell.root();
++    let path = if argv.is_empty() {
++        SANDBOX_PATH.to_owned()
++    } else {
++        format!("{}:/usr/bin:/bin", root.join("bin").display())
++    };
++    let mut command = match argv.split_first() {
++        Some((program, arguments)) => {
++            let mut command = Command::new(map_argument(&root, program));
++            command.args(arguments.iter().map(|arg| map_argument(&root, arg)));
++            command
++        }
++        None => HostProgram::Shell.command(),
++    };
+     command
++        .env_clear()
++        .env("PATH", path)
+         .current_dir(workdir)
+         .envs(env.iter().map(|(name, value)| (name.as_str(), value)))
+         .kill_on_drop(true)
+         .stdin(Stdio::piped())
+         .stdout(Stdio::piped())
+         .stderr(Stdio::piped());
+-    let child = command.spawn().map_err(|error| GatewayError::Protocol {
+-        message: format!("the fake cannot start /bin/sh: {error}"),
+-    })?;
++    let child = match gate {
++        Some(_) => None,
++        None => Some(command.spawn().map_err(|error| GatewayError::Protocol {
++            message: format!("the fake cannot start /bin/sh: {error}"),
++        })?),
++    };
+     let (session, driver) = TerminalSession::pair(CAPACITY, kind);
+     let witness = Arc::new(Mutex::new(ShellWitness {
+         workdir: sandbox_workdir,
+@@ -136,7 +156,14 @@ pub(super) fn spawn_shell(
+         closed: false,
+     }));
+     cell.state().shells.push(Arc::clone(&witness));
+-    tokio::spawn(pump_shell(cell.closed.clone(), child, driver, witness));
++    tokio::spawn(pump_shell(
++        cell.closed.clone(),
++        command,
++        child,
++        gate,
++        driver,
++        witness,
++    ));
+     Ok(session)
+ }
+ 
+@@ -157,11 +184,33 @@ async fn read_chunk<R: AsyncRead + Unpin>(pipe: &mut Option<R>, buffer: &mut [u8
+ 
+ async fn pump_shell(
+     closed: CancellationToken,
+-    mut child: Child,
++    mut command: Command,
++    child: Option<Child>,
++    gate: Option<Arc<Gate>>,
+     driver: TerminalDriver,
+     witness: Arc<Mutex<ShellWitness>>,
+ ) {
+     let _closed = Closed(Arc::clone(&witness));
++    let mut child = match child {
++        Some(child) => child,
++        None => {
++            if let Some(gate) = gate {
++                gate.wait().await;
++            }
++            match command.spawn() {
++                Ok(child) => child,
++                Err(_) => {
++                    drop(
++                        driver
++                            .events
++                            .send(TerminalEvent::Ended(EndReason::StreamClosed))
++                            .await,
++                    );
++                    return;
++                }
++            }
++        }
++    };
+     let TerminalDriver {
+         mut commands,
+         events,
+diff --git a/crates/jackin-tui/src/panes.rs b/crates/jackin-tui/src/panes.rs
+index d693e53b2..d4318470f 100644
+--- a/crates/jackin-tui/src/panes.rs
++++ b/crates/jackin-tui/src/panes.rs
+@@ -421,6 +421,7 @@ fn attach_fault(error: &AttachError) -> LinkFault {
+                 SecondaryAttachError::StopUnconfirmed(gateway)
+                 | SecondaryAttachError::RecordCleanup(gateway)
+                 | SecondaryAttachError::OpenUnconfirmed(gateway)
++                | SecondaryAttachError::RecordMissing(gateway)
+                 | SecondaryAttachError::OpenFailedAfterStop(gateway),
+             ..
+         } => fault(error, Some(gateway)),
+@@ -429,7 +430,11 @@ fn attach_fault(error: &AttachError) -> LinkFault {
+         | AttachError::MainProcessEnded { .. }
+         | AttachError::EnvFile { .. }
+         | AttachError::Secondary {
+-            failure: SecondaryAttachError::CancelledAfterStop,
++            failure:
++                SecondaryAttachError::Busy
++                | SecondaryAttachError::Fs(_)
++                | SecondaryAttachError::Path(_)
++                | SecondaryAttachError::CancelledAfterStop,
+             ..
+         } => fault(error, None),
+     }
+diff --git a/crates/jackin/src/report.rs b/crates/jackin/src/report.rs
+index 43d18d90b..c7f3c36b6 100644
+--- a/crates/jackin/src/report.rs
++++ b/crates/jackin/src/report.rs
+@@ -4,8 +4,8 @@
+ use jackin_core::{GatewayName, SandboxName, WorkspaceName};
+ use jackin_session::{
+     AttachError, ExportError, LaunchFailure, LaunchNextStep, LifecycleError, PlanError, PurgeError,
+-    RestartError, env_file_problem, error_chain, hook_failure, main_process_ended, sandbox_missing,
+-    sandbox_unmanaged,
++    RestartError, SecondaryAttachError, env_file_problem, error_chain, hook_failure,
++    main_process_ended, sandbox_missing, sandbox_unmanaged,
+ };
+ 
+ use crate::error::CommandError;
+@@ -55,14 +55,22 @@ fn attach_error(error: &AttachError) -> String {
+             sandbox,
+             agent,
+             gateway,
+-            ..
++            failure,
+         } => {
+             let attach = gateway_command("attach", gateway);
+-            format!(
+-                "{}. Check the agent before retrying with {attach} {sandbox} --agent {}.",
+-                error_chain(error),
+-                agent.as_str()
+-            )
++            match failure {
++                SecondaryAttachError::Busy => format!(
++                    "{}. Retry with {attach} {sandbox} --agent {} after the current instance operation finishes.",
++                    error_chain(error),
++                    agent.as_str()
++                ),
++                SecondaryAttachError::Fs(_) | SecondaryAttachError::Path(_) => error_chain(error),
++                _ => format!(
++                    "{}. Check the agent before retrying with {attach} {sandbox} --agent {}.",
++                    error_chain(error),
++                    agent.as_str()
++                ),
++            }
+         }
+     }
+ }
+diff --git a/rewrite/API.md b/rewrite/API.md
+index 4c932bf78..378fa0f79 100644
+--- a/rewrite/API.md
++++ b/rewrite/API.md
+@@ -2250,10 +2250,14 @@ pub enum AttachError {
+     Secondary { sandbox: SandboxName, agent: Agent, gateway: GatewayName, failure: SecondaryAttachError },
+ }
+ pub enum SecondaryAttachError {
++    Busy,
++    Fs(FsError),
++    Path(PathError),
+     CancelledAfterStop,
+     StopUnconfirmed(Box<GatewayError>),
+     RecordCleanup(Box<GatewayError>),
+     OpenUnconfirmed(Box<GatewayError>),
++    RecordMissing(Box<GatewayError>),
+     OpenFailedAfterStop(Box<GatewayError>),
+ }
+ pub enum RestartError {
+@@ -2272,9 +2276,9 @@ pub enum RestartError {
+ }
+ ```
+ 
+-`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
++`attach` finds the sandbox, requires `Ready` (a `Completed` or `Error` sandbox has no live main PTY, so `MainProcessEnded` names the phase and exit code), opens `TerminalKind::MainProcess { input, repaint: NudgeAfter(600 ms) }`, and reads the supervisor state once so the CLI can print "Codex exited with code N; use `jackin attach --restart`" (D09). `open_shell` takes the launch ID from the sandbox labels, reads and parses the env file of that launch, and opens `TerminalKind::Shell { workdir: PROJECT, env }` with its values, so a shell sees the role `[env]` values and the `DOCKER_*` variables (D24). A sandbox whose launch never reached the Credentials step has no env file and gives `AttachError::EnvFile`. The console opens at most one `MainProcess` terminal per sandbox (D28) by holding it in its pane model, not by a lock in the session. A secondary attach and every stop of a secondary instance hold one per-instance lock: `FileSystem::lock` (a try-lock) on `<cache_dir>/instance-<gateway>-<sandbox>-<agent>.lock`, and the cache directory is created with `FileSystem::create_private_dir_all`. A held lock is `SecondaryAttachError::Busy` for attach and `IntegrateError::Busy` for a stop. The guard releases on every return path, and the attach keeps it until the replacement has written its `instance.pid`; when the record is missing or unreadable, the attach hands the guard to a settlement task that keeps it until the replacement records itself and is stopped, or the gateway reports the process exit, and returns `SecondaryAttachError::RecordMissing`. A failed terminal stream does not count as an exit, so the task keeps the lock. Cancellation cannot release the lock before the record exists or that settlement task takes over. An open whose outcome is unknown waits up to 30 seconds for the replacement record and stops it if it appears. So two concurrent attaches cannot both stop and start the same instance, and an attach cannot start a replacement while `stop_instance` or `restart_instance` is stopping it. `restart_agent` runs the hook rows `Hooks` (preflight only, with the env file) and `Start` with `next_attempt()`, and refuses with `AlreadyRunning` when the state is `running` (no silent reconnect or restart). It holds a per-sandbox lock for the whole call: `FileSystem::lock` (a try-lock) on `<cache_dir>/restart-<sandbox>.lock`. A held lock is `RestartError::Busy`, and the guard releases on every return path. It reads the supervisor state before the preflight hook, so a running agent is refused without running a hook, and reads it again after the hook; the attempt comes from the second read. A restart that finds the lock held, or finds the state changed after the hook, runs no further hook and writes nothing. Ctrl-D and Ctrl-P handling (D09, D28) is a terminal front-end concern in `jackin` and `jackin-tui`.
+ 
+-`sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::TerminalCleanupUnconfirmed`. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
++`sandbox_agent_names` reads the agent record and checks the sandbox creation timestamp again before trusting the record. A removed sandbox, a replacement, or an unknown creation timestamp gives `GatewayError::FailedPrecondition`. A foreign sandbox at the initial lookup gives `AgentNamesError::NotManaged`, which maps to `IntegrateError::NotManaged` for agent integration. Cancellation can end a shell setup. Cancelling a main-process open waits for an issued SSH session request to return or reach its deadline. If the gateway returns a credential, Jackin requests revocation before returning cancellation. If the gateway does not confirm revocation, Jackin returns `GatewayError::TerminalCleanupUnconfirmed`. Cancelling the initial supervisor read drops the terminal stream and leaves the main process running. Secondary attach prepares the environment and terminal request before it can stop the previous instance. After sending the stop, it spends at most 30 seconds confirming the exit and up to 30 seconds clearing the original instance record. The first cancellation waits for those checks. A confirmed stop followed by cancellation returns `CancelledAfterStop` with CLI exit 130. If Jackin has already requested a replacement terminal, it waits up to 30 seconds for the gateway, then up to 30 seconds for the replacement to write its instance record. Releasing that PTY ends the replacement process. The CLI reports where to check or retry. A second signal abandons the wait. The console uses `attach_tracked` with a fresh `AttachProgress` for each pane startup. Closing a pane cancels startup and lets dispatched secondary operations settle. Closing the whole console waits up to its separate shutdown deadline for pane tasks.
+ 
+ `AttachedTerminal` wraps the `TerminalSession` and is the only handle that `attach` returns, so the CLI pump and every pane send input through `AttachedTerminal::input`. `input` splits each chunk with the pure function `split_replies` into plain bytes and terminal replies: cursor position reports (`ESC [ <row> ; <col> R`), device attribute replies (`ESC [ ? ... c` and `ESC [ > ... c`), and OSC 10 and 11 color replies (`ESC ] 10 ;` and `ESC ] 11 ;`, ended by BEL or `ESC \`). Plain bytes always go through. Only when the chunk holds a reply does `input` read `RUN_STATE` once through the gateway: the replies go through only for `Reported(Running)`, and they are dropped for `Waiting`, `Exited`, `Unreadable`, and `Invalid`. Reading at the moment of the reply sees every change, including a restart after `Exited`. A reply split across two chunks is not recognized (terminals write a reply in one chunk; inferred). Replayed queries make the terminal answer them again on every attach, and those answers would sit in the PTY queue while `jackin-start` waits (D09, P7.4 F3).
+ 

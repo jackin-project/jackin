@@ -1,0 +1,92 @@
+diff --git a/crates/usage/jackin-usage-provider-mimo/src/lib.rs b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+index 0efa37bab..9103b66e0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/src/lib.rs
++++ b/crates/usage/jackin-usage-provider-mimo/src/lib.rs
+@@ -33,12 +33,39 @@ pub struct TokenPlan {
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
++#[serde(try_from = "CreditQuotaWire")]
+ pub struct CreditQuota {
+     pub total_credits: u64,
+     pub used_credits: u64,
+     pub remaining_credits: u64,
+ }
+ 
++#[derive(Deserialize)]
++struct CreditQuotaWire {
++    total_credits: u64,
++    used_credits: u64,
++    remaining_credits: u64,
++}
++
++impl TryFrom<CreditQuotaWire> for CreditQuota {
++    type Error = &'static str;
++
++    fn try_from(quota: CreditQuotaWire) -> Result<Self, Self::Error> {
++        let calculated_total_credits = quota
++            .used_credits
++            .checked_add(quota.remaining_credits)
++            .ok_or("credit quota overflow")?;
++        if calculated_total_credits != quota.total_credits {
++            return Err("inconsistent credit quota");
++        }
++        Ok(Self {
++            total_credits: quota.total_credits,
++            used_credits: quota.used_credits,
++            remaining_credits: quota.remaining_credits,
++        })
++    }
++}
++
+ #[derive(Deserialize)]
+ struct Response {
+     object: String,
+diff --git a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+index 8b79bde4f..1b8726cc0 100644
+--- a/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
++++ b/crates/usage/jackin-usage-provider-mimo/tests/token_plan.rs
+@@ -22,6 +22,11 @@ fn plan() -> Value {
+     })
+ }
+ 
++fn decode_credit_quota(value: Value) -> Result<CreditQuota, ProviderError> {
++    serde_json::from_value(value)
++        .map_err(|_| ProviderError::Decode("invalid MiMo Token Plan response"))
++}
++
+ #[tokio::test]
+ async fn reads_exact_credit_counts_and_utc_period() -> Result<(), Box<dyn Error>> {
+     let server = UsageServer::start().await?;
+@@ -121,3 +126,31 @@ async fn reads_currency_decimals_and_refuses_token_plan_keys_for_cash_balance()
+     ));
+     Ok(())
+ }
++
++#[test]
++fn rejects_inconsistent_credit_quota_and_preserves_exact_counts() {
++    let mut body = plan();
++    body["quota"] = json!({"total_credits": 100, "used_credits": 70, "remaining_credits": 20});
++    assert!(matches!(
++        decode_credit_quota(body["quota"].clone()),
++        Err(ProviderError::Decode(_))
++    ));
++    body["quota"] = json!({
++        "total_credits": u64::MAX,
++        "used_credits": u64::MAX,
++        "remaining_credits": 1
++    });
++    assert!(matches!(
++        decode_credit_quota(body["quota"].clone()),
++        Err(ProviderError::Decode(_))
++    ));
++    let quota = decode_credit_quota(plan()["quota"].clone()).unwrap();
++    assert_eq!(
++        quota,
++        CreditQuota {
++            total_credits: 9007199254740993,
++            used_credits: 9007199254740993,
++            remaining_credits: 0
++        }
++    );
++}
