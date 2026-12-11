@@ -247,18 +247,20 @@ describe("trustedBase through prepare", () => {
     expect(named.out).toBe(mainSha);
   }, 120_000);
 
-  test("a shallow checkout with no remote-tracking ref of the default branch still resolves the tip", async () => {
-    const { world, mainSha } = await branchWorld();
-    const shallow = join(world.dir, "shallow");
+  test("a pull request checkout of depth 1, which never fetched the default branch, still resolves the tip", async () => {
+    const { world, mainSha, featureSha } = await branchWorld();
     const url = `file://${world.origin}`;
-    await git(world.dir, "clone", "-q", "--depth", "1", "--branch", "main", url, shallow);
-    for (const ref of await git(shallow, "for-each-ref", "--format=%(refname)", "refs/remotes/origin").then((text) => text.split("\n").filter(Boolean))) {
-      await git(shallow, "update-ref", "-d", ref);
-    }
-    expect(await git(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
-    expect(await git(shallow, "for-each-ref", "refs/remotes/origin")).toBe("");
+    await git(world.origin, "update-ref", "refs/pull/1/merge", featureSha);
+    const checkout = join(world.dir, "pr-checkout");
+    await mkdir(checkout);
+    await git(checkout, "init", "-q");
+    await git(checkout, "remote", "add", "origin", url);
+    await git(checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+refs/pull/1/merge:refs/remotes/pull/1/merge");
+    await git(checkout, "checkout", "-q", "--force", "refs/remotes/pull/1/merge");
+    expect(await git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(await git(checkout, "for-each-ref", "refs/remotes/origin")).toBe("");
 
-    const result = await run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", url], shallow, CI);
+    const result = await run(["bun", "--no-env-file", SCRIPT, "prepare", "--allow-origin", url], checkout, { ...CI, GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" });
     expect(result.out, result.err).toBe(mainSha);
   }, 120_000);
 
