@@ -1089,6 +1089,8 @@ function disallowedComments(name: string, source: string): CommentHit[] {
   return hits.filter(({ line, text }) => !text.includes("SPDX-") && !(line === 1 && text.startsWith("#!")));
 }
 
+const VENDORED = new Set(["gitleaks-default-8.30.1.toml"]);
+
 describe("comment scanner", () => {
   const SPDX_LINE = `SPDX-${"License-Identifier"}: Apache-2.0`;
   const count = (name: string, source: string) => disallowedComments(name, source).length;
@@ -1114,7 +1116,7 @@ describe("comment scanner", () => {
   });
 
   test("covers every file of ci/ and none carries a comment beyond SPDX and the shebang", async () => {
-    const names = (await readdir(import.meta.dir)).filter((name) => !name.startsWith("."));
+    const names = (await readdir(import.meta.dir)).filter((name) => !name.startsWith(".") && !VENDORED.has(name));
     expect(names).toContain("secrets-scan.ts");
     expect(names).toContain("native-libs.sh");
     for (const name of names) {

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const POLICY_FILES = [
   ".gitleaksignore",
@@ -22,7 +22,7 @@ const GITLEAKS_DEFAULT = {
   version: "8.30.1",
   sha256: "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf",
 };
-const FETCH_ATTEMPTS = 3;
+const GITLEAKS_DEFAULT_FILE = join(import.meta.dir, `gitleaks-default-${GITLEAKS_DEFAULT.version}.toml`);
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 const KINGFISHER_FLAGS = [
   "--confidence",
@@ -501,37 +501,14 @@ async function gitleaksDefaultRules(): Promise<string> {
   const installed = probe.stdout.trim();
   if (installed !== version) {
     throw new Error(
-      `gitleaks ${installed || `(exit ${probe.code}: ${probe.stderr.trim()})`} is installed but the default rules are pinned for ${version}; update GITLEAKS_DEFAULT in ci/secrets-scan.ts with the version and the sha256 of its config/gitleaks.toml`,
+      `gitleaks ${installed || `(exit ${probe.code}: ${probe.stderr.trim()})`} is installed but the default rules are pinned for ${version}; update GITLEAKS_DEFAULT and ci/gitleaks-default-${version}.toml`,
     );
   }
-  const cached = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "jackin-secrets-scan", `gitleaks-${version}-${expected}.toml`);
-  const hit = await readFile(cached, "utf8").catch(() => null);
-  if (hit !== null && sha256(hit) === expected) {
-    return hit;
+  const text = await readFile(GITLEAKS_DEFAULT_FILE, "utf8");
+  if (sha256(text) !== expected) {
+    throw new Error(`${GITLEAKS_DEFAULT_FILE} has sha256 ${sha256(text)}, not the pinned ${expected}`);
   }
-  const url = `https://raw.githubusercontent.com/gitleaks/gitleaks/v${version}/config/gitleaks.toml`;
-  let failure = "";
-  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
-    try {
-      const response = await fetch(url);
-      const text = await response.text();
-      if (!response.ok) {
-        failure = `HTTP ${response.status}`;
-      } else if (sha256(text) !== expected) {
-        failure = `sha256 ${sha256(text)} is not the pinned ${expected}`;
-        break;
-      } else {
-        await mkdir(dirname(cached), { recursive: true });
-        const partial = `${cached}.${process.pid}`;
-        await writeFile(partial, text);
-        await rename(partial, cached);
-        return text;
-      }
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-  }
-  throw new Error(`could not fetch the pinned gitleaks default rules from ${url}: ${failure}`);
+  return text;
 }
 
 async function leakFingerprints(
