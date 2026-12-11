@@ -6,7 +6,7 @@ use jackin_usage_client::{ClientError, Label, Reading, Snapshot, decode_snapshot
 const USAGE: &str = include_str!("fixtures/usage.json");
 const ACCOUNT_LABEL: &str = "user1@example.com";
 const SPEND_LABEL: &str = "user6@example.com";
-const OFFER_LABEL: &str = "Free trial upgrade";
+const OFFER_LABEL: &str = "text-2";
 const UNNAMED: &str = "(unnamed)";
 
 fn decoded(account: &str, spend: &str, offer: &str) -> Result<Snapshot, ClientError> {
