@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+struct SpendFirstRow: Identifiable, Equatable, Sendable {
+    struct Step: Equatable, Sendable {
+        let spendable: String
+        let deadline: String
+        let deadlineAt: Date
+        let recommendation: String
+    }
+
+    let rank: Int
+    let parallelCount: Int
+    let account: UUID
+    let providerName: String
+    let accountLabel: String
+    let spendable: String
+    let deadline: String
+    let deadlineAt: Date
+    let run: String
+    let recommendation: String
+    var steps: [Step] = []
+
+    var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
+    var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))" }
+
+    var ownerName: String {
+        accountLabel.isEmpty ? providerName : "\(providerName) · \(accountLabel)"
+    }
+}
+
+struct SpendWindow: Hashable, Sendable {
+    let account: UUID
+    let deadlineAt: Date
+}
+
+struct SpendFirst: Equatable, Sendable {
+    static let empty = SpendFirst([])
+
+    let rows: [SpendFirstRow]
+
+    init(_ rows: [SpendFirstRow]) {
+        self.rows = rows.sorted {
+            ($0.deadlineAt, $0.rank, $0.account.uuidString) < ($1.deadlineAt, $1.rank, $1.account.uuidString)
+        }
+    }
+
+    var isEmpty: Bool { rows.isEmpty }
+
+    var copyText: String { rows.map(\.recommendation).joined(separator: "\n") }
+
+    func imminent(within lead: TimeInterval, now: Date) -> [SpendFirstRow] {
+        rows.filter {
+            let remaining = $0.deadlineAt.timeIntervalSince(now)
+            return $0.rank == 1 && remaining > 0 && remaining <= lead
+        }
+    }
+
+    func concealing(_ scrubber: AccountScrubber) -> SpendFirst {
+        guard scrubber.concealment != .off else { return self }
+        let scrubber = scrubber.adding(rows.map(\.accountLabel))
+        return SpendFirst(rows.map { $0.concealing(scrubber) })
+    }
+}
+
+extension SpendFirstRow {
+    fileprivate func concealing(_ scrubber: AccountScrubber) -> SpendFirstRow {
+        SpendFirstRow(
+            rank: rank, parallelCount: parallelCount, account: account, providerName: scrubber.scrub(providerName),
+            accountLabel: scrubber.hides(accountLabel) ? "" : accountLabel,
+            spendable: scrubber.scrub(spendable), deadline: scrubber.scrub(deadline), deadlineAt: deadlineAt,
+            run: scrubber.scrub(run), recommendation: scrubber.scrub(recommendation),
+            steps: steps.map {
+                Step(
+                    spendable: scrubber.scrub($0.spendable), deadline: scrubber.scrub($0.deadline), deadlineAt: $0.deadlineAt,
+                    recommendation: scrubber.scrub($0.recommendation)
+                )
+            }
+        )
+    }
+}

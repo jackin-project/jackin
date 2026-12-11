@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Robin Ebers
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: MIT
+
+import SwiftUI
+
+struct AccountListRow<Grip: View>: View {
+    let provider: Provider
+    @ViewBuilder var grip: Grip
+    var onOpen: () -> Void = {}
+    @Environment(\.accountConcealment) private var accountConcealment
+
+    var body: some View {
+        AccountsPageRow(icon: provider.icon, openLabel: "Open \(provider.accessibleName(under: accountConcealment))", onOpen: onOpen) {
+            grip
+        } title: {
+            Text(provider.displayName)
+                .foregroundStyle(.primary)
+                .layoutPriority(1)
+            if let accountLabel = provider.labelBesideName {
+                Text(accountLabel)
+                    .foregroundStyle(.secondary)
+                    .concealingAccountName(of: provider)
+            }
+        }
+    }
+}
+
+struct AccountsPageRow<Grip: View, Title: View>: View {
+    let icon: String
+    let openLabel: LocalizedStringKey
+    let onOpen: () -> Void
+    @ViewBuilder var grip: Grip
+    @ViewBuilder var title: Title
+
+    var body: some View {
+        HStack(spacing: 10) {
+            grip
+
+            HStack(spacing: 8) {
+                ProviderIcon(id: icon, side: 18)
+                title
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { onOpen() }
+
+            Button(action: onOpen) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(openLabel)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, PanelMetrics.controlRowPadding)
+    }
+}
+
+struct ReorderGrip: View {
+    var body: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .frame(width: 16, height: 22)
+            .contentShape(Rectangle())
+    }
+}
