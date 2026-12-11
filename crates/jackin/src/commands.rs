@@ -81,6 +81,16 @@ pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), Comm
                 )
                 .await
             }
+            Some(crate::cli::UsageCommand::Plan { filter, json }) => {
+                connections::usage(
+                    app,
+                    crate::cli::UsageCommand::Plan {
+                        filter,
+                        json: json || arg.json,
+                    },
+                )
+                .await
+            }
             Some(crate::cli::UsageCommand::Local(mut local)) => {
                 local.json = local.json || arg.json;
                 connections::usage(app, crate::cli::UsageCommand::Local(local)).await
