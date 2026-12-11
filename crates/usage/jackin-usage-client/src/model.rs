@@ -15,6 +15,21 @@ macro_rules! string_enum {
             Unknown(String),
         }
 
+        #[cfg(test)]
+        impl schemars::JsonSchema for $name {
+            fn schema_name() -> String {
+                stringify!($name).to_owned()
+            }
+
+            fn json_schema(_: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+                schemars::schema::Schema::Object(schemars::schema::SchemaObject {
+                    instance_type: Some(schemars::schema::InstanceType::String.into()),
+                    enum_values: Some(vec![$(serde_json::Value::from($text)),+]),
+                    ..schemars::schema::SchemaObject::default()
+                })
+            }
+        }
+
         impl $name {
             pub(crate) fn from_wire(text: &str) -> Self {
                 match text {

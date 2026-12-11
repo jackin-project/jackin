@@ -102,6 +102,7 @@ tempfile = "3.27.0"
 termwiz = { version = "0.23.3", default-features = false }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+schemars = { version = "0.8.22", default-features = false, features = ["derive"] }
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "hooks", "limits", "serialize"] }
 toml = { version = "1.2.0", default-features = false, features = ["display", "parse", "serde"] }
 tokio-stream = "0.1.19"

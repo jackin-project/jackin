@@ -27,6 +27,7 @@ jackin-darwin-acl = { workspace = true }
 [dev-dependencies]
 jackin-usage = { workspace = true }
 tempfile = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
 
 [lints]
 workspace = true
