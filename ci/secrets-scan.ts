@@ -22,7 +22,10 @@ const GITLEAKS_DEFAULT = {
   version: "8.30.1",
   sha256: "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf",
 };
-const GITLEAKS_DEFAULT_FILE = join(import.meta.dir, `gitleaks-default-${GITLEAKS_DEFAULT.version}.toml`);
+const GITLEAKS_DEFAULT_NAME = `gitleaks-default-${GITLEAKS_DEFAULT.version}.toml`;
+const GITLEAKS_DEFAULT_FILE = join(import.meta.dir, GITLEAKS_DEFAULT_NAME);
+export const VENDORED_RULES_PATH = `ci/${GITLEAKS_DEFAULT_NAME}`;
+const VENDORED_RULES_PATTERN = `^${VENDORED_RULES_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 const KINGFISHER_FLAGS = [
   "--confidence",
@@ -31,9 +34,11 @@ const KINGFISHER_FLAGS = [
   "--redact",
   "--no-update-check",
   "--no-ignore",
-  "--exclude",
-  `ci/gitleaks-default-${GITLEAKS_DEFAULT.version}.toml`,
 ];
+
+export function kingfisherExclude(source: string): string[] {
+  return ["--exclude", `${source}/${VENDORED_RULES_PATH}`];
+}
 
 interface Outcome {
   code: number;
@@ -462,7 +467,11 @@ export function gitleaksScanConfig(base: string, rulesPath: string): string {
   if (extend.path !== rulesPath || "useDefault" in extend) {
     throw new Error("could not point .gitleaks.toml at the default rules without their path allowlist; refusing to scan");
   }
-  return text;
+  return `${text.trimEnd()}\n${vendoredRulesAllowlist()}`;
+}
+
+export function vendoredRulesAllowlist(): string {
+  return `\n[[allowlists]]\ndescription = "the pinned upstream default rules, exact path only"\npaths = ['''${VENDORED_RULES_PATTERN}''']\n`;
 }
 
 export function betterleaksScanConfig(base: string): string {
@@ -470,7 +479,7 @@ export function betterleaksScanConfig(base: string): string {
   if ("prefilter" in parsed) {
     throw new Error(".gitleaks.toml sets a prefilter, which would skip files before they are scanned; refusing to scan");
   }
-  return `prefilter = "false"\n${base}`;
+  return `prefilter = "false"\n${base.trimEnd()}\n${vendoredRulesAllowlist()}`;
 }
 
 export function withoutGlobalPathAllowlist(text: string): string {
@@ -513,6 +522,23 @@ async function gitleaksDefaultRules(): Promise<string> {
   return text;
 }
 
+async function requireVendoredRulesPinned(tree: string, head: string): Promise<void> {
+  const refuse = (where: string, digest: string): never => {
+    throw new Error(`${VENDORED_RULES_PATH} in ${where} has sha256 ${digest}, not the pinned ${GITLEAKS_DEFAULT.sha256}; refusing to exclude it from the scan`);
+  };
+  const present = await readFile(join(tree, VENDORED_RULES_PATH), "utf8").catch(() => null);
+  if (present !== null && sha256(present) !== GITLEAKS_DEFAULT.sha256) {
+    refuse("the scanned tree", sha256(present));
+  }
+  const commits = (await mustGit(["log", "--full-history", "-m", "--format=%H", head, "--", VENDORED_RULES_PATH])).split("\n").filter((line) => line !== "");
+  for (const commit of commits) {
+    const outcome = await git(["show", `${commit}:${VENDORED_RULES_PATH}`]);
+    if (outcome.code === 0 && sha256(outcome.stdout) !== GITLEAKS_DEFAULT.sha256) {
+      refuse(`commit ${commit}`, sha256(outcome.stdout));
+    }
+  }
+}
+
 async function leakFingerprints(
   tool: "gitleaks" | "betterleaks",
   tree: string,
@@ -539,13 +565,14 @@ async function leakFingerprints(
 }
 
 async function kingfisherFingerprints(
+  cwd: string,
   source: string,
   historyArgs: string[],
   report: string,
 ): Promise<Set<string>> {
   await exec(
-    ["kingfisher", "scan", source, ...historyArgs, ...KINGFISHER_FLAGS, "--no-dedup", "--format", "json", "--output", report],
-    { cwd: source },
+    ["kingfisher", "scan", source, ...historyArgs, ...KINGFISHER_FLAGS, ...kingfisherExclude(source), "--no-dedup", "--format", "json", "--output", report],
+    { cwd },
   );
   const parsed = JSON.parse(await readFile(report, "utf8")) as {
     findings?: { finding?: { fingerprint?: unknown } }[];
@@ -606,6 +633,8 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       await rm(join(tree, file), { force: true });
     }
 
+    await requireVendoredRulesPinned(tree, head);
+
     const leakArgs = (config: string): string[] => [
       "--config", config, "--ignore-gitleaks-allow", "--redact", "--no-banner",
     ];
@@ -632,12 +661,12 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       },
       {
         label: "kingfisher dir",
-        command: ["kingfisher", "scan", ".", "--git-history", "none", ...KINGFISHER_FLAGS, "--baseline-file", join(policy, ".kingfisher-baseline.yml")],
+        command: ["kingfisher", "scan", ".", "--git-history", "none", ...KINGFISHER_FLAGS, ...kingfisherExclude("."), "--baseline-file", join(policy, ".kingfisher-baseline.yml")],
         cwd: tree,
       },
       {
         label: "kingfisher history",
-        command: ["kingfisher", "scan", root, "--git-history", "full", "--branch", head, ...KINGFISHER_FLAGS, "--baseline-file", join(policy, ".kingfisher-baseline.yml")],
+        command: ["kingfisher", "scan", root, "--git-history", "full", "--branch", head, ...KINGFISHER_FLAGS, ...kingfisherExclude(root), "--baseline-file", join(policy, ".kingfisher-baseline.yml")],
         cwd: root,
       },
     ];
@@ -665,8 +694,8 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     if (baseline.length > 0) {
       log("checking .kingfisher-baseline.yml against the current findings");
       const found = new Set([
-        ...(await kingfisherFingerprints(tree, ["--git-history", "none"], join(work, "kingfisher-dir.json"))),
-        ...(await kingfisherFingerprints(root, ["--git-history", "full", "--branch", head], join(work, "kingfisher-history.json"))),
+        ...(await kingfisherFingerprints(tree, ".", ["--git-history", "none"], join(work, "kingfisher-dir.json"))),
+        ...(await kingfisherFingerprints(root, root, ["--git-history", "full", "--branch", head], join(work, "kingfisher-history.json"))),
       ]);
       for (const { line, fingerprint, label } of baseline) {
         if (!found.has(fingerprint)) {

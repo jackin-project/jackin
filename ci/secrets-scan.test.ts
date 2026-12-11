@@ -856,6 +856,66 @@ describe("scan", () => {
     }
   }, 120_000);
 
+
+  describe("the vendored gitleaks default rules", () => {
+    const NAME = "gitleaks-default-8.30.1.toml";
+    const VENDORED_FILE = join(import.meta.dir, NAME);
+
+    async function withVendored(world: Scratch, path: string, mutate = (text: string) => text): Promise<void> {
+      await mkdir(dirname(join(world.clone, path)), { recursive: true });
+      await writeFile(join(world.clone, path), mutate(await readFile(VENDORED_FILE, "utf8")));
+      await commitAll(world.clone, `add ${path}`);
+    }
+
+    test("the vendored file at its exact path is reported by none of the six scans", async () => {
+      const world = await scratchClone();
+      await withVendored(world, `ci/${NAME}`);
+      const result = await scan(world, {}, "--local");
+      expect(result.err).not.toContain("reported findings");
+      expect(result.code, result.err).toBe(0);
+    }, 240_000);
+
+    test.each([`ci/x-${NAME}`, `sub/ci/${NAME}`, NAME, `ci/${NAME}.bak`, `ci/sub/${NAME}`])(
+      "a fake key in %s is reported by every scanner",
+      async (path) => {
+        const world = await scratchClone();
+        await withVendored(world, path, (text) => `${text}\ntoken = "${fakeGithubToken()}"\n`);
+        const result = await scan(world, {}, "--local");
+        expect(result.code).toBe(1);
+        for (const leg of ["gitleaks dir", "gitleaks git", "betterleaks dir", "betterleaks git", "kingfisher dir", "kingfisher history"]) {
+          expect(result.err, path).toContain(`${leg} reported findings`);
+        }
+      },
+      240_000,
+    );
+
+    test("a vendored file with one byte changed fails the scan before any scanner runs", async () => {
+      const world = await scratchClone();
+      await withVendored(world, `ci/${NAME}`, (text) => `${text}#`);
+      const result = await scan(world, {}, "--local");
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("not the pinned");
+      expect(result.err).not.toContain("gitleaks dir");
+    }, 120_000);
+
+    test("a changed version in history fails the scan even when the head restores the pinned file", async () => {
+      const world = await scratchClone();
+      await withVendored(world, `ci/${NAME}`, (text) => `${text}\ntoken = "${fakeGithubToken()}"\n`);
+      await withVendored(world, `ci/${NAME}`);
+      const result = await scan(world, {}, "--local");
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("not the pinned");
+      expect(result.err).not.toContain("gitleaks dir");
+    }, 120_000);
+
+    test("the scan configs allow exactly the anchored vendored path", () => {
+      const BASE = "[extend]\nuseDefault = true\n";
+      for (const text of [gitleaksScanConfig(BASE, "/tmp/rules.toml"), betterleaksScanConfig(BASE)]) {
+        const config = Bun.TOML.parse(text) as { allowlists: { paths: string[] }[] };
+        expect(config.allowlists.map(({ paths }) => paths)).toEqual([[`^ci/gitleaks-default-8\\.30\\.1\\.toml$`]]);
+      }
+    });
+  });
 });
 
 describe("filterHistoryIgnore", () => {
@@ -1194,7 +1254,7 @@ describe("scan configs", () => {
       allowlists: unknown[];
     };
     expect(config.extend).toEqual({ path: "/tmp/rules.toml" });
-    expect(config.allowlists).toHaveLength(1);
+    expect(config.allowlists).toHaveLength(2);
     expect(() => gitleaksScanConfig('[extend]\npath = "/x.toml"\n', "/tmp/rules.toml")).toThrow("useDefault = true");
     expect(() => gitleaksScanConfig("", "/tmp/rules.toml")).toThrow("useDefault = true");
     expect(() => gitleaksScanConfig(BASE, "/tmp/it's.toml")).toThrow("TOML literal");
