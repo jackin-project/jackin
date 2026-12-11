@@ -320,7 +320,7 @@ const ECHO_CASES: &[(&[&str], &str)] = &[
             "--credential",
             "env:A",
         ],
-        "codex, cursor",
+        "codex, gemini",
     ),
     (
         &[

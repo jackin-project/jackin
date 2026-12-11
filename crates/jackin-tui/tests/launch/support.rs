@@ -164,7 +164,7 @@ pub(crate) fn begin_role(console: &mut ConsoleRig, role: &str) -> Result<(), Fai
             agent: ConsoleAgent::Codex,
             provider: ConsoleProvider::Zai,
             account: Some("work".to_owned()),
-            model: "glm-5.3".to_owned(),
+            model: "glm-5.3".into(),
         }],
         task: None,
     });

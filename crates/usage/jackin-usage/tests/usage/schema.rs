@@ -157,7 +157,7 @@ fn fixed_report() -> UsageReport {
             ),
             reason(
                 "offline",
-                Provider::Cursor,
+                Provider::Gemini,
                 UnavailableReason::Network("the connection failed".to_owned()),
             ),
             reason(

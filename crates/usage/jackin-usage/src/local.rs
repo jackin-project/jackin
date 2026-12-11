@@ -3,7 +3,6 @@
 
 pub mod claude;
 pub mod codex;
-pub mod cursor;
 pub mod discover;
 pub mod grok;
 pub mod link;
@@ -45,21 +44,19 @@ pub enum LocalTool {
     Pi,
     OpenCode,
     Grok,
-    Cursor,
     Kimi,
     MiniMax,
     Amp,
 }
 
 impl LocalTool {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Omp,
         Self::Pi,
         Self::OpenCode,
         Self::Grok,
-        Self::Cursor,
         Self::Kimi,
         Self::MiniMax,
         Self::Amp,
@@ -73,7 +70,6 @@ impl LocalTool {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
             Self::Grok => "grok",
-            Self::Cursor => "cursor",
             Self::Kimi => "kimi",
             Self::MiniMax => "minimax",
             Self::Amp => "amp",
@@ -88,7 +84,6 @@ impl LocalTool {
             Self::Pi => "Pi",
             Self::OpenCode => "OpenCode",
             Self::Grok => "Grok",
-            Self::Cursor => "Cursor",
             Self::Kimi => "Kimi",
             Self::MiniMax => "MiniMax",
             Self::Amp => "Amp",
@@ -104,7 +99,6 @@ impl LocalTool {
             "pi" => Some(Self::Pi),
             "opencode" | "open-code" => Some(Self::OpenCode),
             "grok" => Some(Self::Grok),
-            "cursor" => Some(Self::Cursor),
             "kimi" => Some(Self::Kimi),
             "minimax" | "mini-max" => Some(Self::MiniMax),
             "amp" => Some(Self::Amp),
@@ -312,7 +306,6 @@ async fn extract_candidate(
         LocalTool::Omp => omp::extract(fs, &candidate.path, now, utc_offset_secs).await,
         LocalTool::OpenCode => opencode::extract(fs, &candidate.path, now, utc_offset_secs).await,
         LocalTool::Grok => grok::extract(fs, &candidate.path, now, utc_offset_secs).await,
-        LocalTool::Cursor => cursor::extract(fs, &candidate.path, now, utc_offset_secs).await,
         LocalTool::Pi => pi::extract(fs, &candidate.path).await,
         LocalTool::Kimi | LocalTool::MiniMax | LocalTool::Amp => {
             other::extract(fs, candidate.tool, &candidate.path).await

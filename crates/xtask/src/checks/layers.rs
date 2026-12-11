@@ -64,10 +64,9 @@ pub const HTTP_CLIENT_CRATE: &str = "reqwest";
 
 pub const HTTP_CLIENT_OWNER: &str = "jackin-usage-provider-core";
 
-const USAGE_PROVIDERS: [&str; 10] = [
+const USAGE_PROVIDERS: [&str; 9] = [
     "jackin-usage-provider-claude",
     "jackin-usage-provider-codex",
-    "jackin-usage-provider-cursor",
     "jackin-usage-provider-grok",
     "jackin-usage-provider-kimi",
     "jackin-usage-provider-minimax",
@@ -159,7 +158,6 @@ pub const LAYERS: &[LayerRule] = &[
             "jackin-usage-provider-core",
             "jackin-usage-provider-claude",
             "jackin-usage-provider-codex",
-            "jackin-usage-provider-cursor",
             "jackin-usage-provider-grok",
             "jackin-usage-provider-kimi",
             "jackin-usage-provider-minimax",
@@ -180,24 +178,23 @@ pub const LAYERS: &[LayerRule] = &[
     provider(USAGE_PROVIDERS[0]),
     provider(USAGE_PROVIDERS[1]),
     provider(USAGE_PROVIDERS[2]),
-    provider(USAGE_PROVIDERS[3]),
     LayerRule {
-        member: USAGE_PROVIDERS[4],
+        member: USAGE_PROVIDERS[3],
         depends: &["jackin-core", "jackin-usage-provider-core"],
         dev_depends: &["jackin-testkit"],
         imports: &[],
     },
     LayerRule {
-        member: USAGE_PROVIDERS[5],
+        member: USAGE_PROVIDERS[4],
         depends: &["jackin-usage-provider-core"],
         dev_depends: &["jackin-core", "jackin-testkit"],
         imports: &[],
     },
+    provider(USAGE_PROVIDERS[5]),
     provider(USAGE_PROVIDERS[6]),
     provider(USAGE_PROVIDERS[7]),
-    provider(USAGE_PROVIDERS[8]),
     LayerRule {
-        member: USAGE_PROVIDERS[9],
+        member: USAGE_PROVIDERS[8],
         depends: &["jackin-usage-provider-core"],
         dev_depends: &["jackin-core", "jackin-testkit"],
         imports: &[],

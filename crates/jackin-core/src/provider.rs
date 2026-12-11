@@ -17,7 +17,6 @@ pub enum Provider {
     Antigravity,
     Claude,
     Codex,
-    Cursor,
     Gemini,
     Grok,
     Hermes,
@@ -31,12 +30,11 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 15] = [
+    pub const ALL: [Provider; 14] = [
         Provider::Amp,
         Provider::Antigravity,
         Provider::Claude,
         Provider::Codex,
-        Provider::Cursor,
         Provider::Gemini,
         Provider::Grok,
         Provider::Hermes,
@@ -57,7 +55,6 @@ impl Provider {
             Provider::Antigravity => "antigravity",
             Provider::Claude => "claude",
             Provider::Codex => "codex",
-            Provider::Cursor => "cursor",
             Provider::Gemini => "gemini",
             Provider::Grok => "grok",
             Provider::Hermes => "hermes",
@@ -82,9 +79,7 @@ impl Provider {
         match self {
             Provider::Amp => Some("secrets.json"),
             Provider::Claude => Some(".credentials.json"),
-            Provider::Codex | Provider::Cursor | Provider::Grok | Provider::Muse => {
-                Some("auth.json")
-            }
+            Provider::Codex | Provider::Grok | Provider::Muse => Some("auth.json"),
             Provider::Gemini => Some("oauth_creds.json"),
             Provider::Kimi => Some("credentials/kimi-code.json"),
             Provider::Antigravity

@@ -35,7 +35,7 @@
     {"account": "detailed-unsupported", "provider": "gemini", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "unsupported", "detail": "Gemini API keys have no quota method"}}},
     {"account": "limited-open", "provider": "zai", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "rate_limited", "retry_at": null}}},
     {"account": "limited-until", "provider": "minimax", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "rate_limited", "retry_at": 1767226200}}},
-    {"account": "offline", "provider": "cursor", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "network", "message": "the connection failed"}}},
+    {"account": "offline", "provider": "gemini", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "network", "message": "the connection failed"}}},
     {"account": "broken", "provider": "openrouter", "freshness": {"state": "fresh"}, "outcome": {"state": "unavailable", "reason": {"kind": "provider", "message": "the provider answered HTTP 500"}}}
   ]
 }

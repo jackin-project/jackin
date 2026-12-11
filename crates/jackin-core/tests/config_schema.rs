@@ -233,7 +233,6 @@ fn config_parses_the_full_documented_file_and_exposes_every_value() -> TestResul
         (Provider::Codex, Some("work")),
         (Provider::Claude, Some("personal")),
         (Provider::Grok, Some("xai")),
-        (Provider::Cursor, None),
     ] {
         assert_eq!(
             config.default_account(provider).map(ToString::to_string),
@@ -1208,4 +1207,17 @@ fn optional_config_keys_default_and_an_empty_file_is_the_empty_config() -> TestR
     let (_, entry) = config.resolve_gateway(None)?;
     assert!(entry.docker_engine.is_none());
     Ok(())
+}
+
+const CURSOR_ACCOUNT: &str = r#"[accounts.editor]
+provider = "cursor"
+credential = { source = "env", var = "K" }
+"#;
+
+#[test]
+fn a_config_naming_the_removed_cursor_provider_fails_like_any_unknown_provider() {
+    let error = Config::parse(CURSOR_ACCOUNT).expect_err("cursor is not a provider");
+    let message = error.to_string();
+    assert!(message.contains("expected one of"), "{message}");
+    assert!(message.contains("accounts.editor.provider"), "{message}");
 }

@@ -98,7 +98,7 @@ async fn t03_console_offer_and_direct_launch_are_ready_with_host_session_auth() 
                     agent: ConsoleAgent::GrokBuild,
                     provider: ConsoleProvider::XAi,
                     account: Some("grok-work".to_owned()),
-                    model: String::new(),
+                    model: String::new().into(),
                 }],
                 task: None,
             },
