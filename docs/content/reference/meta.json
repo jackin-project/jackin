@@ -1,8 +1,0 @@
-{
-  "root": true,
-  "title": "Behind jackin❯",
-  "description": "Design records and brand rules. Not part of the user-facing product docs.",
-  "icon": "Layers",
-  "defaultOpen": false,
-  "pages": ["index", "adrs", "brand-identity"]
-}
