@@ -61,7 +61,7 @@ final class ShareCardRendererTests: XCTestCase {
             XCTAssertTrue(try reads(label, concealing: false).contains(word), "nothing blurs without a capture")
             let concealed = try reads(label, concealing: true)
             XCTAssertFalse(concealed.contains(word), concealed)
-            XCTAssertTrue(concealed.contains("chatgpt"), "the provider's name stays readable: \(concealed)")
+            XCTAssertTrue(concealed.contains("codex"), "the provider's name stays readable: \(concealed)")
         }
     }
 

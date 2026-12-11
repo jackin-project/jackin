@@ -73,7 +73,7 @@ final class DashboardFamilyTests: XCTestCase {
 
         for label in ["private@example.com", "Sunstory Studio"] {
             let shared = family(label, siblings: true).concealingLabels(under: .accounts, masksNames: true)
-            XCTAssertEqual(labels(shared), Array(repeating: AccountConcealment.mask, count: 4), label)
+            XCTAssertEqual(labels(shared), Array(repeating: AccountConcealment.mask, count: 3), label)
             XCTAssertEqual(shared.accounts[0].name, AccountConcealment.mask)
             XCTAssertEqual(labels(family(label).concealingLabels(under: .accounts, masksNames: false)), [label, label], "the panel keeps its own blur")
         }

@@ -50,7 +50,7 @@ final class DisplaySettingsTests: QuietWindowTestCase {
 
     func testDisplayShowsTheSavedAccountLimitAndPrioritySwitch() async throws {
         let defaults = isolatedDefaults()
-        defaults.set("upToTwo", forKey: "menuBarLimit")
+        LayoutStore(registry: .mock, defaults: defaults).menuBarLimit = .upToTwo
         let (container, window, host) = showSettings(.display, defaults: defaults)
         defer { window.close() }
         func prioritySwitch() -> NSObject? {
