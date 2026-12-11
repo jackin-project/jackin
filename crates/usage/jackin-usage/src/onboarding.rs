@@ -82,17 +82,12 @@ pub enum LoginError {
     Worker,
     #[error("{}", plain(.0))]
     Capture(String),
-    #[error(
-        "this account is updated from a browser snapshot; import a new capture with jackin usage capture"
-    )]
-    CaptureRequired,
 }
 
 impl LoginError {
     pub const fn skip_reason(&self) -> Option<SkipReason> {
         match self {
             Self::NotDirect => Some(SkipReason::PushFeedOnly),
-            Self::CaptureRequired => Some(SkipReason::CaptureRequired),
             Self::Wait(retry_at) => Some(SkipReason::RateLimitHold {
                 retry_at: *retry_at,
             }),
@@ -786,6 +781,7 @@ impl OwnedLogin {
     pub async fn capture_browser_account(
         &self,
         id: Uuid,
+        progress: Option<mpsc::Sender<String>>,
         cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
         let _lease = tokio::time::timeout(
@@ -819,6 +815,11 @@ impl OwnedLogin {
             provider: account.provider,
             identity: identity.clone(),
         };
+        if let Some(progress) = progress {
+            let _sent = progress
+                .send("Waiting for Chrome remote debugging".to_owned())
+                .await;
+        }
         let output = browser_capture::capture_single(
             &self.browser_discovery,
             &target,
@@ -910,7 +911,7 @@ impl OwnedLogin {
         &self,
         accounts: &[ConnectedAccount],
         trigger: RefreshTrigger,
-        cancel: CancellationToken,
+        cancel: &CancellationToken,
     ) -> std::collections::BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
         use std::collections::BTreeMap;
         let browser_accounts: Vec<_> = accounts
@@ -951,7 +952,7 @@ impl OwnedLogin {
             &targets,
             browser_capture::AttachMode::Opportunistic,
             self.clock.as_ref(),
-            &cancel,
+            cancel,
         )
         .await;
         let mut results = BTreeMap::new();
@@ -1139,7 +1140,7 @@ impl OwnedLogin {
     ) -> Result<Option<SkipReason>, LoginError> {
         if account.acquisition == AcquisitionMode::BrowserCapture {
             return self
-                .refresh_browser_accounts(std::slice::from_ref(account), trigger, cancel.clone())
+                .refresh_browser_accounts(std::slice::from_ref(account), trigger, cancel)
                 .await
                 .remove(&account.id)
                 .unwrap_or(Ok(Some(SkipReason::BrowserOnDemandOnly)));
@@ -1147,9 +1148,6 @@ impl OwnedLogin {
         if let Some(reason) = account.acquisition.skip_reason() {
             return match reason {
                 SkipReason::PushFeedOnly => Err(LoginError::NotDirect),
-                SkipReason::CaptureRequired if trigger == RefreshTrigger::Manual => {
-                    Err(LoginError::CaptureRequired)
-                }
                 _ => Ok(Some(reason)),
             };
         }

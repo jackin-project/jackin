@@ -136,7 +136,7 @@ async fn ls_with_no_connections_says_so_and_json_stays_an_empty_array() -> TestR
 }
 
 #[tokio::test]
-async fn ls_shows_browser_snapshot_flag_footnote_and_recapture_hint() -> TestResult {
+async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
     use jackin_core::Clock;
     use jackin_usage::accounts::{AccountRegistry, FailureKind, UsageProvider};
 
@@ -160,14 +160,14 @@ async fn ls_shows_browser_snapshot_flag_footnote_and_recapture_hint() -> TestRes
         let waiting = harness.run(&["account", "usage", "ls"]).await?;
         waiting.ok()?;
         assert!(
-            waiting.stdout.contains("browser-snapshot"),
+            waiting.stdout.contains("browser-capture"),
             "{}",
             waiting.stdout
         );
         assert!(
             waiting
                 .stdout
-                .contains("browser-snapshot accounts update from imported captures"),
+                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
             "{}",
             waiting.stdout
         );
@@ -175,7 +175,7 @@ async fn ls_shows_browser_snapshot_flag_footnote_and_recapture_hint() -> TestRes
         let json = harness.run(&["account", "usage", "ls", "--json"]).await?;
         json.ok()?;
         let rows = json.value()?;
-        assert_eq!(rows[0]["acquisition"], "manual_browser_capture");
+        assert_eq!(rows[0]["acquisition"], "browser_capture");
         assert_eq!(rows[0]["status"], "waiting");
 
         let version = db.version(id)?;
@@ -194,7 +194,7 @@ async fn ls_shows_browser_snapshot_flag_footnote_and_recapture_hint() -> TestRes
         assert!(
             !fresh
                 .stdout
-                .contains("browser-snapshot accounts update from imported captures"),
+                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
             "{}",
             fresh.stdout
         );

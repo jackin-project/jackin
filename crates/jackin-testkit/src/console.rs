@@ -344,14 +344,10 @@ impl ConsoleRig {
     }
 
     pub fn screen_at(&mut self, width: u16, height: u16) -> String {
-        let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
-            Ok(terminal) => terminal,
-            Err(error) => return error.to_string(),
-        };
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, height)).unwrap_or_else(|error| match error {});
         let app = self.console.app();
-        if let Err(error) = terminal.draw(|frame| Application::render(app, frame)) {
-            return error.to_string();
-        }
+        let _drawn = terminal.draw(|frame| Application::render(app, frame));
         let buffer = terminal.backend().buffer();
         buffer
             .content()

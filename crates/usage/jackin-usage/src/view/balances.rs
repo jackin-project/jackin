@@ -134,11 +134,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
                         compact
                     };
                     let tracking = account.acquisition.tracking_label().to_owned();
-                    let tracking_tone = if account.acquisition == AcquisitionMode::BrowserCapture {
-                        Tone::Warn
-                    } else {
-                        Tone::Dim
-                    };
+                    let tracking_tone = Tone::Dim;
                     let (updated, updated_tone) = balance_updated(account, view);
                     Some(BalanceRow {
                         provider: group.name.to_owned(),

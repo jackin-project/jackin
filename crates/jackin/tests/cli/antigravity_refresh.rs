@@ -350,7 +350,7 @@ async fn a_failed_refresh_exits_with_failure_and_says_the_quota_is_unavailable()
         let (_, failed) = lab.succeeded_then_failed().await?;
         assert_eq!(failed.exit, ExitClass::Failure, "{}", failed.stderr);
         let body = failed.value()?;
-        assert_eq!(body["schema"], 2);
+        assert_eq!(body["schema"], 3);
         let account = &body["accounts"][0];
         assert_eq!(account["outcome"]["state"], "failed");
         let message = account["outcome"]["message"]
@@ -500,7 +500,7 @@ async fn cli_refresh_of_a_statusline_snapshot_is_not_a_network_success() -> Test
         assert!(!ran.stderr.contains("last report"));
         assert!(!ran.stdout.contains("last report"));
         let body: Value = serde_json::from_str(&ran.stdout)?;
-        assert_eq!(body["schema"], 2);
+        assert_eq!(body["schema"], 3);
         let account = &body["accounts"][0];
         assert_eq!(account["fetched_at"], observed);
         assert_eq!(
@@ -1042,13 +1042,17 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
         let json_never = cli.run(&["usage", "refresh", "--json"]).await?;
         assert_eq!(json_never.exit, ExitClass::Ok, "{}", json_never.stderr);
         let body: Value = serde_json::from_str(&json_never.stdout)?;
-        assert_eq!(body["schema"], 2);
+        assert_eq!(body["schema"], 3);
         assert_eq!(body["summary"]["total"], 1);
         assert_eq!(body["summary"]["skipped"], 1);
         assert_eq!(body["summary"]["failed"], 0);
         assert_eq!(body["accounts"][0]["outcome"]["state"], "skipped");
-        assert_eq!(body["accounts"][0]["outcome"]["reason"], "capture_required");
+        assert_eq!(
+            body["accounts"][0]["outcome"]["reason"],
+            "browser_not_connected"
+        );
         assert!(body["accounts"][0].get("failure").is_none());
+        assert!(db.failure(id)?.is_none());
 
         let version = db.version(id)?;
         db.put_snapshot(
@@ -1068,10 +1072,9 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
         assert_eq!(fresh_body["accounts"][0]["outcome"]["state"], "skipped");
         assert_eq!(
             fresh_body["accounts"][0]["outcome"]["reason"],
-            "capture_required"
+            "browser_not_connected"
         );
 
-        let expected_cmd = format!("jackin usage capture {id} --login");
         for width in [60u16, 80u16] {
             let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(width)?;
             let tty = cli
@@ -1081,253 +1084,18 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
                 .await?;
             assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
             assert!(
-                tty.stdout.contains("browser sign-in required"),
+                tty.stdout.contains("Chrome remote debugging is not open"),
                 "{}",
                 tty.stdout
             );
-            let normalized = tty.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert_eq!(
-                normalized.matches(&expected_cmd).count(),
-                1,
+            assert!(!tty.stdout.contains("Browser"), "{}", tty.stdout);
+            assert!(
+                !tty.stdout.contains("jackin usage capture"),
                 "{}",
                 tty.stdout
             );
-            if width >= 80 {
-                assert_eq!(
-                    tty.stdout.matches(&expected_cmd).count(),
-                    1,
-                    "{}",
-                    tty.stdout
-                );
-            }
-            assert_eq!(tty.stdout.matches("run:").count(), 1, "{}", tty.stdout);
-            assert!(!tty.stdout.contains("status-line hook"), "{}", tty.stdout);
+            assert!(!tty.stdout.contains("run:"), "{}", tty.stdout);
             assert_every_line_fits("refresh stdout", &tty.stdout, usize::from(width));
-        }
-        Ok(())
-    })
-    .await
-}
-
-async fn serve_signed_out_cdp_pipes(
-    mut rx: tokio::net::unix::pipe::Receiver,
-    mut tx: tokio::net::unix::pipe::Sender,
-) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let mut read_buf = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    loop {
-        let req = loop {
-            if let Some(pos) = read_buf.iter().position(|&b| b == 0) {
-                let frame: Vec<u8> = read_buf.drain(..=pos).collect();
-                if let Ok(val) = serde_json::from_slice::<Value>(&frame[..pos]) {
-                    break val;
-                }
-                continue;
-            }
-            match rx.read(&mut chunk).await {
-                Ok(0) | Err(_) => return,
-                Ok(n) => read_buf.extend_from_slice(&chunk[..n]),
-            }
-        };
-        let id = req["id"].as_u64().unwrap_or(0);
-        let method = req["method"].as_str().unwrap_or_default();
-        let result = match method {
-            "Target.createTarget" => serde_json::json!({"targetId": "t1"}),
-            "Target.attachToTarget" => serde_json::json!({"sessionId": "s1"}),
-            "Runtime.evaluate" => serde_json::json!({
-                "result": {
-                    "type": "object",
-                    "value": {
-                        "url": "https://auth.openai.com/u/login",
-                        "title": "Sign in",
-                        "text": "Sign in"
-                    }
-                }
-            }),
-            "Browser.close" => {
-                let mut resp = serde_json::json!({"id": id, "result": {}})
-                    .to_string()
-                    .into_bytes();
-                resp.push(0);
-                let _sent = tx.write_all(&resp).await;
-                let _flushed = tx.flush().await;
-                break;
-            }
-            _ => serde_json::json!({}),
-        };
-        let mut resp = serde_json::json!({"id": id, "result": result})
-            .to_string()
-            .into_bytes();
-        resp.push(0);
-        if tx.write_all(&resp).await.is_err() || tx.flush().await.is_err() {
-            break;
-        }
-    }
-}
-
-async fn spawn_signed_out_cdp_stub() -> Result<
-    (
-        tempfile::TempDir,
-        jackin_usage::browser_capture::SystemBrowserLauncher,
-    ),
-    Box<dyn std::error::Error>,
-> {
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::net::unix::pipe::OpenOptions;
-
-    let bin_dir = tempfile::TempDir::new()?;
-    let to_server = bin_dir.path().join("to_server.fifo");
-    let from_server = bin_dir.path().join("from_server.fifo");
-    let status = tokio::process::Command::new("mkfifo")
-        .arg(&to_server)
-        .arg(&from_server)
-        .spawn()?
-        .wait()
-        .await?;
-    assert!(status.success(), "mkfifo failed: {status}");
-    let to_clone = to_server.clone();
-    let from_clone = from_server.clone();
-    tokio::spawn(async move {
-        loop {
-            let Ok(rx) = OpenOptions::new().open_receiver(&to_clone) else {
-                break;
-            };
-            let tx = loop {
-                match OpenOptions::new().open_sender(&from_clone) {
-                    Ok(tx) => break tx,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                    Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
-                }
-            };
-            serve_signed_out_cdp_pipes(rx, tx).await;
-        }
-    });
-    let stub = bin_dir.path().join("chromium");
-    std::fs::write(
-        &stub,
-        format!(
-            "#!/bin/sh\nexec 5>\"{}\"\ncat <&3 >&5 &\nP=$!\ntrap 'kill \"$P\" 2>/dev/null; wait \"$P\" 2>/dev/null; exit 0' TERM INT\ncat < \"{}\" >&4\nkill \"$P\" 2>/dev/null\nwait \"$P\" 2>/dev/null\n",
-            to_server.display(),
-            from_server.display(),
-        ),
-    )?;
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
-    let launcher = jackin_usage::browser_capture::SystemBrowserLauncher::with_path_only(
-        bin_dir.path().to_path_buf(),
-    );
-    Ok((bin_dir, launcher))
-}
-
-#[tokio::test]
-async fn browser_session_auth_failure_ls_flag_and_claude_flag_rejection() -> TestResult {
-    use jackin_core::SecretBytes;
-    use jackin_usage::accounts::{
-        AccountRegistry, CandidateIdentity, DATABASE_PATH, UsageProvider,
-    };
-
-    guard(async {
-        let world = World::builder().build()?;
-        let now = world.clock.now().0;
-        let (_stub_dir, launcher) = spawn_signed_out_cdp_stub().await?;
-        let mut cli = Harness::new(&world);
-        cli.usage_browser_launcher = launcher;
-        let path = cli
-            .config_path
-            .as_path()
-            .parent()
-            .ok_or("config dir")?
-            .join(DATABASE_PATH);
-        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
-        let id = db.add_browser_snapshot_account(
-            UsageProvider::OpenAiPlatform,
-            "Platform",
-            "org-browser",
-        )?;
-        let version = db.version(id)?;
-        let session_bytes = SecretBytes::new(serde_json::to_vec(
-            &jackin_usage::browser_capture::BrowserSessionState::default(),
-        )?);
-        let version = db.rotate(
-            &jackin_core::CriticalWrite::begin(),
-            id,
-            version,
-            &session_bytes,
-        )?;
-        db.put_snapshot(
-            id,
-            version,
-            now - 1000,
-            &serde_json::json!({
-                "source": "browser-snapshot",
-                "resources": {
-                    "platformCredits": {
-                        "kind": "balance",
-                        "unit": "usd",
-                        "currency": "USD",
-                        "available": 5000.0,
-                        "exponent": 2,
-                        "label": "API credit balance"
-                    }
-                }
-            }),
-        )?;
-        db.mark_browser_profile_ready(id, now - 1000, "chromium")?;
-
-        let ls = cli.run(&["account", "usage", "ls"]).await?;
-        assert_eq!(ls.exit, ExitClass::Ok, "{}", ls.stderr);
-        assert!(ls.stdout.contains("browser-session"), "{}", ls.stdout);
-        assert!(
-            !ls.stdout
-                .contains("browser-snapshot accounts update from imported captures"),
-            "{}",
-            ls.stdout
-        );
-
-        let expected_cmd = format!("jackin usage capture {id} --login");
-        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
-        let failed = cli
-            .command(&["usage", "refresh"])
-            .terminal(terminal)
-            .run()
-            .await?;
-        assert_eq!(failed.exit, ExitClass::Failure, "{}", failed.stderr);
-        assert!(failed.stdout.contains("failed"), "{}", failed.stdout);
-        assert_eq!(
-            failed.stdout.matches(&expected_cmd).count(),
-            1,
-            "{}",
-            failed.stdout
-        );
-        assert_eq!(
-            failed.stdout.matches("run: ").count(),
-            1,
-            "{}",
-            failed.stdout
-        );
-
-        let ls_wide = cli.run(&["account", "usage", "ls", "--wide"]).await?;
-        assert_eq!(ls_wide.exit, ExitClass::Ok, "{}", ls_wide.stderr);
-        assert!(ls_wide.stdout.contains(&expected_cmd), "{}", ls_wide.stdout);
-
-        let claude_id = db.add(
-            &jackin_core::CriticalWrite::begin(),
-            UsageProvider::Claude,
-            "Claude",
-            &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
-            &SecretBytes::new(b"{}".to_vec()),
-        )?;
-        let claude_arg = claude_id.to_string();
-        for flag in ["--login", "--headless"] {
-            let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
-            let rejected = cli
-                .command(&["usage", "capture", &claude_arg, flag])
-                .terminal(terminal)
-                .run()
-                .await?;
-            assert_eq!(rejected.exit, ExitClass::Usage, "{}", rejected.stderr);
-            assert!(rejected.stderr.contains("Claude"), "{}", rejected.stderr);
         }
         Ok(())
     })
@@ -1370,7 +1138,7 @@ async fn refresh_json_emits_rate_limit_hold_as_skipped_not_failed() -> TestResul
         let ran = cli.run(&["usage", "refresh", "--json"]).await?;
         assert_eq!(ran.exit, ExitClass::Ok, "{}", ran.stderr);
         let body: Value = serde_json::from_str(&ran.stdout)?;
-        assert_eq!(body["schema"], 2);
+        assert_eq!(body["schema"], 3);
         assert_eq!(body["summary"]["skipped"], 1);
         assert_eq!(body["summary"]["failed"], 0);
         assert_eq!(body["accounts"][0]["outcome"]["state"], "skipped");
@@ -1416,13 +1184,13 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
         assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
         assert!(
             tty.stdout
-                .contains("OpenAI Platform · acct-a: browser sign-in required"),
+                .contains("OpenAI Platform · acct-a: Chrome remote debugging is not open"),
             "{}",
             tty.stdout
         );
         assert!(
             tty.stdout
-                .contains("Google Cloud · acct-b: browser sign-in required"),
+                .contains("Google Cloud · acct-b: Chrome remote debugging is not open"),
             "{}",
             tty.stdout
         );

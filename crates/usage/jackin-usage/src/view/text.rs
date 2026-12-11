@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::model::{AccountQuota, Currency, Unit, UsedFraction};
 use super::render::{Line, Span, Tone};
-use crate::accounts::{FailureKind, UsageProvider};
+use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 pub const BAR_CELLS: usize = 8;
@@ -402,10 +402,10 @@ pub fn freshness(
                     (Tone::Dim, format!("live · {verb} {shown_age} ago"))
                 }
                 (AcquisitionMode::BrowserCapture, true) => {
-                    (Tone::Warn, format!("manual {shown_age}"))
+                    (Tone::Dim, format!("browser {shown_age}"))
                 }
                 (AcquisitionMode::BrowserCapture, false) => {
-                    (Tone::Warn, format!("manual · {verb} {shown_age} ago"))
+                    (Tone::Dim, format!("browser · {verb} {shown_age} ago"))
                 }
                 (AcquisitionMode::PushStatusLine, true) => (Tone::Dim, format!("hook {shown_age}")),
                 (AcquisitionMode::PushStatusLine, false) => {
@@ -423,7 +423,7 @@ pub fn freshness(
                 Tone::Dim
             };
             let (narrow_prefix, wide_prefix) = match (acquisition, is_reset) {
-                (AcquisitionMode::BrowserCapture, _) => ("manual stale", "manual · stale"),
+                (AcquisitionMode::BrowserCapture, _) => ("browser stale", "browser · stale"),
                 (AcquisitionMode::PolledApi, true) => ("reset", "reset"),
                 (AcquisitionMode::PolledApi, false) => ("stale", "stale"),
                 (AcquisitionMode::PushStatusLine, true) => ("hook reset", "hook reset"),
@@ -473,10 +473,6 @@ pub fn capture_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin usage capture {}", id_text(id, form))
 }
 
-pub fn capture_login_command(id: uuid::Uuid, form: IdForm) -> String {
-    format!("jackin usage capture {} --login", id_text(id, form))
-}
-
 pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
     match account.acquisition {
         AcquisitionMode::BrowserCapture => "! capture failed",
@@ -486,24 +482,10 @@ pub const fn failure_prefix(account: &AccountQuota) -> &'static str {
 
 pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<String> {
     match account.recovery_action() {
-        Some(RecoveryAction::Recapture) => Some(
-            if account.acquisition == AcquisitionMode::BrowserCapture
-                || matches!(
-                    account.outcome,
-                    LastOutcome::Failed {
-                        kind: FailureKind::Authentication,
-                        ..
-                    }
-                )
-            {
-                capture_login_command(account.id, form)
-            } else {
-                capture_command(account.id, form)
-            },
-        ),
+        Some(RecoveryAction::Recapture) => Some(capture_command(account.id, form)),
         Some(RecoveryAction::Reconnect) => Some(reconnect_command(account.id, form)),
         Some(_) if account.acquisition == AcquisitionMode::BrowserCapture => {
-            Some(capture_login_command(account.id, form))
+            Some(capture_command(account.id, form))
         }
         _ => None,
     }
@@ -521,13 +503,13 @@ pub fn status_line_note(at: Timestamp, now: Timestamp) -> String {
 }
 
 pub fn capture_note(id: uuid::Uuid, at: Option<Timestamp>, now: Timestamp) -> String {
-    let cmd = capture_login_command(id, IdForm::Hyphenated);
+    let cmd = capture_command(id, IdForm::Hyphenated);
     match at {
         Some(at) => format!(
-            "manual snapshot, captured {} ago · run: {cmd}",
+            "browser snapshot, captured {} ago · run: {cmd}",
             rel(now.0.saturating_sub(at.0))
         ),
-        None => format!("manual snapshot · run: {cmd}"),
+        None => format!("browser snapshot · run: {cmd}"),
     }
 }
 
