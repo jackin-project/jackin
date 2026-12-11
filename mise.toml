@@ -54,6 +54,7 @@ bun --no-env-file --config=/dev/null crates/usage/jackin-usage-client/tools/reco
 
 [tasks."check:repository-steps"]
 description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores, plus the usage fixture recorder checks; secret-ignores needs the full history and the policy base, which ci/secrets-scan.ts prepares from the fetched default branch and passes as --secrets-base"
+depends = ["check:fixture-recorder"]
 run = """
 base=$(bun --no-env-file --config=/dev/null ci/secrets-scan.ts prepare) || exit 1
 cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores --secrets-base "$base"

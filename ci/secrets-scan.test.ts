@@ -145,10 +145,10 @@ function baselineOf(id: string, fingerprints: string[]): string {
   ].join("\n");
 }
 
-function fakeGithubToken(): string {
+function fakeGithubToken(seed = "secrets-scan-test"): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  const bytes = crypto.getRandomValues(new Uint8Array(36));
-  return `ghp_${Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("")}`;
+  const bytes = new Bun.CryptoHasher("sha512").update(seed).digest();
+  return `ghp_${Array.from(bytes.subarray(0, 36), (byte) => alphabet[byte % alphabet.length]).join("")}`;
 }
 
 const REFUSED = "the push base is not a strict ancestor of the default branch tip; refusing to scan";
