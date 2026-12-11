@@ -17,6 +17,12 @@ const REFRESH: &[u8] = include_bytes!("fixtures/refresh.json");
 const REFRESH_EMPTY: &[u8] = include_bytes!("fixtures/refresh-empty.json");
 const EVOLVED: &[u8] = include_bytes!("fixtures/evolved.json");
 
+fn is_text_placeholder(value: &str) -> bool {
+    value
+        .strip_prefix("text-")
+        .is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn snapshot(bytes: &[u8]) -> Result<Snapshot, ClientError> {
     decode_snapshot(bytes)
 }
@@ -143,7 +149,7 @@ fn failed_outcome_keeps_kind_message_retry_and_recovery() -> Result<(), ClientEr
         });
     };
     assert_eq!(*kind, FailureKind::Limitation);
-    assert_eq!(message, "the browser did not capture the billing data");
+    assert!(is_text_placeholder(message), "{message:?}");
     assert!(retry_at.is_some());
     assert_eq!(*recovery, Recovery::RetryOrWait);
     Ok(())
@@ -360,11 +366,14 @@ fn reset_numbers_match_the_reset_lines_of_the_details_text() -> Result<(), Clien
         for (index, grant) in account.resets.iter().enumerate() {
             assert_eq!(usize::try_from(grant.number), Ok(index + 1));
             let prefix = format!("Reset {} · {} · ", grant.number, grant.kind);
-            assert!(
-                account.lines.iter().any(|line| line.starts_with(&prefix)),
-                "no line {prefix:?} in {:?}",
-                account.lines
-            );
+            let line = account
+                .lines
+                .iter()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .ok_or_else(|| ClientError::Internal {
+                    detail: format!("no line {prefix:?} in {:?}", account.lines),
+                })?;
+            assert!(is_text_placeholder(line), "{line:?}");
             checked += 1;
         }
     }
