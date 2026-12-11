@@ -7,6 +7,7 @@ Jackin Usage's SwiftUI and AppKit layer is a port of the OpenUsage macOS app.
 - Licence: MIT, copyright 2026 Robin Ebers (full text in the repository [NOTICE](../../NOTICE))
 - Ported files carry `SPDX-FileCopyrightText: 2026 Robin Ebers`, `SPDX-FileCopyrightText: 2026 Alexey Zhokhov` and `SPDX-License-Identifier: MIT`. Files written for this port carry the Apache-2.0 header.
 - Jackin Usage is derived from OpenUsage. It is not the official OpenUsage and is not affiliated with or endorsed by it.
+- The OpenUsage name and logo are trademarks of Robin Ebers. Jackin Usage does not use them as its name or logo. The upstream trademark policy is in the `TRADEMARK.md` file of the upstream repository.
 - The one-shot port script (copy, rename, comment strip, header) is not committed.
 
 ## Rename map
@@ -400,4 +401,3 @@ Removed inside kept files, not as whole files:
 - the update dot in the menu-bar strip
 - Settings: the Updates group, the Terminal Helper row and the telemetry switch; General gains the Jackin group, Alerts gains the Spend First threshold
 - the About credits link to the author, replaced by the derivation notice
-||||||| 50a6115ae
