@@ -109,7 +109,7 @@ fn malformed_account_fields_are_invalid_documents() {
 }
 
 #[test]
-fn provider_id_accepts_only_lowercase_alphanumerics_and_dashes_up_to_forty() {
+fn provider_id_accepts_only_lowercase_alphanumerics_and_inner_dashes_up_to_forty() {
     for good in [
         "a",
         "claude",
@@ -122,7 +122,17 @@ fn provider_id_accepts_only_lowercase_alphanumerics_and_dashes_up_to_forty() {
             Ok(good.to_owned())
         );
     }
-    for bad in ["", "Claude", "a_b", "a b", "é", &"a".repeat(41)] {
+    for bad in [
+        "",
+        "Claude",
+        "a_b",
+        "a b",
+        "é",
+        "-x",
+        "-",
+        "--help",
+        &"a".repeat(41),
+    ] {
         assert!(invalid(ProviderId::parse(bad)), "{bad:?}");
     }
 }

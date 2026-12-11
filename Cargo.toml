@@ -37,12 +37,14 @@ publish = false
 
 [workspace.dependencies]
 jackin-core = { path = "crates/jackin-core", version = "0.1.0" }
+jackin-darwin-acl = { path = "crates/usage/jackin-darwin-acl", version = "0.1.0" }
 jackin-image = { path = "crates/jackin-image", version = "0.1.0" }
 jackin-openshell = { path = "crates/jackin-openshell", version = "0.1.0" }
 jackin-session = { path = "crates/jackin-session", version = "0.1.0" }
 jackin-testkit = { path = "crates/jackin-testkit", version = "0.1.0" }
 jackin-tui = { path = "crates/jackin-tui", version = "0.1.0" }
 jackin-usage = { path = "crates/usage/jackin-usage", version = "0.1.0" }
+jackin-usage-client = { path = "crates/usage/jackin-usage-client", version = "0.1.0" }
 jackin-usage-provider-claude = { path = "crates/usage/jackin-usage-provider-claude", version = "0.1.0" }
 jackin-usage-provider-codex = { path = "crates/usage/jackin-usage-provider-codex", version = "0.1.0" }
 jackin-usage-provider-core = { path = "crates/usage/jackin-usage-provider-core", version = "0.1.0" }

@@ -1,13 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+mod action;
 mod decode;
 mod error;
+mod label;
+mod locate;
 mod model;
+mod run;
+mod variable;
 mod wire;
 
+pub use action::{TerminalAction, TerminalScript, terminal_script};
 pub use decode::{decode_details, decode_snapshot};
 pub use error::ClientError;
+pub use label::Label;
+pub use locate::{
+    Check, ClientConfig, Environment, Install, InstallSource, LoginEnv, ProbeFailure, check,
+    locate, locate_in, locate_in_at,
+};
 pub use model::*;
+#[doc(hidden)]
+pub use run::ALLOWED_VARIABLES;
+pub use run::{RefreshScope, read_details, read_overview, refresh};
+pub use tokio_util::sync::CancellationToken;
+pub use variable::CredentialVariable;
 
 pub const SUPPORTED_SCHEMA: u32 = 3;

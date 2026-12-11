@@ -37,6 +37,13 @@ fn seconds(duration: &Duration) -> String {
 pub enum ClientError {
     #[error("jackin is not installed; searched {}", paths(.searched))]
     NotInstalled { searched: Vec<PathBuf> },
+    #[error("the jackin binary override {} does not exist", plain(.path.display()))]
+    OverrideMissing { path: PathBuf },
+    #[error("{setting} must be an absolute path: {}", plain(.path.display()))]
+    InvalidConfig {
+        setting: &'static str,
+        path: PathBuf,
+    },
     #[error("{} is not executable: {}", plain(.path.display()), plain(.reason))]
     NotExecutable { path: PathBuf, reason: String },
     #[error("{} is not jackin: {}", plain(.path.display()), plain(.output))]
@@ -61,6 +68,8 @@ pub enum ClientError {
     RefreshInFlight,
     #[error("invalid usage action: {}", plain(.detail))]
     InvalidAction { detail: String },
+    #[error("invalid credential variable: {}", plain(.detail))]
+    InvalidCredentialVariable { detail: String },
     #[error("internal client error: {}", plain(.detail))]
     Internal { detail: String },
 }

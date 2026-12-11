@@ -2736,6 +2736,7 @@ dependencies = [
  "jackin-testkit",
  "jackin-tui",
  "jackin-usage",
+ "jackin-usage-client",
  "rustix",
  "serde",
  "serde_json",
@@ -2962,11 +2963,17 @@ dependencies = [
 name = "jackin-usage-client"
 version = "0.1.0"
 dependencies = [
+ "jackin-darwin-acl",
  "jackin-usage",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "unicode-general-category",
  "uuid",
 ]
 
