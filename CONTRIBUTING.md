@@ -74,7 +74,7 @@ A `:local` run reads the checked-out policy files, and the scan refuses a policy
 
 A change therefore cannot silence a finding in its own commits through the base. What the scan cannot defend is the code that runs it: a `pull_request` run uses the pull request's own `mise.toml`, workflow and scanner, so a change to them is covered only by the code-owner review that `.github/CODEOWNERS` requests and that the `protect-main` ruleset enforces once it requires code-owner review (lane GH). Remove the secret, or build a test fixture at run time instead of writing it as a literal.
 
-The stale-entry checks of the scan read the policy text the scan applies, not the working tree. Until the base has a `.gitleaks-dir-ignore`, the `dir` scans use its `.gitleaksignore` (gitleaks) and its `.gitleaksignore` and `.betterleaksignore` (betterleaks), and the stale check of the dir file is skipped.
+The stale-entry checks of the scan read the policy text the scan applies, not the working tree. A base without a `.gitleaks-dir-ignore` has no `dir` waivers, and the `dir` scans of both tools apply none: a pull request that needs a `dir` entry fails its scan until the file with that entry is on the default branch. Land the file on the default branch before the change that relies on it.
 
 An ignore entry is a finding that already sits in the history of the base branch:
 

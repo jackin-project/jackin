@@ -144,7 +144,6 @@ async function isAncestor(commit: string, of: string): Promise<boolean> {
 export interface PolicyRef {
   sha: string | null;
   description: string;
-  bootstrapAllowed: boolean;
 }
 
 export interface PushEvent {
@@ -186,7 +185,6 @@ export async function trustedBase(event: PushEvent, allowedOrigin: string | null
   let chosen: PolicyRef = {
     sha: tip,
     description: `the tip of the default branch origin/${branch}`,
-    bootstrapAllowed: true,
   };
   if (event.name === "push" && event.ref === `refs/heads/${branch}`) {
     const before = await pushedFrom(event.payloadPath);
@@ -199,7 +197,6 @@ export async function trustedBase(event: PushEvent, allowedOrigin: string | null
     chosen = {
       sha: before,
       description: `the commit the push to origin/${branch} replaced, an ancestor of the default branch tip`,
-      bootstrapAllowed: true,
     };
   }
   if (chosen.sha !== tip && !(chosen.sha !== null && (await isAncestor(chosen.sha, tip)))) {
@@ -217,9 +214,9 @@ export async function preparePolicyRef(local: boolean, allowedOrigin: string | n
     const explicit = (process.env.SECRETS_POLICY_REF ?? "").trim();
     if (explicit !== "") {
       const sha = await resolveCommit(explicit);
-      return { sha, description: `local run, SECRETS_POLICY_REF=${explicit}`, bootstrapAllowed: await isDefaultBranchTip(sha) };
+      return { sha, description: `local run, SECRETS_POLICY_REF=${explicit}` };
     }
-    return { sha: null, description: "local run, the working tree", bootstrapAllowed: false };
+    return { sha: null, description: "local run, the working tree" };
   }
   return trustedBase(
     {
@@ -233,15 +230,6 @@ export async function preparePolicyRef(local: boolean, allowedOrigin: string | n
 
 async function resolveCommit(ref: string): Promise<string> {
   return mustGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
-}
-
-async function isDefaultBranchTip(sha: string): Promise<boolean> {
-  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (head.code !== 0 || !head.stdout.trim().startsWith("origin/")) {
-    return false;
-  }
-  const tip = await git(["rev-parse", "--verify", "--end-of-options", `refs/remotes/${head.stdout.trim()}^{commit}`]);
-  return tip.code === 0 && tip.stdout.trim() === sha;
 }
 
 async function refuseSymlink(path: string): Promise<void> {
@@ -268,13 +256,6 @@ async function workingText(file: string): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-interface AppliedPolicy {
-  files: Record<PolicyFile, string>;
-  gitleaksDir: string;
-  betterleaksDir: string;
-  bootstrap: boolean;
 }
 
 async function sourceText(file: PolicyFile, ref: PolicyRef): Promise<string | null> {
@@ -370,7 +351,7 @@ export function keepHeadBaseline(baseText: string, headText: string): string {
   return lines.join("\n");
 }
 
-async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
+async function appliedPolicy(ref: PolicyRef): Promise<Record<PolicyFile, string>> {
   const raw = {} as Record<PolicyFile, string>;
   for (const file of POLICY_FILES) {
     raw[file] = (await sourceText(file, ref)) ?? (file === ".gitleaks.toml" ? FALLBACK_GITLEAKS_CONFIG : "");
@@ -383,18 +364,7 @@ async function appliedPolicy(ref: PolicyRef): Promise<AppliedPolicy> {
   for (const file of HISTORY_IGNORES) {
     files[file] = await historyIgnore(file, raw[file], ref);
   }
-  const { sha } = ref;
-  if (sha === null || (await commitText(sha, ".gitleaks-dir-ignore")) !== null) {
-    return { files, gitleaksDir: files[".gitleaks-dir-ignore"], betterleaksDir: files[".gitleaks-dir-ignore"], bootstrap: false };
-  }
-  if (!ref.bootstrapAllowed) {
-    throw new Error(
-      `the policy base ${sha} has no .gitleaks-dir-ignore and is not the default branch tip; refusing the bootstrap fallback`,
-    );
-  }
-  log("bootstrap: the default branch has no .gitleaks-dir-ignore yet; the gitleaks dir scan uses its .gitleaksignore and the betterleaks dir scan uses its .gitleaksignore and .betterleaksignore, which served them before the split");
-  const gitleaksDir = raw[".gitleaksignore"];
-  return { files, gitleaksDir, betterleaksDir: `${gitleaksDir}\n${raw[".betterleaksignore"]}`, bootstrap: true };
+  return files;
 }
 
 function entries(text: string): { line: number; entry: string }[] {
@@ -531,17 +501,13 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     const policy = join(work, "policy");
     const tree = join(work, "tree");
     const empty = join(work, "empty");
-    const dirIgnore = join(work, "dir-ignore");
-    await Promise.all([policy, empty, dirIgnore].map((dir) => mkdir(dir)));
+    await Promise.all([policy, empty].map((dir) => mkdir(dir)));
     const gitleaksConfig = join(policy, ".gitleaks.toml");
     const applied = await appliedPolicy(ref);
     for (const file of POLICY_FILES) {
-      await writeFile(join(policy, file), applied.files[file]);
+      await writeFile(join(policy, file), applied[file]);
     }
-    const gitleaksDirIgnore = join(dirIgnore, "gitleaks");
-    const betterleaksDirIgnore = join(dirIgnore, "betterleaks");
-    await writeFile(gitleaksDirIgnore, applied.gitleaksDir);
-    await writeFile(betterleaksDirIgnore, applied.betterleaksDir);
+    const dirIgnore = join(policy, ".gitleaks-dir-ignore");
     await mustGit(["worktree", "prune"]);
     const indexTree = await mustGit(["write-tree"]);
     await mustGit(["worktree", "add", "--detach", "--no-checkout", tree, "HEAD"]);
@@ -562,7 +528,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     const scans: { label: string; command: string[]; cwd: string }[] = [
       {
         label: "gitleaks dir",
-        command: ["gitleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", gitleaksDirIgnore],
+        command: ["gitleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", dirIgnore],
         cwd: tree,
       },
       {
@@ -572,7 +538,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       },
       {
         label: "betterleaks dir",
-        command: ["betterleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", betterleaksDirIgnore],
+        command: ["betterleaks", "dir", ".", ...leakArgs, "--gitleaks-ignore-path", dirIgnore],
         cwd: tree,
       },
       {
@@ -599,7 +565,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       }
     }
 
-    const dirEntries = applied.bootstrap ? [] : entries(applied.files[".gitleaks-dir-ignore"]);
+    const dirEntries = entries(applied[".gitleaks-dir-ignore"]);
     if (dirEntries.length > 0) {
       log("checking .gitleaks-dir-ignore against the current dir findings");
       const found = new Set([
@@ -611,7 +577,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       }
     }
 
-    const baseline = baselineEntries(applied.files[".kingfisher-baseline.yml"]);
+    const baseline = baselineEntries(applied[".kingfisher-baseline.yml"]);
     if (baseline.length > 0) {
       log("checking .kingfisher-baseline.yml against the current findings");
       const found = new Set([

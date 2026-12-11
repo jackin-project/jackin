@@ -456,22 +456,6 @@ describe("scan", () => {
     expect(await readFile(sentinel, "utf8")).toBe("untouched\n");
   }, 120_000);
 
-  test("a local base without .gitleaks-dir-ignore fails closed unless it is the default branch tip", async () => {
-    const world = await scratchClone();
-    const first = await git(world.clone, "rev-parse", "HEAD");
-    await writeFile(join(world.clone, "more.txt"), "more\n");
-    await commitAll(world.clone, "more");
-    await git(world.clone, "push", "-q", "origin", "main");
-
-    const stale = await scan(world, { SECRETS_POLICY_REF: first }, "--local");
-    expect(stale.code).toBe(1);
-    expect(stale.err).toContain("refusing the bootstrap fallback");
-
-    const tip = await scan(world, { SECRETS_POLICY_REF: "origin/main" }, "--local");
-    expect(tip.err).toContain("bootstrap:");
-    expect(tip.err).not.toContain("refusing the bootstrap fallback");
-  }, 120_000);
-
   test("a secret that exists only in a merge commit resolution is found", async () => {
     const world = await scratchClone();
     const file = join(world.clone, "conflict.txt");
@@ -557,19 +541,30 @@ describe("scan", () => {
     expect(removed.err).not.toContain("matches no current");
   }, 240_000);
 
-  test("the bootstrap fallback gives gitleaks dir the gitleaks ignore file only and betterleaks dir both", async () => {
+  test("a base without .gitleaks-dir-ignore waives no dir finding, whatever its history ignore files hold", async () => {
     const world = await scratchClone();
+    await writeFile(join(world.clone, ".gitleaksignore"), `${TOKEN_FILE}:github-pat:1\n`);
     await writeFile(join(world.clone, ".betterleaksignore"), `${TOKEN_FILE}:github-pat:1\n`);
-    await commitAll(world.clone, "a betterleaks-only ignore line on the default branch");
+    await commitAll(world.clone, "path-only ignore lines on a default branch that predates the dir ignore file");
     await pushBase(world);
     await writeToken(world.clone);
-    await commitAll(world.clone, "add a token");
+    await writeFile(join(world.clone, ".gitleaks-dir-ignore"), `${TOKEN_FILE}:github-pat:1\n`);
+    await commitAll(world.clone, "add a token and a dir ignore line for it");
 
-    const result = await scan(world, PULL);
-    expect(result.err).toContain("bootstrap:");
-    expect(result.err).toContain("gitleaks dir reported findings");
-    expect(result.err).not.toContain("betterleaks dir reported findings");
-  }, 180_000);
+    const pull = await scan(world, PULL);
+    expect(pull.code).toBe(1);
+    expect(pull.err).not.toContain("bootstrap");
+    for (const leg of ["gitleaks dir reported findings", "betterleaks dir reported findings"]) {
+      expect(pull.err).toContain(leg);
+    }
+
+    const local = await scan(world, { SECRETS_POLICY_REF: "origin/main" }, "--local");
+    expect(local.code).toBe(1);
+    expect(local.err).not.toContain("bootstrap");
+    for (const leg of ["gitleaks dir reported findings", "betterleaks dir reported findings"]) {
+      expect(local.err).toContain(leg);
+    }
+  }, 240_000);
 
   const DIR_LEGS = ["gitleaks dir reported findings", "betterleaks dir reported findings"];
   const DIR_IGNORE = ".gitleaks-dir-ignore";
