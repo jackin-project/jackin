@@ -972,10 +972,12 @@ pub fn install_native_messaging_hosts(
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::os::unix::fs::symlink;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
     use std::sync::Arc;
 
     use jackin_testkit::FakeClock;
+    use rustix::fs::{self as unix_fs, FlockOperation};
     use tokio::io::DuplexStream;
     use tokio::task::JoinHandle;
 
@@ -1024,7 +1026,7 @@ mod tests {
                 "type": "hello",
                 "protocol_version": version,
                 "extension_version": "0.1.0",
-                "browser": "firefox",
+                "browser": "chromium",
             }),
         )
         .await?;
@@ -1105,6 +1107,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_hosts_wait_for_the_socket_directory_lock() -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let owned = service(root.path());
+        let directory = root.path().join("usage/browser-bridge");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)?;
+        let lock = File::create_new(directory.join("host.lock"))?;
+        lock.set_permissions(fs::Permissions::from_mode(0o600))?;
+        unix_fs::flock(&lock, FlockOperation::LockExclusive)?;
+        let first_cancel = CancellationToken::new();
+        let second_cancel = CancellationToken::new();
+        let (mut first, first_task) = start_host(&owned, "first.sock", first_cancel.clone());
+        let (mut second, second_task) = start_host(&owned, "second.sock", second_cancel.clone());
+        hello(&mut first, 1).await?;
+        hello(&mut second, 1).await?;
+        let any_ack = async {
+            tokio::select! {
+                response = receive(&mut first) => response,
+                response = receive(&mut second) => response,
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), any_ack)
+                .await
+                .is_err()
+        );
+        assert!(!directory.join("first.sock").exists());
+        assert!(!directory.join("second.sock").exists());
+        unix_fs::flock(&lock, FlockOperation::Unlock)?;
+        assert_eq!(receive(&mut first).await?["type"], "hello_ack");
+        assert_eq!(receive(&mut second).await?["type"], "hello_ack");
+        UnixStream::connect(directory.join("first.sock")).await?;
+        UnixStream::connect(directory.join("second.sock")).await?;
+        first_cancel.cancel();
+        first_task.await??;
+        assert!(!directory.join("first.sock").exists());
+        UnixStream::connect(directory.join("second.sock")).await?;
+        second_cancel.cancel();
+        second_task.await??;
+        assert!(!directory.join("second.sock").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn host_rejects_unsafe_directories_and_incompatible_protocol() -> TestResult {
         let root = tempfile::tempdir_in("/tmp")?;
         let owned = service(root.path());
@@ -1176,40 +1224,16 @@ mod tests {
             &home,
             &[id_b.clone(), id_a.clone(), id_b.clone()],
         )?;
-        let (chrome, firefox) = if cfg!(target_os = "macos") {
-            (
-                "Library/Application Support/Google/Chrome/NativeMessagingHosts",
-                "Library/Application Support/Mozilla/NativeMessagingHosts",
-            )
+        let chrome = if cfg!(target_os = "macos") {
+            "Library/Application Support/Google/Chrome/NativeMessagingHosts"
         } else {
-            (
-                ".config/google-chrome/NativeMessagingHosts",
-                ".mozilla/native-messaging-hosts",
-            )
+            ".config/google-chrome/NativeMessagingHosts"
         };
         let name = format!("{NATIVE_HOST_NAME}.json");
         let chrome_path = home.join(chrome).join(&name);
-        let firefox_path = home.join(firefox).join(&name);
-        assert_eq!(manifests.len(), CHROMIUM_DIRECTORIES.len() + 1);
+        assert_eq!(manifests.len(), CHROMIUM_DIRECTORIES.len());
         assert!(manifests.contains(&chrome_path));
-        assert!(manifests.contains(&firefox_path));
-        for (path, attribute, value, absent) in [
-            (
-                chrome_path,
-                "allowed_origins",
-                json!([
-                    format!("chrome-extension://{id_a}/"),
-                    format!("chrome-extension://{id_b}/")
-                ]),
-                "allowed_extensions",
-            ),
-            (
-                firefox_path,
-                "allowed_extensions",
-                json!(["jackin-usage@tailrocks.com"]),
-                "allowed_origins",
-            ),
-        ] {
+        for path in manifests {
             assert_eq!(fs::metadata(&path)?.mode() & 0o777, 0o600);
             let manifest: Value = serde_json::from_slice(&fs::read(path)?)?;
             assert_eq!(manifest["name"], NATIVE_HOST_NAME);
@@ -1218,8 +1242,14 @@ mod tests {
                 manifest["path"],
                 wrapper.to_str().ok_or("invalid wrapper path")?
             );
-            assert_eq!(manifest[attribute], value);
-            assert!(manifest.get(absent).is_none());
+            assert_eq!(
+                manifest["allowed_origins"],
+                json!([
+                    format!("chrome-extension://{id_a}/"),
+                    format!("chrome-extension://{id_b}/")
+                ])
+            );
+            assert!(manifest.get("allowed_extensions").is_none());
         }
 
         assert_eq!(fs::metadata(&wrapper)?.mode() & 0o777, 0o755);
@@ -1242,6 +1272,68 @@ mod tests {
                 "--browser-arg"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn installer_rejects_writable_files_and_unsafe_ancestors() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let unsafe_parent = root.path().join("unsafe");
+        let database = root.path().join("usage/accounts.db");
+        let executable = root.path().join("jackin");
+        let home = root.path().join("home");
+        let id = "a".repeat(32);
+        fs::write(&executable, b"fixture")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o775))?;
+        assert!(
+            install_native_messaging_hosts(
+                &database,
+                &executable,
+                &home,
+                std::slice::from_ref(&id)
+            )
+            .is_err()
+        );
+        assert!(!database.with_file_name("browser-bridge-host").exists());
+        assert!(!home.exists());
+
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        fs::create_dir(&unsafe_parent)?;
+        fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o777))?;
+        let unsafe_database = unsafe_parent.join("usage/accounts.db");
+        assert!(
+            install_native_messaging_hosts(
+                &unsafe_database,
+                &executable,
+                &home,
+                std::slice::from_ref(&id)
+            )
+            .is_err()
+        );
+        assert!(
+            !unsafe_database
+                .with_file_name("browser-bridge-host")
+                .exists()
+        );
+        assert!(!home.exists());
+
+        let unsafe_home = unsafe_parent.join("browser-home");
+        assert!(
+            install_native_messaging_hosts(
+                &database,
+                &executable,
+                &unsafe_home,
+                std::slice::from_ref(&id)
+            )
+            .is_err()
+        );
+        assert!(!unsafe_home.exists());
+        let linked_home = root.path().join("linked-home");
+        symlink(&unsafe_parent, &linked_home)?;
+        assert!(
+            install_native_messaging_hosts(&database, &executable, &linked_home, &[id]).is_err()
+        );
+        assert_eq!(fs::read_dir(&unsafe_parent)?.count(), 0);
         Ok(())
     }
 
@@ -1335,24 +1427,23 @@ mod tests {
         let ack = receive(&mut browser).await?;
         assert_eq!(ack["type"], "hello_ack");
         assert_eq!(ack["protocol_version"], 1);
-        let providers: Vec<_> = ack["targets"]
-            .as_array()
-            .ok_or("missing targets")?
-            .iter()
-            .filter_map(|target| target["provider"].as_str())
-            .collect();
-        assert_eq!(
-            providers,
-            ["openai-platform", "openai-platform", "google-cloud-billing"]
-        );
 
         let passive = openai_capture(None, None, "org-alpha", now, 10);
         write_message(&mut browser, &passive).await?;
         let mismatched = openai_capture(None, Some("org-beta"), "org-alpha", now + 1, 99);
         write_message(&mut browser, &mismatched).await?;
         let mut mixed_org = openai_capture(None, None, "org-beta", now + 1, 99);
-        mixed_org["page"]["text"] = json!("Credit balance\n$99.00\norg-alpha");
+        let mut other_org = mixed_org["responses"][0].clone();
+        other_org["request_org_header"] = json!("org-alpha");
+        mixed_org["responses"]
+            .as_array_mut()
+            .ok_or("missing responses")?
+            .push(other_org);
         write_message(&mut browser, &mixed_org).await?;
+        let mut dom_only = openai_capture(None, None, "org-beta", now + 1, 99);
+        dom_only["responses"] = json!([]);
+        dom_only["page"]["text"] = json!("Credit balance\n$99.00\norg-beta");
+        write_message(&mut browser, &dom_only).await?;
         let stale = openai_capture(None, None, "org-alpha", now - 1, 50);
         write_message(&mut browser, &stale).await?;
         write_message(
@@ -1426,14 +1517,14 @@ mod tests {
         let (mut chrome, chrome_task) = start_host(&owned, "chrome.sock", cancel.clone());
         hello(&mut chrome, 1).await?;
         assert_eq!(receive(&mut chrome).await?["type"], "hello_ack");
-        let (mut firefox, firefox_task) = start_host(&owned, "firefox.sock", cancel.clone());
-        hello(&mut firefox, 1).await?;
-        assert_eq!(receive(&mut firefox).await?["type"], "hello_ack");
+        let (mut second_profile, second_task) = start_host(&owned, "second.sock", cancel.clone());
+        hello(&mut second_profile, 1).await?;
+        assert_eq!(receive(&mut second_profile).await?["type"], "hello_ack");
 
         let refresh = owned.refresh_browser_accounts(&accounts, RefreshTrigger::Manual, &cancel);
         let extension = async {
             let first = receive(&mut chrome).await?;
-            let second = receive(&mut firefox).await?;
+            let second = receive(&mut second_profile).await?;
             assert_eq!(first["type"], "refresh");
             assert_eq!(second["type"], "refresh");
             assert_eq!(first["targets"], second["targets"]);
@@ -1442,17 +1533,18 @@ mod tests {
                 .ok_or("missing Chrome request ID")?;
             let second_id = second["request_id"]
                 .as_str()
-                .ok_or("missing Firefox request ID")?;
+                .ok_or("missing second profile request ID")?;
             assert_ne!(Uuid::parse_str(first_id)?, Uuid::parse_str(second_id)?);
 
             write_message(
-                &mut firefox,
+                &mut second_profile,
                 &json!({
                     "type": "refresh_done",
                     "request_id": second_id,
                     "results": [
-                        {"account_id": ids[0], "status": "identity_mismatch"},
+                        {"account_id": ids[0], "status": "error"},
                         {"account_id": ids[1], "status": "not_signed_in"},
+                        {"account_id": ids[2], "status": "not_signed_in"},
                         {"account_id": Uuid::new_v4(), "status": "captured"},
                     ],
                 }),
@@ -1471,7 +1563,7 @@ mod tests {
                     "request_id": first_id,
                     "results": [
                         {"account_id": ids[0], "status": "captured"},
-                        {"account_id": ids[1], "status": "captured"},
+                        {"account_id": ids[1], "status": "not_signed_in"},
                         {"account_id": ids[2], "status": "error"},
                     ],
                 }),
@@ -1489,7 +1581,7 @@ mod tests {
         ));
         assert!(matches!(
             outcomes.get(&ids[2]),
-            Some(Ok(Some(SkipReason::BrowserNotConnected)))
+            Some(Err(LoginError::Capture(_)))
         ));
         let snapshots = owned.with_registry(|db| db.snapshots()).await?;
         let saved = snapshots[0]
@@ -1500,7 +1592,210 @@ mod tests {
         assert!(snapshots[1].2.is_none() && snapshots[2].2.is_none());
         cancel.cancel();
         chrome_task.await??;
-        firefox_task.await??;
+        second_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_refresh_rejects_a_capture_older_than_the_stored_snapshot() -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let owned = service(root.path());
+        let ids = add_accounts(&owned, &[(UsageProvider::OpenAiPlatform, "org-alpha")]).await?;
+        let accounts = owned.with_registry(|db| db.list()).await?;
+        let now = owned.now().0;
+        let (mut browser, task) = start_host(&owned, "seed.sock", CancellationToken::new());
+        hello(&mut browser, 1).await?;
+        assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
+        write_message(
+            &mut browser,
+            &openai_capture(None, None, "org-alpha", now, 20),
+        )
+        .await?;
+        browser.shutdown().await?;
+        task.await??;
+
+        let cancel = CancellationToken::new();
+        let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
+        hello(&mut browser, 1).await?;
+        assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
+        for (at, credits) in [(now - 1, 50), (now + 1, 30)] {
+            let refresh = owned.refresh_via_bridge(&accounts, &cancel);
+            let extension = async {
+                let request = receive(&mut browser).await?;
+                let id = request["request_id"].as_str().ok_or("missing refresh ID")?;
+                write_message(
+                    &mut browser,
+                    &openai_capture(Some(id), Some("org-alpha"), "org-alpha", at, credits),
+                )
+                .await?;
+                write_message(
+                    &mut browser,
+                    &json!({
+                        "type": "refresh_done",
+                        "request_id": id,
+                        "results": [{"account_id": ids[0], "status": "captured"}],
+                    }),
+                )
+                .await?;
+                Ok::<_, Box<dyn Error>>(())
+            };
+            let (outcomes, extension) = tokio::join!(refresh, extension);
+            extension?;
+            let snapshots = owned.with_registry(|db| db.snapshots()).await?;
+            let stored = snapshots[0].2.as_ref().ok_or("missing snapshot")?;
+            if at < now {
+                assert!(matches!(
+                    outcomes.get(&ids[0]),
+                    Some(Err(LoginError::Capture(_)))
+                ));
+                assert_eq!(snapshots[0].1, Some(now));
+                assert_eq!(stored["resources"]["platformCredits"]["available"], 2000.0);
+            } else {
+                assert!(matches!(outcomes.get(&ids[0]), Some(Ok(None))));
+                assert_eq!(snapshots[0].1, Some(at));
+                assert_eq!(stored["resources"]["platformCredits"]["available"], 3000.0);
+            }
+        }
+        cancel.cancel();
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_refresh_batches_more_than_256_targets_after_a_version_only_hello() -> TestResult
+    {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let owned = service(root.path());
+        let ids = owned
+            .with_registry(|mut db| {
+                (0..257)
+                    .map(|index| {
+                        let identity = format!("org-account{index}");
+                        db.add_browser_snapshot_account(
+                            UsageProvider::OpenAiPlatform,
+                            &identity,
+                            &identity,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let accounts = owned.with_registry(|db| db.list()).await?;
+        let cancel = CancellationToken::new();
+        let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
+        hello(&mut browser, 1).await?;
+        assert_eq!(
+            receive(&mut browser).await?,
+            json!({"type": "hello_ack", "protocol_version": 1})
+        );
+
+        let refresh = owned.refresh_via_bridge(&accounts, &cancel);
+        let extension = async {
+            let first = receive(&mut browser).await?;
+            let second = receive(&mut browser).await?;
+            assert_ne!(first["request_id"], second["request_id"]);
+            let mut sizes = Vec::new();
+            for request in [first, second] {
+                let targets = request["targets"]
+                    .as_array()
+                    .ok_or("missing refresh targets")?;
+                sizes.push(targets.len());
+                let results: Vec<_> = targets.iter().map(|target| {
+                    json!({"account_id": target["account_id"], "status": "not_signed_in"})
+                }).collect();
+                write_message(
+                    &mut browser,
+                    &json!({
+                        "type": "refresh_done",
+                        "request_id": request["request_id"],
+                        "results": results,
+                    }),
+                )
+                .await?;
+            }
+            sizes.sort_unstable();
+            assert_eq!(sizes, [1, 256]);
+            Ok::<_, Box<dyn Error>>(())
+        };
+        let (outcomes, extension) = tokio::join!(refresh, extension);
+        extension?;
+        assert_eq!(outcomes.len(), ids.len());
+        for id in ids {
+            assert!(matches!(
+                outcomes.get(&id),
+                Some(Ok(Some(SkipReason::BrowserSignInRequired)))
+            ));
+        }
+        cancel.cancel();
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_capture_saves_unlocked_accounts_while_waiting_for_a_held_lease() -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let owned = service(root.path());
+        let ids = add_accounts(
+            &owned,
+            &[
+                (UsageProvider::OpenAiPlatform, "org-alpha"),
+                (UsageProvider::OpenAiPlatform, "org-beta"),
+            ],
+        )
+        .await?;
+        let accounts = owned.with_registry(|db| db.list()).await?;
+        let cancel = CancellationToken::new();
+        let lease = owned.account_lease(ids[0], &cancel).await?;
+        let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
+        hello(&mut browser, 1).await?;
+        assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
+
+        let refresh = owned.refresh_via_bridge(&accounts, &cancel);
+        tokio::pin!(refresh);
+        let request = tokio::select! {
+            response = receive(&mut browser) => response?,
+            _ = &mut refresh => return Err("refresh finished before sending a request".into()),
+        };
+        let id = request["request_id"].as_str().ok_or("missing refresh ID")?;
+        for identity in ["org-alpha", "org-beta"] {
+            let capture = openai_capture(Some(id), Some(identity), identity, owned.now().0, 20);
+            write_message(&mut browser, &capture).await?;
+        }
+        write_message(
+            &mut browser,
+            &json!({
+                "type": "refresh_done",
+                "request_id": id,
+                "results": [
+                    {"account_id": ids[0], "status": "captured"},
+                    {"account_id": ids[1], "status": "captured"},
+                ],
+            }),
+        )
+        .await?;
+        let beta_saved = async {
+            loop {
+                let snapshots = owned.with_registry(|db| db.snapshots()).await?;
+                if snapshots[1].2.is_some() {
+                    assert!(snapshots[0].2.is_none());
+                    return Ok::<_, LoginError>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            saved = tokio::time::timeout(Duration::from_secs(1), beta_saved) => saved??,
+            _ = &mut refresh => return Err("refresh finished before its last capture could persist".into()),
+        }
+        drop(lease);
+        let outcomes = refresh.await;
+        for id in ids {
+            assert!(matches!(outcomes.get(&id), Some(Ok(None))));
+        }
+        let snapshots = owned.with_registry(|db| db.snapshots()).await?;
+        assert!(snapshots.iter().all(|(_, _, snapshot)| snapshot.is_some()));
+        cancel.cancel();
+        task.await??;
         Ok(())
     }
 }
