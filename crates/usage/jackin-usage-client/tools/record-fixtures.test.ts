@@ -1630,3 +1630,28 @@ test("R4-3: a placeholder uuid in the raw input is replaced like any other uuid"
   ]);
   expect(keys).not.toContain(`prepaidCredits/${issued}`);
 });
+
+const PLACEHOLDER_UUIDS = [
+  "00000000-0000-4000-8000-000000000001",
+  "00000000-0000-4000-8000-000000000002",
+];
+
+test("check rejects a resource key outside the vocabulary even with a placeholder uuid suffix", async () => {
+  for (const [index, base] of ["sk_live_QQQQ9z", REAL_EMAIL, "unknownResource"].entries()) {
+    const key = `${base}/${PLACEHOLDER_UUIDS[index % 2]}`;
+    const { stderr, stdout, code } = await checkDoc(
+      documentWith({}, { usage: { resources: { [key]: { kind: "quota" } } } }),
+    );
+    expect({ key: base, code }).toEqual({ key: base, code: 1 });
+    expect(stderr).toContain("leaky.json:");
+    expect(stderr + stdout).not.toContain(base);
+  }
+}, SLOW);
+
+test("check accepts a vocabulary resource key with a placeholder uuid suffix", async () => {
+  const key = `credits/${PLACEHOLDER_UUIDS[0]}`;
+  const { stderr, code } = await checkDoc(
+    documentWith({}, { usage: { resources: { [key]: { kind: "quota" } } } }),
+  );
+  expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
+}, SLOW);

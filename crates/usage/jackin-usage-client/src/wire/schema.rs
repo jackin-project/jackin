@@ -117,6 +117,7 @@ fn committed_wire_schema_is_current() {
 }
 
 const MODELLED_SERDE_KEYS: [&str; 5] = ["default", "rename", "rename_all", "tag", "untagged"];
+const MODELLED_SCHEMARS_KEYS: [&str; 1] = ["with"];
 
 fn matching(text: &str, open: usize) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -192,12 +193,12 @@ fn argument_keys(arguments: &str) -> Vec<String> {
     keys
 }
 
-fn attribute_keys(body: &str) -> Vec<String> {
+fn attribute_keys(body: &str, name: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut from = 0;
-    while let Some(found) = body[from..].find("serde") {
+    while let Some(found) = body[from..].find(name) {
         let start = from + found;
-        let end = start + "serde".len();
+        let end = start + name.len();
         from = end;
         let word = |character: char| character.is_alphanumeric() || character == '_';
         let before = body[..start].chars().next_back();
@@ -218,7 +219,7 @@ fn attribute_keys(body: &str) -> Vec<String> {
     keys
 }
 
-fn serde_keys(source: &str) -> Vec<String> {
+fn attribute_keys_in(source: &str, name: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut resume = 0;
     for (open, _) in source.match_indices('[') {
@@ -230,7 +231,7 @@ fn serde_keys(source: &str) -> Vec<String> {
             keys.push("an attribute that is not closed".to_owned());
             break;
         };
-        keys.extend(attribute_keys(&source[open + 1..close]));
+        keys.extend(attribute_keys(&source[open + 1..close], name));
         resume = close;
     }
     keys
@@ -238,7 +239,7 @@ fn serde_keys(source: &str) -> Vec<String> {
 
 #[test]
 fn wire_types_use_only_serde_attributes_that_schemars_models() {
-    let keys = serde_keys(include_str!("../wire.rs"));
+    let keys = attribute_keys_in(include_str!("../wire.rs"), "serde");
     assert!(
         keys.iter().any(|key| key == "rename_all"),
         "the scan found no serde attribute in wire.rs: {keys:?}",
@@ -250,6 +251,40 @@ fn wire_types_use_only_serde_attributes_that_schemars_models() {
     assert!(
         unmodelled.is_empty(),
         "wire.rs uses serde attributes the generated schema may not reflect: {unmodelled:?}; check what schemars 0.8 does with them, then extend MODELLED_SERDE_KEYS",
+    );
+}
+
+#[test]
+fn wire_types_use_only_schemars_attributes_the_scan_models() {
+    let keys = attribute_keys_in(include_str!("../wire.rs"), "schemars");
+    assert!(
+        keys.iter().any(|key| key == "with"),
+        "the scan found no schemars attribute in wire.rs: {keys:?}",
+    );
+    let unmodelled: Vec<&String> = keys
+        .iter()
+        .filter(|key| !MODELLED_SCHEMARS_KEYS.contains(&key.as_str()))
+        .collect();
+    assert!(
+        unmodelled.is_empty(),
+        "wire.rs uses schemars attributes that can change the generated schema: {unmodelled:?}; check what they do, then extend MODELLED_SCHEMARS_KEYS",
+    );
+}
+
+#[test]
+fn the_schemars_scan_reads_plain_and_cfg_attr_forms() {
+    let source = r#"
+        #[schemars(with = "A", rename = "b")]
+        struct S {
+            #[cfg_attr(test, schemars(skip, with = "C"))]
+            x: u8,
+            #[cfg_attr(test, serde(default))]
+            y: u8,
+        }
+    "#;
+    assert_eq!(
+        attribute_keys_in(source, "schemars"),
+        ["with", "rename", "skip", "with"],
     );
 }
 
@@ -271,7 +306,7 @@ fn the_serde_scan_reads_every_attribute_form() {
         #![serde(try_from = "T")]
     "#;
     assert_eq!(
-        serde_keys(source),
+        attribute_keys_in(source, "serde"),
         [
             "rename_all",
             "deny_unknown_fields",

@@ -1110,6 +1110,19 @@ function resourceBase(text: string): { base: string; uuid: string | undefined } 
     : { base: text, uuid: undefined };
 }
 
+type ResourceKey = { readonly base: string; readonly uuid: string | undefined };
+
+function resourceKey(
+  rules: Rules,
+  text: string,
+  suffixOk: (uuid: string) => boolean,
+): ResourceKey | undefined {
+  const parts = resourceBase(text);
+  return rules.resources.has(parts.base) && (parts.uuid === undefined || suffixOk(parts.uuid))
+    ? parts
+    : undefined;
+}
+
 function numericText(text: string): boolean {
   return NUMERIC.test(text) && inDomain(Number(text), DOMAINS.amount, text);
 }
@@ -1140,10 +1153,8 @@ function keepsConstant(rules: Rules, role: Role, text: string): boolean {
           return Object.hasOwn(rules.extras, text);
         case "metric":
           return METRICS.has(text);
-        case "resource": {
-          const { base, uuid } = resourceBase(text);
-          return rules.resources.has(base) && uuid === undefined;
-        }
+        case "resource":
+          return resourceKey(rules, text, () => false) !== undefined;
         case "period":
           return PERIOD.test(text);
         case "day":
@@ -1154,7 +1165,7 @@ function keepsConstant(rules: Rules, role: Role, text: string): boolean {
   }
 }
 
-function placeholderShaped(role: Role, text: string): boolean {
+function placeholderShaped(rules: Rules, role: Role, text: string): boolean {
   switch (role.tag) {
     case "label":
       return ACCOUNT_PLACEHOLDER.test(text);
@@ -1170,18 +1181,17 @@ function placeholderShaped(role: Role, text: string): boolean {
         (role.uuid && UUID_PLACEHOLDER.test(text))
       );
     }
-    case "key": {
-      const { uuid } = resourceBase(text);
+    case "key":
       return (
         KEY_PLACEHOLDER.test(text) ||
-        (role.kind === "resource" && uuid !== undefined && UUID_PLACEHOLDER.test(uuid))
+        (role.kind === "resource" &&
+          resourceKey(rules, text, (uuid) => UUID_PLACEHOLDER.test(uuid)) !== undefined)
       );
-    }
   }
 }
 
 function rendered(rules: Rules, role: Role, text: string): boolean {
-  return keepsConstant(rules, role, text) || placeholderShaped(role, text);
+  return keepsConstant(rules, role, text) || placeholderShaped(rules, role, text);
 }
 
 function violationKind(text: string): string {
@@ -1274,9 +1284,9 @@ export class Sanitizer {
       case "num":
         return this.numericString(raw) ?? this.text(raw);
       case "key": {
-        const { base, uuid } = resourceBase(normal);
-        return role.kind === "resource" && uuid !== undefined && this.rules.resources.has(base)
-          ? `${base}/${this.uuid(uuid)}`
+        const key = role.kind === "resource" ? resourceKey(this.rules, normal, () => true) : undefined;
+        return key?.uuid !== undefined
+          ? `${key.base}/${this.uuid(key.uuid)}`
           : this.placeholder("key", raw, (n) => `key-${n}`);
       }
     }
