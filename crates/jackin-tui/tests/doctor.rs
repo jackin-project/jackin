@@ -333,7 +333,7 @@ async fn launch_on_failed_gateway() -> TestResult {
                 agent: ConsoleAgent::Codex,
                 provider: ConsoleProvider::Zai,
                 account: Some("work".to_owned()),
-                model: "glm-5.3".to_owned(),
+                model: "glm-5.3".into(),
             }],
             task: None,
         });

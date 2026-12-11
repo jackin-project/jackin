@@ -430,7 +430,12 @@ fn resolve_choices(
                 .ok()
                 .or_else(|| config.default_account(core_provider).cloned()),
         };
-        choices.push((core, core_provider, account, choice.model.clone()));
+        choices.push((
+            core,
+            core_provider,
+            account,
+            choice.model.as_str().to_owned(),
+        ));
     }
     if choices.is_empty() {
         choices.push((
