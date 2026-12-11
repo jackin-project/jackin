@@ -4,7 +4,22 @@
 use crate::ClientError;
 
 const MAX_NAME: usize = 128;
-const LOADER_PREFIXES: [&str; 2] = ["LD_", "DYLD_"];
+const REFUSED_PREFIXES: [&str; 4] = ["LD_", "DYLD_", "XDG_", "LC_"];
+const REFUSED_NAMES: [&str; 13] = [
+    "BASH_ENV",
+    "ENV",
+    "PATH",
+    "HOME",
+    "SHELL",
+    "IFS",
+    "NODE_OPTIONS",
+    "GODEBUG",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "RUBYOPT",
+    "NO_COLOR",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CredentialVariable(String);
@@ -20,11 +35,15 @@ impl CredentialVariable {
         if !shaped {
             return Err(invalid(name, "is not a valid environment variable name"));
         }
-        if LOADER_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+        if REFUSED_NAMES.contains(&name)
+            || REFUSED_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
         {
-            return Err(invalid(name, "would change how the child loads code"));
+            return Err(invalid(
+                name,
+                "would change how the child loads code or what environment it runs in",
+            ));
         }
         Ok(Self(name.to_owned()))
     }
