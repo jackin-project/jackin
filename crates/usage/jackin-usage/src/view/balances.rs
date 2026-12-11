@@ -134,12 +134,11 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
                         compact
                     };
                     let tracking = account.acquisition.tracking_label().to_owned();
-                    let tracking_tone =
-                        if account.acquisition == AcquisitionMode::ManualBrowserCapture {
-                            Tone::Warn
-                        } else {
-                            Tone::Dim
-                        };
+                    let tracking_tone = if account.acquisition == AcquisitionMode::BrowserCapture {
+                        Tone::Warn
+                    } else {
+                        Tone::Dim
+                    };
                     let (updated, updated_tone) = balance_updated(account, view);
                     Some(BalanceRow {
                         provider: group.name.to_owned(),
@@ -201,12 +200,11 @@ fn balance_updated(account: &super::model::AccountQuota, view: &UsageView) -> (S
         ),
         FreshnessState::PastReset { fetched_at, .. } => {
             let secs = view.now.0.saturating_sub(fetched_at);
-            let tone =
-                if account.acquisition == AcquisitionMode::ManualBrowserCapture || secs > 3600 {
-                    Tone::Warn
-                } else {
-                    Tone::Dim
-                };
+            let tone = if account.acquisition == AcquisitionMode::BrowserCapture || secs > 3600 {
+                Tone::Warn
+            } else {
+                Tone::Dim
+            };
             (format!("reset {}", text::rel(secs)), tone)
         }
     }

@@ -205,13 +205,13 @@ fn push_unique(ids: &mut Vec<String>, candidate: &str) {
     }
 }
 
-struct OpenAiOrgEvidence {
-    member_orgs: Vec<String>,
-    default_orgs: Vec<String>,
-    active_orgs: Vec<String>,
+pub(crate) struct OpenAiOrgEvidence {
+    pub(crate) member_orgs: Vec<String>,
+    pub(crate) default_orgs: Vec<String>,
+    pub(crate) active_orgs: Vec<String>,
 }
 
-fn parse_openai_api_org_evidence(
+pub(crate) fn parse_openai_api_org_evidence(
     responses: &[CapturedResponse],
     observed_org_headers: &[String],
 ) -> OpenAiOrgEvidence {
@@ -315,7 +315,7 @@ fn record_org_list_entries(
     }
 }
 
-fn parse_openai_dom_org_ids(page: &PageSnapshot) -> Vec<String> {
+pub(crate) fn parse_openai_dom_org_ids(page: &PageSnapshot) -> Vec<String> {
     let mut ids = Vec::new();
     if !is_openai_billing_url(&page.url) {
         return ids;
@@ -356,7 +356,7 @@ fn is_openai_credit_billing_path(path_lower: &str, value: &Value) -> bool {
         || (path_lower.contains("/dashboard/billing") && value.get("total_available").is_some())
 }
 
-fn parse_openai_credit_grants(
+pub(crate) fn parse_openai_credit_grants(
     expected_org: &str,
     responses: &[CapturedResponse],
     any_other_org_seen: bool,

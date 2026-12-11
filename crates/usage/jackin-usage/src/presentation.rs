@@ -316,7 +316,7 @@ pub fn summary(view: &UsageView, account: &AccountQuota) -> Vec<String> {
                     view.now,
                 ));
             }
-            (AcquisitionMode::ManualBrowserCapture, _) => {
+            (AcquisitionMode::BrowserCapture, _) => {
                 lines.push(text::capture_note(
                     account.id,
                     account.fetched_at(),
@@ -392,7 +392,7 @@ fn inspector(view: &UsageView, account: &AccountQuota, window: Option<u32>) -> V
 fn marks(account: &AccountQuota) -> Option<String> {
     let state = if matches!(account.outcome, LastOutcome::Failed { .. }) {
         Some("failed")
-    } else if account.acquisition == AcquisitionMode::ManualBrowserCapture {
+    } else if account.acquisition == AcquisitionMode::BrowserCapture {
         Some("manual")
     } else if matches!(
         account.freshness,

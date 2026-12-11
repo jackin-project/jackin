@@ -505,7 +505,7 @@ fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_show_capture_hi
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let account = &mut view.groups[0].accounts[0];
-    account.acquisition = AcquisitionMode::ManualBrowserCapture;
+    account.acquisition = AcquisitionMode::BrowserCapture;
     account.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 50_000,
     };
@@ -537,7 +537,7 @@ fn manual_capture_command_stays_on_one_line_in_summary_at_60_columns() -> Result
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let id = view.groups[0].accounts[0].id;
-    view.groups[0].accounts[0].acquisition = AcquisitionMode::ManualBrowserCapture;
+    view.groups[0].accounts[0].acquisition = AcquisitionMode::BrowserCapture;
     view.groups[0].accounts[0].freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 3_600,
     };

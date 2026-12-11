@@ -129,7 +129,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         label: label.to_owned(),
         identity: Some(org.to_owned()),
         plan: None,
-        acquisition: AcquisitionMode::ManualBrowserCapture,
+        acquisition: AcquisitionMode::BrowserCapture,
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
@@ -331,7 +331,7 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
 
     let mut web = platform_account("acct-web", "org-2222222222222222");
     web.id = Uuid::from_u128(11);
-    web.acquisition = AcquisitionMode::BrowserSession;
+    web.acquisition = AcquisitionMode::BrowserCapture;
     web.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 7_200,
     };
@@ -341,7 +341,7 @@ fn balances_table_renders_tracking_and_updated_columns_at_120_cols() -> Result<(
 
     let mut manual = platform_account("acct-manual", "org-3333333333333333");
     manual.id = Uuid::from_u128(12);
-    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
+    manual.acquisition = AcquisitionMode::BrowserCapture;
     manual.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 3_600,
     };
@@ -403,7 +403,7 @@ fn manual_accounts_under_24h_are_never_omitted_and_live_omission_shows_partial_h
     let manual_id = Uuid::from_u128(20);
     let mut manual = platform_account("OpenAI manual", "org-MMMMMMMMMMMMMMMM");
     manual.id = manual_id;
-    manual.acquisition = AcquisitionMode::ManualBrowserCapture;
+    manual.acquisition = AcquisitionMode::BrowserCapture;
     manual.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 3_600,
     };
@@ -465,7 +465,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
         "org-AAAAAAAAAAAAAAAAAAAA",
     );
     row.id = Uuid::from_u128(30);
-    row.acquisition = AcquisitionMode::BrowserSession;
+    row.acquisition = AcquisitionMode::BrowserCapture;
     row.freshness = FreshnessState::Stale {
         fetched_at: NOW.0 - 50_220,
     };

@@ -146,7 +146,7 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
                 &[],
                 ctx,
             )),
-            (AcquisitionMode::ManualBrowserCapture, _) => {
+            (AcquisitionMode::BrowserCapture, _) => {
                 let cmd = text::capture_login_command(account.id, text::IdForm::Hyphenated);
                 lines.extend(foot(
                     text::capture_note(account.id, account.fetched_at(), view.now),
@@ -472,7 +472,7 @@ fn fetched_text(account: &AccountQuota, view: &UsageView) -> String {
     };
     let verb = text::acquisition_verb(account.acquisition);
     let fetched = text::full_date(at, view.now, view.utc_offset_secs, false);
-    if account.acquisition == AcquisitionMode::ManualBrowserCapture {
+    if account.acquisition == AcquisitionMode::BrowserCapture {
         return format!("{verb} {fetched} · manual snapshot");
     }
     if account.freshness.is_stale_with(&account.outcome) {
