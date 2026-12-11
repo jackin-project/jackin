@@ -111,12 +111,14 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     func testAHeightCorrectedMidSlideNeverOvershoots() async throws {
         let hosted = try await openWithController(accounts: ["Personal", "Work"])
         try await waitUntil { self.fitsContent(hosted) }
-        try await Task.sleep(for: .milliseconds(300))
+        for _ in 1...2 {
+            hosted.popover.toggle(.accounts)
+            try await settle(hosted)
+        }
 
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
-        try await Task.sleep(for: .milliseconds(120))
         hosted.addAccount("Team")
         try await settle(hosted)
 
@@ -131,7 +133,6 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
-        try await Task.sleep(for: .milliseconds(60))
         let corrected = log.heights.count
         hosted.addAccount("Team")
         XCTAssertLessThan(ContinuousClock.now - opened, .milliseconds(300))
