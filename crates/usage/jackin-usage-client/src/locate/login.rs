@@ -63,7 +63,7 @@ fn slot_for(shell: &Path) -> SharedSlot {
 }
 
 fn absolute(text: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(text.trim());
+    let path = PathBuf::from(text);
     path.is_absolute().then_some(path)
 }
 

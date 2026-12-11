@@ -25,3 +25,18 @@ fn only_an_absolute_path_named_jackin_is_a_discovered_binary() {
         assert_eq!(probe.jackin, expected.map(PathBuf::from), "{line}");
     }
 }
+
+#[test]
+fn probed_directories_keep_their_surrounding_spaces() {
+    let probe = parse(&format!(
+        "xdg_config=/path/config \nxdg_cache=/ path/cache\n{MARKER}\n"
+    ))
+    .expect("probe");
+    assert_eq!(
+        probe.login,
+        super::LoginEnv::Probed {
+            xdg_config: Some(PathBuf::from("/path/config ")),
+            xdg_cache: Some(PathBuf::from("/ path/cache")),
+        }
+    );
+}
