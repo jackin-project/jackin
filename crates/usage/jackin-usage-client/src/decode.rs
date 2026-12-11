@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
+
+use crate::label::{display_label, shown};
+use crate::model::{
+    Account, AccountDetails, AccountId, AccountUsage, Acquisition, Amount, Balance, CatalogEntry,
+    CatalogStatus, Consumption, FailureKind, Freshness, History, Number, Offer, Outcome,
+    PeriodSpend, ProviderId, Quota, Reading, Recovery, RefreshSummary, ResetGrant, Resource,
+    SkipReason, Snapshot, SpendKind, SpendPriority, SpendRoute, SpendStep, Status, Totals,
+    UnixSeconds, UrgencyTier, UsageRange,
+};
+use crate::{ClientError, SUPPORTED_SCHEMA, wire};
+
+type Decoded<T> = Result<T, ClientError>;
+
+fn invalid(detail: impl ToString) -> ClientError {
+    ClientError::InvalidDocument {
+        detail: detail.to_string(),
+    }
+}
+
+fn parse<T: DeserializeOwned>(stdout: &[u8]) -> Decoded<T> {
+    serde_json::from_slice(stdout).map_err(invalid)
+}
+
+fn document(stdout: &[u8]) -> Decoded<wire::Document> {
+    let probe: wire::SchemaProbe = parse(stdout)?;
+    if probe.schema != SUPPORTED_SCHEMA {
+        return Err(ClientError::SchemaMismatch {
+            found: probe.schema,
+            expected: SUPPORTED_SCHEMA,
+        });
+    }
+    parse(stdout)
+}
+
+pub fn decode_snapshot(stdout: &[u8]) -> Result<Snapshot, ClientError> {
+    let document = document(stdout)?;
+    let accounts = document
+        .accounts
+        .into_iter()
+        .map(account)
+        .collect::<Decoded<Vec<_>>>()?;
+    Ok(Snapshot {
+        generated_at: UnixSeconds::new(document.generated_at),
+        has_usage: accounts.iter().any(|account| account.usage.is_some()),
+        accounts,
+        spend_priority: document
+            .spend_priority
+            .into_iter()
+            .map(spend)
+            .collect::<Decoded<_>>()?,
+        providers: document
+            .providers
+            .into_iter()
+            .map(catalog)
+            .collect::<Decoded<_>>()?,
+        summary: document.summary.map(|s| RefreshSummary {
+            total: s.total,
+            refreshed: s.refreshed,
+            skipped: s.skipped,
+            failed: s.failed,
+            hubs_failed: s.hubs_failed,
+        }),
+    })
+}
+
+pub fn decode_details(stdout: &[u8]) -> Result<Vec<AccountDetails>, ClientError> {
+    document(stdout)?
+        .accounts
+        .into_iter()
+        .map(details)
+        .collect()
+}
+
+fn seconds(value: i64) -> UnixSeconds {
+    UnixSeconds::new(value)
+}
+
+fn account(wire: wire::Account) -> Decoded<Account> {
+    let usage = wire
+        .usage
+        .map(|usage| usage_of(usage.plan, usage.resources));
+    Ok(Account {
+        id: AccountId::new(wire.account.id),
+        provider: ProviderId::parse(&wire.account.provider)?,
+        label: display_label(&wire.account.label),
+        acquisition: Acquisition::from_wire(&wire.acquisition),
+        freshness: Freshness::from_wire(&wire.freshness),
+        stale: wire.stale,
+        fetched_at: wire.fetched_at.map(seconds),
+        expires_at: wire.expires_at.map(seconds),
+        outcome: outcome(wire.outcome),
+        usage: usage.transpose()?,
+    })
+}
+
+fn outcome(wire: wire::Outcome) -> Outcome {
+    match wire {
+        wire::Outcome::Ok => Outcome::Ok,
+        wire::Outcome::Failed {
+            kind,
+            message,
+            retry_at,
+            recovery,
+        } => Outcome::Failed {
+            kind: FailureKind::from_wire(&kind),
+            message,
+            retry_at: retry_at.map(seconds),
+            recovery: Recovery::from_wire(&recovery),
+        },
+        wire::Outcome::Skipped { reason, retry_at } => Outcome::Skipped {
+            reason: SkipReason::from_wire(&reason),
+            retry_at: retry_at.map(seconds),
+        },
+    }
+}
+
+fn usage_of(
+    plan: Option<String>,
+    resources: BTreeMap<String, wire::Reading>,
+) -> Decoded<AccountUsage> {
+    Ok(AccountUsage {
+        plan,
+        resources: resources
+            .into_iter()
+            .map(|(key, reading)| {
+                Ok(Resource {
+                    key,
+                    reading: self::reading(reading)?,
+                })
+            })
+            .collect::<Decoded<_>>()?,
+    })
+}
+
+fn number(wire: wire::Num) -> Decoded<Number> {
+    match wire {
+        wire::Num::Number(value) => Ok(Number { value, exact: None }),
+        wire::Num::Text(text) => match text.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(Number {
+                value,
+                exact: Some(text),
+            }),
+            _ => Err(invalid(format!("{text:?} is not a decimal number"))),
+        },
+    }
+}
+
+fn number_opt(wire: Option<wire::Num>) -> Decoded<Option<Number>> {
+    wire.map(number).transpose()
+}
+
+fn expiries(wire: Option<wire::OneOrMany>) -> Vec<UnixSeconds> {
+    match wire {
+        None => Vec::new(),
+        Some(wire::OneOrMany::One(at)) => vec![seconds(at)],
+        Some(wire::OneOrMany::Many(all)) => all.into_iter().map(seconds).collect(),
+    }
+}
+
+macro_rules! measure {
+    ($ty:ident, $wire:expr) => {{
+        let wire = $wire;
+        $ty {
+            unit: wire.unit,
+            used: number_opt(wire.used)?,
+            limit: number_opt(wire.limit)?,
+            remaining: number_opt(wire.remaining)?,
+            available: number_opt(wire.available)?,
+            amount: number_opt(wire.amount)?,
+            utilization: wire.utilization,
+            remaining_percent: wire.remaining_percent,
+            base_remaining_percent: wire.base_remaining_percent,
+            remaining_fraction: wire.remaining_fraction,
+            remaining_ms: wire.remaining_ms,
+            boost_permille: wire.boost_permille,
+            starts_at: wire.starts_at.map(seconds),
+            resets_at: wire.resets_at.map(seconds),
+            window_seconds: wire.window_seconds,
+            expires_at: expiries(wire.expires_at),
+            exponent: wire.exponent,
+            currency: wire.currency,
+            usd: wire.usd,
+            status: wire.status.as_deref().map(Status::from_wire),
+            rolled_over: wire.rolled_over,
+        }
+    }};
+}
+
+fn reading(wire: wire::Reading) -> Decoded<Reading> {
+    let wire = match wire {
+        wire::Reading::Known(fields) => *fields,
+        wire::Reading::Unknown { kind } => return Ok(Reading::Unknown { kind }),
+    };
+    Ok(match wire.kind {
+        wire::Kind::Consumption => Reading::Consumption(measure!(Consumption, wire)),
+        wire::Kind::Quota => Reading::Quota(measure!(Quota, wire)),
+        wire::Kind::Balance => Reading::Balance(measure!(Balance, wire)),
+        wire::Kind::Amount => Reading::Amount(measure!(Amount, wire)),
+        wire::Kind::Offer => Reading::Offer(Offer {
+            unit: wire.unit,
+            state: wire.state,
+            label: wire.label.as_deref().and_then(shown),
+            detail: wire.detail,
+            value: number_opt(wire.value)?,
+            expires_at: expiries(wire.expires_at),
+        }),
+    })
+}
+
+fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
+    Ok(SpendPriority {
+        rank: wire.rank,
+        parallel_count: wire.parallel_count,
+        account: AccountId::new(wire.account_id),
+        route: SpendRoute::from_wire(&wire.route),
+        urgency: UrgencyTier::from_wire(&wire.urgency),
+        kind: SpendKind::from_wire(&wire.kind),
+        provider_name: wire.provider,
+        account_label: display_label(&wire.account),
+        spendable: wire.spendable,
+        deadline: wire.deadline,
+        deadline_at: seconds(wire.deadline_at),
+        run: wire.run,
+        recommendation: wire.recommendation,
+        required_pct_per_hour: wire.required_pct_per_hour,
+        pace_ratio: wire.pace_ratio,
+        steps: wire
+            .steps
+            .into_iter()
+            .map(|step| SpendStep {
+                kind: SpendKind::from_wire(&step.kind),
+                spendable: step.spendable,
+                deadline: step.deadline,
+                deadline_at: seconds(step.deadline_at),
+                recommendation: step.recommendation,
+            })
+            .collect(),
+    })
+}
+
+fn catalog(wire: wire::Catalog) -> Decoded<CatalogEntry> {
+    Ok(CatalogEntry {
+        id: ProviderId::parse(&wire.id)?,
+        name: wire.name,
+        status: CatalogStatus::from_wire(&wire.status),
+        account_count: wire.account_count,
+    })
+}
+
+fn totals(wire: BTreeMap<String, wire::Num>) -> Decoded<Totals> {
+    Ok(Totals {
+        values: wire
+            .into_iter()
+            .map(|(key, value)| Ok((key, number(value)?)))
+            .collect::<Decoded<_>>()?,
+    })
+}
+
+fn range(wire: wire::Range) -> Decoded<UsageRange> {
+    Ok(UsageRange {
+        observed_days: wire.observed_days,
+        expected_days: wire.expected_days,
+        totals: totals(wire.totals)?,
+        by_model: wire
+            .by_model
+            .into_iter()
+            .map(|(model, values)| Ok((model, totals(values)?)))
+            .collect::<Decoded<_>>()?,
+    })
+}
+
+fn ranges(wire: BTreeMap<String, wire::Range>) -> Decoded<BTreeMap<String, UsageRange>> {
+    wire.into_iter()
+        .map(|(key, value)| Ok((key, range(value)?)))
+        .collect()
+}
+
+fn history(wire: wire::History) -> Decoded<History> {
+    Ok(History {
+        counts: ranges(wire.counts.map_or_default(|d| d.days))?,
+        credits: ranges(wire.credits.map_or_default(|d| d.days))?,
+        ranges: ranges(wire.ranges)?,
+    })
+}
+
+fn period_spend(wire: wire::PeriodSpend) -> Decoded<PeriodSpend> {
+    Ok(PeriodSpend {
+        today: wire.today.map(totals).transpose()?,
+        this_week: wire.this_week.map(totals).transpose()?,
+        this_month: wire.this_month.map(totals).transpose()?,
+    })
+}
+
+fn reset(index: usize, wire: wire::Reset) -> Decoded<ResetGrant> {
+    let number = u32::try_from(index + 1).map_err(invalid)?;
+    Ok(ResetGrant {
+        number,
+        kind: wire.kind.unwrap_or_else(|| "reset".to_owned()),
+        expires_at: wire.expires_at.map(seconds),
+        usable: wire.usable.unwrap_or(false),
+        remaining: wire.remaining.unwrap_or(0),
+        clears: wire.clears,
+        gives_back_weekly: wire.gives_back_weekly.unwrap_or(false),
+    })
+}
+
+fn details(wire: wire::Account) -> Decoded<AccountDetails> {
+    let usage = wire.usage;
+    let (resets, history_of, period) = match usage {
+        Some(usage) => (usage.resets, usage.history, usage.period_spend),
+        None => (Vec::new(), None, None),
+    };
+    Ok(AccountDetails {
+        account: AccountId::new(wire.account.id),
+        lines: wire.details.unwrap_or_default(),
+        resets: resets
+            .into_iter()
+            .enumerate()
+            .map(|(index, grant)| reset(index, grant))
+            .collect::<Decoded<_>>()?,
+        history: history_of.map(history).transpose()?,
+        period_spend: period.map(period_spend).transpose()?,
+    })
+}

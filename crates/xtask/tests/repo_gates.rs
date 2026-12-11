@@ -400,6 +400,832 @@ mod comments {
         Ok(())
     }
 
+    const SWIFT_PATH: &str = "apps/jackin-usage-macos/Sources/JackinUsage/Probe.swift";
+
+    #[test]
+    fn swift_header_strings_and_interpolation_are_not_comments() -> TestResult {
+        let body = r###"
+import Foundation
+let a = "// x"
+let b = "/* x */"
+let c = "a \(f("// nested /* x */")) // still string"
+let d = "\(1 + (2)) // tail"
+let e = #"// raw "q" \(x) /* "#
+let f = ##"a "# // b"##
+let g = #"\#(h("// y")) // z"#
+let h = """
+// inside
+/* inside */ \("//")
+"""
+let i = #"""
+// raw inside "quoted"
+"""#
+let j = "\"// escaped quote"
+let k = "" + ""
+#if canImport(AppKit)
+let l = 1
+#endif
+"###;
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &format!("{HEADER}{body}"))?;
+        assert_eq!(run(&fixture)?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn every_swift_comment_form_is_reported_at_its_line() -> TestResult {
+        let late = ["// SPDX-License", "-Identifier: MIT"].concat();
+        let trailing = ["let t = 1 // SPDX-License", "-Identifier: Apache-2.0"].concat();
+        let body = r##"
+// plain
+/// doc line
+/** doc block */
+/* one-line */
+/* start
+   middle
+   end */
+/* outer /* nested */ tail
+   // inside outer */
+let a = 1 // trailing
+let b = "\(a /* in interpolation */)"
+let c = """
+text
+"""
+// after multiline
+let d = #"""
+text
+"""#
+// after raw multiline
+let e = "unterminated
+// after unterminated
+"##;
+        let source = format!("{HEADER}{body}{trailing}\n{late}\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected = lines(
+            CiStep::Comments,
+            SWIFT_PATH,
+            &source,
+            &[
+                "plain",
+                "doc line",
+                "doc block",
+                "one-line",
+                "/* start",
+                "nested",
+                "trailing",
+                "in interpolation",
+                "after multiline",
+                "after raw multiline",
+                "let e = ",
+                "after unterminated",
+                "let t = 1",
+                "Identifier: MIT",
+            ],
+        );
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_extended_regex_literals_do_not_hide_a_trailing_comment() -> TestResult {
+        let body = r#"
+let a = #/"([^"]*)"/#  // hash-one
+let b = ##/"a"/#"/##  // hash-two
+let c = #/
+  "multi" # not a comment
+/#  // hash-multiline
+let d = #/a\/#/#  // hash-escaped-slash
+let e = ##/a/#b/##  // hash-inner-closer
+let f = #/"([^"]*)"/#  // note
+"#;
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected = lines(
+            CiStep::Comments,
+            SWIFT_PATH,
+            &source,
+            &[
+                "hash-one",
+                "hash-two",
+                "hash-multiline",
+                "hash-escaped-slash",
+                "hash-inner-closer",
+                "note",
+            ],
+        );
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_backtick_identifiers_are_opaque_and_never_hide_a_comment() -> TestResult {
+        let body = r#"
+let `class` = 1 // c1 "x"
+let `in` = 2 // c2 "x"
+let `if` = `class` + `in` // c3 /# tail
+let `self` = `class` // c4
+"#;
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected = lines(
+            CiStep::Comments,
+            SWIFT_PATH,
+            &source,
+            &["c1", "c2", "c3", "c4"],
+        );
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    const BARE_SLASH: &str =
+        "Swift: put spaces around / (division) or write a regex literal as #/…/#";
+
+    fn bare_slash_lines(fixture: &Fixture) -> Result<Vec<u32>, Box<dyn Error>> {
+        Ok(check_messages(fixture)?
+            .into_iter()
+            .filter(|(_, message)| message == BARE_SLASH)
+            .filter_map(|(line, _)| line)
+            .collect())
+    }
+
+    #[test]
+    fn swift_line_start_regex_after_any_statement_or_operand_is_reported() -> TestResult {
+        let regex = "/\"/ // \" hidden";
+        let cases: [(&str, &str); 12] = [
+            ("let a = 1", ""),
+            ("let foo = 1\nlet a = foo", ""),
+            ("let x: Int? = 1\nlet a = x!", ""),
+            ("func f() {}\nlet a = f()", ""),
+            ("let a = [1]", ""),
+            ("func f() {}", ""),
+            ("let a = true", ""),
+            ("let a: Int? = nil", ""),
+            ("#if DEBUG", "#endif"),
+            ("let a = \"\"\"\nx\n\"\"\"", ""),
+            ("while true {\nbreak", "}"),
+            ("switch 1 {\ncase 1:\nfallthrough", "default:\nbreak\n}"),
+        ];
+        for (before, after) in cases {
+            let source = format!("{HEADER}{before}\n{regex}\n{after}\n");
+            let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+            fixture.write(SWIFT_PATH, &source)?;
+            assert_eq!(
+                bare_slash_lines(&fixture)?,
+                [line_of(&source, "hidden")],
+                "{before:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swift_bare_slash_that_is_not_spaced_infix_is_reported_at_its_line() -> TestResult {
+        let body = r#"
+let total = 4
+let a = total/2 // adjacent
+let b = total/2/1 // chained
+let c = (total + 1)/2 // after-paren
+func f(_ a: Int, _ b: String) {}
+let x: Int? = 1
+f(x!/2, "x/y") // after-postfix
+let g = /"a"/ // bare-regex
+let e = [1].map { $0/2 } // in-closure
+"#;
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected: Vec<u32> = [
+            "adjacent",
+            "chained",
+            "after-paren",
+            "after-postfix",
+            "bare-regex",
+            "in-closure",
+        ]
+        .iter()
+        .map(|tag| line_of(&source, tag))
+        .collect();
+        assert_eq!(bare_slash_lines(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_spaced_infix_slash_is_accepted_and_comments_after_it_are_reported() -> TestResult {
+        let body = r#"
+let total = 4
+let x = 1
+let a = x / total / 2
+var m = 1
+m /= 2
+let o = total
+    / 2
+let p = x /* inline */ / total / 2
+let q = [1 /* block */, 2]
+let s = "x/y" + "https://u" + "\(x / 2)"
+let t = x / 2 // trailing
+"#;
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        assert_eq!(bare_slash_lines(&fixture)?, Vec::<u32>::new());
+        let expected = lines(
+            CiStep::Comments,
+            SWIFT_PATH,
+            &source,
+            &["inline", "block", "trailing"],
+        );
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_multiline_extended_regex_may_have_trailing_blanks_after_the_opener() -> TestResult {
+        let source = format!(
+            "{}let a = #/  \r\n  abc # not a comment\r\n/#\r\nlet b = #/\t\r\n  def\r\n/#  // after-tab\r\nlet c = 1 // after-crlf\r\n",
+            HEADER.replace('\n', "\r\n")
+        );
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, SWIFT_PATH, 8),
+                at(CiStep::Comments, SWIFT_PATH, 9)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_files_carry_no_shebang_and_a_byte_order_mark_is_stripped() -> TestResult {
+        let dir = "apps/jackin-usage-macos/Sources/JackinUsage";
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(
+            &format!("{dir}/Bare.swift"),
+            "#!/usr/bin/env swift\nlet a = 1\n",
+        )?;
+        fixture.write(
+            &format!("{dir}/Noted.swift"),
+            "#!/usr/bin/env swift // note\nlet a = 1\n",
+        )?;
+        fixture.write(
+            &format!("{dir}/Bom.swift"),
+            &format!("\u{feff}{HEADER}let a = 1 // after-bom\n"),
+        )?;
+        fixture.write(
+            &format!("{dir}/Late.swift"),
+            &format!("{HEADER}#!/usr/bin/env swift\nlet a = 1\n"),
+        )?;
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, &format!("{dir}/Bare.swift"), 1),
+                at(CiStep::Comments, &format!("{dir}/Bom.swift"), 3),
+                at(CiStep::Comments, &format!("{dir}/Late.swift"), 3),
+                at(CiStep::Comments, &format!("{dir}/Noted.swift"), 1),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_swift_shebang_gets_its_own_message() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("scripts/Bare.swift", "#!/usr/bin/env swift\nlet a = 1\n")?;
+        let violations = CommentsCheck.run(&fixture.repo()?);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0]
+                .to_string()
+                .contains("Swift files carry no shebang: delete line 1"),
+            "{:?}",
+            violations[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_extension_wins_over_the_dockerfile_name_and_ignores_case() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        for name in ["Dockerfile.swift", "a.SWIFT", "b.Swift"] {
+            fixture.write(
+                &format!("scripts/{name}"),
+                &format!("{HEADER}let a = 1 // hidden\n"),
+            )?;
+        }
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, "scripts/Dockerfile.swift", 3),
+                at(CiStep::Comments, "scripts/a.SWIFT", 3),
+                at(CiStep::Comments, "scripts/b.Swift", 3),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_cr_only_and_crlf_endings_report_the_correct_line() -> TestResult {
+        let body = "let a = 1 // first\nlet b = 2\nlet c = 3 // third\n";
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &format!("{HEADER}{body}").replace('\n', "\r"))?;
+        fixture.write(
+            "apps/jackin-usage-macos/Sources/JackinUsage/Crlf.swift",
+            &format!("{HEADER}{body}").replace('\n', "\r\n"),
+        )?;
+        let crlf = "apps/jackin-usage-macos/Sources/JackinUsage/Crlf.swift";
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, crlf, 3),
+                at(CiStep::Comments, crlf, 5),
+                at(CiStep::Comments, SWIFT_PATH, 3),
+                at(CiStep::Comments, SWIFT_PATH, 5),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_copyright_must_be_years_and_an_allowlisted_holder() -> TestResult {
+        let tag = ["// SPDX-FileCopyrightText", ": "].concat();
+        let license = ["// SPDX-License", "-Identifier: Apache-2.0"].concat();
+        let valid = [
+            "2026 Alexey Zhokhov",
+            "2025-2026 Robin Ebers",
+            "2026 Robin Ebers",
+        ];
+        let invalid = [
+            "2026 Alexey Zhokhov TODO HIDDEN remove this note",
+            "2026 X",
+            "26 Alexey Zhokhov",
+            "2026-27 Alexey Zhokhov",
+            "Alexey Zhokhov",
+            "2026  Alexey Zhokhov",
+            "2026 Alexey Zhokhov Robin Ebers",
+            "2026 Robin Ebers // note",
+            "2026 alexey zhokhov",
+        ];
+        let rows: Vec<(&str, bool)> = valid
+            .iter()
+            .map(|value| (*value, true))
+            .chain(invalid.iter().map(|value| (*value, false)))
+            .collect();
+        let mut source = format!("{license}\n");
+        for (value, _) in &rows {
+            source.push_str(&format!("{tag}{value}\n"));
+        }
+        source.push_str("let x = 1\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected: Vec<Found> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, ok))| !ok)
+            .map(|(index, _)| {
+                at(
+                    CiStep::Comments,
+                    SWIFT_PATH,
+                    u32::try_from(index + 2).unwrap_or(u32::MAX),
+                )
+            })
+            .collect();
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn generated_header_exemption_does_not_apply_to_swift() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(
+            SWIFT_PATH,
+            "// Not Generated by Velnor Actions, hand-written\nlet x = 1 // note\n",
+        )?;
+        fixture.write(
+            "apps/jackin-usage-macos/Sources/JackinUsage/Gen.swift",
+            "// Generated by Velnor Actions 0.1.71\n// body\nlet x = 1\n",
+        )?;
+        fixture.write(
+            "tools/gen.sh",
+            "# Generated by Velnor Actions 0.1.71\n# body\n",
+        )?;
+        let gen_path = "apps/jackin-usage-macos/Sources/JackinUsage/Gen.swift";
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, gen_path, 1),
+                at(CiStep::Comments, gen_path, 2),
+                at(CiStep::Comments, SWIFT_PATH, 1),
+                at(CiStep::Comments, SWIFT_PATH, 2),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extensionless_files_with_one_of_the_six_exact_shell_shebangs_are_shell() -> TestResult {
+        let shebangs = [
+            ("sh", "#!/bin/sh"),
+            ("bash", "#!/bin/bash"),
+            ("env-sh", "#!/usr/bin/env sh"),
+            ("env-bash", "#!/usr/bin/env bash"),
+            ("zsh", "#!/bin/zsh"),
+            ("env-zsh", "#!/usr/bin/env zsh"),
+            ("trailing-blanks", "#!/bin/sh \t "),
+        ];
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        for (name, shebang) in shebangs {
+            fixture.write(
+                &format!("scripts/{name}"),
+                &format!("{shebang}\n{HASH_HEADER}echo \"a // b\"\n# note\n"),
+            )?;
+        }
+        fixture.write(
+            "scripts/bom-crlf",
+            &format!("\u{feff}#!/bin/sh\n{HASH_HEADER}echo hi\n# note\n").replace('\n', "\r\n"),
+        )?;
+        let mut expected: Vec<Found> = shebangs
+            .iter()
+            .map(|(name, _)| at(CiStep::Comments, &format!("scripts/{name}"), 5))
+            .collect();
+        expected.push(at(CiStep::Comments, "scripts/bom-crlf", 5));
+        expected.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    type Messages = Vec<(Option<u32>, String)>;
+
+    fn check_messages(fixture: &Fixture) -> Result<Messages, Box<dyn Error>> {
+        Ok(CommentsCheck
+            .run(&fixture.repo()?)
+            .into_iter()
+            .map(|violation| (violation.line, violation.message))
+            .collect())
+    }
+
+    const UNSUPPORTED_SHEBANGS: [&str; 26] = [
+        "#!/usr/bin/env -P /x/sh swift",
+        "#!/usr/bin/env -a sh swift",
+        "#!/usr/bin/env -Pu swift sh",
+        "#!/usr/bin/env -Sswift",
+        "#!/usr/bin/env --split-string=swift",
+        "#!/usr/bin/env -S 'swift -O'",
+        "#!/usr/bin/env -S swift -O",
+        "#!/usr/bin/env xcrun swift",
+        "#!/usr/bin/xcrun --sdk macosx swift",
+        "#!/usr/bin/env swift-sh",
+        "#!/usr/bin/env swift",
+        "#!/usr/bin/swift",
+        "#!/usr/bin/env -S MODE=check swift",
+        "#!/usr/bin/python3",
+        "#!/usr/bin/env node",
+        "#!/usr/bin/env bun",
+        "#!/bin/dash",
+        "#!/usr/bin/env -S bash -e",
+        "#!/bin/sh -e",
+        "#!/usr/bin/env  sh",
+        "#! /bin/sh",
+        "#!/bin/sh\u{a0}",
+        "#!/BIN/SH",
+        "#!/usr/bin/env sh # Generated by Velnor Actions",
+        "#!/usr/bin/env -S",
+        "#!",
+    ];
+
+    #[test]
+    fn every_other_shebang_is_one_violation_at_line_one_and_is_never_lexed() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        let mut expected = Vec::new();
+        for (index, shebang) in UNSUPPORTED_SHEBANGS.iter().enumerate() {
+            let path = format!("scripts/tool-{index:02}");
+            fixture.write(
+                &path,
+                &format!("{shebang}\nlet x = 1 // note\necho hi # note\n"),
+            )?;
+            expected.push(at(CiStep::Comments, &path, 1));
+        }
+        for (name, bytes) in [
+            (
+                "bom",
+                "\u{feff}#!/usr/bin/env swift\n{HEADER}let a = 1 // hidden\n",
+            ),
+            (
+                "crlf",
+                "#!/usr/bin/env swift\r\n{HEADER}let a = 1 // hidden\r\n",
+            ),
+            ("cr", "#!/usr/bin/env swift\r{HEADER}let a = 1 // hidden\r"),
+        ] {
+            let path = format!("scripts/{name}");
+            fixture.write(&path, &bytes.replace("{HEADER}", HEADER))?;
+            expected.push(at(CiStep::Comments, &path, 1));
+        }
+        expected.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sh_file_with_an_unsupported_shebang_is_a_comments_violation() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("scripts/tool.sh", "#!/usr/bin/env python3\nx=1\n")?;
+        fixture.write("scripts/ok.sh", "#!/bin/bash\nx=1\n")?;
+        assert_eq!(
+            check_messages(&fixture)?,
+            [(
+                Some(1),
+                "unsupported shebang: use one of the six allowed shell shebangs or delete line 1"
+                    .to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_unsupported_shebang_message_names_the_remedy() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("scripts/tool", "#!/usr/bin/env -P /x/sh swift\n")?;
+        assert_eq!(
+            check_messages(&fixture)?,
+            [(
+                Some(1),
+                "unsupported shebang: give the file a known extension".to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_is_detected_only_by_its_extension() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(
+            "scripts/tool.swift",
+            &format!("{HEADER}let a = 1 // hidden\n"),
+        )?;
+        fixture.write("scripts/tool", "#!/usr/bin/env swift\nlet a = 1\n")?;
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, "scripts/tool", 1),
+                at(CiStep::Comments, "scripts/tool.swift", 3),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extensionless_files_without_a_shebang_are_not_scanned() -> TestResult {
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("docs/notes", "# Heading\nlet a = 1 // note\n")?;
+        fixture.write("docs/late", "echo hi\n#!/usr/bin/env swift\n# note\n")?;
+        fixture.write("docs/empty", "")?;
+        assert_eq!(run(&fixture)?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_multiline_string_opener_must_end_its_line() -> TestResult {
+        let body = [
+            "let a = \"\"\" // hidden-tq",
+            "x",
+            "\"\"\"",
+            "let b = \"\"\"   ",
+            "y",
+            "\"\"\"",
+            "let c = #\"\"\" // hidden-raw",
+            "z",
+            "\"\"\"#",
+            "let d = #\"\"\"\t",
+            "w",
+            "\"\"\"#",
+            "let e = \"\"\"",
+            "ok // inside",
+            "\"\"\"",
+            "",
+        ]
+        .join("\n");
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let messages = check_messages(&fixture)?;
+        let found: Vec<Option<u32>> = messages.iter().map(|(line, _)| *line).collect();
+        let expected: Vec<Option<u32>> = ["let a", "let b", "let c", "let d"]
+            .iter()
+            .map(|tag| Some(line_of(&source, tag)))
+            .collect();
+        assert_eq!(found, expected);
+        assert!(
+            messages
+                .iter()
+                .all(|(_, text)| text.contains("cannot lex Swift with certainty")),
+            "{messages:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_lines_the_lexer_cannot_classify_are_reported_by_line() -> TestResult {
+        let body = "
+let b = #/abc
+let c = \"unterminated
+let d = `open
+#!/usr/bin/env swift
+let f = \"line\\
+let g = 1
+let h = 2
+";
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let messages = check_messages(&fixture)?;
+        let found: Vec<Option<u32>> = messages.iter().map(|(line, _)| *line).collect();
+        let expected: Vec<Option<u32>> = ["let b", "let c", "let d", "#!/usr", "let f"]
+            .iter()
+            .map(|tag| Some(line_of(&source, tag)))
+            .collect();
+        assert_eq!(found, expected);
+        assert!(
+            messages
+                .iter()
+                .all(|(_, text)| text.contains("cannot lex Swift with certainty")),
+            "{messages:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swift_single_line_strings_end_at_a_newline_even_after_a_backslash() -> TestResult {
+        let body = "\nlet a = \"abc\\\nlet b = 1 // after-continuation\n";
+        let source = format!("{HEADER}{body}");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected = vec![
+            at(CiStep::Comments, SWIFT_PATH, line_of(&source, "let a")),
+            at(
+                CiStep::Comments,
+                SWIFT_PATH,
+                line_of(&source, "after-continuation"),
+            ),
+        ];
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_interpolation_nested_past_the_cap_is_a_violation_not_a_crash() -> TestResult {
+        let source = format!("{HEADER}let x = {}\n", "\"\\(".repeat(20_000));
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let messages = check_messages(&fixture)?;
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(messages[0].0, Some(line_of(&source, "let x")));
+        assert!(messages[0].1.contains("cannot lex Swift with certainty"));
+        Ok(())
+    }
+
+    #[test]
+    fn swift_interpolation_nested_within_the_cap_is_lexed() -> TestResult {
+        let nested = format!("{}1{}", "\"\\(".repeat(30), ")\"".repeat(30));
+        let source = format!("{HEADER}let x = {nested} // within-cap\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let expected = lines(CiStep::Comments, SWIFT_PATH, &source, &["within-cap"]);
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn swift_unclosed_multiline_regex_is_one_violation_and_scans_the_file_once() -> TestResult {
+        let source = format!("{HEADER}let a = #/\n{}", "#/\nx\n".repeat(20_000));
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &source)?;
+        let messages = check_messages(&fixture)?;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].0, Some(line_of(&source, "let a")));
+        Ok(())
+    }
+
+    const BINDINGS_PATH: &str = "apps/jackin-usage-macos/Sources/JackinUsageBindings";
+    const BOLTFFI_MARKER: &str = "// Auto-generated by BoltFFI. Do not edit.";
+
+    #[test]
+    fn swift_files_with_a_boltffi_marker_are_checked_like_any_other() -> TestResult {
+        let marked = format!("{BINDINGS_PATH}/jackin_usage.swift");
+        let hand = format!("{BINDINGS_PATH}/Hand.swift");
+        let source =
+            format!("{BOLTFFI_MARKER}\n// swiftlint:disable all\nlet x = 1\n// hidden hand note\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(&marked, &source)?;
+        fixture.write(&hand, "// hand-written note\nlet x = 1\n")?;
+        let expected = vec![
+            at(CiStep::Comments, &hand, 1),
+            at(CiStep::Comments, &marked, 1),
+            at(CiStep::Comments, &marked, 2),
+            at(CiStep::Comments, &marked, 4),
+        ];
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn spdx_header_lines_with_a_second_comment_are_reported() -> TestResult {
+        let copyright = ["// SPDX-FileCopyrightText", ": 2026 Alexey Zhokhov"].concat();
+        let license = ["// SPDX-License", "-Identifier: Apache-2.0"].concat();
+        let swift = format!("{copyright} // swift-tail\n{license} /* swift-block */\nlet x = 1\n");
+        let rust = format!("{copyright} // rust-tail\n{license} /* rust-block */\nfn f() {{}}\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(SWIFT_PATH, &swift)?;
+        fixture.write("crates/jackin-core/src/lib.rs", &rust)?;
+        let expected = vec![
+            at(CiStep::Comments, SWIFT_PATH, 1),
+            at(CiStep::Comments, SWIFT_PATH, 2),
+            at(CiStep::Comments, "crates/jackin-core/src/lib.rs", 1),
+            at(CiStep::Comments, "crates/jackin-core/src/lib.rs", 2),
+        ];
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn spdx_license_must_be_an_expression_and_copyright_may_be_prose_without_a_comment()
+    -> TestResult {
+        let license = ["// SPDX-License", "-Identifier: "].concat();
+        let copyright = ["// SPDX-FileCopyrightText", ": "].concat();
+        let valid = [
+            "Apache-2.0",
+            "Apache-2.0 OR MIT",
+            "(MIT OR Apache-2.0) AND BSD-3-Clause+",
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+            "LicenseRef-Acme-1.0",
+        ];
+        let invalid = [
+            "Apache-2.0 TODO: drop this",
+            "Apache-2.0 drop this",
+            "Apache-2.0  OR MIT",
+            "Apache-2.0 OR",
+            "OR MIT",
+            "(MIT",
+            "MIT)",
+            "()",
+            "MIT AND AND Apache-2.0",
+            "MIT // note",
+            "MIT /* note */",
+        ];
+        let prose_ok = [
+            "2026 Acme https://acme.example",
+            "2026 Acme (c) <dev@acme.example>",
+        ];
+        let prose_bad = ["2026 X // note", "2026 X /* note */", "2026 X ://ok // bad"];
+        let mut source = String::new();
+        let mut bad_lines = Vec::new();
+        let mut swift_bad_lines = Vec::new();
+        let mut line = 0;
+        let rows = valid
+            .iter()
+            .map(|value| (&license, value, true))
+            .chain(invalid.iter().map(|value| (&license, value, false)))
+            .chain(prose_ok.iter().map(|value| (&copyright, value, true)))
+            .chain(prose_bad.iter().map(|value| (&copyright, value, false)));
+        for (tag, value, ok) in rows {
+            line += 1;
+            source.push_str(&format!("{tag}{value}\n"));
+            if !ok {
+                bad_lines.push(line);
+            }
+            if !ok || *tag == copyright {
+                swift_bad_lines.push(line);
+            }
+        }
+        source.push_str("fn f() {}\n");
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("crates/jackin-core/src/lib.rs", &source)?;
+        fixture.write(SWIFT_PATH, &source.replace("fn f() {}", "let x = 1"))?;
+        let mut expected = Vec::new();
+        for (path, bad) in [
+            (SWIFT_PATH, &swift_bad_lines),
+            ("crates/jackin-core/src/lib.rs", &bad_lines),
+        ] {
+            expected.extend(bad.iter().map(|n| at(CiStep::Comments, path, *n)));
+        }
+        assert_eq!(run(&fixture)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn hash_spdx_headers_with_trailing_text_behave_as_before() -> TestResult {
+        let toml = format!(
+            "{HASH_HEADER}{}\nk = 1\n",
+            ["# SPDX-License", "-Identifier: Apache-2.0 # tail"].concat()
+        );
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write("config/extra.toml", &toml)?;
+        assert_eq!(run(&fixture)?, []);
+        Ok(())
+    }
+
     #[test]
     fn non_rust_headers_directives_and_quoted_hashes_pass() -> TestResult {
         let toml = format!(
@@ -1381,7 +2207,7 @@ mod containers {
     }
 
     #[test]
-    fn non_literal_command_new_is_allowed_in_xtask_the_session_host_file_and_the_jackin_process_main_file_only()
+    fn non_literal_command_new_is_allowed_in_xtask_the_session_host_file_the_jackin_process_main_file_and_the_usage_client_spawn_file_only()
     -> TestResult {
         let tool = text(&[
             "fn a() {",
@@ -1411,6 +2237,9 @@ mod containers {
             ("crates/jackin/tests/process/main.rs", tests),
             ("crates/jackin/tests/process/other.rs", tests),
             ("crates/jackin/tests/cli/main.rs", tests),
+            ("crates/usage/jackin-usage-client/src/run/spawn.rs", session),
+            ("crates/usage/jackin-usage-client/src/run.rs", session),
+            ("crates/usage/jackin-usage-client/src/locate.rs", session),
         ])?;
         assert_eq!(
             summary(&violations),
@@ -1423,6 +2252,16 @@ mod containers {
                 at(
                     CiStep::Containers,
                     "crates/jackin/tests/process/other.rs",
+                    2
+                ),
+                at(
+                    CiStep::Containers,
+                    "crates/usage/jackin-usage-client/src/locate.rs",
+                    2
+                ),
+                at(
+                    CiStep::Containers,
+                    "crates/usage/jackin-usage-client/src/run.rs",
                     2
                 ),
                 at(CiStep::Containers, "crates/xtask/src/tool.rs", 4),
@@ -2430,6 +3269,89 @@ mod ci_run {
             assert_eq!(outcome.code, Some(1), "{needle}");
             assert!(outcome.stderr.contains(needle), "{}", outcome.stderr);
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_tracked_path_fails_the_run_naming_it_escaped() -> TestResult {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let spy = Spy::new()?;
+        for (raw, escaped) in [
+            (&b"a\xff.swift"[..], "scripts/a\\xff.swift"),
+            (&b"a\xff.sh"[..], "scripts/a\\xff.sh"),
+            (&b"tool\xff"[..], "scripts/tool\\xff"),
+        ] {
+            for step in ["comments", "layers"] {
+                let fixture = green()?;
+                let dir = fixture.dir.path().join("scripts");
+                fs::create_dir_all(&dir)?;
+                fs::write(dir.join(OsStr::from_bytes(raw)), "let a = 1 // hidden\n")?;
+                let outcome = spy.run(&fixture, &["--only", step], "")?;
+                assert_ne!(
+                    outcome.code,
+                    Some(0),
+                    "{escaped} {step}: {}",
+                    outcome.stderr
+                );
+                assert!(
+                    outcome.stderr.contains(escaped),
+                    "{escaped} {step}: {}",
+                    outcome.stderr
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_utf8_classified_file_fails_the_run_naming_the_file() -> TestResult {
+        let spy = Spy::new()?;
+        let cases: [(&str, &[u8]); 6] = [
+            ("blob.SWIFT", b"\xff\xfe\n"),
+            ("x.rs", b"\xff\xfe\n"),
+            ("x.sh", b"\xff\xfe\n"),
+            ("x.toml", b"\xff\xfe\n"),
+            ("Dockerfile.x", b"\xff\xfe\n"),
+            ("tool", b"#!/usr/bin/env python3\n\xff\xfe\n"),
+        ];
+        for (name, bytes) in cases {
+            for step in ["comments", "layers"] {
+                let fixture = green()?;
+                fixture.write_bytes(&format!("scripts/{name}"), bytes)?;
+                let outcome = spy.run(&fixture, &["--only", step], "")?;
+                assert_ne!(outcome.code, Some(0), "{name} {step}: {}", outcome.stderr);
+                let expected = format!("scripts/{name}: not valid UTF-8: the gate cannot read it");
+                assert!(
+                    outcome.stderr.contains(&expected),
+                    "{name} {step}: {}",
+                    outcome.stderr
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unsupported_shebang_fails_comments_and_leaves_the_other_steps_running() -> TestResult {
+        let spy = Spy::new()?;
+        let fixture = green()?;
+        fixture.write("scripts/tool", "#!/usr/bin/env -P /x/sh swift\nlet x = 1\n")?;
+        let comments = spy.run(&fixture, &["--only", "comments"], "")?;
+        assert_eq!(comments.code, Some(1), "{}", comments.stderr);
+        assert!(
+            comments
+                .stderr
+                .contains("scripts/tool:1: unsupported shebang: give the file a known extension"),
+            "{}",
+            comments.stderr
+        );
+        let pins = spy.run(&fixture, &["--only", "pins"], "")?;
+        assert_eq!(pins.code, Some(0), "{}", pins.stderr);
+        let tools = spy.run(&fixture, &["--only", "reuse,fmt"], "")?;
+        assert_eq!(tools.log, [FULL[0], FULL[9]]);
+        assert!(tools.success, "{}", tools.stderr);
         Ok(())
     }
 

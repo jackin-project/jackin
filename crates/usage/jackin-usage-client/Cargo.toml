@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "jackin-usage-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Typed client for the jackin usage JSON documents: schema gate, domain model and decoders."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio-util = { workspace = true }
+unicode-general-category = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+jackin-darwin-acl = { workspace = true }
+
+[dev-dependencies]
+jackin-usage = { workspace = true }
+tempfile = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
+
+[lints]
+workspace = true

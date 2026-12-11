@@ -54,6 +54,7 @@ pub(super) async fn show(
             generated_at: now.0,
             accounts,
             spend_priority: Vec::new(),
+            spend_plan: Vec::new(),
             providers: None,
             summary: None,
         })?;

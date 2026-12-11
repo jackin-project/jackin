@@ -43,7 +43,7 @@ kind = "mise-task"
 id = "repository-steps"
 name = "Repository steps"
 task = "check:repository-steps"
-tools = ["mr-boxington", "rust"]
+tools = ["bun", "mr-boxington", "rust"]
 timeout_minutes = 20
 
 [[lint]]

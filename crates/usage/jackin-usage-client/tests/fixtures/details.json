@@ -1,0 +1,3689 @@
+{
+  "schema": 3,
+  "generated_at": 1796871752,
+  "accounts": [
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "provider": "codex",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-2": {
+                    "turns": 2
+                  },
+                  "key-3": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10737664,
+                  "inputTokens": 229949,
+                  "outputTokens": 5134,
+                  "tokens": 10972747,
+                  "turns": 12
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 8
+                  },
+                  "key-2": {
+                    "turns": 6
+                  },
+                  "key-3": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 11780224,
+                  "inputTokens": 634770,
+                  "outputTokens": 13566,
+                  "tokens": 12428560,
+                  "turns": 21
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 15
+                  },
+                  "key-1": {
+                    "turns": 16
+                  },
+                  "key-2": {
+                    "turns": 2
+                  },
+                  "key-3": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5178496,
+                  "inputTokens": 235087,
+                  "outputTokens": 5948,
+                  "tokens": 5419531,
+                  "turns": 36
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-1": {
+                    "turns": 6
+                  },
+                  "key-5": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10461952,
+                  "inputTokens": 117032,
+                  "outputTokens": 8477,
+                  "tokens": 10587461,
+                  "turns": 13
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 30
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 117067392,
+                  "inputTokens": 2037665,
+                  "outputTokens": 244841,
+                  "tokens": 119349898,
+                  "turns": 32
+                }
+              },
+              "2026-11-16": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 6
+                  },
+                  "key-2": {
+                    "turns": 3
+                  },
+                  "key-5": {
+                    "turns": 62
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 4055823616,
+                  "inputTokens": 74593804,
+                  "outputTokens": 10755896,
+                  "tokens": 4141173316,
+                  "turns": 71
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 20
+                  },
+                  "key-2": {
+                    "turns": 66
+                  },
+                  "key-5": {
+                    "turns": 42
+                  },
+                  "key-3": {
+                    "turns": 134
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5258263552,
+                  "inputTokens": 127401246,
+                  "outputTokens": 12539860,
+                  "tokens": 5398204658,
+                  "turns": 262
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 20
+                  }
+                },
+                "totals": {
+                  "turns": 20
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 4
+                  },
+                  "key-1": {
+                    "turns": 37
+                  }
+                },
+                "totals": {
+                  "turns": 41
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 24
+                  }
+                },
+                "totals": {
+                  "turns": 24
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3659520,
+                  "inputTokens": 367076,
+                  "outputTokens": 38877,
+                  "tokens": 4065473,
+                  "turns": 10
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 31
+                  },
+                  "key-1": {
+                    "turns": 18
+                  },
+                  "key-7": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 12450304,
+                  "inputTokens": 1268845,
+                  "outputTokens": 131413,
+                  "tokens": 13850562,
+                  "turns": 59
+                }
+              },
+              "2026-11-23": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 354176,
+                  "inputTokens": 59352,
+                  "outputTokens": 6779,
+                  "tokens": 420307,
+                  "turns": 2
+                }
+              },
+              "2026-11-24": {
+                "totals": {
+                  "turns": 0
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 8
+                  }
+                },
+                "totals": {
+                  "turns": 8
+                }
+              },
+              "2026-11-26": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "turns": 6
+                }
+              },
+              "2026-11-27": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "turns": 2
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 3
+                  },
+                  "key-6": {
+                    "turns": 38
+                  },
+                  "key-8": {
+                    "turns": 11
+                  },
+                  "key-1": {
+                    "turns": 7
+                  },
+                  "key-2": {
+                    "turns": 12
+                  },
+                  "key-5": {
+                    "turns": 49
+                  },
+                  "key-3": {
+                    "turns": 15
+                  },
+                  "key-7": {
+                    "turns": 289
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5163858560,
+                  "inputTokens": 111384591,
+                  "outputTokens": 9878122,
+                  "tokens": 5285121273,
+                  "turns": 424
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 217
+                  },
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-2": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 327
+                  },
+                  "key-3": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3870224640,
+                  "inputTokens": 64763386,
+                  "outputTokens": 7139854,
+                  "tokens": 3942127880,
+                  "turns": 559
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 80
+                  },
+                  "key-1": {
+                    "turns": 9
+                  },
+                  "key-2": {
+                    "turns": 25
+                  },
+                  "key-5": {
+                    "turns": 93
+                  },
+                  "key-7": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1477185152,
+                  "inputTokens": 24188304,
+                  "outputTokens": 2807377,
+                  "tokens": 1504180833,
+                  "turns": 218
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 40
+                  },
+                  "key-1": {
+                    "turns": 1
+                  },
+                  "key-5": {
+                    "turns": 55
+                  },
+                  "key-7": {
+                    "turns": 39
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1018626176,
+                  "inputTokens": 32857681,
+                  "outputTokens": 4354719,
+                  "tokens": 1055838576,
+                  "turns": 135
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 7
+                  },
+                  "key-6": {
+                    "turns": 45
+                  },
+                  "key-1": {
+                    "turns": 16
+                  },
+                  "key-2": {
+                    "turns": 22
+                  },
+                  "key-5": {
+                    "turns": 32
+                  },
+                  "key-7": {
+                    "turns": 278
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 13256967424,
+                  "inputTokens": 235855641,
+                  "outputTokens": 37323990,
+                  "tokens": 13530147055,
+                  "turns": 400
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 11
+                  },
+                  "key-6": {
+                    "turns": 13
+                  },
+                  "key-1": {
+                    "turns": 21
+                  },
+                  "key-5": {
+                    "turns": 98
+                  },
+                  "key-7": {
+                    "turns": 42
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1579714688,
+                  "inputTokens": 27895977,
+                  "outputTokens": 3257403,
+                  "tokens": 1610868068,
+                  "turns": 185
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 125
+                  },
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-2": {
+                    "turns": 3
+                  },
+                  "key-5": {
+                    "turns": 144
+                  },
+                  "key-7": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 147438976,
+                  "inputTokens": 14264351,
+                  "outputTokens": 1472086,
+                  "tokens": 163175413,
+                  "turns": 282
+                }
+              },
+              "2026-12-05": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 263
+                  },
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-5": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 77587328,
+                  "inputTokens": 8805674,
+                  "outputTokens": 1048795,
+                  "tokens": 87441797,
+                  "turns": 273
+                }
+              },
+              "2026-12-06": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 236
+                  },
+                  "key-1": {
+                    "turns": 14
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 70875520,
+                  "inputTokens": 7902085,
+                  "outputTokens": 945667,
+                  "tokens": 79723272,
+                  "turns": 250
+                }
+              },
+              "2026-12-07": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 3
+                  },
+                  "key-6": {
+                    "turns": 9
+                  },
+                  "key-1": {
+                    "turns": 16
+                  },
+                  "key-2": {
+                    "turns": 1
+                  },
+                  "key-3": {
+                    "turns": 3
+                  },
+                  "key-7": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 153528832,
+                  "inputTokens": 5409127,
+                  "outputTokens": 290119,
+                  "tokens": 159228078,
+                  "turns": 59
+                }
+              },
+              "2026-12-08": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 19
+                  },
+                  "key-5": {
+                    "turns": 3
+                  },
+                  "key-7": {
+                    "turns": 51
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 242420608,
+                  "inputTokens": 6707467,
+                  "outputTokens": 327646,
+                  "tokens": 249455721,
+                  "turns": 73
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-6": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 3
+                  },
+                  "key-7": {
+                    "turns": 29
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2044179328,
+                  "inputTokens": 25237223,
+                  "outputTokens": 3164420,
+                  "tokens": 2072580971,
+                  "turns": 35
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "key-4": {
+                  "turns": 47
+                },
+                "key-6": {
+                  "turns": 1111
+                },
+                "key-8": {
+                  "turns": 11
+                },
+                "key-1": {
+                  "turns": 294
+                },
+                "key-2": {
+                  "turns": 144
+                },
+                "key-5": {
+                  "turns": 949
+                },
+                "key-3": {
+                  "turns": 168
+                },
+                "key-7": {
+                  "turns": 788
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 38588384128,
+                "inputTokens": 772216333,
+                "outputTokens": 95760989,
+                "tokens": 39456361450,
+                "turns": 3512
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "key-4": {
+                  "turns": 1
+                },
+                "key-6": {
+                  "turns": 2
+                },
+                "key-5": {
+                  "turns": 3
+                },
+                "key-7": {
+                  "turns": 29
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 2044179328,
+                "inputTokens": 25237223,
+                "outputTokens": 3164420,
+                "tokens": 2072580971,
+                "turns": 35
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1797113965,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1798264252,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 10168,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 406.72
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1797113965,
+              1798264252
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888371,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-66",
+        "text-67",
+        "text-68",
+        "text-69",
+        "text-70",
+        "text-71",
+        "text-72",
+        "text-73",
+        "text-74",
+        "text-75",
+        "text-76",
+        "text-77",
+        "text-78",
+        "text-77",
+        "text-79",
+        "text-80",
+        "text-81",
+        "text-82",
+        "text-83",
+        "text-84",
+        "text-85",
+        "text-86",
+        "text-87",
+        "text-88",
+        "text-89",
+        "text-90",
+        "text-91",
+        "text-92",
+        "text-93",
+        "text-94",
+        "text-95",
+        "text-96",
+        "text-97",
+        "text-98",
+        "text-84",
+        "text-99",
+        "text-86",
+        "text-100",
+        "text-101",
+        "text-102",
+        "text-103",
+        "text-104",
+        "text-105",
+        "text-106",
+        "text-88",
+        "text-107",
+        "text-108",
+        "text-109",
+        "text-90",
+        "text-110",
+        "Reset 1 · full · text-111",
+        "Reset 2 · full · text-112",
+        "text-113",
+        "text-114",
+        "text-115",
+        "text-116",
+        "text-117",
+        "text-118",
+        "text-119",
+        "text-120",
+        "text-121",
+        "text-122",
+        "text-123",
+        "text-115",
+        "text-124",
+        "text-125",
+        "text-126",
+        "text-127",
+        "text-128",
+        "text-129",
+        "text-130",
+        "text-131",
+        "text-132",
+        "text-127",
+        "text-133",
+        "text-134",
+        "text-135",
+        "text-136",
+        "text-137",
+        "text-138",
+        "text-139",
+        "text-140",
+        "text-136",
+        "text-141",
+        "text-142",
+        "text-143",
+        "text-144",
+        "text-145",
+        "text-146",
+        "text-147",
+        "text-148",
+        "text-149",
+        "text-150",
+        "text-151",
+        "text-152",
+        "text-153",
+        "text-154",
+        "text-155",
+        "text-118",
+        "text-156",
+        "text-127",
+        "text-157",
+        "text-158",
+        "text-159",
+        "text-160",
+        "text-161",
+        "text-162",
+        "text-163",
+        "text-164",
+        "text-165",
+        "text-166",
+        "text-167",
+        "text-168",
+        "text-169",
+        "text-114",
+        "text-115",
+        "text-170",
+        "text-171",
+        "text-172",
+        "text-173",
+        "text-174",
+        "text-175",
+        "text-176",
+        "text-177",
+        "text-178",
+        "text-179",
+        "text-180",
+        "text-181",
+        "text-182",
+        "text-183",
+        "text-184",
+        "text-185",
+        "text-186",
+        "text-123",
+        "text-187",
+        "text-188",
+        "text-189",
+        "text-190",
+        "text-191",
+        "text-192",
+        "text-193",
+        "text-194",
+        "text-195",
+        "text-196",
+        "text-197",
+        "text-114",
+        "text-133",
+        "text-198",
+        "text-199",
+        "text-200",
+        "text-201",
+        "text-114",
+        "text-202",
+        "text-203",
+        "text-204",
+        "text-205",
+        "text-206",
+        "text-160",
+        "text-207",
+        "text-123",
+        "text-208",
+        "text-124",
+        "text-209",
+        "text-210",
+        "text-211",
+        "text-212",
+        "text-213",
+        "text-214",
+        "text-126",
+        "text-153",
+        "text-212",
+        "text-215"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "provider": "claude",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870233,
+      "expires_at": 1796870833,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [
+          {
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1796940000,
+            "givesBackWeekly": false,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "extraUsage": {
+            "kind": "consumption",
+            "limit": 50,
+            "remaining": 50,
+            "unit": "sgd",
+            "used": 0,
+            "utilization": 0
+          },
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 48583,
+            "expires_at": 1825977600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-216",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000003": {
+            "available": 20000,
+            "expires_at": 1799082000,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-217",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 3,
+            "expires_at": [
+              1796940000,
+              1804579140,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 34,
+            "resets_at": 1796972400,
+            "unit": "percent",
+            "used": 66,
+            "utilization": 0.66,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-218",
+        "text-219",
+        "text-220",
+        "text-221",
+        "text-69",
+        "text-222",
+        "text-223",
+        "text-224",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-223",
+        "text-227",
+        "text-228",
+        "text-229",
+        "text-230",
+        "text-231",
+        "text-232",
+        "text-233",
+        "text-233",
+        "text-234",
+        "text-235",
+        "text-236",
+        "text-237",
+        "Reset 1 · weekly · text-238",
+        "Reset 2 · fable · text-239",
+        "Reset 3 · fable · text-239"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "provider": "claude",
+        "label": "user2@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [
+          {
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1796940000,
+            "givesBackWeekly": false,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "clears": [
+              "seven_day_overage_included"
+            ],
+            "expiresAt": 1804579140,
+            "givesBackWeekly": true,
+            "kind": "fable",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits": {
+            "available": 28986,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-216",
+            "unit": "sgd"
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000005": {
+            "available": 20000,
+            "expires_at": 1799168400,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-240",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1796940000,
+              1804579140
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 1,
+            "resets_at": 1797188400,
+            "unit": "percent",
+            "used": 99,
+            "utilization": 0.99,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-219",
+        "text-241",
+        "text-242",
+        "text-69",
+        "text-243",
+        "text-244",
+        "text-224",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-244",
+        "text-73",
+        "text-232",
+        "text-233",
+        "text-245",
+        "text-246",
+        "text-247",
+        "Reset 1 · weekly · text-238",
+        "Reset 2 · fable · text-239"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "provider": "codex",
+        "label": "user3@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 7
+                  },
+                  "key-1": {
+                    "turns": 7
+                  },
+                  "key-5": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 4277120,
+                  "inputTokens": 27296091,
+                  "outputTokens": 329039,
+                  "tokens": 31902250,
+                  "turns": 24
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3596160,
+                  "inputTokens": 29978318,
+                  "outputTokens": 285190,
+                  "tokens": 33859668,
+                  "turns": 6
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 678656,
+                  "inputTokens": 9004104,
+                  "outputTokens": 100474,
+                  "tokens": 9783234,
+                  "turns": 3
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "key-5": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3204096,
+                  "inputTokens": 16631969,
+                  "outputTokens": 171385,
+                  "tokens": 20007450,
+                  "turns": 1
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "key-1": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 7
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2226688,
+                  "inputTokens": 12175831,
+                  "outputTokens": 149655,
+                  "tokens": 14552174,
+                  "turns": 9
+                }
+              },
+              "2026-11-16": {
+                "totals": {
+                  "cacheReadTokens": 0,
+                  "inputTokens": 357908,
+                  "outputTokens": 4750,
+                  "tokens": 362658,
+                  "turns": 0
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "key-2": {
+                    "turns": 69
+                  },
+                  "key-5": {
+                    "turns": 25
+                  },
+                  "key-3": {
+                    "turns": 91
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1315435648,
+                  "inputTokens": 33776166,
+                  "outputTokens": 4265643,
+                  "tokens": 1353477457,
+                  "turns": 185
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 4
+                  },
+                  "key-2": {
+                    "turns": 12
+                  },
+                  "key-5": {
+                    "turns": 13
+                  },
+                  "key-3": {
+                    "turns": 34
+                  },
+                  "key-7": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 168686464,
+                  "inputTokens": 6791719,
+                  "outputTokens": 773529,
+                  "tokens": 176251712,
+                  "turns": 67
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 5
+                  },
+                  "key-2": {
+                    "turns": 3
+                  },
+                  "key-3": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 101783168,
+                  "inputTokens": 6703397,
+                  "outputTokens": 540438,
+                  "tokens": 109027003,
+                  "turns": 15
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 2
+                  },
+                  "key-8": {
+                    "turns": 23
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 424656384,
+                  "inputTokens": 3710189,
+                  "outputTokens": 518429,
+                  "tokens": 428885002,
+                  "turns": 25
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-8": {
+                    "turns": 44
+                  },
+                  "key-2": {
+                    "turns": 7
+                  },
+                  "key-7": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 801397504,
+                  "inputTokens": 13466132,
+                  "outputTokens": 992859,
+                  "tokens": 815856495,
+                  "turns": 58
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 2
+                  },
+                  "key-8": {
+                    "turns": 37
+                  },
+                  "key-2": {
+                    "turns": 5
+                  },
+                  "key-5": {
+                    "turns": 13
+                  },
+                  "key-7": {
+                    "turns": 14
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 913743488,
+                  "inputTokens": 12681574,
+                  "outputTokens": 1571365,
+                  "tokens": 927996427,
+                  "turns": 71
+                }
+              },
+              "2026-11-23": {
+                "totals": {
+                  "cacheReadTokens": 3956224,
+                  "inputTokens": 203767,
+                  "outputTokens": 9847,
+                  "tokens": 4169838,
+                  "turns": 0
+                }
+              },
+              "2026-11-24": {
+                "totals": {
+                  "cacheReadTokens": 11904896,
+                  "inputTokens": 1524529,
+                  "outputTokens": 59245,
+                  "tokens": 13488670,
+                  "turns": 0
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 3
+                  },
+                  "key-7": {
+                    "turns": 15
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5619712,
+                  "inputTokens": 634034,
+                  "outputTokens": 19318,
+                  "tokens": 6273064,
+                  "turns": 18
+                }
+              },
+              "2026-11-26": {},
+              "2026-11-27": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-7": {
+                    "turns": 4
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 788736,
+                  "inputTokens": 74077,
+                  "outputTokens": 3174,
+                  "tokens": 865987,
+                  "turns": 10
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 5
+                  },
+                  "key-6": {
+                    "turns": 135
+                  },
+                  "key-8": {
+                    "turns": 21
+                  },
+                  "key-1": {
+                    "turns": 5
+                  },
+                  "key-2": {
+                    "turns": 9
+                  },
+                  "key-5": {
+                    "turns": 205
+                  },
+                  "key-3": {
+                    "turns": 66
+                  },
+                  "key-7": {
+                    "turns": 135
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5392941824,
+                  "inputTokens": 86337951,
+                  "outputTokens": 11036711,
+                  "tokens": 5490316486,
+                  "turns": 581
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 78
+                  },
+                  "key-8": {
+                    "turns": 71
+                  },
+                  "key-1": {
+                    "turns": 12
+                  },
+                  "key-2": {
+                    "turns": 97
+                  },
+                  "key-5": {
+                    "turns": 104
+                  },
+                  "key-3": {
+                    "turns": 378
+                  },
+                  "key-7": {
+                    "turns": 377
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 26764787200,
+                  "inputTokens": 252466937,
+                  "outputTokens": 36610012,
+                  "tokens": 27053864149,
+                  "turns": 1117
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 28
+                  },
+                  "key-1": {
+                    "turns": 8
+                  },
+                  "key-2": {
+                    "turns": 26
+                  },
+                  "key-5": {
+                    "turns": 64
+                  },
+                  "key-3": {
+                    "turns": 139
+                  },
+                  "key-7": {
+                    "turns": 101
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 5309505408,
+                  "inputTokens": 57762620,
+                  "outputTokens": 9453188,
+                  "tokens": 5376721216,
+                  "turns": 366
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 34
+                  },
+                  "key-1": {
+                    "turns": 8
+                  },
+                  "key-2": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 42
+                  },
+                  "key-7": {
+                    "turns": 114
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3331747072,
+                  "inputTokens": 89176227,
+                  "outputTokens": 9782475,
+                  "tokens": 3430705774,
+                  "turns": 200
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 21
+                  },
+                  "key-6": {
+                    "turns": 70
+                  },
+                  "key-1": {
+                    "turns": 19
+                  },
+                  "key-2": {
+                    "turns": 49
+                  },
+                  "key-5": {
+                    "turns": 87
+                  },
+                  "key-3": {
+                    "turns": 62
+                  },
+                  "key-7": {
+                    "turns": 1199
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 15671035776,
+                  "inputTokens": 221558472,
+                  "outputTokens": 36503164,
+                  "tokens": 15929097412,
+                  "turns": 1507
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 146
+                  },
+                  "key-1": {
+                    "turns": 11
+                  },
+                  "key-5": {
+                    "turns": 185
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 221731712,
+                  "inputTokens": 20231329,
+                  "outputTokens": 1881628,
+                  "tokens": 243844669,
+                  "turns": 342
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 89
+                  },
+                  "key-5": {
+                    "turns": 99
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 129603840,
+                  "inputTokens": 11826846,
+                  "outputTokens": 940897,
+                  "tokens": 142371583,
+                  "turns": 188
+                }
+              },
+              "2026-12-05": {},
+              "2026-12-06": {},
+              "2026-12-07": {},
+              "2026-12-08": {
+                "by_model": {
+                  "key-7": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 161898496,
+                  "inputTokens": 4080943,
+                  "outputTokens": 345819,
+                  "tokens": 166325258,
+                  "turns": 3
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2095569024,
+                  "inputTokens": 38384167,
+                  "outputTokens": 3323048,
+                  "tokens": 2137276239,
+                  "turns": 2
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "key-4": {
+                  "turns": 43
+                },
+                "key-6": {
+                  "turns": 580
+                },
+                "key-8": {
+                  "turns": 205
+                },
+                "key-1": {
+                  "turns": 82
+                },
+                "key-2": {
+                  "turns": 279
+                },
+                "key-5": {
+                  "turns": 859
+                },
+                "key-3": {
+                  "turns": 771
+                },
+                "key-7": {
+                  "turns": 1979
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 62840775296,
+                "inputTokens": 956835297,
+                "outputTokens": 119671282,
+                "tokens": 63917281875,
+                "turns": 4798
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "key-4": {
+                  "turns": 1
+                },
+                "key-7": {
+                  "turns": 1
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 2095569024,
+                "inputTokens": 38384167,
+                "outputTokens": 3323048,
+                "tokens": 2137276239,
+                "turns": 2
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1798265781,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 31821,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 1272.84
+          },
+          "rateLimitResets": {
+            "available": 1,
+            "expires_at": [
+              1798265781
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888695,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-66",
+        "text-67",
+        "text-68",
+        "text-69",
+        "text-70",
+        "text-248",
+        "text-249",
+        "text-250",
+        "text-251",
+        "text-76",
+        "text-77",
+        "text-252",
+        "text-77",
+        "text-253",
+        "text-254",
+        "text-255",
+        "text-256",
+        "text-87",
+        "text-84",
+        "text-85",
+        "text-90",
+        "text-85",
+        "text-257",
+        "text-93",
+        "text-258",
+        "text-259",
+        "text-260",
+        "text-261",
+        "text-262",
+        "text-84",
+        "text-263",
+        "text-86",
+        "text-264",
+        "text-101",
+        "text-265",
+        "text-103",
+        "text-266",
+        "text-105",
+        "text-267",
+        "text-88",
+        "text-268",
+        "text-108",
+        "text-269",
+        "text-90",
+        "text-270",
+        "Reset 1 · full · text-271",
+        "text-272",
+        "text-185",
+        "text-163",
+        "text-273",
+        "text-274",
+        "text-158",
+        "text-275",
+        "text-276",
+        "text-277",
+        "text-278",
+        "text-279",
+        "text-280",
+        "text-158",
+        "text-281",
+        "text-282",
+        "text-283",
+        "text-284",
+        "text-285",
+        "text-286",
+        "text-287",
+        "text-288",
+        "text-164",
+        "text-289",
+        "text-290",
+        "text-291",
+        "text-292",
+        "text-293",
+        "text-133",
+        "text-171",
+        "text-294",
+        "text-295",
+        "text-130",
+        "text-296",
+        "text-297",
+        "text-126",
+        "text-298",
+        "text-299",
+        "text-294",
+        "text-300",
+        "text-130",
+        "text-301",
+        "text-302",
+        "text-289",
+        "text-303",
+        "text-304",
+        "text-305",
+        "text-306",
+        "text-160",
+        "text-307",
+        "text-308",
+        "text-126",
+        "text-114",
+        "text-291",
+        "text-309",
+        "text-310",
+        "text-311",
+        "text-312",
+        "text-114",
+        "text-313",
+        "text-314",
+        "text-315",
+        "text-316",
+        "text-317",
+        "text-318",
+        "text-319",
+        "text-320",
+        "text-321",
+        "text-322",
+        "text-323",
+        "text-324",
+        "text-325",
+        "text-326",
+        "text-118",
+        "text-327",
+        "text-328",
+        "text-329",
+        "text-330",
+        "text-331",
+        "text-332",
+        "text-118",
+        "text-115",
+        "text-138",
+        "text-333",
+        "text-334",
+        "text-335",
+        "text-336",
+        "text-211",
+        "text-337",
+        "text-338",
+        "text-339",
+        "text-340",
+        "text-341",
+        "text-342",
+        "text-343",
+        "text-344",
+        "text-345",
+        "text-346",
+        "text-347",
+        "text-348",
+        "text-349",
+        "text-350",
+        "text-126",
+        "text-351"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "provider": "muse",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870233,
+      "expires_at": 1796870833,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Muse Code Max",
+        "resources": {
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 87,
+            "resets_at": 1797206400,
+            "unit": "percent",
+            "used": 13,
+            "utilization": 0.13,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-218",
+        "text-352",
+        "text-353",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-354",
+        "text-355",
+        "text-69",
+        "text-356",
+        "text-357"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000008",
+        "provider": "opencode",
+        "label": "user1@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Go Plus",
+        "resources": {
+          "monthly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 94,
+            "resets_at": 1799392536,
+            "unit": "percent",
+            "used": 6,
+            "utilization": 0.06,
+            "window_seconds": 2592000
+          },
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 86,
+            "resets_at": 1796880609,
+            "unit": "percent",
+            "used": 14,
+            "utilization": 0.14,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 88,
+            "resets_at": 1797206400,
+            "unit": "percent",
+            "used": 12,
+            "utilization": 0.12,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-358",
+        "text-359",
+        "text-360",
+        "text-69",
+        "text-361",
+        "text-362",
+        "text-363",
+        "text-364",
+        "text-69",
+        "text-365",
+        "text-357",
+        "text-366",
+        "text-367",
+        "text-69",
+        "text-368",
+        "text-369"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "provider": "grok",
+        "label": "account-1"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "SuperGrok Heavy",
+        "resources": {
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99,
+            "resets_at": 1797342424,
+            "unit": "percent",
+            "used": 1,
+            "utilization": 0.01,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-370",
+        "text-371",
+        "text-372",
+        "text-69",
+        "text-373",
+        "text-374"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000010",
+        "provider": "kimi",
+        "label": "account-2"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870234,
+      "expires_at": 1796870834,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "text-375",
+        "region": "text-376",
+        "resources": {
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796884404,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 18000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99.55,
+            "resets_at": 1797258804,
+            "unit": "percent",
+            "used": 0.45,
+            "utilization": 0.0045,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-65",
+        "text-377",
+        "text-353",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-378",
+        "text-379",
+        "text-380",
+        "text-69",
+        "text-381",
+        "text-382",
+        "text-383"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "provider": "zai",
+        "label": "account-3"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "GLM Coding Max",
+        "resets": [
+          {
+            "expiresAt": 1797955199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1797955199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": false
+          },
+          {
+            "expiresAt": 1798387199,
+            "kind": "weekly",
+            "remaining": 1,
+            "usable": false
+          }
+        ],
+        "resources": {
+          "rateLimitResets": {
+            "available": 3,
+            "expires_at": [
+              1797955199,
+              1797955199,
+              1798387199
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "session": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 99,
+            "resets_at": 1796880601,
+            "unit": "percent",
+            "used": 1,
+            "utilization": 0.01,
+            "window_seconds": 18000
+          },
+          "webSearches": {
+            "kind": "consumption",
+            "limit": 4000,
+            "remaining": 3975,
+            "resets_at": 1798823289,
+            "unit": "searches",
+            "used": 25,
+            "utilization": 0.00625,
+            "window_seconds": 2592000
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 83,
+            "resets_at": 1797176991,
+            "unit": "percent",
+            "used": 17,
+            "utilization": 0.17,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-384",
+        "text-385",
+        "text-386",
+        "text-372",
+        "text-69",
+        "text-373",
+        "text-362",
+        "text-387",
+        "text-388",
+        "text-69",
+        "text-389",
+        "text-390",
+        "text-231",
+        "text-391",
+        "text-392",
+        "text-393",
+        "text-394",
+        "text-395",
+        "text-396",
+        "text-397",
+        "text-398",
+        "Reset 1 · weekly · text-399",
+        "Reset 2 · weekly · text-400",
+        "Reset 3 · weekly · text-401"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000012",
+        "provider": "minimax",
+        "label": "account-4"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "text-375",
+        "region": "text-376",
+        "resources": {
+          "general/interval": {
+            "base_remaining_percent": 99,
+            "kind": "consumption",
+            "limit": 0,
+            "model": "text-402",
+            "remaining_ms": 10367253,
+            "remaining_percent": 99,
+            "resets_at": 1796880602,
+            "starts_at": 1796862602,
+            "status": "limited",
+            "unit": "count",
+            "window": "interval"
+          },
+          "general/weekly": {
+            "base_remaining_percent": 99,
+            "kind": "consumption",
+            "limit": 0,
+            "model": "text-402",
+            "remaining_ms": 579159230,
+            "remaining_percent": 99,
+            "resets_at": 1797449394,
+            "starts_at": 1796844594,
+            "status": "limited",
+            "unit": "count",
+            "window": "weekly"
+          }
+        }
+      },
+      "details": [
+        "text-384",
+        "text-377",
+        "text-403",
+        "text-372",
+        "text-69",
+        "text-373",
+        "text-362",
+        "text-404",
+        "text-372",
+        "text-69",
+        "text-373",
+        "text-405",
+        "text-383"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000013",
+        "provider": "mimo",
+        "label": "account-5"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "authMethod": "text-375",
+        "auto_renew": true,
+        "claw_enabled": false,
+        "period_start": 1794407234,
+        "plan": "max",
+        "region": "text-406",
+        "resources": {
+          "tokenPlan": {
+            "kind": "consumption",
+            "limit": 82000000000,
+            "remaining": 37512927596,
+            "resets_at": 1797033599,
+            "starts_at": 1794407234,
+            "unit": "credits",
+            "used": 44487072404,
+            "utilization": 0.54252527322
+          }
+        }
+      },
+      "details": [
+        "text-384",
+        "text-407",
+        "text-408",
+        "text-409",
+        "text-410",
+        "text-411",
+        "text-412",
+        "text-413",
+        "text-414",
+        "text-415",
+        "text-383",
+        "text-416"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000014",
+        "provider": "openrouter",
+        "label": "account-6"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870235,
+      "expires_at": 1796870835,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "key_type": "text-417",
+        "period_spend": {
+          "thisMonth": {
+            "byokSpend": "0",
+            "spend": "0.00000176"
+          },
+          "thisWeek": {
+            "byokSpend": "0",
+            "spend": "0"
+          },
+          "today": {
+            "byokSpend": "0",
+            "spend": "0"
+          }
+        },
+        "plan": "Pay-as-you-go",
+        "resources": {
+          "freeRequests": {
+            "kind": "consumption",
+            "limit": 1000,
+            "remaining": 1000,
+            "resets_at": 1796947200,
+            "unit": "requests",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 86400
+          }
+        }
+      },
+      "details": [
+        "text-384",
+        "text-418",
+        "text-419",
+        "text-420",
+        "text-421",
+        "text-422",
+        "text-423",
+        "text-424",
+        "text-425",
+        "text-426",
+        "text-427",
+        "text-428",
+        "text-429",
+        "text-427",
+        "text-428",
+        "text-430",
+        "text-427",
+        "text-431"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000015",
+        "provider": "antigravity",
+        "label": "user4@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "past_reset",
+      "stale": true,
+      "fetched_at": 1796870236,
+      "expires_at": 1796870836,
+      "oldest_reset_at": 1796871217,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Google AI Ultra",
+        "project": "project-1",
+        "resources": {
+          "3p-5h": {
+            "kind": "quota",
+            "label": "text-432",
+            "remaining_fraction": 1,
+            "unit": "percent",
+            "window_seconds": 18000
+          },
+          "3p-weekly": {
+            "kind": "quota",
+            "label": "text-433",
+            "remaining_fraction": 0.7430134,
+            "resets_at": 1797454423,
+            "unit": "percent",
+            "window_seconds": 604800
+          },
+          "gemini-5h": {
+            "kind": "quota",
+            "label": "text-434",
+            "remaining_fraction": 0.94072556,
+            "resets_at": 1796871217,
+            "rolled_over": true,
+            "unit": "percent",
+            "window_seconds": 18000
+          },
+          "gemini-weekly": {
+            "kind": "quota",
+            "label": "text-435",
+            "remaining_fraction": 0.78803486,
+            "resets_at": 1797192631,
+            "unit": "percent",
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-436",
+        "text-437",
+        "text-438",
+        "text-367",
+        "text-69",
+        "text-368",
+        "text-439",
+        "text-440",
+        "text-441",
+        "text-69",
+        "text-442",
+        "text-443",
+        "text-444",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-445",
+        "text-446",
+        "text-69",
+        "text-447",
+        "text-448"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000016",
+        "provider": "claude",
+        "label": "user5@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870237,
+      "expires_at": 1796870837,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1797426000,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000017": {
+            "available": 20000,
+            "expires_at": 1797267600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-449",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 0,
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 86,
+            "resets_at": 1797425999,
+            "unit": "percent",
+            "used": 14,
+            "utilization": 0.14,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-450",
+        "text-219",
+        "text-451",
+        "text-360",
+        "text-69",
+        "text-361",
+        "text-452",
+        "text-224",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-452",
+        "text-453",
+        "text-454",
+        "text-455"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000018",
+        "provider": "codex",
+        "label": "user2@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870238,
+      "expires_at": 1796870838,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "history": {
+          "counts": {
+            "days": {
+              "2026-11-11": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 206
+                  },
+                  "key-8": {
+                    "turns": 62
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 122383872,
+                  "inputTokens": 3275553,
+                  "outputTokens": 410542,
+                  "tokens": 126069967,
+                  "turns": 268
+                }
+              },
+              "2026-11-12": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 17586560,
+                  "inputTokens": 1550661,
+                  "outputTokens": 98116,
+                  "tokens": 19235337,
+                  "turns": 27
+                }
+              },
+              "2026-11-13": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 242
+                  },
+                  "key-8": {
+                    "turns": 47
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 125801088,
+                  "inputTokens": 3280108,
+                  "outputTokens": 325854,
+                  "tokens": 129407050,
+                  "turns": 289
+                }
+              },
+              "2026-11-14": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7670016,
+                  "inputTokens": 387262,
+                  "outputTokens": 82118,
+                  "tokens": 8139396,
+                  "turns": 6
+                }
+              },
+              "2026-11-15": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 20
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10871040,
+                  "inputTokens": 705402,
+                  "outputTokens": 66358,
+                  "tokens": 11642800,
+                  "turns": 20
+                }
+              },
+              "2026-11-16": {
+                "by_model": {
+                  "key-8": {
+                    "turns": 44
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 53418368,
+                  "inputTokens": 1906754,
+                  "outputTokens": 257484,
+                  "tokens": 55582606,
+                  "turns": 44
+                }
+              },
+              "2026-11-17": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 219
+                  },
+                  "key-6": {
+                    "turns": 57
+                  },
+                  "key-8": {
+                    "turns": 27
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 153732864,
+                  "inputTokens": 6980175,
+                  "outputTokens": 774571,
+                  "tokens": 161487610,
+                  "turns": 303
+                }
+              },
+              "2026-11-18": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 11
+                  },
+                  "key-6": {
+                    "turns": 63
+                  },
+                  "key-8": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 58465280,
+                  "inputTokens": 3736859,
+                  "outputTokens": 310749,
+                  "tokens": 62512888,
+                  "turns": 85
+                }
+              },
+              "2026-11-19": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 107
+                  },
+                  "key-6": {
+                    "turns": 60
+                  },
+                  "key-8": {
+                    "turns": 10
+                  },
+                  "key-1": {
+                    "turns": 1
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 66018432,
+                  "inputTokens": 4025847,
+                  "outputTokens": 290783,
+                  "tokens": 70335062,
+                  "turns": 178
+                }
+              },
+              "2026-11-20": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 359
+                  },
+                  "key-6": {
+                    "turns": 34
+                  },
+                  "key-8": {
+                    "turns": 26
+                  },
+                  "key-1": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 136042624,
+                  "inputTokens": 5009438,
+                  "outputTokens": 349345,
+                  "tokens": 141401407,
+                  "turns": 421
+                }
+              },
+              "2026-11-21": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 23
+                  },
+                  "key-8": {
+                    "turns": 1
+                  },
+                  "key-1": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 26834688,
+                  "inputTokens": 2357404,
+                  "outputTokens": 262596,
+                  "tokens": 29454688,
+                  "turns": 29
+                }
+              },
+              "2026-11-22": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-6": {
+                    "turns": 11
+                  },
+                  "key-8": {
+                    "turns": 78
+                  },
+                  "key-7": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1155984000,
+                  "inputTokens": 9625587,
+                  "outputTokens": 2004892,
+                  "tokens": 1167614479,
+                  "turns": 92
+                }
+              },
+              "2026-11-23": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 104
+                  },
+                  "key-8": {
+                    "turns": 25
+                  },
+                  "key-1": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 123249664,
+                  "inputTokens": 10957030,
+                  "outputTokens": 1062071,
+                  "tokens": 135268765,
+                  "turns": 131
+                }
+              },
+              "2026-11-24": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 35
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 28588672,
+                  "inputTokens": 2166255,
+                  "outputTokens": 236391,
+                  "tokens": 30991318,
+                  "turns": 35
+                }
+              },
+              "2026-11-25": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 43
+                  },
+                  "key-6": {
+                    "turns": 33
+                  },
+                  "key-8": {
+                    "turns": 10
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 41979008,
+                  "inputTokens": 2835037,
+                  "outputTokens": 310816,
+                  "tokens": 45124861,
+                  "turns": 86
+                }
+              },
+              "2026-11-26": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 3
+                  },
+                  "key-8": {
+                    "turns": 3
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7970944,
+                  "inputTokens": 734629,
+                  "outputTokens": 45115,
+                  "tokens": 8750688,
+                  "turns": 6
+                }
+              },
+              "2026-11-27": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 11
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 19323392,
+                  "inputTokens": 1328656,
+                  "outputTokens": 157496,
+                  "tokens": 20809544,
+                  "turns": 11
+                }
+              },
+              "2026-11-28": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 67
+                  },
+                  "key-1": {
+                    "turns": 3
+                  },
+                  "key-2": {
+                    "turns": 4
+                  },
+                  "key-5": {
+                    "turns": 68
+                  },
+                  "key-3": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 28
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 621574784,
+                  "inputTokens": 22791888,
+                  "outputTokens": 2418916,
+                  "tokens": 646785588,
+                  "turns": 171
+                }
+              },
+              "2026-11-29": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 2
+                  },
+                  "key-6": {
+                    "turns": 162
+                  },
+                  "key-2": {
+                    "turns": 56
+                  },
+                  "key-5": {
+                    "turns": 217
+                  },
+                  "key-3": {
+                    "turns": 30
+                  },
+                  "key-7": {
+                    "turns": 68
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3435895808,
+                  "inputTokens": 70632303,
+                  "outputTokens": 9911017,
+                  "tokens": 3516439128,
+                  "turns": 535
+                }
+              },
+              "2026-11-30": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 154
+                  },
+                  "key-6": {
+                    "turns": 26
+                  },
+                  "key-8": {
+                    "turns": 22
+                  },
+                  "key-2": {
+                    "turns": 20
+                  },
+                  "key-5": {
+                    "turns": 18
+                  },
+                  "key-3": {
+                    "turns": 47
+                  },
+                  "key-7": {
+                    "turns": 29
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1327611136,
+                  "inputTokens": 24463268,
+                  "outputTokens": 3489941,
+                  "tokens": 1355564345,
+                  "turns": 316
+                }
+              },
+              "2026-12-01": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 14
+                  },
+                  "key-8": {
+                    "turns": 12
+                  },
+                  "key-5": {
+                    "turns": 13
+                  },
+                  "key-7": {
+                    "turns": 35
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 3203659904,
+                  "inputTokens": 76277147,
+                  "outputTokens": 10475513,
+                  "tokens": 3290412564,
+                  "turns": 74
+                }
+              },
+              "2026-12-02": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 8
+                  },
+                  "key-6": {
+                    "turns": 153
+                  },
+                  "key-8": {
+                    "turns": 11
+                  },
+                  "key-2": {
+                    "turns": 7
+                  },
+                  "key-5": {
+                    "turns": 124
+                  },
+                  "key-3": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 249
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10933307776,
+                  "inputTokens": 214183745,
+                  "outputTokens": 29457114,
+                  "tokens": 11176948635,
+                  "turns": 553
+                }
+              },
+              "2026-12-03": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 190
+                  },
+                  "key-6": {
+                    "turns": 84
+                  },
+                  "key-8": {
+                    "turns": 9
+                  },
+                  "key-1": {
+                    "turns": 4
+                  },
+                  "key-5": {
+                    "turns": 86
+                  },
+                  "key-7": {
+                    "turns": 40
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 2192796544,
+                  "inputTokens": 41173346,
+                  "outputTokens": 4182831,
+                  "tokens": 2238152721,
+                  "turns": 413
+                }
+              },
+              "2026-12-04": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 25
+                  },
+                  "key-6": {
+                    "turns": 1
+                  },
+                  "key-8": {
+                    "turns": 6
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 7828864,
+                  "inputTokens": 432437,
+                  "outputTokens": 13416,
+                  "tokens": 8274717,
+                  "turns": 32
+                }
+              },
+              "2026-12-05": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 17
+                  },
+                  "key-8": {
+                    "turns": 12
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 31226368,
+                  "inputTokens": 1726853,
+                  "outputTokens": 196148,
+                  "tokens": 33149369,
+                  "turns": 29
+                }
+              },
+              "2026-12-06": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 10
+                  },
+                  "key-8": {
+                    "turns": 2
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 10448256,
+                  "inputTokens": 809915,
+                  "outputTokens": 92572,
+                  "tokens": 11350743,
+                  "turns": 12
+                }
+              },
+              "2026-12-07": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 2
+                  },
+                  "key-6": {
+                    "turns": 86
+                  },
+                  "key-2": {
+                    "turns": 1
+                  },
+                  "key-3": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 174
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 855389696,
+                  "inputTokens": 14000758,
+                  "outputTokens": 1785604,
+                  "tokens": 871176058,
+                  "turns": 264
+                }
+              },
+              "2026-12-08": {
+                "by_model": {
+                  "key-6": {
+                    "turns": 22
+                  },
+                  "key-8": {
+                    "turns": 10
+                  },
+                  "key-5": {
+                    "turns": 9
+                  },
+                  "key-9": {
+                    "turns": 1
+                  },
+                  "key-7": {
+                    "turns": 156
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 664278784,
+                  "inputTokens": 7297518,
+                  "outputTokens": 1172167,
+                  "tokens": 672748469,
+                  "turns": 198
+                }
+              },
+              "2026-12-09": {
+                "by_model": {
+                  "key-4": {
+                    "turns": 1
+                  },
+                  "key-8": {
+                    "turns": 2
+                  },
+                  "key-5": {
+                    "turns": 9
+                  },
+                  "key-7": {
+                    "turns": 5
+                  }
+                },
+                "totals": {
+                  "cacheReadTokens": 1239858816,
+                  "inputTokens": 17512297,
+                  "outputTokens": 3235579,
+                  "tokens": 1260606692,
+                  "turns": 17
+                }
+              },
+              "2026-12-10": {}
+            }
+          },
+          "ranges": {
+            "last30": {
+              "by_model": {
+                "key-4": {
+                  "turns": 1570
+                },
+                "key-6": {
+                  "turns": 1076
+                },
+                "key-8": {
+                  "turns": 483
+                },
+                "key-1": {
+                  "turns": 17
+                },
+                "key-2": {
+                  "turns": 88
+                },
+                "key-5": {
+                  "turns": 544
+                },
+                "key-3": {
+                  "turns": 80
+                },
+                "key-9": {
+                  "turns": 1
+                },
+                "key-7": {
+                  "turns": 786
+                }
+              },
+              "expectedDays": 30,
+              "observedDays": 30,
+              "totals": {
+                "cacheReadTokens": 26679797248,
+                "inputTokens": 552164132,
+                "outputTokens": 73476115,
+                "tokens": 27305437495,
+                "turns": 4645
+              }
+            },
+            "today": {
+              "expectedDays": 1,
+              "observedDays": 1
+            },
+            "yesterday": {
+              "by_model": {
+                "key-4": {
+                  "turns": 1
+                },
+                "key-8": {
+                  "turns": 2
+                },
+                "key-5": {
+                  "turns": 9
+                },
+                "key-7": {
+                  "turns": 5
+                }
+              },
+              "expectedDays": 1,
+              "observedDays": 1,
+              "totals": {
+                "cacheReadTokens": 1239858816,
+                "inputTokens": 17512297,
+                "outputTokens": 3235579,
+                "tokens": 1260606692,
+                "turns": 17
+              }
+            }
+          }
+        },
+        "plan": "Pro 200",
+        "resets": [
+          {
+            "expiresAt": 1797115427,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          },
+          {
+            "expiresAt": 1798265915,
+            "kind": "full",
+            "remaining": 1,
+            "usable": true
+          }
+        ],
+        "resources": {
+          "credits": {
+            "available": 37488,
+            "kind": "balance",
+            "unit": "credits",
+            "usd": 1499.52
+          },
+          "rateLimitResets": {
+            "available": 2,
+            "expires_at": [
+              1797115427,
+              1798265915
+            ],
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 0,
+            "resets_at": 1796888586,
+            "unit": "percent",
+            "used": 100,
+            "utilization": 1,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-456",
+        "text-66",
+        "text-67",
+        "text-68",
+        "text-69",
+        "text-70",
+        "text-457",
+        "text-458",
+        "text-73",
+        "text-459",
+        "text-460",
+        "text-76",
+        "text-77",
+        "text-461",
+        "text-77",
+        "text-462",
+        "text-463",
+        "text-464",
+        "text-465",
+        "text-466",
+        "text-84",
+        "text-85",
+        "text-101",
+        "text-87",
+        "text-88",
+        "text-467",
+        "text-90",
+        "text-468",
+        "text-469",
+        "text-93",
+        "text-470",
+        "text-471",
+        "text-472",
+        "text-473",
+        "text-474",
+        "text-84",
+        "text-475",
+        "text-86",
+        "text-476",
+        "text-101",
+        "text-477",
+        "text-103",
+        "text-466",
+        "text-105",
+        "text-478",
+        "text-88",
+        "text-479",
+        "text-108",
+        "text-480",
+        "text-481",
+        "text-85",
+        "text-90",
+        "text-482",
+        "Reset 1 · full · text-483",
+        "Reset 2 · full · text-484",
+        "text-485",
+        "text-486",
+        "text-487",
+        "text-488",
+        "text-489",
+        "text-490",
+        "text-491",
+        "text-492",
+        "text-493",
+        "text-494",
+        "text-495",
+        "text-496",
+        "text-497",
+        "text-298",
+        "text-498",
+        "text-499",
+        "text-500",
+        "text-489",
+        "text-501",
+        "text-191",
+        "text-502",
+        "text-162",
+        "text-503",
+        "text-504",
+        "text-505",
+        "text-506",
+        "text-181",
+        "text-507",
+        "text-508",
+        "text-332",
+        "text-509",
+        "text-158",
+        "text-510",
+        "text-511",
+        "text-512",
+        "text-114",
+        "text-513",
+        "text-126",
+        "text-514",
+        "text-515",
+        "text-516",
+        "text-517",
+        "text-518",
+        "text-519",
+        "text-158",
+        "text-520",
+        "text-521",
+        "text-522",
+        "text-523",
+        "text-524",
+        "text-506",
+        "text-525",
+        "text-526",
+        "text-527",
+        "text-528",
+        "text-514",
+        "text-529",
+        "text-530",
+        "text-277",
+        "text-531",
+        "text-532",
+        "text-171",
+        "text-533",
+        "text-534",
+        "text-130",
+        "text-535",
+        "text-536",
+        "text-537",
+        "text-538",
+        "text-539",
+        "text-540",
+        "text-541",
+        "text-542",
+        "text-543",
+        "text-544",
+        "text-545",
+        "text-546",
+        "text-215",
+        "text-547",
+        "text-548",
+        "text-549",
+        "text-289",
+        "text-550",
+        "text-551",
+        "text-552",
+        "text-553",
+        "text-162",
+        "text-299",
+        "text-554",
+        "text-171",
+        "text-555",
+        "text-556",
+        "text-557",
+        "text-558",
+        "text-559",
+        "text-560",
+        "text-561",
+        "text-562",
+        "text-563",
+        "text-564",
+        "text-565",
+        "text-494",
+        "text-566",
+        "text-567",
+        "text-549",
+        "text-568",
+        "text-147",
+        "text-569",
+        "text-570",
+        "text-130",
+        "text-571",
+        "text-208",
+        "text-171",
+        "text-572",
+        "text-573",
+        "text-574",
+        "text-506",
+        "text-575",
+        "text-576",
+        "text-577",
+        "text-578",
+        "text-126",
+        "text-569",
+        "text-575",
+        "text-199"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000019",
+        "provider": "claude",
+        "label": "user6@example.com"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870237,
+      "expires_at": 1796870837,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Ultra",
+        "resets": [],
+        "resources": {
+          "fable": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 100,
+            "resets_at": 1796922000,
+            "unit": "percent",
+            "used": 0,
+            "utilization": 0,
+            "window_seconds": 604800
+          },
+          "prepaidCredits/00000000-0000-4000-8000-000000000020": {
+            "available": 20000,
+            "expires_at": 1797267600,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-579",
+            "unit": "usd"
+          },
+          "rateLimitResets": {
+            "available": 0,
+            "kind": "balance",
+            "unit": "resets"
+          },
+          "weekly": {
+            "kind": "consumption",
+            "limit": 100,
+            "remaining": 47,
+            "resets_at": 1796921999,
+            "unit": "percent",
+            "used": 53,
+            "utilization": 0.53,
+            "window_seconds": 604800
+          }
+        }
+      },
+      "details": [
+        "text-450",
+        "text-219",
+        "text-580",
+        "text-581",
+        "text-69",
+        "text-582",
+        "text-583",
+        "text-224",
+        "text-225",
+        "text-69",
+        "text-226",
+        "text-583",
+        "text-453",
+        "text-584",
+        "text-455"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "provider": "openai-platform",
+        "label": "account-7"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796855834,
+      "expires_at": 1796942234,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 20000,
+            "currency": "USD",
+            "expires_at": 1797489688,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-585",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "text-586",
+        "text-587",
+        "text-588"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000022",
+        "provider": "openai-platform",
+        "label": "account-8"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796812386,
+      "expires_at": 1796898786,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 20000,
+            "currency": "USD",
+            "expires_at": 1799075035,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-585",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "text-589",
+        "text-587",
+        "text-590"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000023",
+        "provider": "google-cloud-billing",
+        "label": "account-9"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": true,
+      "fetched_at": 1796835908,
+      "expires_at": 1796922308,
+      "outcome": {
+        "state": "failed",
+        "kind": "limitation",
+        "message": "text-1",
+        "retry_at": 1796860651,
+        "recovery": "retry_or_wait"
+      },
+      "usage": {
+        "resources": {
+          "cloudCredits": {
+            "available": 38483,
+            "currency": "SGD",
+            "expires_at": 1801930122,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-591",
+            "unit": "sgd"
+          },
+          "freeTrial": {
+            "kind": "offer",
+            "label": "text-2",
+            "state": "eligible"
+          }
+        }
+      },
+      "details": [
+        "text-592",
+        "text-593",
+        "text-594",
+        "text-595",
+        "text-596",
+        "text-597"
+      ]
+    },
+    {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000024",
+        "provider": "openai-platform",
+        "label": "account-10"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796800557,
+      "expires_at": 1796886957,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 13609,
+            "currency": "USD",
+            "expires_at": 1799386149,
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-585",
+            "unit": "usd"
+          }
+        }
+      },
+      "details": [
+        "text-598",
+        "text-599",
+        "text-600"
+      ]
+    }
+  ]
+}

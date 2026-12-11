@@ -148,7 +148,7 @@ pub const LAYERS: &[LayerRule] = &[
             "jackin-tui",
             "jackin-usage",
         ],
-        dev_depends: &["jackin-testkit"],
+        dev_depends: &["jackin-testkit", "jackin-usage-client"],
         imports: &[],
     },
     LayerRule {
@@ -169,6 +169,12 @@ pub const LAYERS: &[LayerRule] = &[
             "jackin-usage-provider-zai",
         ],
         dev_depends: &["jackin-testkit"],
+        imports: &[],
+    },
+    LayerRule {
+        member: "jackin-usage-client",
+        depends: &["jackin-darwin-acl"],
+        dev_depends: &["jackin-usage"],
         imports: &[],
     },
     provider(USAGE_PROVIDERS[0]),

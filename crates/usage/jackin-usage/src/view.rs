@@ -12,6 +12,7 @@ pub mod priority;
 pub mod render;
 pub mod report;
 pub mod resets;
+pub mod schedule;
 pub mod text;
 
 pub use accounts::{ACCOUNTS_TABLE_MIN_WIDTH, accounts_lines};
@@ -24,8 +25,11 @@ pub use model::{
     UsageView, Used, UsedFraction, short_id,
 };
 pub use priority::{
-    SPEND_PRIORITY_MIN_WIDTH, SpendKind, SpendPriorityRow, SpendPriorityStep, spend_priority_lines,
-    spend_priority_rows,
+    SPEND_PRIORITY_MIN_WIDTH, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute,
+    UrgencyTier, spend_priority_lines, spend_priority_rows,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;
+pub use schedule::{
+    AccountSpendPlan, ScheduleActionKind, SchedulePhase, spend_plan, spend_plan_lines,
+};
