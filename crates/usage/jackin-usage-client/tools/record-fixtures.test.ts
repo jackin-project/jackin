@@ -1670,17 +1670,17 @@ test("details activity, extraUsageCap, key_type and notice pass check and reject
         "2026-12-10": {
           observedDays: 1,
           expectedDays: 1,
-          totals: { tokens: 100, spend: "1.25" },
-          by_model: { "key-1": { tokens: 100, spend: "1.25" } },
+          totals: { tokens: 100, reasoningTokens: 25, usageValue: 4, spend: "1.25" },
+          by_model: { "key-1": { tokens: 100, reasoningTokens: 25, usageValue: 4, spend: "1.25" } },
         },
       },
       yesterday: {
         observedDays: 1,
         expectedDays: 1,
-        totals: { tokens: 50, spend: "0.50" },
-        by_model: { "key-2": { tokens: 50 } },
+        totals: { tokens: 50, reasoningTokens: 10, spend: "0.50" },
+        by_model: { "key-2": { tokens: 50, reasoningTokens: 10 } },
       },
-      prior30Days: { tokens: 900, spend: "12.50" },
+      prior30Days: { tokens: 900, reasoningTokens: 120, usageValue: 18, spend: "12.50" },
     },
   };
   expect(await checkDoc(documentWith({}, { usage: validUsage }))).toMatchObject({
@@ -1805,17 +1805,19 @@ test("recording sanitizes details activity, extraUsageCap, key_type and notice a
             "2026-12-10": {
               observedDays: 1,
               expectedDays: 1,
-              totals: { tokens: 100, spend: "1.25" },
-              by_model: { [REAL_EMAIL]: { tokens: 100 } },
+              totals: { tokens: 100, reasoningTokens: 12, usageValue: 3, spend: "1.25" },
+              by_model: { [REAL_EMAIL]: { tokens: 100, reasoningTokens: 12 } },
             },
             "not-a-day": { totals: { tokens: 1 } },
           },
           yesterday: {
-            totals: { tokens: 50 },
+            totals: { tokens: 50, reasoningTokens: 5 },
             by_model: { [TOKEN]: { tokens: 50 } },
           },
           prior30Days: {
             tokens: 900,
+            reasoningTokens: 70,
+            usageValue: 11,
             spend: "-5",
             secretMetric: 1234567890123456,
           },
@@ -1854,8 +1856,13 @@ test("recording sanitizes details activity, extraUsageCap, key_type and notice a
   expect(Object.keys(firstUsage.activity.days)).toContain("2026-12-10");
   expect(Object.keys(firstUsage.activity.days).some((k) => SHAPE.key.test(k))).toBe(true);
   expect(onlyKey(firstUsage.activity.days["2026-12-10"].by_model)).toMatch(SHAPE.key);
+  expect(firstUsage.activity.days["2026-12-10"].totals.reasoningTokens).toBe(12);
+  expect(firstUsage.activity.days["2026-12-10"].totals.usageValue).toBe(3);
   expect(onlyKey(firstUsage.activity.yesterday.by_model)).toMatch(SHAPE.key);
+  expect(firstUsage.activity.yesterday.totals.reasoningTokens).toBe(5);
   expect(firstUsage.activity.prior30Days.tokens).toBe(900);
+  expect(firstUsage.activity.prior30Days.reasoningTokens).toBe(70);
+  expect(firstUsage.activity.prior30Days.usageValue).toBe(11);
   expect(firstUsage.activity.prior30Days.spend).toBe("0");
 
   const secondUsage = details.accounts[1].usage;

@@ -23,7 +23,7 @@ under tests/fixtures. Every scalar is default-deny.
 Strings: when recording, a raw string survives only as a constant: a value of the enum that
 tools/wire-schema.json gives that field, an entry of the vocabularies listed in this tool
 (provider ids and names, plans, units, currencies, the label "default", metric, resource and
-period names, day keys), or a decimal of at most 12 significant digits in a numeric text
+period names, day keys and as_of), or a decimal of at most 12 significant digits in a numeric text
 field. Every other raw string, one that already looks like a placeholder included (account-42,
 text-7), becomes a fresh placeholder, numbered in first-seen order: text-N, account-N,
 userN@example.com, key-N, project-N, a zero-prefixed uuid, with N of at most 4 digits. The
@@ -42,7 +42,8 @@ domain. The caps follow what jackin emits (crates/usage/jackin-usage/src/export.
   timestamps                          integers from 2020-01-01 to 2100-01-01 (10 digits)
   rank, parallel_count, account_count, summary counts, the remaining of a reset grant,
   the schema number                   integers below 10^4 (4 digits)
-  observedDays, expectedDays          integers up to 3660 (4 digits)
+  observedDays, expectedDays,
+  observed_days, expected_days        integers up to 3660 (4 digits)
   exponent                            an integer from -18 to 18 (2 digits)
   utilization                         0..=100 (12 significant digits): used / limit, which
                                       jackin falls back to unclamped, so an account over its
@@ -346,9 +347,11 @@ const METRICS: ReadonlySet<string> = new Set([
   "credits",
   "inputTokens",
   "outputTokens",
+  "reasoningTokens",
   "spend",
   "tokens",
   "turns",
+  "usageValue",
 ]);
 
 const RESOURCES: ReadonlySet<string> = new Set([

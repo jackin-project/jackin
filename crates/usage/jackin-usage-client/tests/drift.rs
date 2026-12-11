@@ -534,17 +534,17 @@ fn details_account_round_trips_notice_cap_activity_and_key_type() -> Result<(), 
                 "2026-12-10": {
                     "observedDays": 1,
                     "expectedDays": 1,
-                    "totals": { "tokens": 900, "spend": "1.25" },
-                    "byModel": { "openai/gpt-5": { "tokens": 900, "spend": "1.25" } }
+                    "totals": { "tokens": 900, "reasoningTokens": 150, "usageValue": 40, "spend": "1.25" },
+                    "byModel": { "openai/gpt-5": { "tokens": 900, "reasoningTokens": 150, "usageValue": 40, "spend": "1.25" } }
                 }
             },
             "yesterday": {
                 "observedDays": 1,
                 "expectedDays": 1,
-                "totals": { "tokens": 450, "spend": "0.50" },
-                "by_model": { "anthropic/claude": { "tokens": 450 } }
+                "totals": { "tokens": 450, "reasoningTokens": 50, "spend": "0.50" },
+                "by_model": { "anthropic/claude": { "tokens": 450, "reasoningTokens": 50 } }
             },
-            "prior30Days": { "tokens": 12_000, "spend": "19.75" }
+            "prior30Days": { "tokens": 12_000, "reasoningTokens": 600, "usageValue": 95, "spend": "19.75" }
         },
         "resources": {}
     });
@@ -627,6 +627,17 @@ fn details_account_round_trips_notice_cap_activity_and_key_type() -> Result<(), 
     assert_eq!(
         prior.values.get("tokens").map(|n| n.value.to_bits()),
         Some(12_000.0_f64.to_bits())
+    );
+    assert_eq!(
+        prior
+            .values
+            .get("reasoningTokens")
+            .map(|n| n.value.to_bits()),
+        Some(600.0_f64.to_bits())
+    );
+    assert_eq!(
+        prior.values.get("usageValue").map(|n| n.value.to_bits()),
+        Some(95.0_f64.to_bits())
     );
     assert_eq!(
         prior.values.get("spend").and_then(|n| n.exact.as_deref()),
