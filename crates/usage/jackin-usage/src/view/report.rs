@@ -193,10 +193,10 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         } else {
             "jackin usage capture <id>".to_owned()
         };
+        let refresh_command = format!("jackin usage refresh or {command}");
         let parts = vec![
             Part::new(format!("{who}, captured {range} ago"), Tone::Plain),
-            Part::new("jackin usage refresh or", Tone::Plain),
-            Part::new(command.clone(), Tone::Plain).atom(command),
+            Part::new(refresh_command, Tone::Plain).atom(command),
         ];
         lines.extend(text::wrap(
             vec![Span::new(BROWSER_TAG, Tone::Warn), Span::plain("  ")],
@@ -205,21 +205,28 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             ctx.columns(),
         ));
     }
-    let awaiting = view
+    let awaiting: Vec<_> = view
         .accounts()
         .filter(|(_, account)| {
             account.acquisition == AcquisitionMode::BrowserCapture
                 && matches!(account.freshness, FreshnessState::NeverRead)
         })
-        .count();
-    if awaiting > 0 {
-        let command = "jackin usage capture <id>";
+        .collect();
+    if !awaiting.is_empty() {
+        let command = if let [(_, account)] = awaiting.as_slice() {
+            text::capture_command(account.id, text::IdForm::Hyphenated)
+        } else {
+            "jackin usage capture <id>".to_owned()
+        };
         let parts = vec![
             Part::new(
-                format!("{} awaiting capture", text::plural(awaiting, "account")),
+                format!(
+                    "{} awaiting capture",
+                    text::plural(awaiting.len(), "account")
+                ),
                 Tone::Plain,
             ),
-            Part::new(command, Tone::Plain).atom(command),
+            Part::new(command.clone(), Tone::Plain).atom(command),
         ];
         lines.extend(text::wrap(
             vec![Span::new(BROWSER_TAG, Tone::Warn), Span::plain("  ")],

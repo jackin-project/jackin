@@ -854,8 +854,15 @@ impl OwnedLogin {
         &self,
         account: &ConnectedAccount,
         output: &browser_capture::CaptureOutput,
+        cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
         let id = account.id;
+        let _lease = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            self.account_lease(id, cancel),
+        )
+        .await
+        .map_err(|_| LoginError::Timeout)??;
         let (identity, version, fetched, existing) = self
             .with_registry(move |db| {
                 let identity = db
@@ -967,7 +974,7 @@ impl OwnedLogin {
                 }
                 browser_capture::BrowserBatchOutcome::Captured(output) => {
                     let result = self
-                        .save_browser_snapshot(&account, output)
+                        .save_browser_snapshot(&account, output, cancel)
                         .await
                         .map(|()| None);
                     if let Err(error) = &result

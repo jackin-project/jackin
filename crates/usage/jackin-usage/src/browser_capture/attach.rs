@@ -119,6 +119,10 @@ fn parse_devtools_active_port(raw: &str) -> Result<String, BrowserCaptureError> 
     Ok(ws_url)
 }
 
+fn active_port_metadata_is_safe(owner: u32, mode: u32, current_uid: u32) -> bool {
+    owner == current_uid && mode & 0o022 == 0
+}
+
 fn read_devtools_active_port_sync(path: &Path) -> Result<Option<String>, BrowserCaptureError> {
     let fd = match rustix::fs::open(
         path,
@@ -143,8 +147,11 @@ fn read_devtools_active_port_sync(path: &Path) -> Result<Option<String>, Browser
         BrowserCaptureError::Protocol(format!("failed to stat DevToolsActivePort: {error}"))
     })?;
     if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o022 != 0
+        || !active_port_metadata_is_safe(
+            metadata.uid(),
+            metadata.mode(),
+            rustix::process::geteuid().as_raw(),
+        )
     {
         return Err(BrowserCaptureError::Protocol(
             "DevToolsActivePort must be a user-owned non-writable regular file".to_owned(),
@@ -157,6 +164,20 @@ fn read_devtools_active_port_sync(path: &Path) -> Result<Option<String>, Browser
             BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
         })?;
     parse_devtools_active_port(&contents).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::active_port_metadata_is_safe;
+
+    #[test]
+    fn active_port_metadata_requires_current_uid_and_no_group_or_world_write() {
+        assert!(active_port_metadata_is_safe(501, 0o600, 501));
+        assert!(!active_port_metadata_is_safe(500, 0o600, 501));
+        assert!(!active_port_metadata_is_safe(501, 0o620, 501));
+        assert!(!active_port_metadata_is_safe(501, 0o602, 501));
+        assert!(!active_port_metadata_is_safe(501, 0o622, 501));
+    }
 }
 
 async fn read_devtools_active_port_file(

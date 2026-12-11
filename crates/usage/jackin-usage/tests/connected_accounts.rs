@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -21,6 +21,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Default, Debug)]
 struct Vault {
     values: Mutex<HashMap<Uuid, Vec<u8>>>,
+    retired_delete_lock_path: Mutex<Option<PathBuf>>,
+    retired_delete_lock_held: AtomicBool,
     lock_write: AtomicBool,
     lock_delete: AtomicBool,
     stall: Mutex<Option<Uuid>>,
@@ -90,6 +92,22 @@ impl CredentialVault for Vault {
             .ok_or(ConnectionError::MissingCredential)
     }
     fn delete(&self, slot: Uuid) -> std::result::Result<(), ConnectionError> {
+        if let Some(path) = self
+            .retired_delete_lock_path
+            .lock()
+            .map_err(|_| ConnectionError::Vault)?
+            .as_ref()
+        {
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .ok()
+                .is_some_and(|file| {
+                    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                });
+            self.retired_delete_lock_held.store(held, Ordering::Release);
+        }
         if self.lock_delete.load(Ordering::Acquire) {
             return Err(ConnectionError::Vault);
         }
@@ -644,6 +662,10 @@ fn browser_profile_migration_drains_slots_clears_browser_failures_and_drops_lega
     std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))?;
     let path = legacy_dir.join("accounts.sqlite3");
     let vault = Arc::new(Vault::default());
+    *vault
+        .retired_delete_lock_path
+        .lock()
+        .map_err(|_| "vault lock poisoned")? = Some(legacy_dir.join("credentials.lock"));
     let browser_id = Uuid::new_v4();
     let other_id = Uuid::new_v4();
     let browser_slot = Uuid::new_v4();
@@ -703,6 +725,7 @@ fn browser_profile_migration_drains_slots_clears_browser_failures_and_drops_lega
         Some(AcquisitionMode::BrowserCapture)
     );
     assert!(!vault.values.lock().unwrap().contains_key(&browser_slot));
+    assert!(vault.retired_delete_lock_held.load(Ordering::Acquire));
     assert!(vault.values.lock().unwrap().contains_key(&other_slot));
     let migrated = rusqlite::Connection::open(&path)?;
     let table_exists: bool = migrated.query_row(
