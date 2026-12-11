@@ -692,6 +692,32 @@ let t = x / 2 // trailing
     }
 
     #[test]
+    fn a_swift_tools_version_directive_is_allowed_only_on_line_one() -> TestResult {
+        let dir = "apps/jackin-usage-macos";
+        let fixture = Fixture::new(&bare(&["jackin-core"]))?;
+        fixture.write(
+            &format!("{dir}/Package.swift"),
+            &format!("// swift-tools-version: 6.2\n{HEADER}let a = 1\n"),
+        )?;
+        fixture.write(
+            &format!("{dir}/Late.swift"),
+            &format!("{HEADER}// swift-tools-version: 6.2\nlet a = 1\n"),
+        )?;
+        fixture.write(
+            &format!("{dir}/Note.swift"),
+            &format!("// swift-tools-version: later\n{HEADER}let a = 1\n"),
+        )?;
+        assert_eq!(
+            run(&fixture)?,
+            [
+                at(CiStep::Comments, &format!("{dir}/Late.swift"), 3),
+                at(CiStep::Comments, &format!("{dir}/Note.swift"), 1),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_swift_shebang_gets_its_own_message() -> TestResult {
         let fixture = Fixture::new(&bare(&["jackin-core"]))?;
         fixture.write("scripts/Bare.swift", "#!/usr/bin/env swift\nlet a = 1\n")?;
