@@ -1,0 +1,4628 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f8c43857..411f538a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2729,7 +2729,6 @@ version = "0.1.0"
+ dependencies = [
+  "async-trait",
+  "clap",
+- "futures",
+  "jackin-core",
+  "jackin-image",
+  "jackin-openshell",
+@@ -2743,7 +2742,6 @@ dependencies = [
+  "tempfile",
+  "thiserror 2.0.21",
+  "tokio",
+- "tokio-tungstenite",
+  "tokio-util",
+  "uuid",
+  "zeroize",
+@@ -2946,7 +2944,6 @@ dependencies = [
+  "thiserror 2.0.21",
+  "time",
+  "tokio",
+- "tokio-tungstenite",
+  "tokio-util",
+  "toml 1.2.0+spec-1.1.0",
+  "unicode-width 0.2.3",
+@@ -2954,7 +2951,6 @@ dependencies = [
+  "uuid",
+  "webbrowser",
+  "windows-native-keyring-store",
+- "zeroize",
+ ]
+ 
+ [[package]]
+diff --git a/Cargo.toml b/Cargo.toml
+index 7a80fdda..d275527e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -102,7 +102,6 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+ rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "hooks", "limits", "serialize"] }
+ toml = { version = "1.2.0", default-features = false, features = ["display", "parse", "serde"] }
+ tokio-stream = "0.1.19"
+-tokio-tungstenite = { version = "0.26.2", default-features = false, features = ["connect"] }
+ tokio-util = "0.7.20"
+ tui-test = { package = "tuiscotti-tui-test", version = "=0.2.1" }
+ tuiscotti = { git = "https://github.com/tailrocks/tuiscotti", rev = "92ef2d9ee082b35f68e066c5129fedbf07675a80", version = "0.4.0" }
+diff --git a/crates/jackin/Cargo.toml b/crates/jackin/Cargo.toml
+index 2b167492..9736308b 100644
+--- a/crates/jackin/Cargo.toml
++++ b/crates/jackin/Cargo.toml
+@@ -29,12 +29,10 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "signal", "sy
+ tokio-util = { workspace = true }
+ 
+ [dev-dependencies]
+-futures = { workspace = true }
+ jackin-testkit = { workspace = true }
+ serde_json = { workspace = true }
+ tempfile = { workspace = true }
+ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
+-tokio-tungstenite = { workspace = true }
+ 
+ [lints]
+ workspace = true
+diff --git a/crates/jackin/src/app.rs b/crates/jackin/src/app.rs
+index 6c80eeae..551b14ae 100644
+--- a/crates/jackin/src/app.rs
++++ b/crates/jackin/src/app.rs
+@@ -29,7 +29,6 @@ pub struct Deps {
+     pub limits: LaunchLimits,
+     pub usage_endpoints: ProviderEndpoints,
+     pub usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
+-    pub usage_browser_attach: jackin_usage::browser_capture::BrowserAttachDiscovery,
+     pub console: Arc<dyn ConsoleHost>,
+ }
+ 
+diff --git a/crates/jackin/src/cli.rs b/crates/jackin/src/cli.rs
+index ce1f6bef..b2b55ffa 100644
+--- a/crates/jackin/src/cli.rs
++++ b/crates/jackin/src/cli.rs
+@@ -163,7 +163,7 @@ pub enum UsageCommand {
+     },
+     #[command(
+         about = "Capture or import a browser snapshot for a usage account",
+-        long_about = "Capture OpenAI Platform or Google Cloud Billing usage through the Jackin browser extension or Chrome remote debugging. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
++        long_about = "Capture OpenAI Platform or Google Cloud Billing usage through the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
+     )]
+     Capture {
+         #[arg(help = "Stable usage account ID")]
+diff --git a/crates/jackin/src/commands/connections.rs b/crates/jackin/src/commands/connections.rs
+index 58b7ff95..bf3ae7c5 100644
+--- a/crates/jackin/src/commands/connections.rs
++++ b/crates/jackin/src/commands/connections.rs
+@@ -176,7 +176,6 @@ fn service_with_database(app: &App, database: PathBuf) -> OwnedLogin {
+         Arc::clone(&app.deps.host.clock),
+         Arc::clone(&app.deps.usage_vault),
+     )
+-    .with_browser_attach_discovery(app.deps.usage_browser_attach.clone())
+ }
+ 
+ async fn connect(
+@@ -409,7 +408,14 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
+                     .as_path()
+                     .ancestors()
+                     .filter(|directory| directory.join("crates/jackin/Cargo.toml").is_file())
+-                    .map(|directory| directory.join("extensions"))
++                    .map(|directory| {
++                        let dist = directory.join("extensions/jackin-usage/dist");
++                        if dist.is_dir() {
++                            dist
++                        } else {
++                            directory.join("extensions")
++                        }
++                    })
+                     .find(|path| path.is_dir())
+                 {
+                     message.push_str(&format!(
+@@ -443,7 +449,7 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
+ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
+     use std::io::{IsTerminal, Read};
+ 
+-    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account when Chrome remote debugging is open or the browser extension is connected";
++    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account while the browser extension is connected";
+     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
+     let owned = service(app)?;
+     let row = owned
+@@ -464,7 +470,7 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
+                 "browser-capture payload exceeds 1 MiB".into(),
+             ));
+         }
+-        if !input.is_empty() {
++        if !input.iter().all(u8::is_ascii_whitespace) {
+             owned
+                 .import_browser_snapshot(account, &input)
+                 .await
+@@ -486,33 +492,17 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
+                 .into(),
+         ));
+     }
+-    if !has_tty {
+-        if row.acquisition != AcquisitionMode::BrowserCapture {
+-            return Err(CommandError::Argument(
+-                "this usage account is not configured for browser capture".into(),
+-            ));
+-        }
+-        let result = owned
+-            .refresh_via_bridge(&[row], &app.cancel)
+-            .await
+-            .remove(&account);
+-        if app.cancel.is_cancelled() {
+-            return Err(cancelled());
+-        }
+-        return match result.transpose().map_err(failure)? {
+-            Some(None) => app.io.line(CAPTURED),
+-            Some(Some(SkipReason::BrowserSignInRequired)) => Err(failure(
+-                "sign in to the selected provider account in the connected browser and retry",
+-            )),
+-            _ => Err(failure("connect the Jackin browser extension and retry")),
+-        };
++    if row.acquisition != AcquisitionMode::BrowserCapture {
++        return Err(CommandError::Argument(
++            "this usage account is not configured for browser capture".into(),
++        ));
+     }
+ 
+     let (tx, mut rx) = mpsc::channel(8);
+     let cancel = app.cancel.child_token();
+-    let work = owned.capture_browser_account(account, Some(tx), &cancel);
++    let work = owned.capture_browser_account(account, has_tty.then_some(tx), &cancel);
+     tokio::pin!(work);
+-    let mut notes_open = true;
++    let mut notes_open = has_tty;
+     loop {
+         tokio::select! {
+             biased;
+diff --git a/crates/jackin/src/commands/connections/ls.rs b/crates/jackin/src/commands/connections/ls.rs
+index 818067eb..6c8c9bee 100644
+--- a/crates/jackin/src/commands/connections/ls.rs
++++ b/crates/jackin/src/commands/connections/ls.rs
+@@ -366,7 +366,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
+     if captured {
+         lines.extend(indented(
+             &format!(
+-                "browser-capture accounts refresh when Chrome remote debugging is open; capture with {CAPTURE_HINT}"
++                "browser-capture accounts refresh while the browser extension is connected; capture with {CAPTURE_HINT}"
+             ),
+             &[CAPTURE_HINT.to_owned()],
+             Tone::Dim,
+diff --git a/crates/jackin/src/commands/connections/overview.rs b/crates/jackin/src/commands/connections/overview.rs
+index 635b11ec..ea252bc1 100644
+--- a/crates/jackin/src/commands/connections/overview.rs
++++ b/crates/jackin/src/commands/connections/overview.rs
+@@ -311,7 +311,7 @@ pub(super) fn refreshed(
+                 SkipReason::PushFeedOnly => {
+                     "updated by the Antigravity status-line hook".to_owned()
+                 }
+-                SkipReason::BrowserNotConnected => "Chrome remote debugging is not open".to_owned(),
++                SkipReason::BrowserNotConnected => "browser extension is not connected".to_owned(),
+                 SkipReason::BrowserSignInRequired => "browser sign-in required".to_owned(),
+                 SkipReason::BrowserOnDemandOnly => {
+                     "browser capture runs only during a manual refresh".to_owned()
+diff --git a/crates/jackin/src/main.rs b/crates/jackin/src/main.rs
+index 62b43322..812d96de 100644
+--- a/crates/jackin/src/main.rs
++++ b/crates/jackin/src/main.rs
+@@ -75,7 +75,6 @@ async fn start() -> ExitClass {
+         limits: launch_limits(),
+         usage_endpoints: ProviderEndpoints::real(),
+         usage_vault: jackin_usage::accounts::system_vault(),
+-        usage_browser_attach: jackin_usage::browser_capture::BrowserAttachDiscovery::default(),
+         console: Arc::new(TerminalConsole),
+     };
+     let run = jackin::run(
+diff --git a/crates/jackin/tests/cli/antigravity_refresh.rs b/crates/jackin/tests/cli/antigravity_refresh.rs
+index 38a39271..40446e11 100644
+--- a/crates/jackin/tests/cli/antigravity_refresh.rs
++++ b/crates/jackin/tests/cli/antigravity_refresh.rs
+@@ -1084,7 +1084,7 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
+                 .await?;
+             assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+             assert!(
+-                tty.stdout.contains("Chrome remote debugging is not open"),
++                tty.stdout.contains("browser extension is not connected"),
+                 "{}",
+                 tty.stdout
+             );
+@@ -1184,13 +1184,13 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
+         assert_eq!(tty.exit, ExitClass::Ok, "{}", tty.stderr);
+         assert!(
+             tty.stdout
+-                .contains("OpenAI Platform · acct-a: Chrome remote debugging is not open"),
++                .contains("OpenAI Platform · acct-a: browser extension is not connected"),
+             "{}",
+             tty.stdout
+         );
+         assert!(
+             tty.stdout
+-                .contains("Google Cloud · acct-b: Chrome remote debugging is not open"),
++                .contains("Google Cloud · acct-b: browser extension is not connected"),
+             "{}",
+             tty.stdout
+         );
+@@ -1208,3 +1208,67 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
+     })
+     .await
+ }
++
++#[tokio::test]
++async fn manual_refresh_saves_connected_browser_accounts_and_skips_signed_out_accounts()
++-> TestResult {
++    use jackin_core::HostPath;
++    use jackin_usage::accounts::DATABASE_PATH;
++
++    use super::usage_capture::{ConnectedExtension, platform_capture};
++
++    guard(async {
++        let world = World::builder().build()?;
++        let dir = tempfile::tempdir_in("/tmp")?;
++        let mut cli = Harness::new(&world);
++        cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
++        let path = dir.path().join(DATABASE_PATH);
++        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
++        let openai = db.add_browser_snapshot_account(
++            UsageProvider::OpenAiPlatform,
++            "OpenAI",
++            "org-connected-refresh",
++        )?;
++        let gcp = db.add_browser_snapshot_account(
++            UsageProvider::GoogleCloudBilling,
++            "Google Cloud",
++            "012345-6789AB-CDEF01",
++        )?;
++
++        let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
++        let captures = [platform_capture("org-connected-refresh")];
++        let (ran, ()) = tokio::try_join!(
++            cli.run(&["usage", "refresh", "--json"]),
++            extension.answer_refresh(&captures),
++        )?;
++        ran.ok()?;
++        let body = ran.value()?;
++        assert_eq!(body["summary"]["refreshed"], 1);
++        assert_eq!(body["summary"]["skipped"], 1);
++        assert_eq!(body["summary"]["failed"], 0);
++        let accounts = body["accounts"]
++            .as_array()
++            .ok_or("missing refresh outcomes")?;
++        let skipped = accounts
++            .iter()
++            .find(|row| row["account"]["id"] == gcp.to_string())
++            .ok_or("missing Google Cloud refresh outcome")?;
++        assert_eq!(skipped["outcome"]["reason"], "browser_sign_in_required");
++
++        for (account, _, snapshot) in db.snapshots()? {
++            if account.id == openai {
++                let snapshot = snapshot.ok_or("missing OpenAI snapshot")?;
++                assert_eq!(
++                    snapshot["resources"]["platformCredits"]["available"],
++                    13500.0
++                );
++            } else {
++                assert_eq!(account.id, gcp);
++                assert!(snapshot.is_none());
++            }
++            assert!(db.failure(account.id)?.is_none());
++        }
++        Ok(())
++    })
++    .await
++}
+diff --git a/crates/jackin/tests/cli/help.rs b/crates/jackin/tests/cli/help.rs
+index 962f3a0d..355a35ff 100644
+--- a/crates/jackin/tests/cli/help.rs
++++ b/crates/jackin/tests/cli/help.rs
+@@ -233,6 +233,29 @@ async fn browser_bridge_help_and_install_errors_are_actionable() -> TestResult {
+                 .contains(extensions.to_string_lossy().as_ref())
+         );
+ 
++        let dist = extensions.join("jackin-usage/dist");
++        std::fs::create_dir_all(&dist)?;
++        let missing_with_dist = harness.run(&["usage", "browser-bridge", "install"]).await?;
++        assert_eq!(missing_with_dist.exit, ExitClass::Usage);
++        assert!(
++            missing_with_dist
++                .stderr
++                .contains(dist.to_string_lossy().as_ref())
++        );
++
++        let capture = harness.run(&["usage", "capture", "--help"]).await?;
++        assert_eq!(capture.exit, ExitClass::Ok);
++        assert!(
++            capture.stdout.contains("Jackin browser extension bridge"),
++            "{}",
++            capture.stdout
++        );
++        assert!(
++            capture.stdout.contains("JSON on stdin"),
++            "{}",
++            capture.stdout
++        );
++
+         let invalid_id = "invalid-extension-id";
+         let invalid = harness
+             .run(&[
+diff --git a/crates/jackin/tests/cli/support.rs b/crates/jackin/tests/cli/support.rs
+index ebce7e5b..c6df8f9e 100644
+--- a/crates/jackin/tests/cli/support.rs
++++ b/crates/jackin/tests/cli/support.rs
+@@ -296,7 +296,6 @@ pub(crate) struct Harness {
+     pub(crate) env: Vec<(String, String)>,
+     pub(crate) usage_endpoints: ProviderEndpoints,
+     pub(crate) usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
+-    pub(crate) usage_browser_attach: jackin_usage::browser_capture::BrowserAttachDiscovery,
+     pub(crate) console: Arc<ScriptedConsole>,
+     host: HostPorts,
+     engine: Arc<dyn ImageEngine>,
+@@ -329,7 +328,6 @@ impl Harness {
+             )],
+             usage_endpoints: closed_endpoints(),
+             usage_vault: Arc::new(jackin_testkit::MemoryVault::default()),
+-            usage_browser_attach: jackin_usage::browser_capture::BrowserAttachDiscovery::default(),
+             console: Arc::new(ScriptedConsole::default()),
+             host: HostPorts {
+                 clock,
+@@ -351,7 +349,6 @@ impl Harness {
+             env: self.env.clone(),
+             usage_endpoints: self.usage_endpoints.clone(),
+             usage_vault: Arc::clone(&self.usage_vault),
+-            usage_browser_attach: self.usage_browser_attach.clone(),
+             console: Arc::clone(&self.console),
+             host: HostPorts {
+                 clock: Arc::clone(&self.host.clock),
+@@ -373,7 +370,6 @@ impl Harness {
+             env: self.env.clone(),
+             usage_endpoints: self.usage_endpoints.clone(),
+             usage_vault: Arc::clone(&self.usage_vault),
+-            usage_browser_attach: self.usage_browser_attach.clone(),
+             console: Arc::clone(&self.console),
+             host: HostPorts {
+                 clock: Arc::clone(&self.host.clock),
+@@ -504,7 +500,6 @@ impl Invocation<'_> {
+             limits: default_limits(),
+             usage_endpoints: harness.usage_endpoints.clone(),
+             usage_vault: Arc::clone(&harness.usage_vault),
+-            usage_browser_attach: harness.usage_browser_attach.clone(),
+             console: Arc::<ScriptedConsole>::clone(&harness.console),
+         };
+         let exit = jackin::run(env, deps).await;
+diff --git a/crates/jackin/tests/cli/usage_capture.rs b/crates/jackin/tests/cli/usage_capture.rs
+index 7e997bf1..9dbb7ab0 100644
+--- a/crates/jackin/tests/cli/usage_capture.rs
++++ b/crates/jackin/tests/cli/usage_capture.rs
+@@ -1,262 +1,195 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::sync::{Arc, Mutex};
++use std::path::Path;
++use std::process::Stdio;
++use std::sync::Arc;
+ 
+-use futures::{SinkExt, StreamExt};
+ use jackin::ExitClass;
++use jackin_core::HostPath;
+ use jackin_testkit::{TestResult, World, guard};
+ use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH, UsageProvider};
+-use jackin_usage::browser_capture::BrowserAttachDiscovery;
++use jackin_usage::browser_bridge::{
++    BridgeTargetResult, BridgeTargetStatus, BridgeToExtension, read_frame, write_frame,
++};
+ use serde_json::{Value, json};
+-use tokio::net::TcpListener;
+-use tokio_tungstenite::tungstenite::Message;
++use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+ 
+-use super::support::{Harness, ScriptedTerminal, Step};
++use super::support::{Failure, Harness, ScriptedTerminal, Step};
+ 
+-#[derive(Default)]
+-struct CliWsRecorder {
+-    created_targets: Mutex<Vec<String>>,
+-    closed_targets: Mutex<Vec<String>>,
+-    browser_closed: Mutex<bool>,
++pub(super) struct ConnectedExtension {
++    input: ChildStdin,
++    output: ChildStdout,
++    _host: Child,
+ }
+ 
+-async fn handle_cli_eval(
+-    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+-    sid: &str,
+-    expr: &str,
+-) -> Value {
+-    if expr.contains("data-controls/sharing") || expr.contains("share inputs") {
+-        return json!({
+-            "result": {
+-                "type": "object",
+-                "value": {
+-                    "url": "https://platform.openai.com/settings/organization/data-controls/sharing",
+-                    "title": "Data sharing",
+-                    "text": "Data sharing\nDisable sharing"
+-                }
+-            }
+-        });
++impl ConnectedExtension {
++    pub(super) async fn start(database: &Path, home: &Path) -> Result<Self, Failure> {
++        let mut host = Command::new(env!("CARGO_BIN_EXE_jackin"))
++            .args(["usage", "browser-bridge", "--database"])
++            .arg(database)
++            .env_clear()
++            .env("HOME", home)
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .kill_on_drop(true)
++            .spawn()?;
++        let mut extension = Self {
++            input: host.stdin.take().ok_or("missing native host stdin")?,
++            output: host.stdout.take().ok_or("missing native host stdout")?,
++            _host: host,
++        };
++        extension
++            .send(&json!({
++                "type": "hello",
++                "protocol_version": 1,
++                "extension_version": "0.1.0",
++                "browser": "chromium",
++            }))
++            .await?;
++        if !matches!(
++            extension.receive().await?,
++            BridgeToExtension::HelloAck { .. }
++        ) {
++            return Err("native host did not accept the extension".into());
++        }
++        Ok(extension)
+     }
+-    for ev in [
+-        json!({
+-            "method": "Network.requestWillBeSent",
+-            "sessionId": sid,
+-            "params": {
+-                "requestId": "r1",
+-                "request": {
+-                    "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+-                    "headers": {"OpenAI-Organization": "org-cli"}
+-                }
+-            }
+-        }),
+-        json!({
+-            "method": "Network.responseReceived",
+-            "sessionId": sid,
+-            "params": {"requestId": "r1", "response": {"status": 200}}
+-        }),
+-        json!({
+-            "method": "Network.loadingFinished",
+-            "sessionId": sid,
+-            "params": {"requestId": "r1"}
+-        }),
+-    ] {
+-        let _sent = ws.send(Message::Text(ev.to_string().into())).await;
++
++    async fn send(&mut self, message: &Value) -> TestResult {
++        write_frame(&mut self.input, &message.to_string()).await?;
++        Ok(())
+     }
+-    json!({
+-        "result": {
+-            "type": "object",
+-            "value": {
+-                "url": "https://platform.openai.com/settings/organization/billing/overview",
+-                "title": "Billing",
+-                "text": "Credit balance\n$135.00"
+-            }
+-        }
+-    })
+-}
+ 
+-async fn serve_cli_ws_connection(
+-    stream: tokio::net::TcpStream,
+-    rec: Arc<CliWsRecorder>,
+-    seq: Arc<std::sync::atomic::AtomicU64>,
+-) {
+-    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+-        return;
+-    };
+-    while let Some(Ok(msg)) = ws.next().await {
+-        let Message::Text(text) = msg else {
+-            if matches!(msg, Message::Close(_)) {
+-                break;
+-            }
+-            continue;
+-        };
+-        let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
+-            continue;
+-        };
+-        let id = req["id"].as_u64().unwrap_or(0);
+-        let method = req["method"].as_str().unwrap_or_default();
+-        let sid = req["sessionId"].as_str().unwrap_or("s1");
+-        if method == "Browser.close" {
+-            *rec.browser_closed
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+-            break;
+-        }
+-        let result = match method {
+-            "Target.createTarget" => {
+-                let next = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+-                let tid = format!("cli-tab-{next}");
+-                rec.created_targets
+-                    .lock()
+-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                    .push(tid.clone());
+-                json!({"targetId": tid})
+-            }
+-            "Target.closeTarget" => {
+-                if let Some(tid) = req["params"]["targetId"].as_str() {
+-                    rec.closed_targets
+-                        .lock()
+-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                        .push(tid.to_owned());
+-                }
+-                json!({"success": true})
+-            }
+-            "Target.getTargets" => json!({"targetInfos": []}),
+-            "Target.attachToTarget" => json!({"sessionId": "s1"}),
+-            "Page.navigate" => json!({"frameId": "f1"}),
+-            "Network.getResponseBody" => json!({
+-                "body": json!({
+-                    "total_available": 135.0,
+-                    "grants": {
+-                        "data": [{
+-                            "grant_amount": 135.0,
+-                            "used_amount": 0.0,
+-                            "expires_at": 2_000_000_000_i64
+-                        }]
+-                    }
+-                }).to_string(),
+-                "base64Encoded": false
+-            }),
+-            "Runtime.evaluate" => {
+-                let expr = req["params"]["expression"].as_str().unwrap_or_default();
+-                handle_cli_eval(&mut ws, sid, expr).await
+-            }
+-            _ => json!({}),
++    async fn receive(&mut self) -> Result<BridgeToExtension, Failure> {
++        let frame = read_frame(&mut self.output)
++            .await?
++            .ok_or("native host closed the connection")?;
++        Ok(serde_json::from_str(&frame)?)
++    }
++
++    pub(super) async fn answer_refresh(&mut self, captures: &[Value]) -> TestResult {
++        let BridgeToExtension::Refresh {
++            request_id,
++            targets,
++        } = self.receive().await?
++        else {
++            return Err("expected refresh from the native host".into());
+         };
+-        let resp = json!({"id": id, "result": result});
+-        if ws
+-            .send(Message::Text(resp.to_string().into()))
+-            .await
+-            .is_err()
+-        {
+-            break;
++        let mut results = Vec::new();
++        for target in targets {
++            let capture = captures
++                .iter()
++                .find(|page| page["identity"] == target.identity);
++            let status = if let Some(mut capture) = capture.cloned() {
++                capture["type"] = json!("capture");
++                capture["request_id"] = json!(request_id);
++                self.send(&capture).await?;
++                BridgeTargetStatus::Captured
++            } else {
++                BridgeTargetStatus::NotSignedIn
++            };
++            results.push(BridgeTargetResult {
++                account_id: target.account_id,
++                status,
++            });
+         }
++        self.send(&json!({
++            "type": "refresh_done",
++            "request_id": request_id,
++            "results": results,
++        }))
++        .await
+     }
+ }
+ 
+-async fn spawn_cli_ws_cdp() -> Result<(u16, String, Arc<CliWsRecorder>), Box<dyn std::error::Error>>
+-{
+-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+-    let port = listener.local_addr()?.port();
+-    let ws_path = "/devtools/browser/cli-attach".to_owned();
+-    let rec = Arc::new(CliWsRecorder::default());
+-    let rec_clone = Arc::clone(&rec);
+-    tokio::spawn(async move {
+-        let seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+-        while let Ok((stream, _)) = listener.accept().await {
+-            tokio::spawn(serve_cli_ws_connection(
+-                stream,
+-                Arc::clone(&rec_clone),
+-                Arc::clone(&seq),
+-            ));
+-        }
+-    });
+-    Ok((port, ws_path, rec))
++pub(super) fn platform_capture(identity: &str) -> Value {
++    json!({
++        "provider": "openai-platform",
++        "identity": identity,
++        "page": {
++            "url": "https://platform.openai.com/settings/organization/billing/overview",
++            "title": "Billing",
++            "text": "Credit balance\n$135.00",
++        },
++        "responses": [{
++            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
++            "status": 200,
++            "request_org_header": identity,
++            "body": json!({"total_available": 135, "grants": []}).to_string(),
++        }],
++        "observed_orgs": [identity],
++    })
+ }
+ 
+ #[tokio::test]
+-async fn usage_capture_attaches_to_running_chrome_and_connect_rejects_bad_identity() -> TestResult {
++async fn usage_capture_through_connected_extension_saves_snapshot_and_guides_sign_in() -> TestResult
++{
+     guard(async {
+         let world = World::builder().build()?;
+-        let (port, ws_path, rec) = spawn_cli_ws_cdp().await?;
++        let dir = tempfile::tempdir_in("/tmp")?;
++        let mut cli = Harness::new(&world);
++        cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
++        let path = dir.path().join(DATABASE_PATH);
++        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
++        let id =
++            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+ 
+-        let port_dir = tempfile::TempDir::new()?;
+-        let port_file = port_dir.path().join("DevToolsActivePort");
+-        std::fs::write(&port_file, format!("{port}\n{ws_path}\n"))?;
+-        #[cfg(unix)]
+-        {
+-            use std::os::unix::fs::PermissionsExt;
+-            std::fs::set_permissions(&port_file, std::fs::Permissions::from_mode(0o600))?;
+-        }
++        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
++        let account = id.to_string();
++        let disconnected = cli.command(&["usage", "capture", &account]).terminal(terminal).run().await?;
++        assert_ne!(disconnected.exit, ExitClass::Ok);
++        assert!(disconnected.stderr.contains("browser extension bridge is not connected"), "{}", disconnected.stderr);
++        assert!(disconnected.stderr.contains("usage browser-bridge install"), "{}", disconnected.stderr);
++        assert!(db.failure(id)?.is_none());
+ 
+-        let mut cli = Harness::new(&world);
+-        cli.usage_browser_attach =
+-            BrowserAttachDiscovery::default().with_devtools_active_port(port_file);
++        let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
++        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
++        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
++        let captures = [platform_capture("org-cli")];
++        let (captured, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&captures))?;
++        captured.ok()?;
++        assert!(
++            captured.stdout.contains(
++                "jackin usage refresh will update this account while the browser extension is connected"
++            ),
++            "{}",
++            captured.stdout
++        );
++        let snapshots = db.snapshots()?;
++        let snapshot = snapshots[0].2.as_ref().ok_or("missing saved snapshot")?;
++        assert_eq!(snapshot["resources"]["platformCredits"]["available"], 13500.0);
+ 
+-        let bad_connect_tty = ScriptedTerminal::new(vec![
++        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
++        let invocation = cli.command(&["usage", "capture", &account]).terminal(terminal);
++        let (signed_out, ()) = tokio::try_join!(invocation.run(), extension.answer_refresh(&[]))?;
++        assert_ne!(signed_out.exit, ExitClass::Ok);
++        assert!(signed_out.stderr.contains("sign in to the provider in your browser"), "{}", signed_out.stderr);
++        assert_eq!(db.snapshots()?[0].2.as_ref(), Some(snapshot));
++        assert!(db.failure(id)?.is_none());
++        Ok(())
++    })
++    .await
++}
++
++#[tokio::test]
++async fn browser_account_connect_rejects_invalid_identity() -> TestResult {
++    guard(async {
++        let world = World::builder().build()?;
++        let cli = Harness::new(&world);
++        let terminal = ScriptedTerminal::new(vec![
+             Step::Line("../evil?x=1".to_owned()),
+             Step::Line("Bad".to_owned()),
+         ])?
+         .0
+         .sized(80)?;
+-        let bad_connect = cli
++        let ran = cli
+             .command(&["account", "usage", "connect", "openai-platform"])
+-            .terminal(bad_connect_tty)
+-            .run()
+-            .await?;
+-        assert_ne!(bad_connect.exit, ExitClass::Ok);
+-        assert!(
+-            bad_connect.stderr.contains("invalid"),
+-            "{}",
+-            bad_connect.stderr
+-        );
+-
+-        let path = cli
+-            .config_path
+-            .as_path()
+-            .parent()
+-            .ok_or("config dir")?
+-            .join(DATABASE_PATH);
+-        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
+-        let id =
+-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+-        drop(db);
+-
+-        let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(80)?;
+-        let attached = cli
+-            .command(&["usage", "capture", &id.to_string()])
+             .terminal(terminal)
+             .run()
+             .await?;
+-        assert_eq!(attached.exit, ExitClass::Ok, "{}", attached.stderr);
+-        assert!(
+-            attached.stdout.contains(
+-                "jackin usage refresh will update this account when Chrome remote debugging is open"
+-            ),
+-            "{}",
+-            attached.stdout
+-        );
+-        assert_eq!(
+-            rec.created_targets
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .as_slice(),
+-            ["cli-tab-1"]
+-        );
+-        assert_eq!(
+-            rec.closed_targets
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .as_slice(),
+-            ["cli-tab-1"]
+-        );
+-        assert!(
+-            !*rec
+-                .browser_closed
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-        );
+-
++        assert_ne!(ran.exit, ExitClass::Ok);
++        assert!(ran.stderr.contains("invalid"), "{}", ran.stderr);
+         Ok(())
+     })
+     .await
+diff --git a/crates/jackin/tests/cli/usage_ls.rs b/crates/jackin/tests/cli/usage_ls.rs
+index 6ace7f3e..02a898ad 100644
+--- a/crates/jackin/tests/cli/usage_ls.rs
++++ b/crates/jackin/tests/cli/usage_ls.rs
+@@ -165,9 +165,9 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
+             waiting.stdout
+         );
+         assert!(
+-            waiting
+-                .stdout
+-                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
++            waiting.stdout.contains(
++                "browser-capture accounts refresh while the browser extension is connected"
++            ),
+             "{}",
+             waiting.stdout
+         );
+@@ -192,9 +192,9 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
+         let fresh = harness.run(&["account", "usage", "ls"]).await?;
+         fresh.ok()?;
+         assert!(
+-            !fresh
+-                .stdout
+-                .contains("browser-capture accounts refresh when Chrome remote debugging is open"),
++            !fresh.stdout.contains(
++                "browser-capture accounts refresh while the browser extension is connected"
++            ),
+             "{}",
+             fresh.stdout
+         );
+diff --git a/crates/jackin/tests/process/capture.rs b/crates/jackin/tests/process/capture.rs
+index 65a8cc0e..4a6dc3c5 100644
+--- a/crates/jackin/tests/process/capture.rs
++++ b/crates/jackin/tests/process/capture.rs
+@@ -102,21 +102,51 @@ async fn piped_stdin_capture_imports_json_and_guides_claude_payload_imports() ->
+         );
+         assert!(String::from_utf8_lossy(&claude_out.stdout).contains("snapshot imported"));
+ 
+-        let claude_empty = crate::jackin_with_stdin(
+-            home.path(),
+-            xdg.path(),
+-            &["usage", "capture", &claude_id.to_string()],
+-            &[],
+-        )
+-        .await?;
+-        let attach_err = String::from_utf8_lossy(&claude_empty.stderr);
+-        assert_eq!(claude_empty.status.code(), Some(2), "{attach_err}");
+-        assert!(
+-            attach_err.contains(
+-                "pipe a browser-capture payload JSON on stdin for Claude prepaid credits"
+-            ),
+-            "{attach_err}"
+-        );
++        let db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
++        let snapshots = db.snapshots()?;
++        for input in [b"".as_slice(), b" \t\r\n\x0c".as_slice()] {
++            let disconnected = crate::jackin_with_stdin(
++                home.path(),
++                xdg.path(),
++                &["usage", "capture", &openai_id.to_string()],
++                input,
++            )
++            .await?;
++            let error = String::from_utf8_lossy(&disconnected.stderr);
++            assert_eq!(disconnected.status.code(), Some(1), "{error}");
++            assert!(
++                error.contains("browser extension bridge is not connected"),
++                "{error}"
++            );
++            assert!(db.failure(openai_id)?.is_none());
++
++            let claude_empty = crate::jackin_with_stdin(
++                home.path(),
++                xdg.path(),
++                &["usage", "capture", &claude_id.to_string()],
++                input,
++            )
++            .await?;
++            let error = String::from_utf8_lossy(&claude_empty.stderr);
++            assert_eq!(claude_empty.status.code(), Some(2), "{error}");
++            assert!(
++                error.contains(
++                    "pipe a browser-capture payload JSON on stdin for Claude prepaid credits"
++                ),
++                "{error}"
++            );
++            assert!(db.failure(claude_id)?.is_none());
++        }
++        let after = db.snapshots()?;
++        assert_eq!(after.len(), snapshots.len());
++        for ((before_row, before_at, before_payload), (after_row, after_at, after_payload)) in
++            snapshots.into_iter().zip(after)
++        {
++            assert_eq!(
++                (after_row.id, after_at, after_payload),
++                (before_row.id, before_at, before_payload)
++            );
++        }
+         Ok(())
+     })
+     .await
+diff --git a/crates/usage/jackin-usage/Cargo.toml b/crates/usage/jackin-usage/Cargo.toml
+index f8ff4a4f..97effd8b 100644
+--- a/crates/usage/jackin-usage/Cargo.toml
++++ b/crates/usage/jackin-usage/Cargo.toml
+@@ -39,11 +39,9 @@ serde_json = { workspace = true, features = ["raw_value"] }
+ sha2 = { workspace = true }
+ thiserror = { workspace = true }
+ tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "time"] }
+-tokio-tungstenite = { workspace = true }
+ tokio-util = { workspace = true }
+ toml = { workspace = true }
+ unicode-width = { workspace = true }
+-zeroize = { workspace = true }
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ apple-native-keyring-store = { workspace = true }
+diff --git a/crates/usage/jackin-usage/src/browser_bridge.rs b/crates/usage/jackin-usage/src/browser_bridge.rs
+index 6e262696..0115171a 100644
+--- a/crates/usage/jackin-usage/src/browser_bridge.rs
++++ b/crates/usage/jackin-usage/src/browser_bridge.rs
+@@ -477,22 +477,6 @@ impl OwnedLogin {
+         }
+         Ok(saved)
+     }
+-
+-    pub async fn refresh_via_bridge(
+-        &self,
+-        accounts: &[ConnectedAccount],
+-        cancel: &CancellationToken,
+-    ) -> RefreshResults {
+-        refresh_connected_bridges(self, accounts, cancel)
+-            .await
+-            .unwrap_or_else(|| {
+-                accounts
+-                    .iter()
+-                    .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+-                    .map(|account| (account.id, Ok(Some(SkipReason::BrowserNotConnected))))
+-                    .collect()
+-            })
+-    }
+ }
+ 
+ fn redact_offer(snapshot: &mut Value) {
+@@ -754,81 +738,79 @@ fn bridge_outcomes(
+         .collect()
+ }
+ 
+-pub(crate) async fn refresh_connected_bridges(
+-    owned: &OwnedLogin,
+-    accounts: &[ConnectedAccount],
+-    cancel: &CancellationToken,
+-) -> Option<RefreshResults> {
+-    let accounts: Vec<_> = accounts
+-        .iter()
+-        .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+-        .collect();
+-    if !accounts.iter().any(|account| bridge_account(account)) {
+-        return None;
+-    }
+-    let sockets = match bridge_directory(owned.database()).and_then(|dir| socket_entries(&dir)) {
+-        Ok(sockets) => sockets,
+-        Err(error) => {
+-            return Some(bridge_outcomes(&accounts, || {
+-                Err(LoginError::Capture(plain(&error)))
+-            }));
++impl OwnedLogin {
++    pub async fn refresh_via_bridge(
++        &self,
++        accounts: &[ConnectedAccount],
++        cancel: &CancellationToken,
++    ) -> RefreshResults {
++        let accounts: Vec<_> = accounts
++            .iter()
++            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
++            .collect();
++        let mut outcomes = bridge_outcomes(&accounts, || Ok(Some(SkipReason::BrowserNotConnected)));
++        if !accounts.iter().any(|account| bridge_account(account)) {
++            return outcomes;
+         }
+-    };
+-    let probes = sockets
+-        .into_iter()
+-        .map(|(path, _)| async move { connect_socket(&path).await })
+-        .collect::<FuturesUnordered<_>>();
+-    let streams: Vec<_> = tokio::select! {
+-        biased;
+-        () = cancel.cancelled() => return Some(bridge_outcomes(&accounts, || Err(LoginError::Cancelled))),
+-        streams = probes.filter_map(|result| async move { result.ok() }).collect() => streams,
+-    };
+-    if streams.is_empty() {
+-        return None;
+-    }
+-    let mut outcomes = bridge_outcomes(&accounts, || Ok(Some(SkipReason::BrowserNotConnected)));
+-    let mut targets = match owned.with_registry(|db| targets(&db)).await {
+-        Ok(targets) => targets,
+-        Err(error) => {
+-            return Some(bridge_outcomes(&accounts, || {
+-                Err(LoginError::Capture(plain(&error)))
+-            }));
++        let sockets = match bridge_directory(self.database()).and_then(|dir| socket_entries(&dir)) {
++            Ok(sockets) => sockets,
++            Err(error) => {
++                return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
++            }
++        };
++        let probes = sockets
++            .into_iter()
++            .map(|(path, _)| async move { connect_socket(&path).await })
++            .collect::<FuturesUnordered<_>>();
++        let streams: Vec<_> = tokio::select! {
++            biased;
++            () = cancel.cancelled() => return bridge_outcomes(&accounts, || Err(LoginError::Cancelled)),
++            streams = probes.filter_map(|result| async move { result.ok() }).collect() => streams,
++        };
++        if streams.is_empty() {
++            return outcomes;
+         }
+-    };
+-    targets.retain(|target| outcomes.contains_key(&target.account_id));
+-    if targets.is_empty() {
+-        return Some(outcomes);
+-    }
+-    let requested: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
+-    let mut requests = JoinSet::new();
+-    for stream in streams {
+-        requests.spawn(request_refresh(stream, targets.clone()));
+-    }
+-    while let Some(response) = tokio::select! {
+-        biased;
+-        () = cancel.cancelled() => None,
+-        response = requests.join_next() => response,
+-    } {
+-        let Ok(Ok(results)) = response else { continue };
+-        for result in results {
+-            if !requested.contains(&result.account_id) {
+-                continue;
++        let mut targets = match self.with_registry(|db| targets(&db)).await {
++            Ok(targets) => targets,
++            Err(error) => {
++                return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
+             }
+-            let Some(current) = outcomes.get_mut(&result.account_id) else {
+-                continue;
+-            };
+-            match result.status {
+-                BridgeTargetStatus::Captured => *current = Ok(None),
+-                BridgeTargetStatus::NotSignedIn | BridgeTargetStatus::IdentityMismatch
+-                    if matches!(current, Ok(Some(SkipReason::BrowserNotConnected))) =>
+-                {
+-                    *current = Ok(Some(SkipReason::BrowserSignInRequired));
++        };
++        targets.retain(|target| outcomes.contains_key(&target.account_id));
++        if targets.is_empty() {
++            return outcomes;
++        }
++        let requested: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
++        let mut requests = JoinSet::new();
++        for stream in streams {
++            requests.spawn(request_refresh(stream, targets.clone()));
++        }
++        while let Some(response) = tokio::select! {
++            biased;
++            () = cancel.cancelled() => None,
++            response = requests.join_next() => response,
++        } {
++            let Ok(Ok(results)) = response else { continue };
++            for result in results {
++                if !requested.contains(&result.account_id) {
++                    continue;
++                }
++                let Some(current) = outcomes.get_mut(&result.account_id) else {
++                    continue;
++                };
++                match result.status {
++                    BridgeTargetStatus::Captured => *current = Ok(None),
++                    BridgeTargetStatus::NotSignedIn | BridgeTargetStatus::IdentityMismatch
++                        if matches!(current, Ok(Some(SkipReason::BrowserNotConnected))) =>
++                    {
++                        *current = Ok(Some(SkipReason::BrowserSignInRequired));
++                    }
++                    _ => {}
+                 }
+-                _ => {}
+             }
+         }
++        outcomes
+     }
+-    Some(outcomes)
+ }
+ 
+ async fn request_refresh(
+diff --git a/crates/usage/jackin-usage/src/browser_capture.rs b/crates/usage/jackin-usage/src/browser_capture.rs
+index 724a51de..e1c37b47 100644
+--- a/crates/usage/jackin-usage/src/browser_capture.rs
++++ b/crates/usage/jackin-usage/src/browser_capture.rs
+@@ -1,85 +1,8 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-mod attach;
+-mod cdp;
+ pub mod extract;
+ 
+-use std::collections::{BTreeMap, BTreeSet};
+-use std::time::Duration;
+-
+-use jackin_core::{Clock, plain};
+-use serde_json::Value;
+-use thiserror::Error;
+-use tokio_util::sync::CancellationToken;
+-use uuid::Uuid;
+-use zeroize::Zeroizing;
+-
+-use crate::accounts::UsageProvider;
+-
+-pub use attach::BrowserAttachDiscovery;
+-
+-const OPPORTUNISTIC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+-const INTERACTIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+-const MAX_CONTEXTS: usize = 6;
+-const MAX_TRACKED_REQUESTS: usize = 256;
+-const MAX_STORED_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+-const SNAPSHOT_JS: &str = "(() => ({ url: String(location.href || ''), title: String(document.title || ''), text: document.body ? String(document.body.innerText || '') : '' }))()";
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub enum AttachMode {
+-    Interactive,
+-    Opportunistic,
+-}
+-
+-#[derive(Clone, Debug)]
+-pub struct BrowserAttachTarget {
+-    pub account_id: Uuid,
+-    pub provider: UsageProvider,
+-    pub identity: String,
+-}
+-
+-#[derive(Clone, Debug)]
+-pub struct CaptureOutput {
+-    pub payload: Vec<u8>,
+-    pub observed_identity: String,
+-    pub grants_verified: bool,
+-    pub offer_inconclusive: bool,
+-    pub captured_at: i64,
+-}
+-
+-#[derive(Clone, Debug)]
+-pub enum BrowserBatchOutcome {
+-    Captured(CaptureOutput),
+-    Skipped(crate::state::SkipReason),
+-    Failed(BrowserCaptureError),
+-}
+-
+-#[derive(Clone, Debug, Error)]
+-pub enum BrowserCaptureError {
+-    #[error("no running Chrome remote debugging session found; enable remote debugging and retry")]
+-    BrowserNotConnected,
+-    #[error("sign in to the provider in the connected browser and retry")]
+-    BrowserSignInRequired,
+-    #[error("{}", plain(.0))]
+-    AuthRequired(String),
+-    #[error("{}", plain(.0))]
+-    Parse(String),
+-    #[error("{}", plain(.0))]
+-    Protocol(String),
+-    #[error("browser capture timed out")]
+-    Timeout,
+-    #[error("browser capture cancelled")]
+-    Cancelled,
+-}
+-
+-impl BrowserCaptureError {
+-    fn is_sign_in(&self) -> bool {
+-        matches!(self, Self::BrowserSignInRequired | Self::AuthRequired(_))
+-    }
+-}
+-
+ pub fn is_valid_identity_segment(identity: &str) -> bool {
+     !identity.is_empty()
+         && identity.len() <= 128
+@@ -88,815 +11,3 @@ pub fn is_valid_identity_segment(identity: &str) -> bool {
+             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+         && !identity.contains("..")
+ }
+-
+-fn entry_url(provider: UsageProvider, identity: &str) -> Result<String, BrowserCaptureError> {
+-    let normalized_identity = identity
+-        .strip_prefix("billingAccounts/")
+-        .unwrap_or(identity);
+-    if !is_valid_identity_segment(normalized_identity) {
+-        return Err(BrowserCaptureError::Protocol(
+-            "provider identity is invalid".to_owned(),
+-        ));
+-    }
+-    match provider {
+-        UsageProvider::OpenAiPlatform if identity.starts_with("org-") => Ok(
+-            "https://platform.openai.com/settings/organization/billing/credit-grants".to_owned(),
+-        ),
+-        UsageProvider::GoogleCloudBilling => Ok(format!(
+-            "https://console.cloud.google.com/billing/{normalized_identity}"
+-        )),
+-        _ => Err(BrowserCaptureError::Protocol(
+-            "unsupported browser capture identity".to_owned(),
+-        )),
+-    }
+-}
+-
+-#[derive(Clone)]
+-struct TrackedRequest {
+-    url: String,
+-    status: u16,
+-    org_header: Option<String>,
+-}
+-
+-struct SessionState {
+-    provider: UsageProvider,
+-    requests: BTreeMap<String, TrackedRequest>,
+-    responses: Vec<extract::CapturedResponse>,
+-    response_bytes: usize,
+-    observed_orgs: Vec<String>,
+-    page: extract::PageSnapshot,
+-    openai: Option<extract::OpenAiAccumulator>,
+-    gcp: Option<extract::GcpAccumulator>,
+-    authorization: Option<Zeroizing<String>>,
+-}
+-
+-impl SessionState {
+-    fn new(target: &BrowserAttachTarget) -> Self {
+-        Self {
+-            provider: target.provider,
+-            requests: BTreeMap::new(),
+-            responses: Vec::new(),
+-            response_bytes: 0,
+-            observed_orgs: Vec::new(),
+-            page: extract::PageSnapshot::default(),
+-            openai: (target.provider == UsageProvider::OpenAiPlatform).then(|| {
+-                extract::OpenAiAccumulator {
+-                    expected_org: target.identity.clone(),
+-                    verified_org: false,
+-                    api_grants_verified: false,
+-                    fallback_used: false,
+-                    balance: None,
+-                    data_sharing: extract::OfferProbe::Pending,
+-                }
+-            }),
+-            gcp: (target.provider == UsageProvider::GoogleCloudBilling).then(|| {
+-                extract::GcpAccumulator {
+-                    expected_billing_id: target
+-                        .identity
+-                        .trim_start_matches("billingAccounts/")
+-                        .to_owned(),
+-                    verified_account: false,
+-                    balance: None,
+-                    trial_active: None,
+-                    credits_page_visited: false,
+-                }
+-            }),
+-            authorization: None,
+-        }
+-    }
+-
+-    fn begin_stage(&mut self) {
+-        self.requests.clear();
+-        self.responses.clear();
+-        self.response_bytes = 0;
+-        self.observed_orgs.clear();
+-        self.page = extract::PageSnapshot::default();
+-        self.authorization = None;
+-    }
+-}
+-
+-fn is_interesting_request(provider: UsageProvider, url: &str) -> bool {
+-    match provider {
+-        UsageProvider::OpenAiPlatform => extract::parse_https_host(url, "api.openai.com").is_some(),
+-        UsageProvider::GoogleCloudBilling => {
+-            url.starts_with("https://console.cloud.google.com/m/billing")
+-                || url.starts_with("https://cloudbilling.clients6.google.com/")
+-        }
+-        _ => false,
+-    }
+-}
+-
+-fn request_header(params: &Value, name: &str) -> Option<String> {
+-    params["request"]["headers"]
+-        .as_object()?
+-        .iter()
+-        .find_map(|(key, value)| {
+-            key.eq_ignore_ascii_case(name)
+-                .then(|| value.as_str().map(str::to_owned))
+-                .flatten()
+-        })
+-}
+-
+-async fn drain_events(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    state: &mut SessionState,
+-    cancel: &CancellationToken,
+-) -> Result<(), BrowserCaptureError> {
+-    while let Some(event) = client.next_queued_event() {
+-        handle_event(client, session_id, state, event, cancel).await?;
+-    }
+-    while let Some(event) = client.next_event(Duration::from_millis(1), cancel).await? {
+-        handle_event(client, session_id, state, event, cancel).await?;
+-    }
+-    Ok(())
+-}
+-
+-async fn handle_event(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    state: &mut SessionState,
+-    event: cdp::CdpEvent,
+-    cancel: &CancellationToken,
+-) -> Result<(), BrowserCaptureError> {
+-    if event.session_id.as_deref() != Some(session_id) {
+-        return Ok(());
+-    }
+-    match event.method.as_str() {
+-        "Network.requestWillBeSent" => {
+-            let Some(request_id) = event.params["requestId"].as_str() else {
+-                return Ok(());
+-            };
+-            let Some(url) = event.params["request"]["url"].as_str() else {
+-                return Ok(());
+-            };
+-            let org_header = request_header(&event.params, "openai-organization");
+-            if state.provider == UsageProvider::OpenAiPlatform
+-                && extract::parse_https_host(url, "api.openai.com").is_some()
+-                && let Some(org) = &org_header
+-            {
+-                state.observed_orgs.push(org.clone());
+-            }
+-            if state.provider == UsageProvider::OpenAiPlatform
+-                && extract::parse_https_host(url, "api.openai.com").is_some()
+-                && let Some(authorization) = request_header(&event.params, "authorization")
+-                    .filter(|header| header.starts_with("Bearer "))
+-            {
+-                state.authorization = Some(Zeroizing::new(authorization));
+-            }
+-            if is_interesting_request(state.provider, url)
+-                && (state.requests.contains_key(request_id)
+-                    || state.requests.len() < MAX_TRACKED_REQUESTS)
+-            {
+-                state.requests.insert(
+-                    request_id.to_owned(),
+-                    TrackedRequest {
+-                        url: url.to_owned(),
+-                        status: 200,
+-                        org_header,
+-                    },
+-                );
+-            }
+-        }
+-        "Network.responseReceived" => {
+-            if let Some(request_id) = event.params["requestId"].as_str()
+-                && let Some(request) = state.requests.get_mut(request_id)
+-                && let Some(status) = event.params["response"]["status"].as_u64()
+-            {
+-                request.status = u16::try_from(status).unwrap_or(200);
+-            }
+-        }
+-        "Network.loadingFailed" => {
+-            if let Some(request_id) = event.params["requestId"].as_str() {
+-                state.requests.remove(request_id);
+-            }
+-        }
+-        "Network.loadingFinished" => {
+-            let Some(request_id) = event.params["requestId"].as_str() else {
+-                return Ok(());
+-            };
+-            if let Some(request) = state.requests.remove(request_id)
+-                && let Some(body) = client
+-                    .get_response_body(session_id, request_id, cancel)
+-                    .await?
+-            {
+-                let captured = extract::CapturedResponse {
+-                    url: request.url,
+-                    status: request.status,
+-                    request_org_header: request.org_header,
+-                    body,
+-                };
+-                let body_len = captured.body.len();
+-                if body_len <= MAX_STORED_RESPONSE_BYTES {
+-                    store_response(state, captured);
+-                }
+-            }
+-        }
+-        _ => {}
+-    }
+-    Ok(())
+-}
+-
+-fn store_response(state: &mut SessionState, response: extract::CapturedResponse) {
+-    let body_len = response.body.len();
+-    while state.response_bytes.saturating_add(body_len) > MAX_STORED_RESPONSE_BYTES {
+-        if state.responses.is_empty() {
+-            break;
+-        }
+-        let removed = state.responses.remove(0);
+-        state.response_bytes = state.response_bytes.saturating_sub(removed.body.len());
+-    }
+-    state.response_bytes += body_len;
+-    state.responses.push(response);
+-}
+-
+-async fn read_page(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    state: &mut SessionState,
+-    cancel: &CancellationToken,
+-) -> Result<extract::PageSnapshot, BrowserCaptureError> {
+-    drain_events(client, session_id, state, cancel).await?;
+-    let value = client
+-        .evaluate_json_async(session_id, SNAPSHOT_JS, Duration::from_secs(2), cancel)
+-        .await?;
+-    let page: extract::PageSnapshot = serde_json::from_value(value).unwrap_or_default();
+-    state.page = page.clone();
+-    Ok(page)
+-}
+-
+-fn verify_openai_org(state: &mut SessionState) -> Result<(), BrowserCaptureError> {
+-    let accumulator = state
+-        .openai
+-        .as_mut()
+-        .ok_or_else(|| BrowserCaptureError::Protocol("OpenAI accumulator is missing".to_owned()))?;
+-    let verification = extract::verify_openai_org_evidence(
+-        &accumulator.expected_org,
+-        &state.page,
+-        &state.responses,
+-        &state.observed_orgs,
+-    );
+-    accumulator.verified_org |= verification.verified;
+-    Ok(())
+-}
+-
+-fn step_state(state: &mut SessionState, now: i64) -> Result<(), BrowserCaptureError> {
+-    if state.openai.is_some() {
+-        verify_openai_org(state)?;
+-        if let Some(accumulator) = &mut state.openai {
+-            extract::step_openai_accumulator(
+-                accumulator,
+-                &state.page,
+-                &state.responses,
+-                &state.observed_orgs,
+-                now,
+-            );
+-        }
+-    }
+-    if let Some(accumulator) = &mut state.gcp {
+-        if let Some(id) = gcp_billing_id_from_url(&state.page.url)
+-            && !id.eq_ignore_ascii_case(&accumulator.expected_billing_id)
+-        {
+-            return Err(BrowserCaptureError::AuthRequired(
+-                "Google Cloud billing page belongs to a different account".to_owned(),
+-            ));
+-        }
+-        if gcp_billing_id_from_url(&state.page.url)
+-            .is_some_and(|id| id.eq_ignore_ascii_case(&accumulator.expected_billing_id))
+-            && matches!(
+-                extract::detect_auth_or_challenge(&state.page),
+-                extract::AuthGate::Clear
+-            )
+-        {
+-            accumulator.verified_account = true;
+-        }
+-        extract::step_gcp_accumulator(accumulator, &state.page, &state.responses, now)
+-            .map_err(BrowserCaptureError::Parse)?;
+-    }
+-    Ok(())
+-}
+-
+-fn gcp_billing_id_from_url(url: &str) -> Option<String> {
+-    let parsed = extract::parse_https_host(url, "console.cloud.google.com")?;
+-    let mut segments = parsed.path_segments()?;
+-    if segments.next()?.eq_ignore_ascii_case("billing") {
+-        segments.next().map(str::to_owned)
+-    } else {
+-        None
+-    }
+-}
+-
+-struct StagePlan<'a> {
+-    url: &'a str,
+-    settle: Duration,
+-    stop_on_offer: bool,
+-}
+-
+-fn is_transient_nav_context_error(message: &str) -> bool {
+-    [
+-        "Execution context was destroyed",
+-        "Cannot find context with specified id",
+-        "Inspected target navigated or closed",
+-    ]
+-    .iter()
+-    .any(|fragment| message.contains(fragment))
+-}
+-
+-async fn stage(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    state: &mut SessionState,
+-    plan: StagePlan<'_>,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<(), BrowserCaptureError> {
+-    client.navigate(session_id, plan.url, cancel).await?;
+-    let deadline = tokio::time::Instant::now() + plan.settle;
+-    loop {
+-        if cancel.is_cancelled() {
+-            return Err(BrowserCaptureError::Cancelled);
+-        }
+-        let page = match read_page(client, session_id, state, cancel).await {
+-            Ok(page) => page,
+-            Err(BrowserCaptureError::Protocol(message))
+-                if is_transient_nav_context_error(&message)
+-                    && tokio::time::Instant::now() < deadline =>
+-            {
+-                tokio::select! {
+-                    biased;
+-                    () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+-                    () = tokio::time::sleep(POLL_INTERVAL) => {}
+-                }
+-                continue;
+-            }
+-            Err(error) => return Err(error),
+-        };
+-        if matches!(
+-            extract::detect_auth_or_challenge(&page),
+-            extract::AuthGate::LoginRequired(_)
+-                | extract::AuthGate::Challenge(_)
+-                | extract::AuthGate::PermissionDenied(_)
+-        ) {
+-            return Err(BrowserCaptureError::BrowserSignInRequired);
+-        }
+-        step_state(state, clock.now().0)?;
+-        if plan.stop_on_offer
+-            && state
+-                .openai
+-                .as_ref()
+-                .is_some_and(|acc| matches!(acc.data_sharing, extract::OfferProbe::Confirmed(_)))
+-        {
+-            return Ok(());
+-        }
+-        if !plan.stop_on_offer
+-            && state.openai.as_ref().is_some_and(|acc| {
+-                let verification = extract::verify_openai_org_evidence(
+-                    &acc.expected_org,
+-                    &state.page,
+-                    &state.responses,
+-                    &state.observed_orgs,
+-                );
+-                acc.verified_org
+-                    && acc.api_grants_verified
+-                    && !verification.any_other_active_org_seen
+-            })
+-        {
+-            return Ok(());
+-        }
+-        if tokio::time::Instant::now() >= deadline {
+-            return Ok(());
+-        }
+-        tokio::select! {
+-            biased;
+-            () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+-            () = tokio::time::sleep(POLL_INTERVAL) => {}
+-        }
+-    }
+-}
+-
+-fn payload_output(
+-    payload: Vec<u8>,
+-    target: &BrowserAttachTarget,
+-) -> Result<CaptureOutput, BrowserCaptureError> {
+-    let value: Value = serde_json::from_slice(&payload)
+-        .map_err(|_| BrowserCaptureError::Parse("capture payload is invalid JSON".to_owned()))?;
+-    Ok(CaptureOutput {
+-        payload,
+-        observed_identity: value["identity"]
+-            .as_str()
+-            .unwrap_or(&target.identity)
+-            .to_owned(),
+-        grants_verified: value["grants_verified"].as_bool().unwrap_or(false),
+-        offer_inconclusive: value["offer_probe"].as_str() != Some("confirmed"),
+-        captured_at: value["captured_at"].as_i64().unwrap_or(0),
+-    })
+-}
+-
+-async fn capture_tab(
+-    client: &mut cdp::CdpClient,
+-    target: &BrowserAttachTarget,
+-    context: Option<&str>,
+-    background: bool,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<CaptureOutput, BrowserCaptureError> {
+-    let start_url = entry_url(target.provider, &target.identity)?;
+-    let target_id = client
+-        .create_target(&start_url, context, background, cancel)
+-        .await?;
+-    let result = async {
+-        let session_id = client.attach_target(&target_id, cancel).await?;
+-        client.enable_domains(&session_id, cancel).await?;
+-        let mut state = SessionState::new(target);
+-        match target.provider {
+-            UsageProvider::OpenAiPlatform => {
+-                capture_openai_stages(
+-                    client,
+-                    &session_id,
+-                    target,
+-                    &start_url,
+-                    &mut state,
+-                    clock,
+-                    cancel,
+-                )
+-                .await
+-            }
+-            UsageProvider::GoogleCloudBilling => {
+-                capture_gcp_stages(
+-                    client,
+-                    &session_id,
+-                    target,
+-                    &start_url,
+-                    &mut state,
+-                    clock,
+-                    cancel,
+-                )
+-                .await
+-            }
+-            _ => Err(BrowserCaptureError::Protocol(
+-                "unsupported browser capture provider".to_owned(),
+-            )),
+-        }
+-    }
+-    .await;
+-    client.close_attached_tab(&target_id).await;
+-    result
+-}
+-
+-async fn capture_openai_stages(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    target: &BrowserAttachTarget,
+-    start_url: &str,
+-    state: &mut SessionState,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<CaptureOutput, BrowserCaptureError> {
+-    stage(
+-        client,
+-        session_id,
+-        state,
+-        StagePlan {
+-            url: start_url,
+-            settle: Duration::from_secs(5),
+-            stop_on_offer: false,
+-        },
+-        clock,
+-        cancel,
+-    )
+-    .await?;
+-    openai_org_fallback(client, session_id, target, state, clock, cancel).await?;
+-    state.begin_stage();
+-    stage(
+-        client,
+-        session_id,
+-        state,
+-        StagePlan {
+-            url: "https://platform.openai.com/settings/organization/data-controls/sharing",
+-            settle: Duration::from_secs(8),
+-            stop_on_offer: true,
+-        },
+-        clock,
+-        cancel,
+-    )
+-    .await?;
+-    let accumulator = state
+-        .openai
+-        .as_ref()
+-        .ok_or_else(|| BrowserCaptureError::Protocol("OpenAI accumulator is missing".to_owned()))?;
+-    match extract::finalize_openai_accumulator(accumulator, clock.now().0) {
+-        extract::ExtractOutcome::Ready(payload) => payload_output(payload, target),
+-        extract::ExtractOutcome::AuthRequired(_) => Err(BrowserCaptureError::BrowserSignInRequired),
+-        extract::ExtractOutcome::ParseError(message) => Err(BrowserCaptureError::Parse(message)),
+-        _ => Err(BrowserCaptureError::Parse(
+-            "OpenAI billing evidence was incomplete".to_owned(),
+-        )),
+-    }
+-}
+-
+-async fn openai_org_fallback(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    target: &BrowserAttachTarget,
+-    state: &mut SessionState,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<(), BrowserCaptureError> {
+-    let auth = state.authorization.take();
+-    let evidence = extract::parse_openai_api_org_evidence(&state.responses, &state.observed_orgs);
+-    let dom_orgs = extract::parse_openai_dom_org_ids(&state.page);
+-    let ui_shows_other_org = evidence
+-        .active_orgs
+-        .iter()
+-        .any(|org| org != &target.identity)
+-        || dom_orgs.iter().any(|org| org != &target.identity);
+-    if !ui_shows_other_org {
+-        return Ok(());
+-    }
+-    if !evidence
+-        .member_orgs
+-        .iter()
+-        .any(|org| org == &target.identity)
+-    {
+-        return Err(BrowserCaptureError::AuthRequired(
+-            "the selected OpenAI organization is not available in this browser account".to_owned(),
+-        ));
+-    }
+-    let Some(auth) = auth else {
+-        return Err(BrowserCaptureError::AuthRequired(
+-            "switch the OpenAI organization to capture the selected account".to_owned(),
+-        ));
+-    };
+-    let expression = openai_credit_fetch_expression(auth.as_str(), &target.identity)?;
+-    drop(auth);
+-    let fetched = client
+-        .evaluate_json_async(session_id, &expression, Duration::from_secs(5), cancel)
+-        .await?;
+-    drop(expression);
+-    let status = fetched["status"]
+-        .as_u64()
+-        .and_then(|status| u16::try_from(status).ok())
+-        .filter(|status| (100..400).contains(status))
+-        .ok_or_else(|| {
+-            BrowserCaptureError::AuthRequired(
+-                "OpenAI returned an error for the selected organization".to_owned(),
+-            )
+-        })?;
+-    let body = fetched
+-        .get("body")
+-        .filter(|body| body.is_object())
+-        .ok_or_else(|| {
+-            BrowserCaptureError::AuthRequired(
+-                "OpenAI returned an invalid grants response for the selected organization"
+-                    .to_owned(),
+-            )
+-        })?;
+-    let response = extract::CapturedResponse {
+-        url: "https://api.openai.com/dashboard/billing/credit_grants".to_owned(),
+-        status,
+-        request_org_header: Some(target.identity.clone()),
+-        body: body.to_string(),
+-    };
+-    if extract::parse_openai_credit_grants(
+-        &target.identity,
+-        std::slice::from_ref(&response),
+-        false,
+-        clock.now().0,
+-    )
+-    .is_none()
+-    {
+-        return Err(BrowserCaptureError::AuthRequired(
+-            "OpenAI returned no grants for the selected organization".to_owned(),
+-        ));
+-    }
+-    state.responses.push(response);
+-    if let Some(accumulator) = &mut state.openai {
+-        accumulator.fallback_used = true;
+-        accumulator.verified_org = true;
+-    }
+-    step_state(state, clock.now().0)
+-}
+-
+-async fn capture_gcp_stages(
+-    client: &mut cdp::CdpClient,
+-    session_id: &str,
+-    target: &BrowserAttachTarget,
+-    start_url: &str,
+-    state: &mut SessionState,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<CaptureOutput, BrowserCaptureError> {
+-    stage(
+-        client,
+-        session_id,
+-        state,
+-        StagePlan {
+-            url: start_url,
+-            settle: Duration::from_secs(4),
+-            stop_on_offer: false,
+-        },
+-        clock,
+-        cancel,
+-    )
+-    .await?;
+-    let needs_credits = state.gcp.as_ref().is_some_and(|accumulator| {
+-        accumulator
+-            .balance
+-            .as_ref()
+-            .is_none_or(|balance| balance.expires_at.is_none())
+-    });
+-    if needs_credits {
+-        state.begin_stage();
+-        let billing_id = target.identity.trim_start_matches("billingAccounts/");
+-        let credits_url = format!("https://console.cloud.google.com/billing/{billing_id}/credits");
+-        stage(
+-            client,
+-            session_id,
+-            state,
+-            StagePlan {
+-                url: &credits_url,
+-                settle: Duration::from_secs(6),
+-                stop_on_offer: false,
+-            },
+-            clock,
+-            cancel,
+-        )
+-        .await?;
+-    }
+-    let accumulator = state.gcp.as_ref().ok_or_else(|| {
+-        BrowserCaptureError::Protocol("Google Cloud accumulator is missing".to_owned())
+-    })?;
+-    match extract::finalize_gcp_accumulator(accumulator, clock.now().0) {
+-        extract::ExtractOutcome::Ready(payload) => payload_output(payload, target),
+-        extract::ExtractOutcome::AuthRequired(_) => Err(BrowserCaptureError::BrowserSignInRequired),
+-        extract::ExtractOutcome::ParseError(message) => Err(BrowserCaptureError::Parse(message)),
+-        _ => Err(BrowserCaptureError::Parse(
+-            "Google Cloud billing evidence was incomplete".to_owned(),
+-        )),
+-    }
+-}
+-
+-fn openai_credit_fetch_expression(
+-    token: &str,
+-    expected_org: &str,
+-) -> Result<Zeroizing<String>, BrowserCaptureError> {
+-    let token = Zeroizing::new(serde_json::to_string(token).map_err(|_| {
+-        BrowserCaptureError::Protocol("could not encode authorization header".to_owned())
+-    })?);
+-    let organization = serde_json::to_string(expected_org)
+-        .map_err(|_| BrowserCaptureError::Protocol("could not encode organization".to_owned()))?;
+-    Ok(Zeroizing::new(format!(
+-        "(async () => {{ const response = await fetch('https://api.openai.com/dashboard/billing/credit_grants', {{ credentials: 'include', headers: {{ Authorization: {}, 'OpenAI-Organization': {organization} }} }}); let body = null; try {{ body = await response.json(); }} catch (_) {{}} return {{ status: response.status, body }}; }})()",
+-        token.as_str()
+-    )))
+-}
+-
+-fn contexts(targets: &[cdp::TargetInfo]) -> Vec<Option<String>> {
+-    let values: BTreeSet<String> = targets
+-        .iter()
+-        .filter(|target| {
+-            !target.target_id.is_empty()
+-                && matches!(target.target_type.as_str(), "page" | "background_page")
+-                && !target.url.starts_with("devtools://")
+-        })
+-        .filter_map(|target| target.browser_context_id.clone())
+-        .collect();
+-    if values.is_empty() {
+-        vec![None]
+-    } else {
+-        values.into_iter().take(MAX_CONTEXTS).map(Some).collect()
+-    }
+-}
+-
+-async fn connect(
+-    discovery: &BrowserAttachDiscovery,
+-    mode: AttachMode,
+-    cancel: &CancellationToken,
+-) -> Result<cdp::CdpClient, BrowserCaptureError> {
+-    let endpoints = discovery.discover(cancel).await?;
+-    let timeout = match mode {
+-        AttachMode::Interactive => INTERACTIVE_CONNECT_TIMEOUT,
+-        AttachMode::Opportunistic => OPPORTUNISTIC_CONNECT_TIMEOUT,
+-    };
+-    let mut last_error = None;
+-    for endpoint in endpoints {
+-        match cdp::CdpClient::connect_websocket(&endpoint.ws_url, timeout, cancel).await {
+-            Ok(client) => return Ok(client),
+-            Err(BrowserCaptureError::Cancelled) => return Err(BrowserCaptureError::Cancelled),
+-            Err(error) => last_error = Some(error),
+-        }
+-    }
+-    Err(last_error.unwrap_or(BrowserCaptureError::BrowserNotConnected))
+-}
+-
+-pub async fn capture_single(
+-    discovery: &BrowserAttachDiscovery,
+-    target: &BrowserAttachTarget,
+-    mode: AttachMode,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> Result<CaptureOutput, BrowserCaptureError> {
+-    let mut client = connect(discovery, mode, cancel).await?;
+-    let browser_targets = client.list_targets(cancel).await?;
+-    let contexts = contexts(&browser_targets);
+-    let mut result = Err(BrowserCaptureError::BrowserSignInRequired);
+-    for context in &contexts {
+-        result = capture_tab(
+-            &mut client,
+-            target,
+-            context.as_deref(),
+-            false,
+-            clock,
+-            cancel,
+-        )
+-        .await;
+-        if result.is_ok()
+-            || !result
+-                .as_ref()
+-                .err()
+-                .is_some_and(BrowserCaptureError::is_sign_in)
+-        {
+-            break;
+-        }
+-    }
+-    result
+-}
+-
+-pub async fn capture_batch(
+-    discovery: &BrowserAttachDiscovery,
+-    targets: &[BrowserAttachTarget],
+-    mode: AttachMode,
+-    clock: &dyn Clock,
+-    cancel: &CancellationToken,
+-) -> BTreeMap<Uuid, BrowserBatchOutcome> {
+-    let mut outcomes = BTreeMap::new();
+-    if targets.is_empty() {
+-        return outcomes;
+-    }
+-    let mut client = match connect(discovery, mode, cancel).await {
+-        Ok(client) => client,
+-        Err(error) => {
+-            let outcome = classify_error(error);
+-            return targets
+-                .iter()
+-                .map(|target| (target.account_id, outcome.clone()))
+-                .collect();
+-        }
+-    };
+-    let browser_targets = match client.list_targets(cancel).await {
+-        Ok(targets) => targets,
+-        Err(error) => {
+-            let outcome = classify_error(error);
+-            return targets
+-                .iter()
+-                .map(|target| (target.account_id, outcome.clone()))
+-                .collect();
+-        }
+-    };
+-    let contexts = contexts(&browser_targets);
+-    for target in targets {
+-        if cancel.is_cancelled() {
+-            outcomes.insert(
+-                target.account_id,
+-                BrowserBatchOutcome::Failed(BrowserCaptureError::Cancelled),
+-            );
+-            continue;
+-        }
+-        let mut result = Err(BrowserCaptureError::BrowserSignInRequired);
+-        for context in &contexts {
+-            result =
+-                capture_tab(&mut client, target, context.as_deref(), true, clock, cancel).await;
+-            if result.is_ok()
+-                || !result
+-                    .as_ref()
+-                    .err()
+-                    .is_some_and(BrowserCaptureError::is_sign_in)
+-            {
+-                break;
+-            }
+-        }
+-        outcomes.insert(
+-            target.account_id,
+-            match result {
+-                Ok(output) => BrowserBatchOutcome::Captured(output),
+-                Err(error) => classify_error(error),
+-            },
+-        );
+-    }
+-    outcomes
+-}
+-
+-fn classify_error(error: BrowserCaptureError) -> BrowserBatchOutcome {
+-    match error {
+-        BrowserCaptureError::BrowserNotConnected => {
+-            BrowserBatchOutcome::Skipped(crate::state::SkipReason::BrowserNotConnected)
+-        }
+-        BrowserCaptureError::BrowserSignInRequired | BrowserCaptureError::AuthRequired(_) => {
+-            BrowserBatchOutcome::Skipped(crate::state::SkipReason::BrowserSignInRequired)
+-        }
+-        BrowserCaptureError::Timeout | BrowserCaptureError::Protocol(_) => {
+-            BrowserBatchOutcome::Skipped(crate::state::SkipReason::BrowserNotConnected)
+-        }
+-        other => BrowserBatchOutcome::Failed(other),
+-    }
+-}
+diff --git a/crates/usage/jackin-usage/src/browser_capture/attach.rs b/crates/usage/jackin-usage/src/browser_capture/attach.rs
+deleted file mode 100644
+index a56662ac..00000000
+--- a/crates/usage/jackin-usage/src/browser_capture/attach.rs
++++ /dev/null
+@@ -1,237 +0,0 @@
+-// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+-// SPDX-License-Identifier: Apache-2.0
+-
+-use std::fs::File;
+-use std::io::Read as _;
+-use std::os::unix::fs::MetadataExt;
+-use std::path::{Path, PathBuf};
+-use std::time::Duration;
+-
+-use rustix::fs::{Mode, OFlags};
+-use tokio_util::sync::CancellationToken;
+-
+-use super::BrowserCaptureError;
+-
+-const ACTIVE_PORT_READ_TIMEOUT: Duration = Duration::from_secs(2);
+-const MAX_ACTIVE_PORT_BYTES: u64 = 4096;
+-
+-#[derive(Clone, Debug, PartialEq, Eq)]
+-pub(crate) struct AttachEndpoint {
+-    pub(crate) ws_url: String,
+-    pub(crate) browser_name: &'static str,
+-}
+-
+-#[derive(Clone, Debug, Default)]
+-pub struct BrowserAttachDiscovery {
+-    devtools_active_ports: Vec<PathBuf>,
+-}
+-
+-fn devtools_active_port_candidates() -> Vec<(&'static str, PathBuf)> {
+-    let mut entries = Vec::new();
+-    let home = std::env::var_os("HOME").map(PathBuf::from);
+-    if cfg!(target_os = "macos")
+-        && let Some(home) = home
+-    {
+-        let base = home.join("Library/Application Support");
+-        entries.extend([
+-            ("chrome", base.join("Google/Chrome/DevToolsActivePort")),
+-            (
+-                "chrome-beta",
+-                base.join("Google/Chrome Beta/DevToolsActivePort"),
+-            ),
+-            (
+-                "chrome-canary",
+-                base.join("Google/Chrome Canary/DevToolsActivePort"),
+-            ),
+-            (
+-                "chrome-dev",
+-                base.join("Google/Chrome Dev/DevToolsActivePort"),
+-            ),
+-            ("chromium", base.join("Chromium/DevToolsActivePort")),
+-            (
+-                "brave",
+-                base.join("BraveSoftware/Brave-Browser/DevToolsActivePort"),
+-            ),
+-            ("edge", base.join("Microsoft Edge/DevToolsActivePort")),
+-        ]);
+-    } else if cfg!(unix) {
+-        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+-            .map(PathBuf::from)
+-            .or_else(|| home.map(|h| h.join(".config")));
+-        if let Some(base) = config_dir {
+-            entries.extend([
+-                ("chrome", base.join("google-chrome/DevToolsActivePort")),
+-                (
+-                    "chrome-beta",
+-                    base.join("google-chrome-beta/DevToolsActivePort"),
+-                ),
+-                (
+-                    "chrome-canary",
+-                    base.join("google-chrome-canary/DevToolsActivePort"),
+-                ),
+-                (
+-                    "chrome-dev",
+-                    base.join("google-chrome-unstable/DevToolsActivePort"),
+-                ),
+-                ("chromium", base.join("chromium/DevToolsActivePort")),
+-                (
+-                    "brave",
+-                    base.join("BraveSoftware/Brave-Browser/DevToolsActivePort"),
+-                ),
+-                ("edge", base.join("microsoft-edge/DevToolsActivePort")),
+-            ]);
+-        }
+-    }
+-    entries
+-}
+-
+-fn parse_devtools_active_port(raw: &str) -> Result<String, BrowserCaptureError> {
+-    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+-    let Some(port_str) = lines.next() else {
+-        return Err(BrowserCaptureError::Protocol(
+-            "DevToolsActivePort file is empty".to_owned(),
+-        ));
+-    };
+-    let port: u16 = port_str
+-        .parse()
+-        .ok()
+-        .filter(|port| *port > 0)
+-        .ok_or_else(|| {
+-            BrowserCaptureError::Protocol("DevToolsActivePort has an invalid port".to_owned())
+-        })?;
+-    let Some(path) = lines.next() else {
+-        return Err(BrowserCaptureError::Protocol(
+-            "DevToolsActivePort is missing the WebSocket path".to_owned(),
+-        ));
+-    };
+-    if !path.starts_with("/devtools/")
+-        || path.contains("..")
+-        || path
+-            .chars()
+-            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '?' | '#' | '\\'))
+-    {
+-        return Err(BrowserCaptureError::Protocol(
+-            "DevToolsActivePort has an invalid WebSocket path".to_owned(),
+-        ));
+-    }
+-    let ws_url = format!("ws://127.0.0.1:{port}{path}");
+-    super::cdp::CdpClient::validate_ws_url(&ws_url)?;
+-    Ok(ws_url)
+-}
+-
+-fn active_port_metadata_is_safe(owner: u32, mode: u32, current_uid: u32) -> bool {
+-    owner == current_uid && mode & 0o022 == 0
+-}
+-
+-fn read_devtools_active_port_sync(path: &Path) -> Result<Option<String>, BrowserCaptureError> {
+-    let fd = match rustix::fs::open(
+-        path,
+-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+-        Mode::empty(),
+-    ) {
+-        Ok(fd) => fd,
+-        Err(errno) if errno == rustix::io::Errno::NOENT => return Ok(None),
+-        Err(errno) if errno == rustix::io::Errno::LOOP => {
+-            return Err(BrowserCaptureError::Protocol(
+-                "DevToolsActivePort must not be a symlink".to_owned(),
+-            ));
+-        }
+-        Err(errno) => {
+-            return Err(BrowserCaptureError::Protocol(format!(
+-                "failed to open DevToolsActivePort: {errno}"
+-            )));
+-        }
+-    };
+-    let file = File::from(fd);
+-    let metadata = file.metadata().map_err(|error| {
+-        BrowserCaptureError::Protocol(format!("failed to stat DevToolsActivePort: {error}"))
+-    })?;
+-    if !metadata.is_file()
+-        || !active_port_metadata_is_safe(
+-            metadata.uid(),
+-            metadata.mode(),
+-            rustix::process::geteuid().as_raw(),
+-        )
+-    {
+-        return Err(BrowserCaptureError::Protocol(
+-            "DevToolsActivePort must be a user-owned non-writable regular file".to_owned(),
+-        ));
+-    }
+-    let mut contents = String::new();
+-    file.take(MAX_ACTIVE_PORT_BYTES)
+-        .read_to_string(&mut contents)
+-        .map_err(|error| {
+-            BrowserCaptureError::Protocol(format!("failed to read DevToolsActivePort: {error}"))
+-        })?;
+-    parse_devtools_active_port(&contents).map(Some)
+-}
+-
+-async fn read_devtools_active_port_file(
+-    path: PathBuf,
+-    cancel: &CancellationToken,
+-) -> Result<Option<String>, BrowserCaptureError> {
+-    let task = tokio::task::spawn_blocking(move || read_devtools_active_port_sync(&path));
+-    tokio::select! {
+-        biased;
+-        () = cancel.cancelled() => Err(BrowserCaptureError::Cancelled),
+-        result = tokio::time::timeout(ACTIVE_PORT_READ_TIMEOUT, task) => match result {
+-            Ok(Ok(inner)) => inner,
+-            Ok(Err(_)) => Err(BrowserCaptureError::Protocol("failed to read DevToolsActivePort".to_owned())),
+-            Err(_) => Err(BrowserCaptureError::Timeout),
+-        }
+-    }
+-}
+-
+-impl BrowserAttachDiscovery {
+-    #[must_use]
+-    pub fn with_devtools_active_port(mut self, path: PathBuf) -> Self {
+-        self.devtools_active_ports.push(path);
+-        self
+-    }
+-
+-    pub(crate) async fn discover(
+-        &self,
+-        cancel: &CancellationToken,
+-    ) -> Result<Vec<AttachEndpoint>, BrowserCaptureError> {
+-        let candidates = if self.devtools_active_ports.is_empty() {
+-            devtools_active_port_candidates()
+-        } else {
+-            self.devtools_active_ports
+-                .iter()
+-                .cloned()
+-                .map(|path| ("chrome", path))
+-                .collect()
+-        };
+-        let mut endpoints = Vec::new();
+-        let mut last_error = None;
+-        for (browser_name, path) in candidates {
+-            match read_devtools_active_port_file(path, cancel).await {
+-                Ok(Some(ws_url)) => endpoints.push(AttachEndpoint {
+-                    ws_url,
+-                    browser_name,
+-                }),
+-                Ok(None) => {}
+-                Err(BrowserCaptureError::Cancelled) => return Err(BrowserCaptureError::Cancelled),
+-                Err(error) => last_error = Some(error),
+-            }
+-        }
+-        if endpoints.is_empty() {
+-            return Err(last_error.unwrap_or(BrowserCaptureError::BrowserNotConnected));
+-        }
+-        Ok(endpoints)
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::active_port_metadata_is_safe;
+-
+-    #[test]
+-    fn active_port_metadata_requires_current_uid_and_no_group_or_world_write() {
+-        assert!(active_port_metadata_is_safe(501, 0o600, 501));
+-        assert!(!active_port_metadata_is_safe(500, 0o600, 501));
+-        assert!(!active_port_metadata_is_safe(501, 0o620, 501));
+-        assert!(!active_port_metadata_is_safe(501, 0o602, 501));
+-        assert!(!active_port_metadata_is_safe(501, 0o622, 501));
+-    }
+-}
+diff --git a/crates/usage/jackin-usage/src/browser_capture/cdp.rs b/crates/usage/jackin-usage/src/browser_capture/cdp.rs
+deleted file mode 100644
+index c730068a..00000000
+--- a/crates/usage/jackin-usage/src/browser_capture/cdp.rs
++++ /dev/null
+@@ -1,514 +0,0 @@
+-// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+-// SPDX-License-Identifier: Apache-2.0
+-
+-use std::collections::VecDeque;
+-use std::net::{Ipv4Addr, Ipv6Addr};
+-use std::time::Duration;
+-
+-use base64::Engine;
+-use futures::{SinkExt, StreamExt};
+-use serde::Deserialize;
+-use serde_json::{Value, json};
+-use tokio::net::TcpStream;
+-use tokio_tungstenite::tungstenite::Message;
+-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+-use tokio_util::sync::CancellationToken;
+-use url::{Host, Url};
+-
+-use super::BrowserCaptureError;
+-
+-const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+-const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+-const MAX_RESOURCE_BUFFER_SIZE: usize = 4_194_304;
+-const MAX_TOTAL_BUFFER_SIZE: usize = 33_554_432;
+-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+-const MAX_BUFFERED_EVENTS: usize = 2048;
+-
+-#[derive(Clone, Debug)]
+-pub(super) struct CdpEvent {
+-    pub(super) method: String,
+-    pub(super) params: Value,
+-    pub(super) session_id: Option<String>,
+-}
+-
+-#[derive(Clone, Debug, Deserialize)]
+-pub(super) struct TargetInfo {
+-    #[serde(rename = "targetId")]
+-    pub target_id: String,
+-    #[serde(rename = "type")]
+-    pub target_type: String,
+-    #[serde(rename = "browserContextId")]
+-    pub browser_context_id: Option<String>,
+-    pub url: String,
+-}
+-
+-enum ReadOutcome {
+-    Message(Value),
+-    TimedOut,
+-    Closed,
+-}
+-
+-enum CallError {
+-    Rpc(String),
+-    Fatal(BrowserCaptureError),
+-}
+-
+-impl From<CallError> for BrowserCaptureError {
+-    fn from(error: CallError) -> Self {
+-        match error {
+-            CallError::Rpc(message) => Self::Protocol(message),
+-            CallError::Fatal(error) => error,
+-        }
+-    }
+-}
+-
+-pub(super) struct CdpClient {
+-    stream: Box<WebSocketStream<MaybeTlsStream<TcpStream>>>,
+-    next_id: u64,
+-    events: VecDeque<CdpEvent>,
+-}
+-
+-impl CdpClient {
+-    pub(super) fn validate_ws_url(ws_url: &str) -> Result<Url, BrowserCaptureError> {
+-        let parsed = Url::parse(ws_url).map_err(|_| {
+-            BrowserCaptureError::Protocol("DevTools WebSocket URL is invalid".to_owned())
+-        })?;
+-        if parsed.scheme() != "ws"
+-            || !parsed.username().is_empty()
+-            || parsed.password().is_some()
+-            || parsed.query().is_some()
+-            || parsed.fragment().is_some()
+-        {
+-            return Err(BrowserCaptureError::Protocol(
+-                "DevTools WebSocket URL must be an unauthenticated ws:// URL".to_owned(),
+-            ));
+-        }
+-        let loopback = match parsed.host() {
+-            Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+-            Some(Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+-            _ => false,
+-        };
+-        if !loopback || parsed.port().is_none_or(|port| port == 0) {
+-            return Err(BrowserCaptureError::Protocol(
+-                "DevTools WebSocket URL must target a loopback port".to_owned(),
+-            ));
+-        }
+-        let path = parsed.path();
+-        if !path.starts_with("/devtools/")
+-            || path.contains("..")
+-            || path.contains('\\')
+-            || path.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+-        {
+-            return Err(BrowserCaptureError::Protocol(
+-                "DevTools WebSocket URL path is invalid".to_owned(),
+-            ));
+-        }
+-        Ok(parsed)
+-    }
+-
+-    pub(super) async fn connect_websocket(
+-        ws_url: &str,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<Self, BrowserCaptureError> {
+-        let validated = Self::validate_ws_url(ws_url)?;
+-        let mut config = WebSocketConfig::default();
+-        config.max_message_size = Some(MAX_FRAME_BYTES);
+-        config.max_frame_size = Some(MAX_FRAME_BYTES);
+-        let connect =
+-            tokio_tungstenite::connect_async_with_config(validated.as_str(), Some(config), false);
+-        let (stream, _) = tokio::select! {
+-            biased;
+-            () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+-            result = tokio::time::timeout(timeout, connect) => match result {
+-                Ok(Ok(pair)) => pair,
+-                Ok(Err(tokio_tungstenite::tungstenite::Error::Io(ref io)))
+-                    if io.kind() == std::io::ErrorKind::ConnectionRefused =>
+-                {
+-                    return Err(BrowserCaptureError::BrowserNotConnected);
+-                }
+-                Ok(Err(error)) => return Err(BrowserCaptureError::Protocol(format!("failed to connect to Chrome DevTools WebSocket: {error}"))),
+-                Err(_) => return Err(BrowserCaptureError::Timeout),
+-            }
+-        };
+-        Ok(Self {
+-            stream: Box::new(stream),
+-            next_id: 1,
+-            events: VecDeque::new(),
+-        })
+-    }
+-
+-    async fn send_payload(
+-        &mut self,
+-        payload: &Value,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<(), CallError> {
+-        let text = payload.to_string();
+-        let send = async {
+-            self.stream.send(Message::Text(text.into())).await?;
+-            self.stream.flush().await
+-        };
+-        tokio::select! {
+-            biased;
+-            () = cancel.cancelled() => Err(CallError::Fatal(BrowserCaptureError::Cancelled)),
+-            result = tokio::time::timeout(timeout, send) => {
+-                let inner = result.map_err(|_| CallError::Fatal(BrowserCaptureError::Timeout))?;
+-                inner.map_err(|error| CallError::Fatal(BrowserCaptureError::Protocol(format!("CDP WebSocket send failed: {error}"))))
+-            }
+-        }
+-    }
+-
+-    async fn call_within(
+-        &mut self,
+-        session_id: Option<&str>,
+-        method: &str,
+-        params: Value,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<Value, CallError> {
+-        let timeout = timeout.min(CALL_TIMEOUT);
+-        if timeout.is_zero() {
+-            return Err(CallError::Fatal(BrowserCaptureError::Timeout));
+-        }
+-        let id = self.next_id;
+-        self.next_id = self.next_id.saturating_add(1);
+-        let mut payload = json!({"id": id, "method": method, "params": params});
+-        if let Some(session) = session_id {
+-            payload["sessionId"] = json!(session);
+-        }
+-        let deadline = tokio::time::Instant::now() + timeout;
+-        self.send_payload(&payload, timeout, cancel).await?;
+-        loop {
+-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+-            if remaining.is_zero() {
+-                return Err(CallError::Fatal(BrowserCaptureError::Timeout));
+-            }
+-            let message = match self
+-                .read_raw(remaining, cancel)
+-                .await
+-                .map_err(CallError::Fatal)?
+-            {
+-                ReadOutcome::TimedOut => {
+-                    return Err(CallError::Fatal(BrowserCaptureError::Timeout));
+-                }
+-                ReadOutcome::Closed => {
+-                    return Err(CallError::Fatal(BrowserCaptureError::Protocol(
+-                        "browser closed DevTools connection".to_owned(),
+-                    )));
+-                }
+-                ReadOutcome::Message(message) => message,
+-            };
+-            if message.get("id").and_then(Value::as_u64) == Some(id) {
+-                if let Some(error) = message.get("error") {
+-                    return Err(CallError::Rpc(
+-                        error["message"]
+-                            .as_str()
+-                            .unwrap_or("unknown CDP error")
+-                            .to_owned(),
+-                    ));
+-                }
+-                return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+-            }
+-            self.push_if_event(message);
+-        }
+-    }
+-
+-    pub(super) async fn call(
+-        &mut self,
+-        session_id: Option<&str>,
+-        method: &str,
+-        params: Value,
+-        cancel: &CancellationToken,
+-    ) -> Result<Value, BrowserCaptureError> {
+-        self.call_within(session_id, method, params, CALL_TIMEOUT, cancel)
+-            .await
+-            .map_err(Into::into)
+-    }
+-
+-    pub(super) async fn call_optional(
+-        &mut self,
+-        session_id: Option<&str>,
+-        method: &str,
+-        params: Value,
+-        cancel: &CancellationToken,
+-    ) -> Result<Option<Value>, BrowserCaptureError> {
+-        match self
+-            .call_within(session_id, method, params, CALL_TIMEOUT, cancel)
+-            .await
+-        {
+-            Ok(value) => Ok(Some(value)),
+-            Err(CallError::Rpc(_)) => Ok(None),
+-            Err(CallError::Fatal(error)) => Err(error),
+-        }
+-    }
+-
+-    fn push_if_event(&mut self, message: Value) {
+-        if let Some(method) = message.get("method").and_then(Value::as_str) {
+-            if self.events.len() >= MAX_BUFFERED_EVENTS {
+-                self.events.pop_front();
+-            }
+-            self.events.push_back(CdpEvent {
+-                method: method.to_owned(),
+-                params: message.get("params").cloned().unwrap_or(Value::Null),
+-                session_id: message
+-                    .get("sessionId")
+-                    .and_then(Value::as_str)
+-                    .map(str::to_owned),
+-            });
+-        }
+-    }
+-
+-    pub(super) fn next_queued_event(&mut self) -> Option<CdpEvent> {
+-        self.events.pop_front()
+-    }
+-
+-    pub(super) async fn next_event(
+-        &mut self,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<Option<CdpEvent>, BrowserCaptureError> {
+-        if let Some(event) = self.events.pop_front() {
+-            return Ok(Some(event));
+-        }
+-        match self.read_raw(timeout, cancel).await? {
+-            ReadOutcome::Message(message) => {
+-                self.push_if_event(message);
+-                Ok(self.events.pop_front())
+-            }
+-            ReadOutcome::TimedOut => Ok(None),
+-            ReadOutcome::Closed => Err(BrowserCaptureError::Protocol(
+-                "browser closed DevTools connection".to_owned(),
+-            )),
+-        }
+-    }
+-
+-    async fn read_raw(
+-        &mut self,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<ReadOutcome, BrowserCaptureError> {
+-        read_ws_raw(
+-            &mut self.stream,
+-            tokio::time::Instant::now() + timeout,
+-            cancel,
+-        )
+-        .await
+-    }
+-
+-    pub(super) async fn list_targets(
+-        &mut self,
+-        cancel: &CancellationToken,
+-    ) -> Result<Vec<TargetInfo>, BrowserCaptureError> {
+-        let result = self
+-            .call(None, "Target.getTargets", json!({}), cancel)
+-            .await?;
+-        serde_json::from_value(result["targetInfos"].clone()).map_err(|_| {
+-            BrowserCaptureError::Protocol(
+-                "Target.getTargets returned invalid target info".to_owned(),
+-            )
+-        })
+-    }
+-
+-    pub(super) async fn create_target(
+-        &mut self,
+-        url: &str,
+-        browser_context_id: Option<&str>,
+-        background: bool,
+-        cancel: &CancellationToken,
+-    ) -> Result<String, BrowserCaptureError> {
+-        if cancel.is_cancelled() {
+-            return Err(BrowserCaptureError::Cancelled);
+-        }
+-        let mut params = json!({"url": url, "background": background});
+-        if let Some(context) = browser_context_id {
+-            params["browserContextId"] = json!(context);
+-        }
+-        let uncancelled = CancellationToken::new();
+-        let result = self
+-            .call_within(
+-                None,
+-                "Target.createTarget",
+-                params,
+-                CALL_TIMEOUT,
+-                &uncancelled,
+-            )
+-            .await?;
+-        result["targetId"]
+-            .as_str()
+-            .map(str::to_owned)
+-            .ok_or_else(|| {
+-                BrowserCaptureError::Protocol("Target.createTarget returned no targetId".to_owned())
+-            })
+-    }
+-
+-    pub(super) async fn attach_target(
+-        &mut self,
+-        target_id: &str,
+-        cancel: &CancellationToken,
+-    ) -> Result<String, BrowserCaptureError> {
+-        let result = self
+-            .call(
+-                None,
+-                "Target.attachToTarget",
+-                json!({"targetId": target_id, "flatten": true}),
+-                cancel,
+-            )
+-            .await?;
+-        result["sessionId"]
+-            .as_str()
+-            .map(str::to_owned)
+-            .ok_or_else(|| {
+-                BrowserCaptureError::Protocol(
+-                    "Target.attachToTarget returned no sessionId".to_owned(),
+-                )
+-            })
+-    }
+-
+-    pub(super) async fn enable_domains(
+-        &mut self,
+-        session_id: &str,
+-        cancel: &CancellationToken,
+-    ) -> Result<(), BrowserCaptureError> {
+-        self.call(Some(session_id), "Page.enable", json!({}), cancel)
+-            .await?;
+-        self.call(Some(session_id), "Network.enable", json!({"maxResourceBufferSize": MAX_RESOURCE_BUFFER_SIZE, "maxTotalBufferSize": MAX_TOTAL_BUFFER_SIZE}), cancel).await?;
+-        self.call(Some(session_id), "Runtime.enable", json!({}), cancel)
+-            .await?;
+-        Ok(())
+-    }
+-
+-    pub(super) async fn navigate(
+-        &mut self,
+-        session_id: &str,
+-        url: &str,
+-        cancel: &CancellationToken,
+-    ) -> Result<(), BrowserCaptureError> {
+-        self.call(
+-            Some(session_id),
+-            "Page.navigate",
+-            json!({"url": url}),
+-            cancel,
+-        )
+-        .await?;
+-        Ok(())
+-    }
+-
+-    pub(super) async fn get_response_body(
+-        &mut self,
+-        session_id: &str,
+-        request_id: &str,
+-        cancel: &CancellationToken,
+-    ) -> Result<Option<String>, BrowserCaptureError> {
+-        let Some(result) = self
+-            .call_optional(
+-                Some(session_id),
+-                "Network.getResponseBody",
+-                json!({"requestId": request_id}),
+-                cancel,
+-            )
+-            .await?
+-        else {
+-            return Ok(None);
+-        };
+-        let Some(body) = result["body"].as_str() else {
+-            return Ok(None);
+-        };
+-        if result["base64Encoded"].as_bool().unwrap_or(false) {
+-            return Ok(base64::engine::general_purpose::STANDARD
+-                .decode(body)
+-                .ok()
+-                .and_then(|bytes| String::from_utf8(bytes).ok()));
+-        }
+-        Ok(Some(body.to_owned()))
+-    }
+-
+-    pub(super) async fn evaluate_json_async(
+-        &mut self,
+-        session_id: &str,
+-        expression: &str,
+-        timeout: Duration,
+-        cancel: &CancellationToken,
+-    ) -> Result<Value, BrowserCaptureError> {
+-        let result = self
+-            .call_within(
+-                Some(session_id),
+-                "Runtime.evaluate",
+-                json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+-                timeout,
+-                cancel,
+-            )
+-            .await?;
+-        Ok(result["result"]["value"].clone())
+-    }
+-
+-    pub(super) async fn close_attached_tab(&mut self, target_id: &str) {
+-        let cancel = CancellationToken::new();
+-        let close = self.call_optional(
+-            None,
+-            "Target.closeTarget",
+-            json!({"targetId": target_id}),
+-            &cancel,
+-        );
+-        let _closed = tokio::time::timeout(CLOSE_TIMEOUT, close).await;
+-    }
+-}
+-
+-async fn read_ws_raw(
+-    stream: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+-    deadline: tokio::time::Instant,
+-    cancel: &CancellationToken,
+-) -> Result<ReadOutcome, BrowserCaptureError> {
+-    loop {
+-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+-        if remaining.is_zero() {
+-            return Ok(ReadOutcome::TimedOut);
+-        }
+-        let next = tokio::select! {
+-            biased;
+-            () = cancel.cancelled() => return Err(BrowserCaptureError::Cancelled),
+-            result = tokio::time::timeout(remaining, stream.next()) => match result {
+-                Ok(result) => result,
+-                Err(_) => return Ok(ReadOutcome::TimedOut),
+-            }
+-        };
+-        let Some(message) = next else {
+-            return Ok(ReadOutcome::Closed);
+-        };
+-        match message.map_err(|error| {
+-            BrowserCaptureError::Protocol(format!("CDP WebSocket read failed: {error}"))
+-        })? {
+-            Message::Text(text) => return parse_ws_payload(text.as_bytes()),
+-            Message::Binary(bytes) => return parse_ws_payload(&bytes),
+-            Message::Ping(payload) => {
+-                stream.send(Message::Pong(payload)).await.map_err(|error| {
+-                    BrowserCaptureError::Protocol(format!("CDP WebSocket pong failed: {error}"))
+-                })?;
+-            }
+-            Message::Pong(_) | Message::Frame(_) => {}
+-            Message::Close(_) => return Ok(ReadOutcome::Closed),
+-        }
+-    }
+-}
+-
+-fn parse_ws_payload(bytes: &[u8]) -> Result<ReadOutcome, BrowserCaptureError> {
+-    let value = serde_json::from_slice(bytes).map_err(|_| {
+-        BrowserCaptureError::Protocol("CDP WebSocket returned invalid JSON".to_owned())
+-    })?;
+-    Ok(ReadOutcome::Message(value))
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::CdpClient;
+-
+-    #[test]
+-    fn validate_ws_url_rejects_non_loopback_hosts() {
+-        let error =
+-            CdpClient::validate_ws_url("ws://192.0.2.1:9222/devtools/browser/id").unwrap_err();
+-        assert!(matches!(error, super::BrowserCaptureError::Protocol(_)));
+-        let url = CdpClient::validate_ws_url("ws://127.0.0.1:9222/devtools/browser/id").unwrap();
+-        assert_eq!(url.host_str(), Some("127.0.0.1"));
+-    }
+-}
+diff --git a/crates/usage/jackin-usage/src/browser_capture/extract.rs b/crates/usage/jackin-usage/src/browser_capture/extract.rs
+index 60b618dd..278c320d 100644
+--- a/crates/usage/jackin-usage/src/browser_capture/extract.rs
++++ b/crates/usage/jackin-usage/src/browser_capture/extract.rs
+@@ -37,8 +37,6 @@ pub(crate) enum OfferProbe {
+ pub(crate) struct OpenAiAccumulator {
+     pub expected_org: String,
+     pub verified_org: bool,
+-    pub api_grants_verified: bool,
+-    pub fallback_used: bool,
+     pub balance: Option<CreditBalanceReading>,
+     pub data_sharing: OfferProbe,
+ }
+@@ -49,7 +47,6 @@ pub(crate) struct GcpAccumulator {
+     pub verified_account: bool,
+     pub balance: Option<CreditBalanceReading>,
+     pub trial_active: Option<bool>,
+-    pub credits_page_visited: bool,
+ }
+ 
+ #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+@@ -796,29 +793,11 @@ pub(crate) fn step_openai_accumulator(
+         responses,
+         observed_org_headers,
+     );
+-    let has_other_org = verification.any_other_active_org_seen || accumulator.fallback_used;
+-    let allow_headerless_fallback = !accumulator.fallback_used
+-        && !verification.any_other_active_org_seen
+-        && (verification.allow_headerless_fallback || accumulator.verified_org);
++    let has_other_org = verification.any_other_active_org_seen;
++    let allow_headerless_fallback =
++        !has_other_org && (verification.allow_headerless_fallback || accumulator.verified_org);
+     let api_balance =
+         parse_openai_credit_grants(&accumulator.expected_org, responses, has_other_org, now);
+-    if api_balance
+-        .as_ref()
+-        .is_some_and(|balance| balance.grants_verified)
+-        && responses.iter().any(|response| {
+-            parse_https_host(&response.url, "api.openai.com")
+-                .is_some_and(|url| url.path().to_ascii_lowercase().contains("credit_grants"))
+-                && parse_openai_credit_grants(
+-                    &accumulator.expected_org,
+-                    std::slice::from_ref(response),
+-                    has_other_org,
+-                    now,
+-                )
+-                .is_some_and(|balance| balance.grants_verified)
+-        })
+-    {
+-        accumulator.api_grants_verified = true;
+-    }
+     let balance = api_balance
+         .or_else(|| {
+             allow_headerless_fallback
+@@ -991,8 +970,6 @@ pub fn extract_openai_platform(
+     let mut accumulator = OpenAiAccumulator {
+         expected_org: expected_org.to_owned(),
+         verified_org: verification.verified,
+-        api_grants_verified: false,
+-        fallback_used: false,
+         balance: None,
+         data_sharing: OfferProbe::Inconclusive,
+     };
+@@ -1684,8 +1661,6 @@ pub(crate) fn step_gcp_accumulator(
+     responses: &[CapturedResponse],
+     now: i64,
+ ) -> Result<(), String> {
+-    accumulator.credits_page_visited |= parse_https_host(&page.url, "console.cloud.google.com")
+-        .is_some_and(|parsed| parsed.path().to_ascii_lowercase().contains("credits"));
+     let Some(reading) = merge_gcp_evidence(&accumulator.expected_billing_id, page, responses, now)?
+     else {
+         let metadata = merge_gcp_metadata(&accumulator.expected_billing_id, page, responses, now);
+@@ -1806,7 +1781,6 @@ pub fn extract_google_cloud_billing(
+         verified_account: true,
+         balance: None,
+         trial_active: None,
+-        credits_page_visited: false,
+     };
+     if let Err(error) = step_gcp_accumulator(&mut accumulator, page, responses, now) {
+         return ExtractOutcome::ParseError(error);
+@@ -2358,7 +2332,6 @@ mod tests {
+             verified_account: true,
+             balance: None,
+             trial_active: None,
+-            credits_page_visited: false,
+         };
+         let initial = gcp_response(json!({
+             "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+@@ -2402,7 +2375,6 @@ mod tests {
+             verified_account: true,
+             balance: None,
+             trial_active: None,
+-            credits_page_visited: false,
+         };
+         let initial = gcp_response(json!({
+             "billingAccountName": format!("billingAccounts/{BILLING_ID}"),
+@@ -2449,8 +2421,6 @@ mod tests {
+         let mut accumulator = OpenAiAccumulator {
+             expected_org: "org-example".to_owned(),
+             verified_org: true,
+-            api_grants_verified: false,
+-            fallback_used: false,
+             balance: None,
+             data_sharing: OfferProbe::Pending,
+         };
+diff --git a/crates/usage/jackin-usage/src/onboarding.rs b/crates/usage/jackin-usage/src/onboarding.rs
+index b93dce79..dbfda6ae 100644
+--- a/crates/usage/jackin-usage/src/onboarding.rs
++++ b/crates/usage/jackin-usage/src/onboarding.rs
+@@ -28,8 +28,6 @@ use crate::accounts::{
+     FailureKind, UsageProvider,
+ };
+ use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
+-use crate::browser_bridge;
+-use crate::browser_capture::{self, BrowserCaptureError};
+ use crate::connected::KeyConnection;
+ use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
+ use crate::grants::{self, GrantError, SignedIn, Tokens};
+@@ -41,7 +39,6 @@ pub struct OwnedLogin {
+     endpoints: ProviderEndpoints,
+     clock: Arc<dyn Clock>,
+     vault: Arc<dyn crate::accounts::CredentialVault>,
+-    browser_discovery: browser_capture::BrowserAttachDiscovery,
+     store_wait: std::time::Duration,
+ }
+ 
+@@ -66,8 +63,6 @@ pub enum LoginError {
+     #[error(transparent)]
+     Browser(#[from] BrowserError),
+     #[error(transparent)]
+-    BrowserCapture(#[from] BrowserCaptureError),
+-    #[error(transparent)]
+     Device(#[from] DeviceLoginError),
+     #[error(transparent)]
+     Grant(#[from] GrantError),
+@@ -330,20 +325,10 @@ impl OwnedLogin {
+             endpoints,
+             clock,
+             vault,
+-            browser_discovery: browser_capture::BrowserAttachDiscovery::default(),
+             store_wait: std::time::Duration::from_secs(30),
+         }
+     }
+ 
+-    #[must_use]
+-    pub fn with_browser_attach_discovery(
+-        mut self,
+-        discovery: browser_capture::BrowserAttachDiscovery,
+-    ) -> Self {
+-        self.browser_discovery = discovery;
+-        self
+-    }
+-
+     #[must_use]
+     pub fn with_store_wait(mut self, wait: std::time::Duration) -> Self {
+         self.store_wait = wait;
+@@ -793,156 +778,29 @@ impl OwnedLogin {
+                     .ok_or(ConnectionError::Changed)
+             })
+             .await?;
+-        if let Some(mut outcomes) =
+-            browser_bridge::refresh_connected_bridges(self, std::slice::from_ref(&account), cancel)
+-                .await
+-        {
+-            if cancel.is_cancelled() {
+-                return Err(LoginError::Cancelled);
+-            }
+-            return match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
+-                None => Ok(()),
+-                Some(SkipReason::BrowserSignInRequired) => {
+-                    Err(BrowserCaptureError::BrowserSignInRequired.into())
+-                }
+-                Some(_) => Err(LoginError::Capture(
+-                    "browser extension disconnected".to_owned(),
+-                )),
+-            };
+-        }
+-        let _lease = tokio::time::timeout(
+-            std::time::Duration::from_secs(120),
+-            self.account_lease(id, cancel),
+-        )
+-        .await
+-        .map_err(|_| LoginError::Timeout)??;
+-        let (account, identity, version, fetched_at, existing) = self
+-            .with_registry(move |db| {
+-                let account = db
+-                    .list()?
+-                    .into_iter()
+-                    .find(|account| account.id == id)
+-                    .ok_or(ConnectionError::Changed)?;
+-                let identity = db
+-                    .identities()?
+-                    .remove(&id)
+-                    .ok_or(ConnectionError::Changed)?;
+-                let version = db.version(id)?;
+-                let (fetched_at, snapshot) = db
+-                    .snapshots()?
+-                    .into_iter()
+-                    .find(|(row, _, _)| row.id == id)
+-                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
+-                Ok((account, identity, version, fetched_at, snapshot))
+-            })
+-            .await?;
+-        let target = browser_capture::BrowserAttachTarget {
+-            account_id: id,
+-            provider: account.provider,
+-            identity: identity.clone(),
+-        };
+         if let Some(progress) = progress {
+             let _sent = progress
+-                .send("Waiting for Chrome remote debugging".to_owned())
++                .send("Checking connected browser extension".to_owned())
+                 .await;
+         }
+-        let output = browser_capture::capture_single(
+-            &self.browser_discovery,
+-            &target,
+-            browser_capture::AttachMode::Interactive,
+-            self.clock.as_ref(),
+-            cancel,
+-        )
+-        .await?;
+-        let now = self.clock.now().0;
+-        let (captured_at, incoming) = crate::snapshot::build_snapshot(
+-            account.provider,
+-            &identity,
+-            &output.payload,
+-            now,
+-            fetched_at,
+-            None,
+-        )
+-        .map_err(|error| LoginError::Capture(error.message))?;
+-        let merged = crate::snapshot::merge_browser_snapshot(
+-            existing.as_ref(),
+-            &incoming,
+-            now,
+-            output.grants_verified,
+-            output.offer_inconclusive,
+-        );
+-        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
+-            .await?;
+-        Ok(())
+-    }
+-
+-    async fn save_browser_snapshot(
+-        &self,
+-        account: &ConnectedAccount,
+-        output: &browser_capture::CaptureOutput,
+-        cancel: &CancellationToken,
+-    ) -> Result<(), LoginError> {
+-        let id = account.id;
+-        let _lease = tokio::time::timeout(
+-            std::time::Duration::from_secs(120),
+-            self.account_lease(id, cancel),
+-        )
+-        .await
+-        .map_err(|_| LoginError::Timeout)??;
+-        let (identity, version, fetched, existing) = self
+-            .with_registry(move |db| {
+-                let identity = db
+-                    .identities()?
+-                    .remove(&id)
+-                    .ok_or(ConnectionError::Changed)?;
+-                let version = db.version(id)?;
+-                let (fetched, snapshot) = db
+-                    .snapshots()?
+-                    .into_iter()
+-                    .find(|(row, _, _)| row.id == id)
+-                    .map_or((None, None), |(_, fetched, snapshot)| (fetched, snapshot));
+-                Ok((identity, version, fetched, snapshot))
+-            })
+-            .await?;
+-        if fetched.is_some_and(|existing_fetched| {
+-            output.captured_at > 0 && output.captured_at < existing_fetched
+-        }) {
+-            return Ok(());
++        let mut outcomes = self
++            .refresh_via_bridge(std::slice::from_ref(&account), cancel)
++            .await;
++        if cancel.is_cancelled() {
++            return Err(LoginError::Cancelled);
++        }
++        match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
++            None => Ok(()),
++            Some(SkipReason::BrowserNotConnected) => Err(LoginError::Capture(
++                "browser extension bridge is not connected; run jackin usage browser-bridge install --extension-id <id> and open Chrome with the extension installed".to_owned(),
++            )),
++            Some(SkipReason::BrowserSignInRequired) => Err(LoginError::Capture(
++                "sign in to the provider in your browser with the jackin extension installed and retry".to_owned(),
++            )),
++            Some(_) => Err(LoginError::Capture(
++                "browser extension did not capture a snapshot".to_owned(),
++            )),
+         }
+-        let now = self.clock.now().0;
+-        let (captured_at, incoming) = crate::snapshot::build_snapshot(
+-            account.provider,
+-            &identity,
+-            &output.payload,
+-            now,
+-            fetched,
+-            None,
+-        )
+-        .map_err(|error| LoginError::Capture(error.message))?;
+-        let merged = crate::snapshot::merge_browser_snapshot(
+-            existing.as_ref(),
+-            &incoming,
+-            now,
+-            output.grants_verified,
+-            output.offer_inconclusive,
+-        );
+-        self.with_registry(move |db| db.put_snapshot(id, version, captured_at, &merged))
+-            .await?;
+-        Ok(())
+-    }
+-
+-    async fn record_browser_failure(&self, id: Uuid, error: &LoginError) -> Result<(), LoginError> {
+-        let Some((kind, delay)) = error.failure_class() else {
+-            return Ok(());
+-        };
+-        let now = self.clock.now().0;
+-        let message = error.to_string();
+-        self.with_registry(move |mut db| {
+-            let version = db.version(id)?;
+-            db.record_failure(id, version, now, kind, delay, &message)
+-        })
+-        .await?;
+-        Ok(())
+     }
+ 
+     pub async fn refresh_browser_accounts(
+@@ -951,90 +809,14 @@ impl OwnedLogin {
+         trigger: RefreshTrigger,
+         cancel: &CancellationToken,
+     ) -> std::collections::BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
+-        use std::collections::BTreeMap;
+-        let browser_accounts: Vec<_> = accounts
+-            .iter()
+-            .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+-            .cloned()
+-            .collect();
+         if trigger == RefreshTrigger::Scheduled {
+-            return browser_accounts
+-                .into_iter()
++            return accounts
++                .iter()
++                .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+                 .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
+                 .collect();
+         }
+-        if let Some(outcomes) =
+-            browser_bridge::refresh_connected_bridges(self, &browser_accounts, cancel).await
+-        {
+-            return outcomes;
+-        }
+-        let identities = match self.with_registry(|db| db.identities()).await {
+-            Ok(identities) => identities,
+-            Err(error) => {
+-                let message = error.to_string();
+-                return browser_accounts
+-                    .into_iter()
+-                    .map(|account| (account.id, Err(LoginError::Capture(message.clone()))))
+-                    .collect();
+-            }
+-        };
+-        let targets: Vec<_> = browser_accounts
+-            .iter()
+-            .filter_map(|account| {
+-                identities
+-                    .get(&account.id)
+-                    .map(|identity| browser_capture::BrowserAttachTarget {
+-                        account_id: account.id,
+-                        provider: account.provider,
+-                        identity: identity.clone(),
+-                    })
+-            })
+-            .collect();
+-        let outcomes = browser_capture::capture_batch(
+-            &self.browser_discovery,
+-            &targets,
+-            browser_capture::AttachMode::Opportunistic,
+-            self.clock.as_ref(),
+-            cancel,
+-        )
+-        .await;
+-        let mut results = BTreeMap::new();
+-        for account in browser_accounts {
+-            let Some(outcome) = outcomes.get(&account.id) else {
+-                results.insert(account.id, Err(LoginError::Store(ConnectionError::Changed)));
+-                continue;
+-            };
+-            match outcome {
+-                browser_capture::BrowserBatchOutcome::Skipped(reason) => {
+-                    results.insert(account.id, Ok(Some(*reason)));
+-                }
+-                browser_capture::BrowserBatchOutcome::Captured(output) => {
+-                    let result = self
+-                        .save_browser_snapshot(&account, output, cancel)
+-                        .await
+-                        .map(|()| None);
+-                    if let Err(error) = &result
+-                        && let Err(store_error) =
+-                            self.record_browser_failure(account.id, error).await
+-                    {
+-                        results.insert(account.id, Err(store_error));
+-                        continue;
+-                    }
+-                    results.insert(account.id, result);
+-                }
+-                browser_capture::BrowserBatchOutcome::Failed(error) => {
+-                    let login_error = LoginError::BrowserCapture(error.clone());
+-                    if let Err(store_error) =
+-                        self.record_browser_failure(account.id, &login_error).await
+-                    {
+-                        results.insert(account.id, Err(store_error));
+-                        continue;
+-                    }
+-                    results.insert(account.id, Err(login_error));
+-                }
+-            }
+-        }
+-        results
++        self.refresh_via_bridge(accounts, cancel).await
+     }
+ 
+     pub async fn import_browser_snapshot(
+@@ -1566,15 +1348,6 @@ impl LoginError {
+             },
+             Self::Store(ConnectionError::MissingCredential)
+             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
+-            Self::BrowserCapture(error) => match error {
+-                BrowserCaptureError::AuthRequired(_) => FailureKind::Authentication,
+-                BrowserCaptureError::Parse(_) => FailureKind::Parse,
+-                BrowserCaptureError::BrowserNotConnected
+-                | BrowserCaptureError::BrowserSignInRequired
+-                | BrowserCaptureError::Protocol(_)
+-                | BrowserCaptureError::Timeout
+-                | BrowserCaptureError::Cancelled => return None,
+-            },
+             Self::Capture(_) => FailureKind::Parse,
+             Self::Timeout
+             | Self::CredentialStoreTimeout
+diff --git a/crates/usage/jackin-usage/tests/browser_capture.rs b/crates/usage/jackin-usage/tests/browser_capture.rs
+index 8f4c59f3..5fb2d72a 100644
+--- a/crates/usage/jackin-usage/tests/browser_capture.rs
++++ b/crates/usage/jackin-usage/tests/browser_capture.rs
+@@ -1,1324 +1,6 @@
+ // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::collections::{HashMap, VecDeque};
+-use std::error::Error;
+-use std::os::unix::fs::PermissionsExt;
+-use std::sync::{Arc, Mutex, MutexGuard};
+-use std::time::{Duration, Instant};
+-
+-use futures::{SinkExt, StreamExt};
+-use jackin_testkit::{FakeClock, MemoryVault};
+-use jackin_usage::ProviderEndpoints;
+-use jackin_usage::accounts::{AccountRegistry, UsageProvider};
+-use jackin_usage::browser_capture::{
+-    AttachMode, BrowserAttachDiscovery, BrowserAttachTarget, BrowserBatchOutcome,
+-    BrowserCaptureError, capture_batch, capture_single,
+-};
+-use jackin_usage::onboarding::{OwnedLogin, RefreshTrigger};
+-use serde_json::{Value, json};
+-use tempfile::TempDir;
+-use tokio::net::{TcpListener, TcpStream};
+-use tokio::sync::Notify;
+-use tokio_tungstenite::tungstenite::Message;
+-use tokio_tungstenite::{WebSocketStream, accept_async};
+-use tokio_util::sync::CancellationToken;
+-use uuid::Uuid;
+-
+-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+-
+-#[derive(Clone, Copy)]
+-enum Scenario {
+-    OpenAiOrgSwitch,
+-    OpenAiGrantsBeforeMembership,
+-    OpenAiDomHeadline,
+-    GoogleCloudStages,
+-    GoogleCloudNetworkMetadata,
+-    GcpRedirectGrace,
+-    SignInFirstContext,
+-    SignedOut,
+-    Waiting,
+-}
+-
+-#[derive(Default)]
+-struct MockState {
+-    contexts: Vec<Option<String>>,
+-    current_urls: HashMap<String, String>,
+-    session_targets: HashMap<String, String>,
+-    target_contexts: HashMap<String, Option<String>>,
+-    page_reads: HashMap<String, usize>,
+-    created: Vec<Value>,
+-    closed: Vec<String>,
+-    fetch_expressions: Vec<String>,
+-    browser_close_calls: usize,
+-    created_notify: Option<Arc<Notify>>,
+-    response_bodies: HashMap<String, String>,
+-    fetch_status: u16,
+-    fetch_body: Option<Value>,
+-    transient_nav_errors: VecDeque<String>,
+-}
+-
+-struct Harness {
+-    temp: TempDir,
+-    active_port: std::path::PathBuf,
+-    discovery: BrowserAttachDiscovery,
+-    state: Arc<Mutex<MockState>>,
+-    task: tokio::task::JoinHandle<()>,
+-}
+-
+-impl Harness {
+-    async fn start(scenario: Scenario, contexts: Vec<Option<String>>) -> TestResult<Self> {
+-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+-        let port = listener.local_addr()?.port();
+-        let temp = TempDir::new()?;
+-        let active_port = temp.path().join("DevToolsActivePort");
+-        std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
+-        std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
+-        let state = Arc::new(Mutex::new(MockState {
+-            contexts,
+-            ..MockState::default()
+-        }));
+-        let task_state = Arc::clone(&state);
+-        let task = tokio::spawn(async move {
+-            while let Ok((stream, _)) = listener.accept().await {
+-                if let Ok(socket) = accept_async(stream).await {
+-                    serve(socket, Arc::clone(&task_state), scenario).await;
+-                }
+-            }
+-        });
+-        Ok(Self {
+-            temp,
+-            active_port: active_port.clone(),
+-            discovery: BrowserAttachDiscovery::default().with_devtools_active_port(active_port),
+-            state,
+-            task,
+-        })
+-    }
+-
+-    fn created(&self) -> Vec<Value> {
+-        lock_state(&self.state).created.clone()
+-    }
+-
+-    fn closed(&self) -> Vec<String> {
+-        lock_state(&self.state).closed.clone()
+-    }
+-}
+-
+-fn lock_state(state: &Mutex<MockState>) -> MutexGuard<'_, MockState> {
+-    state
+-        .lock()
+-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+-}
+-
+-async fn respond(socket: &mut WebSocketStream<TcpStream>, id: u64, result: Value) -> Option<()> {
+-    socket
+-        .send(Message::Text(
+-            json!({"id": id, "result": result}).to_string().into(),
+-        ))
+-        .await
+-        .ok()?;
+-    Some(())
+-}
+-
+-async fn respond_error(socket: &mut WebSocketStream<TcpStream>, id: u64, message: &str) {
+-    let _sent = socket
+-        .send(Message::Text(
+-            json!({"id": id, "error": {"message": message}})
+-                .to_string()
+-                .into(),
+-        ))
+-        .await;
+-}
+-
+-async fn event(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    session_id: &str,
+-    method: &str,
+-    params: Value,
+-) -> Option<()> {
+-    socket
+-        .send(Message::Text(
+-            json!({"sessionId": session_id, "method": method, "params": params})
+-                .to_string()
+-                .into(),
+-        ))
+-        .await
+-        .ok()?;
+-    Some(())
+-}
+-
+-async fn serve(
+-    mut socket: WebSocketStream<TcpStream>,
+-    state: Arc<Mutex<MockState>>,
+-    scenario: Scenario,
+-) {
+-    let mut target_number = 0_u64;
+-    while let Some(Ok(message)) = socket.next().await {
+-        let Message::Text(text) = message else {
+-            continue;
+-        };
+-        let Ok(request) = serde_json::from_str::<Value>(&text) else {
+-            continue;
+-        };
+-        let Some(id) = request["id"].as_u64() else {
+-            continue;
+-        };
+-        let method = request["method"].as_str().unwrap_or_default();
+-        handle_request(
+-            &mut socket,
+-            &state,
+-            scenario,
+-            &request,
+-            id,
+-            method,
+-            &mut target_number,
+-        )
+-        .await;
+-    }
+-}
+-
+-async fn handle_request(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Arc<Mutex<MockState>>,
+-    scenario: Scenario,
+-    request: &Value,
+-    id: u64,
+-    method: &str,
+-    target_number: &mut u64,
+-) {
+-    let params = &request["params"];
+-    let session = request["sessionId"].as_str().unwrap_or_default();
+-    match method {
+-        "Target.getTargets" => get_targets(socket, state, id).await,
+-        "Target.createTarget" => create_target(socket, state, params, id, target_number).await,
+-        "Target.attachToTarget" => attach_target(socket, state, params, id).await,
+-        "Target.closeTarget" => close_target(socket, state, params, id).await,
+-        "Browser.close" => {
+-            lock_state(state).browser_close_calls += 1;
+-            let _sent = respond(socket, id, json!({})).await;
+-        }
+-        "Page.enable" | "Network.enable" | "Runtime.enable" => {
+-            let _sent = respond(socket, id, json!({})).await;
+-        }
+-        "Page.navigate" => navigate(socket, state, scenario, params, session, id).await,
+-        "Network.getResponseBody" => response_body(socket, state, params, id).await,
+-        "Runtime.evaluate" => runtime_evaluate(socket, state, scenario, params, session, id).await,
+-        _ => {
+-            let _sent = respond(socket, id, json!({})).await;
+-        }
+-    }
+-}
+-
+-async fn get_targets(socket: &mut WebSocketStream<TcpStream>, state: &Mutex<MockState>, id: u64) {
+-    let contexts = lock_state(state).contexts.clone();
+-    let infos: Vec<_> = contexts
+-        .into_iter()
+-        .enumerate()
+-        .map(|(index, context)| {
+-            let mut target = json!({
+-                "targetId": format!("existing-{index}"),
+-                "type": "page",
+-                "url": "chrome://newtab/",
+-            });
+-            if let Some(context) = context {
+-                target["browserContextId"] = json!(context);
+-            }
+-            target
+-        })
+-        .collect();
+-    let _sent = respond(socket, id, json!({"targetInfos": infos})).await;
+-}
+-
+-async fn create_target(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    params: &Value,
+-    id: u64,
+-    target_number: &mut u64,
+-) {
+-    *target_number += 1;
+-    let target_id = format!("tab-{target_number}");
+-    let notify = {
+-        let mut guard = lock_state(state);
+-        guard.created.push(params.clone());
+-        guard.target_contexts.insert(
+-            target_id.clone(),
+-            params["browserContextId"].as_str().map(str::to_owned),
+-        );
+-        guard.current_urls.insert(
+-            target_id.clone(),
+-            params["url"].as_str().unwrap_or_default().to_owned(),
+-        );
+-        guard.created_notify.clone()
+-    };
+-    let _sent = respond(socket, id, json!({"targetId": target_id})).await;
+-    if let Some(notify) = notify {
+-        notify.notify_one();
+-    }
+-}
+-
+-async fn attach_target(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    params: &Value,
+-    id: u64,
+-) {
+-    let target_id = params["targetId"].as_str().unwrap_or_default().to_owned();
+-    let session_id = format!("session-{target_id}");
+-    lock_state(state)
+-        .session_targets
+-        .insert(session_id.clone(), target_id);
+-    let _sent = respond(socket, id, json!({"sessionId": session_id})).await;
+-}
+-
+-async fn close_target(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    params: &Value,
+-    id: u64,
+-) {
+-    lock_state(state)
+-        .closed
+-        .push(params["targetId"].as_str().unwrap_or_default().to_owned());
+-    let _sent = respond(socket, id, json!({"success": true})).await;
+-}
+-
+-async fn navigate(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    scenario: Scenario,
+-    params: &Value,
+-    session: &str,
+-    id: u64,
+-) {
+-    let delayed_openai_membership = matches!(scenario, Scenario::OpenAiGrantsBeforeMembership)
+-        && params["url"]
+-            .as_str()
+-            .is_some_and(|url| url.contains("/credit-grants"));
+-    let target_id = lock_state(state)
+-        .session_targets
+-        .get(session)
+-        .cloned()
+-        .unwrap_or_default();
+-    lock_state(state).current_urls.insert(
+-        target_id,
+-        params["url"].as_str().unwrap_or_default().to_owned(),
+-    );
+-    if matches!(scenario, Scenario::OpenAiOrgSwitch)
+-        && params["url"]
+-            .as_str()
+-            .is_some_and(|url| url.contains("/credit-grants"))
+-    {
+-        send_org_events(socket, state, session).await;
+-    }
+-    if delayed_openai_membership {
+-        send_openai_grants_before_membership(socket, state, session).await;
+-    }
+-    if matches!(scenario, Scenario::GoogleCloudNetworkMetadata)
+-        && params["url"]
+-            .as_str()
+-            .is_some_and(|url| url.ends_with("/billing/012345-ABCDEF-678901"))
+-    {
+-        send_gcp_metadata_event(socket, state, session).await;
+-    }
+-    let _sent = respond(socket, id, json!({"frameId": "frame-main"})).await;
+-    if delayed_openai_membership {
+-        send_openai_membership_completion(socket, session).await;
+-    }
+-}
+-
+-async fn send_org_events(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    session: &str,
+-) {
+-    let response_body = json!({
+-        "orgs": {"data": [{"id": "org-expected"}, {"id": "org-other", "is_default": true}]},
+-        "active_org_id": "org-other"
+-    })
+-    .to_string();
+-    lock_state(state)
+-        .response_bodies
+-        .insert("org-list".to_owned(), response_body);
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.requestWillBeSent",
+-        json!({
+-            "requestId": "org-list",
+-            "request": {
+-                "url": "https://api.openai.com/v1/organizations",
+-                "headers": {
+-                    "Authorization": "Bearer transient-capture-token",
+-                    "OpenAI-Organization": "org-other"
+-                }
+-            }
+-        }),
+-    )
+-    .await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.responseReceived",
+-        json!({"requestId": "org-list", "response": {"status": 200}}),
+-    )
+-    .await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.loadingFinished",
+-        json!({"requestId": "org-list"}),
+-    )
+-    .await;
+-}
+-
+-async fn send_openai_grants_before_membership(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    session: &str,
+-) {
+-    let org_body = json!({
+-        "orgs": {"data": [{"id": "org-expected"}, {"id": "org-other", "is_default": true}]},
+-        "active_org_id": "org-other"
+-    })
+-    .to_string();
+-    lock_state(state)
+-        .response_bodies
+-        .insert("org-list".to_owned(), org_body);
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.requestWillBeSent",
+-        json!({
+-            "requestId": "org-list",
+-            "request": {
+-                "url": "https://api.openai.com/v1/organizations",
+-                "headers": {
+-                    "Authorization": "Bearer transient-capture-token",
+-                    "OpenAI-Organization": "org-other"
+-                }
+-            }
+-        }),
+-    )
+-    .await;
+-    let grants_body = json!({
+-        "total_available": 99.0,
+-        "grants": {"data": [{"grant_amount": 99.0, "used_amount": 0.0, "expires_at": 1_900_000_000}]}
+-    })
+-    .to_string();
+-    lock_state(state)
+-        .response_bodies
+-        .insert("expected-grants".to_owned(), grants_body);
+-    for (method, params) in [
+-        (
+-            "Network.requestWillBeSent",
+-            json!({
+-                "requestId": "expected-grants",
+-                "request": {
+-                    "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+-                    "headers": {"OpenAI-Organization": "org-expected"}
+-                }
+-            }),
+-        ),
+-        (
+-            "Network.responseReceived",
+-            json!({"requestId": "expected-grants", "response": {"status": 200}}),
+-        ),
+-        (
+-            "Network.loadingFinished",
+-            json!({"requestId": "expected-grants"}),
+-        ),
+-    ] {
+-        let _sent = event(socket, session, method, params).await;
+-    }
+-}
+-
+-async fn send_openai_membership_completion(socket: &mut WebSocketStream<TcpStream>, session: &str) {
+-    tokio::time::sleep(Duration::from_millis(100)).await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.responseReceived",
+-        json!({"requestId": "org-list", "response": {"status": 200}}),
+-    )
+-    .await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.loadingFinished",
+-        json!({"requestId": "org-list"}),
+-    )
+-    .await;
+-}
+-
+-async fn send_gcp_metadata_event(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    session: &str,
+-) {
+-    let response_body = json!({
+-        "trialActive": true,
+-        "expirationTime": 1_900_000_000,
+-        "description": "Welcome credit"
+-    })
+-    .to_string();
+-    lock_state(state)
+-        .response_bodies
+-        .insert("gcp-metadata".to_owned(), response_body);
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.requestWillBeSent",
+-        json!({
+-            "requestId": "gcp-metadata",
+-            "request": {
+-                "url": "https://console.cloud.google.com/m/billing/012345-ABCDEF-678901/credits",
+-                "headers": {}
+-            }
+-        }),
+-    )
+-    .await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.responseReceived",
+-        json!({"requestId": "gcp-metadata", "response": {"status": 200}}),
+-    )
+-    .await;
+-    let _sent = event(
+-        socket,
+-        session,
+-        "Network.loadingFinished",
+-        json!({"requestId": "gcp-metadata"}),
+-    )
+-    .await;
+-}
+-
+-async fn response_body(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    params: &Value,
+-    id: u64,
+-) {
+-    let body = lock_state(state)
+-        .response_bodies
+-        .get(params["requestId"].as_str().unwrap_or_default())
+-        .cloned()
+-        .unwrap_or_else(|| "{}".to_owned());
+-    let _sent = respond(socket, id, json!({"body": body, "base64Encoded": false})).await;
+-}
+-
+-async fn runtime_evaluate(
+-    socket: &mut WebSocketStream<TcpStream>,
+-    state: &Mutex<MockState>,
+-    scenario: Scenario,
+-    params: &Value,
+-    session: &str,
+-    id: u64,
+-) {
+-    let expression = params["expression"].as_str().unwrap_or_default().to_owned();
+-    if expression.starts_with("(async ()") {
+-        let (status, body) = {
+-            let mut guard = lock_state(state);
+-            guard.fetch_expressions.push(expression);
+-            (
+-                if guard.fetch_status == 0 { 200 } else { guard.fetch_status },
+-                guard.fetch_body.clone().unwrap_or_else(|| json!({
+-                    "total_available": 20.0,
+-                    "grants": {"data": [{"grant_amount": 20.0, "used_amount": 0.0, "expires_at": 1_900_000_000}]}
+-                })),
+-            )
+-        };
+-        let _sent = respond(
+-            socket,
+-            id,
+-            json!({"result": {"value": {"status": status, "body": body}}}),
+-        )
+-        .await;
+-    } else {
+-        let target_id = lock_state(state)
+-            .session_targets
+-            .get(session)
+-            .cloned()
+-            .unwrap_or_default();
+-        let url = lock_state(state)
+-            .current_urls
+-            .get(&target_id)
+-            .cloned()
+-            .unwrap_or_default();
+-        let context = lock_state(state)
+-            .target_contexts
+-            .get(&target_id)
+-            .cloned()
+-            .flatten();
+-        let page_read = {
+-            let mut guard = lock_state(state);
+-            let count = guard.page_reads.entry(target_id).or_default();
+-            *count += 1;
+-            *count
+-        };
+-        let transient_nav_error = lock_state(state).transient_nav_errors.pop_front();
+-        if let Some(message) = transient_nav_error {
+-            respond_error(socket, id, &message).await;
+-            return;
+-        }
+-        let page = page_for(scenario, &url, context.as_deref(), page_read);
+-        let _sent = respond(socket, id, json!({"result": {"value": page}})).await;
+-    }
+-}
+-
+-fn page_for(
+-    scenario: Scenario,
+-    current_url: &str,
+-    context: Option<&str>,
+-    page_read: usize,
+-) -> Value {
+-    match scenario {
+-        Scenario::OpenAiOrgSwitch if current_url.contains("/data-controls/sharing") => json!({
+-            "url": current_url,
+-            "title": "Data sharing",
+-            "text": "Data sharing\nYou are enrolled\nPrompts and completions",
+-        }),
+-        Scenario::OpenAiOrgSwitch => json!({
+-            "url": current_url,
+-            "title": "Credit grants",
+-            "text": "org-other\nCredit balance\nUS$10.00",
+-        }),
+-        Scenario::OpenAiGrantsBeforeMembership
+-            if current_url.contains("/data-controls/sharing") =>
+-        {
+-            json!({
+-                "url": current_url,
+-                "title": "Data sharing",
+-                "text": "Data sharing\nYou are enrolled\nPrompts and completions",
+-            })
+-        }
+-        Scenario::OpenAiGrantsBeforeMembership => json!({
+-            "url": current_url,
+-            "title": "Credit grants",
+-            "text": "org-other\nCredit balance\nUS$10.00",
+-        }),
+-        Scenario::OpenAiDomHeadline if current_url.contains("/data-controls/sharing") => json!({
+-            "url": current_url,
+-            "title": "Data sharing",
+-            "text": "Data sharing\nYou are eligible\nPrompts and completions",
+-        }),
+-        Scenario::OpenAiDomHeadline => json!({
+-            "url": current_url,
+-            "title": "Credit grants",
+-            "text": "org-expected\nCredit balance\nUS$10.00",
+-        }),
+-        Scenario::GoogleCloudNetworkMetadata if current_url.contains("/credits") => json!({
+-            "url": current_url,
+-            "title": "Credits",
+-            "text": "Credit balance\nUS$80.00",
+-        }),
+-        Scenario::GoogleCloudNetworkMetadata => json!({
+-            "url": current_url,
+-            "title": "Billing",
+-            "text": "Free Trial credit remaining\nUS$80.00",
+-        }),
+-        Scenario::GcpRedirectGrace if current_url.contains("/credits") => json!({
+-            "url": current_url,
+-            "title": "Credits",
+-            "text": "Cloud credit balance USD 125.00\nExpires May 15, 2027",
+-        }),
+-        Scenario::GcpRedirectGrace if page_read == 1 => json!({
+-            "url": "https://console.cloud.google.com/welcome?hl=en",
+-            "title": "Welcome",
+-            "text": "Redirecting...",
+-        }),
+-        Scenario::GcpRedirectGrace => json!({
+-            "url": current_url,
+-            "title": "Billing",
+-            "text": "Cloud credit balance\nUSD 125.00",
+-        }),
+-        Scenario::SignInFirstContext => {
+-            if context == Some("profile-a") {
+-                json!({"url": "https://accounts.google.com/", "title": "Sign in", "text": "Sign in"})
+-            } else if current_url.contains("/credits") {
+-                json!({"url": current_url, "title": "Credits", "text": "Cloud credit balance US$80.00\nExpires May 15, 2027"})
+-            } else {
+-                json!({"url": current_url, "title": "Billing", "text": "Free trial\nCloud credit balance US$100.00"})
+-            }
+-        }
+-        Scenario::GoogleCloudStages if current_url.contains("/credits") => json!({
+-            "url": current_url,
+-            "title": "Credits",
+-            "text": "Cloud credit balance US$80.00\nExpires May 15, 2027",
+-        }),
+-        Scenario::GoogleCloudStages => json!({
+-            "url": current_url,
+-            "title": "Billing",
+-            "text": "Free trial\nCloud credit balance US$100.00",
+-        }),
+-        Scenario::SignedOut => json!({
+-            "url": "https://accounts.google.com/",
+-            "title": "Sign in",
+-            "text": "Sign in",
+-        }),
+-        Scenario::Waiting => json!({
+-            "url": current_url,
+-            "title": "Billing",
+-            "text": "Loading...",
+-        }),
+-    }
+-}
+-
+-fn target(provider: UsageProvider, identity: &str) -> BrowserAttachTarget {
+-    BrowserAttachTarget {
+-        account_id: Uuid::new_v4(),
+-        provider,
+-        identity: identity.to_owned(),
+-    }
+-}
+-
+-fn test_clock() -> FakeClock {
+-    FakeClock::new()
+-}
+-
+-#[tokio::test]
+-async fn openai_stages_keep_verified_balance_and_fetch_for_expected_member_org() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiOrgSwitch, vec![]).await?;
+-    let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "org-expected");
+-    assert_eq!(payload["balance"]["available_minor"], 2000.0);
+-    assert!(payload.get("offer").is_none());
+-    assert_eq!(payload["offer_probe"], "inconclusive");
+-    assert!(result.offer_inconclusive);
+-    assert!(!String::from_utf8_lossy(&result.payload).contains("transient-capture-token"));
+-    let state = lock_state(&harness.state);
+-    assert_eq!(state.fetch_expressions.len(), 1);
+-    assert!(state.fetch_expressions[0].contains("transient-capture-token"));
+-    assert!(state.fetch_expressions[0].contains("org-expected"));
+-    assert_eq!(state.created.len(), 1);
+-    assert_eq!(state.created[0]["background"], false);
+-    assert_eq!(state.closed, vec!["tab-1"]);
+-    assert_eq!(state.browser_close_calls, 0);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn openai_waits_for_membership_after_expected_grants_and_other_org_header() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiGrantsBeforeMembership, vec![]).await?;
+-    let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "org-expected");
+-    assert_eq!(payload["balance"]["available_minor"], 2000.0);
+-    assert_eq!(payload["offer_probe"], "inconclusive");
+-    assert_eq!(lock_state(&harness.state).fetch_expressions.len(), 1);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn openai_dom_headline_waits_for_api_grants_settle_window() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-    let started = Instant::now();
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    assert!(started.elapsed() >= Duration::from_secs(4));
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "org-expected");
+-    assert_eq!(payload["balance"]["available_minor"], 1000.0);
+-    assert_eq!(payload["grants_verified"], false);
+-    assert_eq!(payload["offer_probe"], "confirmed");
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn transient_navigation_context_error_retries_page_read() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    lock_state(&harness.state).transient_nav_errors = VecDeque::from([
+-        "Execution context was destroyed".to_owned(),
+-        "Cannot find context with specified id".to_owned(),
+-        "Inspected target navigated or closed".to_owned(),
+-    ]);
+-    let result = capture_single(
+-        &harness.discovery,
+-        &target(UsageProvider::OpenAiPlatform, "org-expected"),
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await;
+-    assert!(result.is_ok(), "{result:?}");
+-    assert!(
+-        lock_state(&harness.state)
+-            .page_reads
+-            .values()
+-            .any(|reads| *reads > 3)
+-    );
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn unrelated_protocol_error_does_not_retry_page_read() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    lock_state(&harness.state)
+-        .transient_nav_errors
+-        .push_back("unrelated protocol error".to_owned());
+-    assert!(matches!(
+-        capture_single(
+-            &harness.discovery,
+-            &target(UsageProvider::OpenAiPlatform, "org-expected"),
+-            AttachMode::Interactive,
+-            &test_clock(),
+-            &CancellationToken::new(),
+-        )
+-        .await,
+-        Err(BrowserCaptureError::Protocol(message)) if message == "unrelated protocol error"
+-    ));
+-    assert!(
+-        lock_state(&harness.state)
+-            .page_reads
+-            .values()
+-            .all(|reads| *reads == 1)
+-    );
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn openai_org_fallback_rejects_error_status_and_non_object_body() -> TestResult {
+-    for (status, body) in [
+-        (
+-            403,
+-            json!({
+-                "total_available": 20.0,
+-                "grants": {"data": [{"grant_amount": 20.0, "used_amount": 0.0, "expires_at": 1_900_000_000}]}
+-            }),
+-        ),
+-        (200, json!(["not", "an", "object"])),
+-    ] {
+-        let harness = Harness::start(Scenario::OpenAiOrgSwitch, vec![]).await?;
+-        {
+-            let mut state = lock_state(&harness.state);
+-            state.fetch_status = status;
+-            state.fetch_body = Some(body);
+-        }
+-        let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-        assert!(matches!(
+-            capture_single(
+-                &harness.discovery,
+-                &account,
+-                AttachMode::Interactive,
+-                &test_clock(),
+-                &CancellationToken::new(),
+-            )
+-            .await,
+-            Err(BrowserCaptureError::AuthRequired(_))
+-        ));
+-        assert_eq!(lock_state(&harness.state).fetch_expressions.len(), 1);
+-        harness.task.abort();
+-    }
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn google_cloud_stages_preserve_trial_while_credits_add_expiry() -> TestResult {
+-    let harness = Harness::start(Scenario::GoogleCloudStages, vec![]).await?;
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "012345-ABCDEF-678901");
+-    assert_eq!(payload["balance"]["available_minor"], 8000.0);
+-    assert!(payload["balance"]["expires_at"].as_i64().is_some());
+-    assert_eq!(payload["trial_active"], true);
+-    assert_eq!(payload["offer"]["kind"], "free-trial-upgrade");
+-    assert_eq!(harness.closed(), vec!["tab-1"]);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn google_cloud_network_metadata_survives_dom_balance_and_later_reading() -> TestResult {
+-    let harness = Harness::start(Scenario::GoogleCloudNetworkMetadata, vec![]).await?;
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["balance"]["label"], "Welcome credit");
+-    assert_eq!(payload["balance"]["expires_at"], 1_900_000_000);
+-    assert_eq!(payload["trial_active"], true);
+-    assert_eq!(payload["grants_verified"], true);
+-    assert_eq!(payload["offer"]["kind"], "free-trial-upgrade");
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn google_cloud_attach_survives_welcome_redirect_before_billing() -> TestResult {
+-    let harness = Harness::start(Scenario::GcpRedirectGrace, vec![]).await?;
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "012345-ABCDEF-678901");
+-    assert_eq!(payload["balance"]["available_minor"], 12500.0);
+-    assert!(payload["balance"]["expires_at"].as_i64().is_some());
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn capture_single_retries_sign_in_failure_in_other_browser_contexts() -> TestResult {
+-    let harness = Harness::start(
+-        Scenario::SignInFirstContext,
+-        vec![Some("profile-a".to_owned()), Some("profile-b".to_owned())],
+-    )
+-    .await?;
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    let result = capture_single(
+-        &harness.discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&result.payload)?;
+-    assert_eq!(payload["identity"], "012345-ABCDEF-678901");
+-    let created = harness.created();
+-    assert_eq!(created.len(), 2);
+-    assert_eq!(created[0]["browserContextId"], "profile-a");
+-    assert_eq!(created[1]["browserContextId"], "profile-b");
+-    assert_eq!(harness.closed(), vec!["tab-1", "tab-2"]);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn attach_falls_back_past_stale_port_file_to_live_browser() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
+-    let dead_port = dead_listener.local_addr()?.port();
+-    drop(dead_listener);
+-    let stale_port = harness.temp.path().join("DevToolsActivePort.stale");
+-    std::fs::write(
+-        &stale_port,
+-        format!("{dead_port}\n/devtools/browser/stale\n"),
+-    )?;
+-    std::fs::set_permissions(&stale_port, std::fs::Permissions::from_mode(0o600))?;
+-    let discovery = BrowserAttachDiscovery::default()
+-        .with_devtools_active_port(stale_port)
+-        .with_devtools_active_port(harness.active_port.clone());
+-    let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-    let output = capture_single(
+-        &discovery,
+-        &account,
+-        AttachMode::Interactive,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await?;
+-    let payload: Value = serde_json::from_slice(&output.payload)?;
+-    assert_eq!(payload["identity"], "org-expected");
+-    assert_eq!(harness.closed(), vec!["tab-1"]);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn attach_validates_port_file_permissions_path_and_root_detach() -> TestResult {
+-    let temp = TempDir::new()?;
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    for (filename, contents, mode) in [
+-        ("writable", "9222\n/devtools/browser/abc\n", 0o622),
+-        ("bad-path", "9222\n/not-devtools/abc?x=1\n", 0o600),
+-    ] {
+-        let path = temp.path().join(filename);
+-        std::fs::write(&path, contents)?;
+-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+-        let discovery = BrowserAttachDiscovery::default().with_devtools_active_port(path);
+-        assert!(matches!(
+-            capture_single(
+-                &discovery,
+-                &account,
+-                AttachMode::Interactive,
+-                &test_clock(),
+-                &CancellationToken::new(),
+-            )
+-            .await,
+-            Err(BrowserCaptureError::Protocol(_))
+-        ));
+-    }
+-
+-    let symlink_target = temp.path().join("port-real");
+-    std::fs::write(&symlink_target, "9222\n/devtools/browser/abc\n")?;
+-    std::fs::set_permissions(&symlink_target, std::fs::Permissions::from_mode(0o600))?;
+-    let symlink = temp.path().join("port-link");
+-    std::os::unix::fs::symlink(&symlink_target, &symlink)?;
+-    let discovery = BrowserAttachDiscovery::default().with_devtools_active_port(symlink);
+-    assert!(matches!(
+-        capture_single(
+-            &discovery,
+-            &account,
+-            AttachMode::Interactive,
+-            &test_clock(),
+-            &CancellationToken::new(),
+-        )
+-        .await,
+-        Err(BrowserCaptureError::Protocol(_))
+-    ));
+-
+-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+-    let port = listener.local_addr()?.port();
+-    let server = tokio::spawn(async move {
+-        let Ok((stream, _)) = listener.accept().await else {
+-            return;
+-        };
+-        let Ok(mut socket) = accept_async(stream).await else {
+-            return;
+-        };
+-        while let Some(Ok(Message::Text(text))) = socket.next().await {
+-            let Ok(request) = serde_json::from_str::<Value>(&text) else {
+-                continue;
+-            };
+-            let Some(id) = request["id"].as_u64() else {
+-                continue;
+-            };
+-            let result = match request["method"].as_str().unwrap_or_default() {
+-                "Target.getTargets" => json!({"targetInfos": []}),
+-                "Target.createTarget" => json!({"targetId": "detach-tab"}),
+-                "Target.attachToTarget" => json!({"sessionId": "detach-session"}),
+-                "Page.navigate" => json!({"frameId": "detach-frame"}),
+-                "Runtime.evaluate" => break,
+-                _ => json!({}),
+-            };
+-            if respond(&mut socket, id, result).await.is_none() {
+-                break;
+-            }
+-        }
+-    });
+-    let detach_port = temp.path().join("port-detach");
+-    std::fs::write(&detach_port, format!("{port}\n/devtools/browser/detach\n"))?;
+-    std::fs::set_permissions(&detach_port, std::fs::Permissions::from_mode(0o600))?;
+-    let discovery = BrowserAttachDiscovery::default().with_devtools_active_port(detach_port);
+-    assert!(matches!(
+-        capture_single(
+-            &discovery,
+-            &account,
+-            AttachMode::Interactive,
+-            &test_clock(),
+-            &CancellationToken::new(),
+-        )
+-        .await,
+-        Err(BrowserCaptureError::Protocol(_))
+-    ));
+-    server.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn same_second_browser_capture_and_refresh_succeeds() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    let temp = TempDir::new()?;
+-    let path = temp.path().join("usage/accounts.db");
+-    let vault = MemoryVault::shared();
+-    let mut registry = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
+-    let id = registry.add_browser_snapshot_account(
+-        UsageProvider::OpenAiPlatform,
+-        "Same second",
+-        "org-expected",
+-    )?;
+-    drop(registry);
+-    let service = OwnedLogin::new(
+-        path.clone(),
+-        ProviderEndpoints::real(),
+-        Arc::new(test_clock()),
+-        vault,
+-    )
+-    .with_browser_attach_discovery(harness.discovery.clone());
+-    let cancel = CancellationToken::new();
+-    service.capture_browser_account(id, None, &cancel).await?;
+-    service.capture_browser_account(id, None, &cancel).await?;
+-    let registry = AccountRegistry::with_vault(&path, MemoryVault::shared())?;
+-    let snapshot = registry
+-        .snapshots()?
+-        .into_iter()
+-        .find(|(account, _, _)| account.id == id)
+-        .and_then(|(_, _, snapshot)| snapshot)
+-        .ok_or("missing browser snapshot")?;
+-    assert_eq!(
+-        snapshot["resources"]["platformCredits"]["available"],
+-        1000.0
+-    );
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn superseded_batch_snapshot_is_ignored_without_failure() -> TestResult {
+-    let harness = Harness::start(Scenario::OpenAiDomHeadline, vec![]).await?;
+-    let temp = TempDir::new()?;
+-    let path = temp.path().join("usage/accounts.db");
+-    let clock = Arc::new(test_clock());
+-    clock.advance(Duration::from_secs(1000));
+-    let fetched_at = jackin_core::Clock::now(clock.as_ref()).0 + 1;
+-    let service = OwnedLogin::new(
+-        path.clone(),
+-        ProviderEndpoints::real(),
+-        clock,
+-        MemoryVault::shared(),
+-    )
+-    .with_browser_attach_discovery(harness.discovery.clone());
+-    let existing = json!({
+-        "identity": "org-expected",
+-        "resources": {
+-            "platformCredits": {
+-                "kind": "balance",
+-                "available": 5000.0,
+-                "unit": "usd",
+-                "exponent": 2
+-            }
+-        }
+-    });
+-    let persisted = existing.clone();
+-    let id = service
+-        .with_registry(move |mut db| {
+-            let id = db.add_browser_snapshot_account(
+-                UsageProvider::OpenAiPlatform,
+-                "Platform",
+-                "org-expected",
+-            )?;
+-            let version = db.version(id)?;
+-            db.put_snapshot(id, version, fetched_at, &persisted)?;
+-            Ok(id)
+-        })
+-        .await?;
+-    let account = service
+-        .open_registry()?
+-        .list()?
+-        .into_iter()
+-        .find(|account| account.id == id)
+-        .ok_or("missing browser account")?;
+-    let outcomes = service
+-        .refresh_browser_accounts(
+-            std::slice::from_ref(&account),
+-            RefreshTrigger::Manual,
+-            &CancellationToken::new(),
+-        )
+-        .await;
+-    assert!(matches!(outcomes.get(&id), Some(Ok(None))));
+-    let db = service.open_registry()?;
+-    assert!(db.failure(id)?.is_none());
+-    let (_, fetched, payload) = db
+-        .snapshots()?
+-        .into_iter()
+-        .find(|(row, _, _)| row.id == id)
+-        .ok_or("missing browser snapshot")?;
+-    assert_eq!(fetched, Some(fetched_at));
+-    assert_eq!(payload, Some(existing));
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn batch_uses_six_unique_open_contexts_and_falls_back_to_default_context() -> TestResult {
+-    let contexts = (0..8)
+-        .map(|index| Some(format!("context-{index}")))
+-        .collect();
+-    let harness = Harness::start(Scenario::SignedOut, contexts).await?;
+-    let account = target(UsageProvider::OpenAiPlatform, "org-expected");
+-    let outcomes = capture_batch(
+-        &harness.discovery,
+-        std::slice::from_ref(&account),
+-        AttachMode::Opportunistic,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await;
+-    assert!(matches!(
+-        outcomes.get(&account.account_id),
+-        Some(BrowserBatchOutcome::Skipped(
+-            jackin_usage::SkipReason::BrowserSignInRequired
+-        ))
+-    ));
+-    let created = harness.created();
+-    assert_eq!(created.len(), 6);
+-    let contexts: Vec<_> = created
+-        .iter()
+-        .filter_map(|params| params["browserContextId"].as_str())
+-        .collect();
+-    assert_eq!(
+-        contexts,
+-        vec![
+-            "context-0",
+-            "context-1",
+-            "context-2",
+-            "context-3",
+-            "context-4",
+-            "context-5"
+-        ]
+-    );
+-    assert!(created.iter().all(|params| params["background"] == true));
+-    assert_eq!(harness.closed().len(), 6);
+-    harness.task.abort();
+-
+-    let fallback = Harness::start(Scenario::SignedOut, vec![None, None]).await?;
+-    let outcomes = capture_batch(
+-        &fallback.discovery,
+-        std::slice::from_ref(&account),
+-        AttachMode::Opportunistic,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await;
+-    assert!(matches!(
+-        outcomes.get(&account.account_id),
+-        Some(BrowserBatchOutcome::Skipped(
+-            jackin_usage::SkipReason::BrowserSignInRequired
+-        ))
+-    ));
+-    assert_eq!(fallback.created().len(), 1);
+-    assert!(fallback.created()[0].get("browserContextId").is_none());
+-    fallback.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn signed_out_refresh_is_skipped_without_recording_a_failure() -> TestResult {
+-    let harness = Harness::start(Scenario::SignedOut, vec![None]).await?;
+-    let temp = TempDir::new()?;
+-    let path = temp.path().join("usage/accounts.db");
+-    let mut registry = AccountRegistry::with_vault(&path, MemoryVault::shared())?;
+-    let id = registry.add_browser_snapshot_account(
+-        UsageProvider::OpenAiPlatform,
+-        "Platform",
+-        "org-expected",
+-    )?;
+-    let service = OwnedLogin::new(
+-        path.clone(),
+-        ProviderEndpoints::real(),
+-        Arc::new(FakeClock::new()),
+-        MemoryVault::shared(),
+-    )
+-    .with_browser_attach_discovery(harness.discovery.clone());
+-    let account = registry
+-        .list()?
+-        .into_iter()
+-        .find(|account| account.id == id)
+-        .ok_or("missing browser account")?;
+-    let outcomes = service
+-        .refresh_browser_accounts(
+-            std::slice::from_ref(&account),
+-            RefreshTrigger::Manual,
+-            &CancellationToken::new(),
+-        )
+-        .await;
+-    assert!(matches!(
+-        outcomes.get(&id),
+-        Some(Ok(Some(jackin_usage::SkipReason::BrowserSignInRequired)))
+-    ));
+-    assert!(registry.failure(id)?.is_none());
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn cancelled_batch_closes_the_created_tab_without_closing_chrome() -> TestResult {
+-    let harness = Harness::start(Scenario::Waiting, vec![]).await?;
+-    let created_notify = Arc::new(Notify::new());
+-    lock_state(&harness.state).created_notify = Some(Arc::clone(&created_notify));
+-    let cancel = CancellationToken::new();
+-    let task = tokio::spawn({
+-        let discovery = harness.discovery.clone();
+-        let cancel = cancel.clone();
+-        async move {
+-            capture_single(
+-                &discovery,
+-                &target(UsageProvider::OpenAiPlatform, "org-expected"),
+-                AttachMode::Interactive,
+-                &test_clock(),
+-                &cancel,
+-            )
+-            .await
+-        }
+-    });
+-    created_notify.notified().await;
+-    cancel.cancel();
+-    assert!(matches!(task.await?, Err(BrowserCaptureError::Cancelled)));
+-    assert_eq!(harness.closed(), vec!["tab-1"]);
+-    assert_eq!(lock_state(&harness.state).browser_close_calls, 0);
+-    harness.task.abort();
+-    Ok(())
+-}
+-
+-#[tokio::test]
+-async fn refused_devtools_connection_is_a_browser_not_connected_skip() -> TestResult {
+-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+-    let port = listener.local_addr()?.port();
+-    drop(listener);
+-    let temp = TempDir::new()?;
+-    let active_port = temp.path().join("DevToolsActivePort");
+-    std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
+-    std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
+-    let discovery = BrowserAttachDiscovery::default().with_devtools_active_port(active_port);
+-    let account = target(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901");
+-    let outcomes = capture_batch(
+-        &discovery,
+-        std::slice::from_ref(&account),
+-        AttachMode::Opportunistic,
+-        &test_clock(),
+-        &CancellationToken::new(),
+-    )
+-    .await;
+-    assert!(matches!(
+-        outcomes.get(&account.account_id),
+-        Some(BrowserBatchOutcome::Skipped(
+-            jackin_usage::SkipReason::BrowserNotConnected
+-        ))
+-    ));
+-    Ok(())
+-}
+-
+ mod restored_extraction_regressions {
+     use std::error::Error;
+ 
+diff --git a/crates/usage/jackin-usage/tests/browser_snapshot.rs b/crates/usage/jackin-usage/tests/browser_snapshot.rs
+index f3aa9e63..2e1e8380 100644
+--- a/crates/usage/jackin-usage/tests/browser_snapshot.rs
++++ b/crates/usage/jackin-usage/tests/browser_snapshot.rs
+@@ -12,7 +12,6 @@ use jackin_usage::ProviderEndpoints;
+ use jackin_usage::accounts::{
+     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
+ };
+-use jackin_usage::browser_capture::BrowserAttachDiscovery;
+ use jackin_usage::onboarding::OwnedLogin;
+ use jackin_usage::onboarding::RefreshTrigger;
+ use jackin_usage::view::{self, Attention, Note, Unit, ViewFilter};
+@@ -558,15 +557,7 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
+ -> Result<()> {
+     let temp = tempfile::tempdir()?;
+     let path = temp.path().join("usage/accounts.db");
+-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+-    let port = listener.local_addr()?.port();
+-    drop(listener);
+-    let active_port = temp.path().join("DevToolsActivePort");
+-    std::fs::write(&active_port, format!("{port}\n/devtools/browser\n"))?;
+-    std::fs::set_permissions(&active_port, std::fs::Permissions::from_mode(0o600))?;
+-    let service = login(&path).with_browser_attach_discovery(
+-        BrowserAttachDiscovery::default().with_devtools_active_port(active_port),
+-    );
++    let service = login(&path);
+     let id = register_browser_snapshot(
+         &service,
+         UsageProvider::GoogleCloudBilling,
+@@ -968,7 +959,6 @@ async fn claude_capture_import_waits_for_the_account_lease() -> Result<()> {
+     let id = seed_claude(&path)?;
+     let service = login(&path);
+     let lock_path = temp.path().join("usage").join(format!("renew-{id}.lock"));
+-    use std::os::unix::fs::PermissionsExt;
+     let lock_file = std::fs::File::create(&lock_path)?;
+     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
+     lock_file.lock()?;
+diff --git a/docs/usage/cli.md b/docs/usage/cli.md
+index 42a93947..c29d409b 100644
+--- a/docs/usage/cli.md
++++ b/docs/usage/cli.md
+@@ -116,19 +116,26 @@ Claude                                                                2 accounts
+       Limit resets   3 ready · next expires 11 Dec
+ ```
+ 
+-`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Active refresh contacts providers that support polling and batches browser-capture accounts through the connected Chrome remote debugging session. Missing Chrome, signed-out browser profiles and scheduled browser refreshes are skipped without writing refresh failures. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates connected accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
++`usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Manual refresh contacts providers that support polling and batches browser-capture accounts through the Jackin browser extension bridge. Jackin skips browser capture when the extension is disconnected, the provider requires sign-in, or a refresh runs on a schedule. These skips leave the last refresh status intact. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates polling accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
+ 
+ ## Capture browser usage
+ 
+-Open Chrome's remote debugging settings at `chrome://inspect/#remote-debugging` and enable remote debugging. Keep Chrome running with the billing account signed in, then capture an OpenAI Platform or Google Cloud Billing account:
++Build the Jackin MV3 browser extension from the repository root.
+ 
+-Disable remote debugging again after the capture finishes.
++```sh
++(cd extensions/jackin-usage && bun run build)
++```
++
++Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**. Choose `extensions/jackin-usage/dist`, copy the extension ID Chrome displays, and register it with `jackin usage browser-bridge install --extension-id <id>`. Reload the extension after registration and keep Chrome open with the provider account signed in.
++
++Refresh all connected accounts or capture one OpenAI Platform or Google Cloud Billing account by its stable ID.
+ 
+ ```sh
++jackin usage refresh
+ jackin usage capture "$account_id"
+ ```
+ 
+-The command attaches to the running Chrome browser and captures a snapshot. To import a saved browser-capture payload, pipe its JSON to the same command. Claude prepaid-credit captures use this stdin import path.
++To import a saved browser-capture payload, pipe its JSON to `jackin usage capture`. Claude prepaid-credit captures use this stdin import path.
+ 
+ ```sh
+ cat capture.json | jackin usage capture "$account_id"
+diff --git a/docs/usage/terminal-walkthrough.md b/docs/usage/terminal-walkthrough.md
+index f3d27b9d..81858b80 100644
+--- a/docs/usage/terminal-walkthrough.md
++++ b/docs/usage/terminal-walkthrough.md
+@@ -21,7 +21,7 @@ To check your Ultra subscription, open the saved Antigravity account. Compare **
+ 
+ A fresh installation opens **Priority**. Under **All Usage**, scroll with the arrow keys or **PgUp/PgDn**. An account with several metrics opens a chooser. A single reading opens directly. For a combined metric, choose a member to inspect its account.
+ 
+-Use **Refresh** on the usage board to read providers that support manual refresh, including a direct Antigravity account, while Antigravity is closed. The console checks polling providers every five minutes while it runs. Manual browser-capture accounts (`openai-platform`, `google-cloud-billing`) have a 24-hour freshness window and are updated via `jackin usage capture <id>` in the CLI rather than active refresh. A failed refresh keeps the previous reading and shows its age and the error.
++Use **Refresh** on the usage board to read providers that support manual refresh, including a direct Antigravity account, while Antigravity is closed. The console checks polling providers every five minutes while it runs. Browser-capture accounts (`openai-platform`, `google-cloud-billing`) have a 24-hour freshness window. Use **Refresh** or run `jackin usage capture <id>` while the Jackin browser extension is connected. A failed refresh keeps the previous reading and shows its age and the error. [Set up the browser extension](cli.md#capture-browser-usage)
+ 
+ Open **Actions…** for settings and sharing. Settings control warning thresholds, reset and pace displays, alerts, grouping and name concealment. **Copy report** exports a redacted dashboard. Hidden metrics can be restored through **Undo hide** or the hidden-metric settings.
+ 

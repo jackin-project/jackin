@@ -1,0 +1,10 @@
+   Compiling jackin v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin)
+    Finished `test` profile [unoptimized] target(s) in 16.38s
+────────────
+ Nextest run ID d1c8199d-2db1-49df-a670-f3219efad747 with nextest profile: default
+    Starting 1 test across 1 binary (7 tests skipped)
+        PASS [   2.461s] (1/1) jackin::process capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports
+────────────
+     Summary [   2.463s] 1 test run: 1 passed, 7 skipped
+mbx[cache]: 0 hits, 1 misses, 2 not looked up, 3 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.7 TiB in every checkout, 1.7 TiB on disk. arithmetic declined to comment.

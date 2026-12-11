@@ -1,0 +1,29 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+
+src/background.test.ts:
+297 |     const slotCapture = worker.waitFor("capture", "saturate");
+298 |     admit.resolve();
+299 |     await slotCapture;
+300 |     const next = await worker.waitFor("capture");
+301 |     try {
+302 |       expect(next.identity).toBe("org-Manual");
+                                  ^
+error: expect(received).toBe(expected)
+
+Expected: "org-Manual"
+Received: "org-Passive"
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/priority/src/background.test.ts:302:29)
+      at async withWorker (/private/tmp/jackin-bun-witness-31zf5tno/priority/src/background.test.ts:63:11)
+      at async <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/priority/src/background.test.ts:275:9)
+(fail) manual targets take the next available slot and canceled work cannot publish [14.78ms]
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 13 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 3 files. [24.00ms]

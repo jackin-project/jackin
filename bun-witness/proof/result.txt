@@ -1,0 +1,37 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+
+src/background.test.ts:
+234 |     worker.hint(googlePage, [get, post], "wrong-document");
+235 |     worker.hint(googlePage, [
+236 |       { ...post, requestBody: JSON.stringify({ name: `billingAccounts/${account}`, pageSize: 45 }) },
+237 |       { ...post, url: googlePost.replace("/v1/", "/untrusted/v1/") },
+238 |     ]);
+239 |     expect((await worker.refresh("unobserved", [googleTarget])).results[0]).toEqual({
+                                                                                  ^
+error: expect(received).toEqual(expected)
+
+  {
+    "account_id": "google",
+-   "code": "capture_unavailable",
+    "message": null,
+-   "status": "error",
++   "status": "captured",
+  }
+
+- Expected  - 2
++ Received  + 1
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/proof/src/background.test.ts:239:77)
+      at async withWorker (/private/tmp/jackin-bun-witness-31zf5tno/proof/src/background.test.ts:63:11)
+      at async <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/proof/src/background.test.ts:220:9)
+(fail) Google persists only observed document and account recipes and clears absent cached headers [14.91ms]
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 13 filtered out
+ 1 fail
+ 9 expect() calls
+Ran 1 test across 3 files. [26.00ms]

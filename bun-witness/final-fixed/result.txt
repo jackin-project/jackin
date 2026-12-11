@@ -1,0 +1,27 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+(pass) allowlists provider billing and authentication endpoints [1.15ms]
+(pass) captures only relevant provider pages and normalizes validated identities [0.20ms]
+(pass) serializes only approved recipe fields with an account-bound read URL [0.47ms]
+(pass) permits only read RPCs with a validated billing request body [0.31ms]
+(pass) projects only typed OpenAI grant and offer fields into the URL-only millisecond capture [0.89ms]
+(pass) projects Google credits only from account-bound reads with explicit availability [0.62ms]
+(pass) acknowledges a version-only handshake and bounds refresh targets [0.58ms]
+
+src/background.test.ts:
+(pass) OpenAI renews once after grants 401 and binds the cached bearer to current cookies [7.63ms]
+(pass) a cookie change cancels a replay before it can publish the previous session [3.18ms]
+(pass) OpenAI retries default organization discovery after a 401 from /v1/me [3.79ms]
+(pass) Google persists only observed document and account recipes and clears absent cached headers [5.04ms]
+(pass) manual targets take the next available slot and canceled work cannot publish [4.64ms]
+
+src/sapisidhash.test.ts:
+(pass) hashes the timestamp, cookie and origin deterministically [0.12ms]
+(pass) adds each supplied variant in Google header order [0.08ms]
+(pass) uses the third-party cookie as the base when SAPISID is absent [0.07ms]
+
+ 15 pass
+ 0 fail
+ 123 expect() calls
+Ran 15 tests across 3 files. [37.00ms]

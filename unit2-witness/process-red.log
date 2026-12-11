@@ -1,0 +1,76 @@
+   Compiling tokio v1.54.1
+   Compiling tokio-util v0.7.20
+   Compiling tokio-rustls v0.26.6
+   Compiling h2 v0.4.20
+   Compiling tower v0.5.3
+   Compiling hyper v1.12.0
+   Compiling tower-http v0.6.11
+   Compiling axum v0.8.9
+   Compiling tokio-stream v0.1.19
+   Compiling hyper-util v0.1.21
+   Compiling hyper-rustls v0.27.10
+   Compiling hyper-timeout v0.5.2
+   Compiling tonic v0.14.9
+   Compiling jackin-core v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-core)
+   Compiling reqwest v0.13.5
+   Compiling reqwest v0.12.28
+   Compiling tokio-tungstenite v0.26.2
+   Compiling russh-util v0.52.0
+   Compiling jackin v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin)
+   Compiling russh v0.65.1
+   Compiling jackin-image v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-image)
+   Compiling tonic-types v0.14.9
+   Compiling openshell-extension-core v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling tonic-prost v0.14.9
+   Compiling openshell-crypto v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling oauth2 v5.0.0
+   Compiling jackin-usage-provider-core v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-core)
+   Compiling jackin-usage-provider-opencode v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-opencode)
+   Compiling jackin-usage-provider-cursor v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-cursor)
+   Compiling jackin-usage-provider-mimo v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-mimo)
+   Compiling jackin-usage-provider-openrouter v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-openrouter)
+   Compiling jackin-usage-provider-claude v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-claude)
+   Compiling jackin-usage-provider-grok v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-grok)
+   Compiling jackin-usage-provider-minimax v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-minimax)
+   Compiling jackin-usage-provider-zai v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-zai)
+   Compiling jackin-usage-provider-codex v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-codex)
+   Compiling jackin-usage-provider-kimi v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage-provider-kimi)
+   Compiling openshell-core v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling jackin-usage v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage)
+   Compiling openshell-policy v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling openshell-sdk v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling openshell-providers v0.0.0 (https://github.com/NVIDIA/OpenShell?tag=v0.1.7#5d25211b)
+   Compiling jackin-openshell v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-openshell)
+   Compiling jackin-session v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-session)
+   Compiling jackin-tui v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-tui)
+   Compiling jackin-testkit v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-testkit)
+    Finished `test` profile [unoptimized] target(s) in 1m 08s
+────────────
+ Nextest run ID 4551a888-ab07-4e7c-924b-d74a6c2dd54b with nextest profile: default
+    Starting 1 test across 1 binary (7 tests skipped)
+        FAIL [   2.178s] (1/1) jackin::process capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports
+  stdout ───
+
+    running 1 test
+    test capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports ... FAILED
+
+    failures:
+
+    failures:
+        capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 2.16s
+
+  stderr ───
+
+    thread 'capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports' (453712176) panicked at crates/jackin/tests/process/capture.rs:93:13:
+    empty input recorded a failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure
+────────────
+     Summary [   2.179s] 1 test run: 0 passed, 1 failed, 7 skipped
+        FAIL [   2.178s] (1/1) jackin::process capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports
+error: test run failed
+mbx[cache]: 38 hits, 12 misses; 0 B downloaded, 0 B uploaded, 360.1 MiB stored locally
+mbx[savings]: 1.7 TiB shared among checkouts that each believe they are an only child.

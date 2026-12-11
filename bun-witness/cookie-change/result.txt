@@ -1,0 +1,37 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+
+src/background.test.ts:
+208 |     const stale = worker.refresh("stale", [openAiTarget]);
+209 |     await inFlight.promise;
+210 |     cookie = "second";
+211 |     worker.onCookieChanged.emit({ cookie: { name: "cookie", value: cookie, domain: "platform.openai.com", path: "/" } });
+212 |     release.resolve();
+213 |     expect((await stale).results[0]).toEqual({
+                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "account_id": "openai",
+-   "code": "capture_unavailable",
++   "code": "network",
+    "message": null,
+    "status": "error",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/cookie-change/src/background.test.ts:213:38)
+      at async withWorker (/private/tmp/jackin-bun-witness-31zf5tno/cookie-change/src/background.test.ts:63:11)
+      at async <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/cookie-change/src/background.test.ts:196:9)
+(fail) a cookie change cancels a replay before it can publish the previous session [11.20ms]
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 14 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 3 files. [20.00ms]

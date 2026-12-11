@@ -1,0 +1,29 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+
+src/background.test.ts:
+167 |       : Response.json({}, { status: 401 });
+168 |   }, async (worker) => {
+169 |     expect((await worker.refresh("seed", [openAiTarget])).results[0]?.status).toBe("captured");
+170 |     token = "renewed";
+171 |     accepted = "renewed";
+172 |     expect((await worker.refresh("renew", [openAiTarget])).results[0]?.status).toBe("captured");
+                                                                                     ^
+error: expect(received).toBe(expected)
+
+Expected: "captured"
+Received: "not_signed_in"
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/renewal/src/background.test.ts:172:80)
+      at async withWorker (/private/tmp/jackin-bun-witness-31zf5tno/renewal/src/background.test.ts:63:11)
+      at async <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/renewal/src/background.test.ts:161:9)
+(fail) OpenAI renews once after grants 401 and binds the cached bearer to current cookies [14.29ms]
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 13 filtered out
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 3 files. [33.00ms]

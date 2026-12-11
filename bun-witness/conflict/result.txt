@@ -1,0 +1,33 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+164 |   });
+165 |   expect(JSON.stringify(reply)).not.toContain("discard-this-marker");
+166 |   expect(project({ amount: remainingAmount })).toBeNull();
+167 |   expect(project({ remainingAmount }, url.replace("GetCredits", "ListTransactions"))).toBeNull();
+168 |   expect(project({ remainingAmount }, url.replace("/v1/", "/arbitrary/v1/"))).toBeNull();
+169 |   expect(project({ remainingAmount, credits: [{ billingAccountId: other }] })).toBeNull();
+                                                                                     ^
+error: expect(received).toBeNull()
+
+Received: {
+  url: "https://cloudbilling.clients6.google.com/v1/CloudBilling/GetCredits",
+  status: 200,
+  request_method: "POST",
+  request_org_header: null,
+  request_billing_account_id: "012345-ABCDEF-678901",
+  body: "{\"billingAccountIds\":[],\"remainingAmount\":{\"currencyCode\":\"USD\",\"units\":30,\"nanos\":500000000}}",
+}
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/conflict/src/protocol.test.ts:169:80)
+(fail) projects Google credits only from account-bound reads with explicit availability [2.60ms]
+
+src/background.test.ts:
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 13 filtered out
+ 1 fail
+ 8 expect() calls
+Ran 1 test across 3 files. [19.00ms]

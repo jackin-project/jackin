@@ -1,0 +1,29 @@
+bun test v1.4.4 (38afee6c8)
+
+src/protocol.test.ts:
+
+src/background.test.ts:
+305 |       worker.native.emit({ type: "cancel", request_id: "saturate" });
+306 |       blocked.resolve();
+307 |     }
+308 |     expect((await worker.refresh("after-cancel", [openAiTarget])).results[0]?.status).toBe("captured");
+309 |     await passive;
+310 |     expect(worker.messages.filter((message) => message.type === "capture" && message.request_id === "saturate")).toHaveLength(1);
+                                                                                                                       ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 4
+
+      at <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/cancel/src/background.test.ts:310:114)
+      at async withWorker (/private/tmp/jackin-bun-witness-31zf5tno/cancel/src/background.test.ts:63:11)
+      at async <anonymous> (/private/tmp/jackin-bun-witness-31zf5tno/cancel/src/background.test.ts:275:9)
+(fail) manual targets take the next available slot and canceled work cannot publish [13.03ms]
+
+src/sapisidhash.test.ts:
+
+ 0 pass
+ 13 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 3 files. [23.00ms]

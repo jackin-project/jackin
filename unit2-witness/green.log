@@ -1,0 +1,21 @@
+   Compiling jackin-usage v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/usage/jackin-usage)
+   Compiling jackin-tui v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-tui)
+   Compiling jackin-testkit v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin-testkit)
+   Compiling jackin v0.1.0 (/private/tmp/jackin-unit2-witness.PxuOJT/source/crates/jackin)
+    Finished `test` profile [unoptimized] target(s) in 1m 12s
+────────────
+ Nextest run ID bad74207-d5fc-453d-984d-8e942a6cd399 with nextest profile: default
+    Starting 9 tests across 3 binaries (315 tests skipped)
+        PASS [   0.049s] (1/9) jackin-usage::browser_snapshot browser_refresh_skips_availability_without_failures_and_scheduled_capture_is_on_demand
+        PASS [   0.049s] (2/9) jackin::cli help::browser_bridge_help_and_install_errors_are_actionable
+        PASS [   0.061s] (3/9) jackin::cli usage_capture::browser_account_connect_rejects_invalid_identity
+        PASS [   0.064s] (4/9) jackin::cli antigravity_refresh::refresh_compacts_redundant_provider_prefix_in_text_output
+        PASS [   0.073s] (5/9) jackin::cli usage_ls::ls_shows_browser_capture_flag_and_refresh_guidance
+        PASS [   0.074s] (6/9) jackin::cli antigravity_refresh::refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text
+        PASS [   1.643s] (7/9) jackin::cli antigravity_refresh::manual_refresh_saves_connected_browser_accounts_and_skips_signed_out_accounts
+        PASS [   1.646s] (8/9) jackin::cli usage_capture::usage_capture_through_connected_extension_saves_snapshot_and_guides_sign_in
+        PASS [   1.736s] (9/9) jackin::process capture::piped_stdin_capture_imports_json_and_guides_claude_payload_imports
+────────────
+     Summary [   1.737s] 9 tests run: 9 passed, 315 skipped
+mbx[cache]: 0 hits, 1 misses, 7 not looked up, 8 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: has saved 6d 5h across 20801 builds. this line is the only thanks it needs.
