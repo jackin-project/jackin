@@ -1023,13 +1023,14 @@ function disallowedComments(name: string, source: string): CommentHit[] {
 }
 
 describe("comment scanner", () => {
+  const SPDX_LINE = `SPDX-${"License-Identifier"}: Apache-2.0`;
   const count = (name: string, source: string) => disallowedComments(name, source).length;
 
   test("finds trailing, block and line comments of TypeScript and ignores lookalikes in literals", () => {
     expect(count("a.ts", "const a = 1; // note")).toBe(1);
     expect(count("a.ts", "x = a / b; // c")).toBe(1);
     expect(count("a.ts", "/* one */ const a = 1;")).toBe(1);
-    expect(count("a.ts", "// SPDX-License-Identifier: Apache-2.0")).toBe(0);
+    expect(count("a.ts", `// ${SPDX_LINE}`)).toBe(0);
     expect(count("a.ts", 'const u = "http://x"; const v = \'// not\';')).toBe(0);
     expect(count("a.ts", "const t = `//${1 + 1}//`;")).toBe(0);
     expect(count("a.ts", "const t = `a${`b${\"//\"}`}c`; // real")).toBe(1);
@@ -1038,7 +1039,7 @@ describe("comment scanner", () => {
   });
 
   test("finds shell comments after code and ignores # in quotes, $# and ${#x}", () => {
-    expect(count("a.sh", "#!/bin/sh\n# SPDX-License-Identifier: Apache-2.0\nset -eu\n")).toBe(0);
+    expect(count("a.sh", `#!/bin/sh\n# ${SPDX_LINE}\nset -eu\n`)).toBe(0);
     expect(count("a.sh", "echo hi # note")).toBe(1);
     expect(count("a.sh", "echo \"a # b\" 'c # d' $# ${#x} \"$(echo '#')\"")).toBe(0);
     expect(count("a.sh", "if true; then # note\n  :\nfi")).toBe(1);
