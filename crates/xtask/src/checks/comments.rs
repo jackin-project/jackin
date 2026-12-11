@@ -3,7 +3,7 @@
 
 use super::Check;
 use crate::ci::CiStep;
-use crate::lex::{Cursor, lex_rust};
+use crate::lex::{Cursor, Lexed, lex_rust, lex_swift};
 use crate::repo::{FileKind, Repo};
 use crate::violation::{Violation, sorted};
 
@@ -21,12 +21,38 @@ impl Check for CommentsCheck {
             if file.is_third_party_source() || file.is_generated() {
                 continue;
             }
-            let found = match file.kind() {
-                FileKind::Rust => rust_comments(file.text()),
-                FileKind::Toml => toml_comments(file.text()),
-                FileKind::Shell => shell_comments(file.text()),
-                FileKind::Dockerfile => dockerfile_comments(file.text()),
+            if file.kind() == FileKind::UnsupportedShebang {
+                violations.push(Violation::at_line(
+                    self.step(),
+                    file.path(),
+                    1,
+                    if file.path().extension().is_some_and(|ext| ext == "sh") {
+                        UNSUPPORTED_SH_SHEBANG_MESSAGE
+                    } else {
+                        UNSUPPORTED_SHEBANG_MESSAGE
+                    },
+                ));
+            }
+            let (found, uncertain, bare_slash) = match file.kind() {
+                FileKind::Rust => lexed_comments(lex_rust(file.text())),
+                FileKind::Swift => lexed_comments(lex_swift(file.text())),
+                FileKind::Toml => (toml_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::Shell => (shell_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::Dockerfile => (dockerfile_comments(file.text()), Vec::new(), Vec::new()),
+                FileKind::UnsupportedShebang => (Vec::new(), Vec::new(), Vec::new()),
             };
+            let swift_shebang = file.kind() == FileKind::Swift && file.text().starts_with("#!");
+            violations.extend(uncertain.into_iter().map(|line| {
+                let message = if swift_shebang && line == 1 {
+                    SWIFT_SHEBANG_MESSAGE
+                } else {
+                    UNCERTAIN_MESSAGE
+                };
+                Violation::at_line(self.step(), file.path(), line, message)
+            }));
+            violations.extend(bare_slash.into_iter().map(|line| {
+                Violation::at_line(self.step(), file.path(), line, BARE_SLASH_MESSAGE)
+            }));
             let mut next_directive = 1;
             for comment in found {
                 if !is_allowed(file.kind(), &comment, &mut next_directive) {
@@ -43,7 +69,23 @@ impl Check for CommentsCheck {
     }
 }
 
-const SPDX_TAGS: [&str; 2] = ["SPDX-FileCopyrightText:", "SPDX-License-Identifier:"];
+const UNCERTAIN_MESSAGE: &str =
+    "cannot lex Swift with certainty; rewrite the line so no comment can hide on it (D17)";
+
+const SWIFT_SHEBANG_MESSAGE: &str = "Swift files carry no shebang: delete line 1";
+
+const BARE_SLASH_MESSAGE: &str =
+    "Swift: put spaces around / (division) or write a regex literal as #/…/#";
+
+const UNSUPPORTED_SHEBANG_MESSAGE: &str = "unsupported shebang: give the file a known extension";
+
+const UNSUPPORTED_SH_SHEBANG_MESSAGE: &str =
+    "unsupported shebang: use one of the six allowed shell shebangs or delete line 1";
+
+const COPYRIGHT_HOLDERS: [&str; 2] = ["Alexey Zhokhov", "Robin Ebers"];
+
+const LICENSE_TAG: &str = concat!("SPDX-License", "-Identifier:");
+const COPYRIGHT_TAG: &str = "SPDX-FileCopyrightText:";
 
 struct Found {
     line: u32,
@@ -63,20 +105,105 @@ fn is_allowed(kind: FileKind, comment: &Found, next_directive: &mut u32) -> bool
                 header
             }
         }
-        FileKind::Rust | FileKind::Toml => header,
+        FileKind::Rust | FileKind::Swift | FileKind::Toml => header,
+        FileKind::UnsupportedShebang => false,
     }
 }
 
 fn is_spdx_header(kind: FileKind, text: &str) -> bool {
-    let marker = if kind == FileKind::Rust { "//" } else { "#" };
+    let (marker, strict) = if matches!(kind, FileKind::Rust | FileKind::Swift) {
+        ("//", true)
+    } else {
+        ("#", false)
+    };
     let Some(body) = text.strip_prefix(marker) else {
         return false;
     };
-    SPDX_TAGS.iter().any(|tag| {
-        body.trim_start()
-            .strip_prefix(tag)
-            .is_some_and(|value| !value.trim().is_empty())
-    })
+    let body = body.trim_start();
+    if let Some(value) = body.strip_prefix(LICENSE_TAG) {
+        let value = value.trim();
+        !value.is_empty() && (!strict || is_license_expression(value))
+    } else if let Some(value) = body.strip_prefix(COPYRIGHT_TAG) {
+        let value = value.trim();
+        !value.is_empty()
+            && match kind {
+                FileKind::Swift => is_swift_copyright(value),
+                FileKind::Rust => is_plain_copyright(value),
+                _ => true,
+            }
+    } else {
+        false
+    }
+}
+
+fn is_swift_copyright(value: &str) -> bool {
+    let Some((years, holder)) = value.split_once(' ') else {
+        return false;
+    };
+    let is_year = |year: &str| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit());
+    let years_ok = match years.split_once('-') {
+        Some((from, to)) => is_year(from) && is_year(to),
+        None => is_year(years),
+    };
+    years_ok && COPYRIGHT_HOLDERS.contains(&holder)
+}
+
+fn is_plain_copyright(value: &str) -> bool {
+    !value.contains("/*")
+        && value
+            .match_indices("//")
+            .all(|(at, _)| value[..at].ends_with(':'))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Operand,
+    Operator,
+    Exception,
+}
+
+fn is_license_id(word: &str) -> bool {
+    !word.is_empty()
+        && !matches!(word, "AND" | "OR" | "WITH")
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+fn is_license_expression(value: &str) -> bool {
+    let mut expect = Expect::Operand;
+    let mut depth = 0usize;
+    for segment in value.split(' ') {
+        let word = segment.trim_start_matches('(');
+        let core = word.trim_end_matches(')');
+        let opens = segment.len() - word.len();
+        let closes = word.len() - core.len();
+        let tokens = std::iter::repeat_n("(", opens)
+            .chain((!core.is_empty()).then_some(core))
+            .chain(std::iter::repeat_n(")", closes));
+        let mut seen = false;
+        for token in tokens {
+            seen = true;
+            expect = match (expect, token) {
+                (Expect::Operand, "(") => {
+                    depth += 1;
+                    Expect::Operand
+                }
+                (Expect::Operator, ")") if depth > 0 => {
+                    depth -= 1;
+                    Expect::Operator
+                }
+                (Expect::Operator, "AND" | "OR") => Expect::Operand,
+                (Expect::Operator, "WITH") => Expect::Exception,
+                (Expect::Operand | Expect::Exception, id) if is_license_id(id) => Expect::Operator,
+                _ => return false,
+            };
+        }
+        if !seen {
+            return false;
+        }
+    }
+    depth == 0 && expect == Expect::Operator
 }
 
 fn is_directive(text: &str) -> bool {
@@ -87,8 +214,8 @@ fn is_directive(text: &str) -> bool {
     })
 }
 
-fn rust_comments(text: &str) -> Vec<Found> {
-    lex_rust(text)
+fn lexed_comments(lexed: Lexed) -> (Vec<Found>, Vec<u32>, Vec<u32>) {
+    let found = lexed
         .comments
         .into_iter()
         .map(|comment| Found {
@@ -96,7 +223,8 @@ fn rust_comments(text: &str) -> Vec<Found> {
             text: comment.text,
             after_content: comment.tokens_before > 0,
         })
-        .collect()
+        .collect();
+    (found, lexed.uncertain, lexed.bare_slash)
 }
 
 fn hash_comment(cursor: &mut Cursor, after_content: bool) -> Found {

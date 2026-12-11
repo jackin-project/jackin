@@ -10,6 +10,7 @@ mod priority;
 mod render;
 mod resets;
 mod rows;
+mod schedule;
 mod width;
 
 use std::error::Error;

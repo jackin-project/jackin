@@ -645,12 +645,16 @@ Usage: jackin usage [OPTIONS] [COMMAND]
 
 Commands:
   antigravity-statusline  Receive quota updates from the signed-in Antigravity CLI status line
+  browser-bridge          Connect the Jackin usage browser extension
   providers               List usage providers, connection counts and tracking availability
   proxy                   Set the usage proxy interactively, or disable it
   host                    Read usage for execution-account credential sources on this host
+  local                   Discover local agent profiles and summarize their read-only usage
   share                   Print a redacted usage report for sharing
   snapshot                Read saved usage without accessing providers or credentials
+  plan                    Show a time-ordered spend schedule for each account
   details                 Show saved account limits, reset inventory and usage history
+  capture                 Capture or import a browser snapshot for a usage account
   refresh                 Refresh connected accounts from their providers
   redeem                  Confirm and spend one available reset from the account's saved inventory
   help                    Print this message or the help of the given subcommand(s)
@@ -671,6 +675,37 @@ Usage: jackin usage antigravity-statusline [OPTIONS]
 Options:
       --database <PATH>    Receive the report in the Jackin database used for enrollment
       --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin usage browser-bridge
+
+```text
+Connect the Jackin usage browser extension
+
+Usage: jackin usage browser-bridge [OPTIONS] [COMMAND]
+
+Commands:
+  install  Install the Native Messaging host for the Jackin browser extension
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+      --database <PATH>    Jackin usage database
+  -h, --help               Print help
+```
+
+### jackin usage browser-bridge install
+
+```text
+Install the Native Messaging host for the Jackin browser extension
+
+Usage: jackin usage browser-bridge install [OPTIONS]
+
+Options:
+      --extension-id <ID>  Chromium extension ID from chrome://extensions (required, repeatable)
+      --gateway <GATEWAY>  Gateway name from the jackin config
+      --database <PATH>    Jackin usage database
   -h, --help               Print help
 ```
 
@@ -716,6 +751,22 @@ Options:
   -h, --help               Print help
 ```
 
+### jackin usage local
+
+```text
+Discover local agent profiles and summarize their read-only usage
+
+Usage: jackin usage local [OPTIONS]
+
+Options:
+      --gateway <GATEWAY>    Gateway name from the jackin config
+      --tool <TOOL>          Filter by local tool (claude-code, codex, omp, pi, opencode, grok, cursor, kimi, minimax, amp)
+      --provider <PROVIDER>  Filter by provider
+      --all                  Expand dormant profiles with zero recorded sessions
+      --json                 Print JSON
+  -h, --help                 Print help
+```
+
 ### jackin usage share
 
 ```text
@@ -743,6 +794,21 @@ Options:
   -h, --help                 Print help
 ```
 
+### jackin usage plan
+
+```text
+Show a time-ordered spend schedule for each account
+
+Usage: jackin usage plan [OPTIONS]
+
+Options:
+      --gateway <GATEWAY>    Gateway name from the jackin config
+      --provider <PROVIDER>  Select a provider
+      --account <ACCOUNT>    Select a usage account by its stable ID
+      --json                 Print JSON
+  -h, --help                 Print help
+```
+
 ### jackin usage details
 
 ```text
@@ -756,6 +822,25 @@ Options:
       --account <ACCOUNT>    Select a usage account by its stable ID
       --json                 Print a structured JSON report
   -h, --help                 Print help
+```
+
+### jackin usage capture
+
+```text
+Capture OpenAI API or Google Cloud usage through the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization.
+
+Usage: jackin usage capture [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          Stable usage account ID
+
+Options:
+      --gateway <GATEWAY>
+          Gateway name from the jackin config
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### jackin usage refresh
