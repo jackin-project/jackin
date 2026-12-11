@@ -31,6 +31,8 @@ const KINGFISHER_FLAGS = [
   "--redact",
   "--no-update-check",
   "--no-ignore",
+  "--exclude",
+  `ci/gitleaks-default-${GITLEAKS_DEFAULT.version}.toml`,
 ];
 
 interface Outcome {
