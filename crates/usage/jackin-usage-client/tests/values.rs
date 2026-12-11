@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use jackin_usage_client::{
-    Account, ClientError, FailureKind, Number, Outcome, Reading, Recovery, SkipReason, Snapshot,
-    SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details, decode_snapshot,
+    Account, ClientError, FailureKind, KeyType, Number, Outcome, Reading, Recovery, SkipReason,
+    Snapshot, SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details,
+    decode_snapshot,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -577,5 +578,211 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
     );
     assert_eq!(row.steps[0].deadline_at, at(9));
     assert_eq!(snapshot.providers[0].account_count, 3);
+    Ok(())
+}
+
+#[test]
+fn details_notice_cap_activity_and_key_type_map_every_field() -> Result<(), ClientError> {
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [
+            {
+                "account": {"id": ID, "provider": "openrouter", "label": "x"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "resources": {},
+                    "notice": "No subscription active",
+                    "extraUsageCap": {"limit": 125.5, "unit": "usd"},
+                    "key_type": "management",
+                    "activity": {
+                        "expected_days": 30,
+                        "observed_days": 29,
+                        "as_of": "2026-12-11",
+                        "days": {
+                            "2026-12-10": {
+                                "expectedDays": 1,
+                                "observedDays": 2,
+                                "totals": {"tokens": 11, "spend": "1.01"},
+                                "by_model": {"m-day": {"tokens": 12, "spend": "0.22"}}
+                            }
+                        },
+                        "yesterday": {
+                            "expectedDays": 3,
+                            "observedDays": 4,
+                            "totals": {"tokens": 13, "spend": "2.03"},
+                            "by_model": {"m-yest": {"tokens": 14, "spend": "0.44"}}
+                        },
+                        "prior30Days": {"tokens": 42, "spend": "12.3456"}
+                    }
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000002", "provider": "openrouter", "label": "y"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}, "key_type": "standard"}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000003", "provider": "openrouter", "label": "z"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}, "key_type": "enterprise"}
+            }
+        ]
+    });
+    let details = decode_details(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    assert_eq!(details.len(), 3);
+
+    let first = &details[0];
+    assert_eq!(first.notice.as_deref(), Some("No subscription active"));
+    let cap = first
+        .extra_usage_cap
+        .as_ref()
+        .ok_or_else(|| fail("missing cap"))?;
+    assert_eq!(cap.limit.to_bits(), 125.5_f64.to_bits());
+    assert_eq!(cap.unit, "usd");
+    assert_eq!(first.key_type, Some(KeyType::Management));
+    assert_eq!(
+        first.key_type.as_ref().map(KeyType::as_str),
+        Some("management")
+    );
+
+    let act = first.activity.as_ref().ok_or_else(|| fail("missing act"))?;
+    assert_eq!((act.expected_days, act.observed_days), (Some(30), Some(29)));
+    assert_eq!(act.as_of.as_deref(), Some("2026-12-11"));
+    let day = act.days.get("2026-12-10").ok_or_else(|| fail("no day"))?;
+    assert_eq!((day.expected_days, day.observed_days), (Some(1), Some(2)));
+    assert_eq!(bits(day.totals.values.get("tokens")), float(11.0));
+    assert_eq!(
+        day.totals
+            .values
+            .get("spend")
+            .and_then(|n| n.exact.as_deref()),
+        Some("1.01")
+    );
+    let day_model = day
+        .by_model
+        .get("m-day")
+        .ok_or_else(|| fail("no day model"))?;
+    assert_eq!(bits(day_model.values.get("tokens")), float(12.0));
+    assert_eq!(
+        day_model
+            .values
+            .get("spend")
+            .and_then(|n| n.exact.as_deref()),
+        Some("0.22")
+    );
+
+    let yesterday = act.yesterday.as_ref().ok_or_else(|| fail("no yesterday"))?;
+    assert_eq!(
+        (yesterday.expected_days, yesterday.observed_days),
+        (Some(3), Some(4))
+    );
+    assert_eq!(bits(yesterday.totals.values.get("tokens")), float(13.0));
+    assert_eq!(
+        yesterday
+            .totals
+            .values
+            .get("spend")
+            .and_then(|n| n.exact.as_deref()),
+        Some("2.03")
+    );
+    let yest_model = yesterday
+        .by_model
+        .get("m-yest")
+        .ok_or_else(|| fail("no yest model"))?;
+    assert_eq!(bits(yest_model.values.get("tokens")), float(14.0));
+    assert_eq!(
+        yest_model
+            .values
+            .get("spend")
+            .and_then(|n| n.exact.as_deref()),
+        Some("0.44")
+    );
+
+    let prior = act.prior_30_days.as_ref().ok_or_else(|| fail("no prior"))?;
+    assert_eq!(bits(prior.values.get("tokens")), float(42.0));
+    assert!(
+        prior
+            .values
+            .get("tokens")
+            .and_then(|n| n.exact.as_deref())
+            .is_none()
+    );
+    assert_eq!(
+        prior.values.get("spend").and_then(|n| n.exact.as_deref()),
+        Some("12.3456")
+    );
+
+    assert_eq!(details[1].key_type, Some(KeyType::Standard));
+    assert_eq!(
+        details[1].key_type.as_ref().map(KeyType::as_str),
+        Some("standard")
+    );
+    assert_eq!(
+        details[2].key_type,
+        Some(KeyType::Unknown("enterprise".to_owned()))
+    );
+    assert_eq!(
+        details[2].key_type.as_ref().map(KeyType::as_str),
+        Some("enterprise")
+    );
+    Ok(())
+}
+
+#[test]
+fn details_optional_and_empty_activity_shapes_decode() -> Result<(), ClientError> {
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [
+            {
+                "account": {"id": ID, "provider": "openrouter", "label": "a"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}, "activity": {}}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000002", "provider": "openrouter", "label": "b"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "resources": {},
+                    "activity": {"days": {}, "yesterday": null, "prior30Days": null}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000003", "provider": "openrouter", "label": "c"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "resources": {},
+                    "notice": null,
+                    "extraUsageCap": null,
+                    "activity": null,
+                    "key_type": null
+                }
+            }
+        ]
+    });
+    let details = decode_details(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    assert_eq!(details.len(), 3);
+    for idx in [0, 1] {
+        let act = details[idx]
+            .activity
+            .as_ref()
+            .ok_or_else(|| fail("missing empty activity"))?;
+        assert!(act.days.is_empty());
+        assert_eq!(act.yesterday, None);
+        assert_eq!(act.prior_30_days, None);
+        assert_eq!((act.expected_days, act.observed_days), (None, None));
+        assert_eq!(act.as_of, None);
+    }
+    assert_eq!(details[2].notice, None);
+    assert_eq!(details[2].extra_usage_cap, None);
+    assert_eq!(details[2].activity, None);
+    assert_eq!(details[2].key_type, None);
     Ok(())
 }

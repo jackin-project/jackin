@@ -375,3 +375,36 @@ fn a_repeated_key_error_does_not_echo_the_document() {
     assert!(message.contains("repeats a key"), "{message}");
     assert!(!message.contains("SECRETVALUE"), "{message}");
 }
+
+fn with_details_usage(usage: &str) -> String {
+    format!(
+        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"openrouter","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{usage}}}]}}"#
+    )
+}
+
+#[test]
+fn malformed_details_usage_fields_are_invalid_documents() {
+    for usage in [
+        r#"{"resources":{},"extraUsageCap":{"limit":50}}"#,
+        r#"{"resources":{},"extraUsageCap":{"unit":"usd"}}"#,
+        r#"{"resources":{},"extraUsageCap":{"limit":"50","unit":"usd"}}"#,
+        r#"{"resources":{},"extraUsageCap":{"limit":true,"unit":"usd"}}"#,
+        r#"{"resources":{},"extraUsageCap":{"limit":50,"unit":123}}"#,
+        r#"{"resources":{},"activity":{"prior30Days":{"spend":"abc"}}}"#,
+        r#"{"resources":{},"activity":{"prior30Days":{"spend":"inf"}}}"#,
+        r#"{"resources":{},"activity":{"yesterday":{"totals":{"tokens":"abc"}}}}"#,
+        r#"{"resources":{},"activity":{"days":{"2026-12-10":{"totals":{"tokens":"inf"}}}}}"#,
+        r#"{"resources":{},"activity":{"days":{"2026-12-10":{"by_model":{"m":{"tokens":"bad"}}}}}}"#,
+        r#"{"resources":{},"activity":{"expected_days":-1}}"#,
+        r#"{"resources":{},"activity":{"observed_days":1.5}}"#,
+        r#"{"resources":{},"activity":{"as_of":20261210}}"#,
+        r#"{"resources":{},"activity":{"days":null}}"#,
+        r#"{"resources":{},"notice":42}"#,
+        r#"{"resources":{},"key_type":99}"#,
+    ] {
+        assert!(
+            invalid(decode_details(with_details_usage(usage).as_bytes())),
+            "{usage}"
+        );
+    }
+}
