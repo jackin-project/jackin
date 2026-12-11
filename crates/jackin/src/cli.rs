@@ -126,6 +126,8 @@ pub enum UsageCommand {
         )]
         database: Option<PathBuf>,
     },
+    #[command(about = "Connect the Jackin usage browser extension")]
+    BrowserBridge(BrowserBridgeArgs),
     #[command(about = "List usage providers, connection counts and tracking availability")]
     Providers {
         #[arg(help = "Show one provider by ID")]
@@ -161,7 +163,7 @@ pub enum UsageCommand {
     },
     #[command(
         about = "Capture or import a browser snapshot for a usage account",
-        long_about = "Capture a browser snapshot from a running Chrome browser with remote debugging enabled for an OpenAI Platform billing or Google Cloud Billing account, or import a browser-capture payload JSON from stdin (including prepaid credits for a Claude organization)."
+        long_about = "Capture OpenAI Platform or Google Cloud Billing usage through the Jackin browser extension or Chrome remote debugging. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
     )]
     Capture {
         #[arg(help = "Stable usage account ID")]
@@ -180,6 +182,40 @@ pub enum UsageCommand {
         account: uuid::Uuid,
         #[arg(help = "Reset number from the account inventory, starting at 1")]
         reset: std::num::NonZeroUsize,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(subcommand_precedence_over_arg = true)]
+pub struct BrowserBridgeArgs {
+    #[command(subcommand)]
+    pub command: Option<BrowserBridgeCommand>,
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help = "Jackin usage database"
+    )]
+    pub database: Option<PathBuf>,
+    #[arg(
+        hide = true,
+        num_args = 0..,
+        allow_hyphen_values = true,
+        help = "Native Messaging arguments supplied by the browser"
+    )]
+    _caller_args: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserBridgeCommand {
+    #[command(about = "Install the Native Messaging host for the Jackin browser extension")]
+    Install {
+        #[arg(
+            long = "extension-id",
+            value_name = "ID",
+            help = "Chromium extension ID from chrome://extensions (required, repeatable)"
+        )]
+        extension_ids: Vec<String>,
     },
 }
 

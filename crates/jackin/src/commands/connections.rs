@@ -12,8 +12,10 @@ pub(super) use providers::show as providers;
 
 use std::path::PathBuf;
 
-use jackin_core::{Secret, TerminalText};
+use jackin_core::{HostPath, Secret, TerminalText};
+use jackin_usage::SkipReason;
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
+use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_bridge_host};
 use jackin_usage::dashboard::DashboardMemory;
 use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
 use jackin_usage::state::AcquisitionMode;
@@ -22,7 +24,9 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::app::App;
-use crate::cli::{UsageAccountCommand, UsageCommand, UsageFilter};
+use crate::cli::{
+    BrowserBridgeArgs, BrowserBridgeCommand, UsageAccountCommand, UsageCommand, UsageFilter,
+};
 use crate::error::CommandError;
 use crate::terminal::TerminalInput;
 
@@ -162,14 +166,17 @@ async fn reconnect(
 }
 
 fn service(app: &App) -> Result<OwnedLogin, CommandError> {
-    let login = OwnedLogin::new(
-        database(app)?,
+    Ok(service_with_database(app, database(app)?))
+}
+
+fn service_with_database(app: &App, database: PathBuf) -> OwnedLogin {
+    OwnedLogin::new(
+        database,
         app.deps.usage_endpoints.clone(),
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
-    .with_browser_attach_discovery(app.deps.usage_browser_attach.clone());
-    Ok(login)
+    .with_browser_attach_discovery(app.deps.usage_browser_attach.clone())
 }
 
 async fn connect(
@@ -371,6 +378,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
                 "Jackin · waiting for a connected Google account"
             })
         }
+        UsageCommand::BrowserBridge(args) => browser_bridge(app, args).await,
         UsageCommand::Capture { account } => capture(app, account).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
@@ -384,9 +392,53 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
     }
 }
 
+async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), CommandError> {
+    let database = match args.database {
+        Some(path) => HostPath::resolve(&path, &app.cwd)?.as_path().to_owned(),
+        None => database(app)?,
+    };
+    match args.command {
+        None => run_browser_bridge_host(service_with_database(app, database), app.cancel.clone())
+            .await
+            .map_err(failure),
+        Some(BrowserBridgeCommand::Install { extension_ids }) => {
+            if extension_ids.is_empty() {
+                let mut message = "Load the unpacked extension in chrome://extensions, then run jackin usage browser-bridge install --extension-id <id>.".to_owned();
+                if let Some(path) = app
+                    .cwd
+                    .as_path()
+                    .ancestors()
+                    .filter(|directory| directory.join("crates/jackin/Cargo.toml").is_file())
+                    .map(|directory| directory.join("extensions"))
+                    .find(|path| path.is_dir())
+                {
+                    message.push_str(&format!(
+                        " The repository extension directory is {}.",
+                        path.display()
+                    ));
+                }
+                return Err(CommandError::Argument(message));
+            }
+            let executable = std::env::current_exe().map_err(failure)?;
+            install_native_messaging_hosts(
+                &database,
+                &executable,
+                app.deps.host.home.as_path(),
+                &extension_ids,
+            )
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidInput => CommandError::Argument(error.to_string()),
+                _ => failure(error),
+            })?;
+            app.io.line("Browser bridge installed")
+        }
+    }
+}
+
 async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     use std::io::{IsTerminal, Read};
 
+    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account when Chrome remote debugging is open or the browser extension is connected";
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
     let owned = service(app)?;
     let row = owned
@@ -407,16 +459,13 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
                 "browser-capture payload exceeds 1 MiB".into(),
             ));
         }
-        if row.provider == UsageProvider::Claude && input.is_empty() {
-            return Err(CommandError::Argument(
-                "pipe a browser-capture payload JSON on stdin for Claude prepaid credits".into(),
-            ));
+        if !input.is_empty() {
+            owned
+                .import_browser_snapshot(account, &input)
+                .await
+                .map_err(failure)?;
+            return app.io.line("snapshot imported");
         }
-        owned
-            .import_browser_snapshot(account, &input)
-            .await
-            .map_err(failure)?;
-        return app.io.line("snapshot imported");
     }
     if row.provider == UsageProvider::Claude {
         return Err(CommandError::Argument(
@@ -431,6 +480,27 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
             "browser capture is only supported for OpenAI Platform, Google Cloud Billing, and Claude prepaid credits"
                 .into(),
         ));
+    }
+    if !has_tty {
+        if row.acquisition != AcquisitionMode::BrowserCapture {
+            return Err(CommandError::Argument(
+                "this usage account is not configured for browser capture".into(),
+            ));
+        }
+        let result = owned
+            .refresh_via_bridge(&[row], &app.cancel)
+            .await
+            .remove(&account);
+        if app.cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        return match result.transpose().map_err(failure)? {
+            Some(None) => app.io.line(CAPTURED),
+            Some(Some(SkipReason::BrowserSignInRequired)) => Err(failure(
+                "sign in to the selected provider account in the connected browser and retry",
+            )),
+            _ => Err(failure("connect the Jackin browser extension and retry")),
+        };
     }
 
     let (tx, mut rx) = mpsc::channel(8);
@@ -463,7 +533,7 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
         }
     }
 
-    app.io.line("snapshot captured; jackin usage refresh will update this account when Chrome remote debugging is open")
+    app.io.line(CAPTURED)
 }
 
 async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), CommandError> {
@@ -500,7 +570,7 @@ fn failure_summary(accounts: usize, hubs: usize) -> String {
 pub(super) struct RefreshOutcome {
     pub(super) first_error: Option<CommandError>,
     pub(super) total: usize,
-    pub(super) skipped: std::collections::BTreeMap<Uuid, jackin_usage::SkipReason>,
+    pub(super) skipped: std::collections::BTreeMap<Uuid, SkipReason>,
     pub(super) messages: std::collections::BTreeMap<Uuid, String>,
     pub(super) hubs_failed: usize,
 }
@@ -510,7 +580,7 @@ impl RefreshOutcome {
         self.messages.get(&id).map(String::as_str)
     }
 
-    pub(super) fn skipped_reason(&self, id: Uuid) -> Option<jackin_usage::SkipReason> {
+    pub(super) fn skipped_reason(&self, id: Uuid) -> Option<SkipReason> {
         self.skipped.get(&id).copied()
     }
 
