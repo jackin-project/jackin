@@ -2782,6 +2782,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "jackin-darwin-acl"
+version = "0.1.0"
+
+[[package]]
 name = "jackin-image"
 version = "0.1.0"
 dependencies = [
@@ -2921,6 +2925,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gio",
  "jackin-core",
+ "jackin-darwin-acl",
  "jackin-testkit",
  "jackin-usage-provider-claude",
  "jackin-usage-provider-codex",

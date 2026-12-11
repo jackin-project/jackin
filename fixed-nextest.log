@@ -1,0 +1,30 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling jackin-usage v0.1.0 (/private/tmp/jackin-bridge-witness-vlpq4P/crates/usage/jackin-usage)
+   Compiling jackin-tui v0.1.0 (/private/tmp/jackin-bridge-witness-vlpq4P/crates/jackin-tui)
+   Compiling jackin-testkit v0.1.0 (/private/tmp/jackin-bridge-witness-vlpq4P/crates/jackin-testkit)
+    Finished `test` profile [unoptimized] target(s) in 37.82s
+────────────
+ Nextest run ID e4cb2925-2e96-4b14-acb5-e1834b4f5bb0 with nextest profile: default
+    Starting 16 tests across 16 binaries (619 tests skipped)
+        PASS [   0.050s] ( 1/16) jackin-usage browser_bridge::tests::installer_rejects_writable_files_and_unsafe_ancestors
+        PASS [   0.063s] ( 2/16) jackin-usage browser_bridge::tests::framing_preserves_utf8_and_uses_little_endian_lengths
+        PASS [   0.065s] ( 3/16) jackin-usage browser_bridge::tests::host_rejects_unsafe_directories_and_incompatible_protocol
+        PASS [   0.075s] ( 4/16) jackin-usage browser_bridge::tests::framing_rejects_invalid_lengths_truncation_and_non_utf8
+        PASS [   0.117s] ( 5/16) jackin-usage browser_bridge::tests::host_owns_private_socket_and_removes_only_stale_sockets
+        PASS [   0.167s] ( 6/16) jackin-usage browser_bridge::tests::installer_replaces_only_jackin_managed_launchers_and_checks_aliases
+        PASS [   0.182s] ( 7/16) jackin-usage browser_bridge::tests::passive_capture_verifies_identity_and_keeps_only_snapshot_data
+        PASS [   0.188s] ( 8/16) jackin-usage browser_bridge::tests::installer_rejects_untrusted_darwin_acls_on_open_files
+        PASS [   0.184s] ( 9/16) jackin-usage browser_bridge::tests::closing_the_client_cancels_in_flight_capture_and_prevents_late_persistence
+        PASS [   0.213s] (10/16) jackin-usage browser_bridge::tests::active_capture_saves_unlocked_accounts_while_waiting_for_a_held_lease
+        PASS [   0.228s] (11/16) jackin-usage browser_bridge::tests::installer_writes_manifests_and_quotes_host_arguments
+        PASS [   0.228s] (12/16) jackin-usage browser_bridge::tests::active_refresh_waits_for_storage_and_aggregates_multiple_bridges
+        PASS [   0.247s] (13/16) jackin-usage browser_bridge::tests::sibling_databases_use_distinct_sockets_and_reject_cross_database_requests
+        PASS [   0.264s] (14/16) jackin-usage browser_bridge::tests::active_refresh_rejects_a_capture_older_than_the_stored_snapshot
+        PASS [   0.350s] (15/16) jackin-usage browser_bridge::tests::concurrent_hosts_wait_for_the_socket_directory_lock
+        PASS [   0.431s] (16/16) jackin-usage browser_bridge::tests::active_refresh_batches_more_than_256_targets_after_a_version_only_hello
+────────────
+     Summary [   0.441s] 16 tests run: 16 passed, 619 skipped
+mbx[cache]: 0 hits, 1 misses, 18 not looked up, 19 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 6d 6h of compiling skipped across 20893 builds. rustc suspects nothing.

@@ -24,7 +24,7 @@ members = [
   "crates/usage/jackin-usage-provider-zai",
   "crates/xtask",
 ]
-exclude = ["vendor/sqlx-sqlite"]
+exclude = ["crates/usage/jackin-darwin-acl", "vendor/sqlx-sqlite"]
 resolver = "3"
 
 [workspace.package]

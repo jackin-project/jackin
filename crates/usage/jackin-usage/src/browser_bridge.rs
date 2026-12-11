@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use jackin_core::plain;
@@ -18,6 +21,7 @@ use rustix::fs::{self as unix_fs, AtFlags, FileType, FlockOperation, Mode, OFlag
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
@@ -25,7 +29,9 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::accounts::{AccountRegistry, ConnectedAccount, ConnectionError, UsageProvider};
+use crate::accounts::{
+    AccountRegistry, ConnectedAccount, ConnectionError, FailureKind, UsageProvider,
+};
 use crate::browser_capture::{extract, is_valid_identity_segment};
 use crate::onboarding::{LoginError, OwnedLogin};
 use crate::{AcquisitionMode, SkipReason, snapshot};
@@ -33,10 +39,14 @@ use crate::{AcquisitionMode, SkipReason, snapshot};
 pub const NATIVE_HOST_NAME: &str = "com.tailrocks.jackin";
 pub const MAX_BRIDGE_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(150);
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(13);
-const HOST_TIMEOUT: Duration = Duration::from_secs(11);
+const UDS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const EXTENSION_TARGET_TIMEOUT: Duration = Duration::from_secs(8);
+const EXTENSION_REFRESH_CONCURRENCY: usize = 4;
+const UDS_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
+const MIN_OBSERVED_AT_MS: i64 = 1_000_000_000_000;
+const MAX_PASSIVE_CAPTURES: usize = MAX_CAPTURE_TASKS / 4;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CLIENTS: usize = 32;
 const MAX_REFRESH_TARGETS: usize = 256;
@@ -84,12 +94,10 @@ impl fmt::Debug for BridgeFromExtension {
 pub struct CapturedPage {
     pub provider: UsageProvider,
     pub identity: Option<String>,
-    pub captured_at: Option<i64>,
+    pub observed_at_ms: i64,
     pub page: extract::PageSnapshot,
     #[serde(default)]
     pub responses: Vec<extract::CapturedResponse>,
-    #[serde(default)]
-    pub observed_orgs: Vec<String>,
 }
 
 impl fmt::Debug for CapturedPage {
@@ -109,6 +117,9 @@ pub enum BridgeToExtension {
     Refresh {
         request_id: String,
         targets: Vec<BridgeTarget>,
+    },
+    Cancel {
+        request_id: String,
     },
     Ping {
         id: String,
@@ -135,12 +146,75 @@ pub enum BridgeTargetStatus {
 pub struct BridgeTargetResult {
     pub account_id: Uuid,
     pub status: BridgeTargetStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<BridgeFailureCode>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeFailureCode {
+    #[error("the browser billing request failed to reach the provider")]
+    Network,
+    #[error("the browser billing request timed out")]
+    Timeout,
+    #[error("the billing provider could not complete the browser request")]
+    Service,
+    #[error("the billing provider rate-limited the browser request")]
+    RateLimited,
+    #[error("the browser billing response could not be parsed")]
+    Parse,
+    #[error("the browser did not capture the billing data")]
+    CaptureUnavailable,
+    #[error("the browser billing request queue is full")]
+    QueueFull,
+    #[error("the browser billing snapshot could not be saved")]
+    Storage,
+    #[error("the browser returned an observation older than the saved billing snapshot")]
+    StaleObservation,
+    #[error("the browser returned an invalid billing observation timestamp")]
+    InvalidObservation,
+    #[error("the browser returned an invalid refresh message")]
+    Protocol,
+    #[error("the browser bridge disconnected during refresh")]
+    Disconnected,
+}
+
+impl BridgeFailureCode {
+    pub const fn kind(self) -> FailureKind {
+        match self {
+            Self::Network | Self::Disconnected => FailureKind::Network,
+            Self::Timeout => FailureKind::Timeout,
+            Self::RateLimited => FailureKind::RateLimited,
+            Self::Parse | Self::InvalidObservation | Self::Protocol => FailureKind::Parse,
+            Self::CaptureUnavailable | Self::StaleObservation => FailureKind::Limitation,
+            Self::Service | Self::QueueFull | Self::Storage => FailureKind::Service,
+        }
+    }
+}
+
+impl BridgeTargetResult {
+    const fn status(account_id: Uuid, status: BridgeTargetStatus) -> Self {
+        Self {
+            account_id,
+            status,
+            code: None,
+        }
+    }
+
+    const fn failed(account_id: Uuid, code: BridgeFailureCode) -> Self {
+        Self {
+            account_id,
+            status: BridgeTargetStatus::Error,
+            code: Some(code),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BridgeUdsRequest {
     Refresh {
+        database_id: String,
         request_id: String,
         targets: Vec<BridgeTarget>,
     },
@@ -236,27 +310,96 @@ fn usage_directory(database: &Path) -> io::Result<&Path> {
         .ok_or_else(|| invalid_data("usage database must have a parent directory"))
 }
 
-fn bridge_directory(database: &Path) -> io::Result<PathBuf> {
-    Ok(usage_directory(database)?.join("browser-bridge"))
+struct BridgePaths {
+    database: PathBuf,
+    database_id: String,
+    directory: PathBuf,
 }
 
-fn socket_entries(directory: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
-    let entries = match verified_directory(&std::path::absolute(directory)?, false, true) {
-        Ok(_) => fs::read_dir(directory)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+impl BridgePaths {
+    fn new(database: &Path) -> io::Result<Self> {
+        let absolute = std::path::absolute(database)?;
+        let database = canonical_database(&absolute)?;
+        let database_id = URL_SAFE_NO_PAD.encode(Sha256::digest(database.as_os_str().as_bytes()));
+        let directory = usage_directory(&database)?.join("browser-bridge");
+        Ok(Self {
+            database,
+            database_id,
+            directory,
+        })
+    }
+
+    fn socket_prefix(&self) -> String {
+        format!("{}-", &self.database_id[..16])
+    }
+
+    fn launcher_directory(&self) -> PathBuf {
+        self.directory.join("hosts").join(&self.database_id)
+    }
+
+    fn discover(&self) -> io::Result<Vec<PathBuf>> {
+        let dir = match verified_directory(&self.directory, false, true) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(socket_entries(&dir, &self.socket_prefix())?
+            .into_iter()
+            .map(|(name, _)| self.directory.join(name))
+            .collect())
+    }
+}
+
+fn canonical_database(path: &Path) -> io::Result<PathBuf> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(invalid_data(
+                "usage database must be a regular file without symbolic or hard links",
+            ));
+        }
         Err(error) => return Err(error),
-    };
+    }
+    match path.canonicalize() {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut missing = Vec::new();
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(mut prefix) => {
+                prefix.extend(missing.into_iter().rev());
+                return Ok(prefix);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name().ok_or(error)?);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(invalid_data("could not resolve usage database path"))
+}
+
+fn socket_entries(dir: &File, prefix: &str) -> io::Result<Vec<(OsString, unix_fs::Stat)>> {
     let mut sockets = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_none_or(|extension| extension != "sock") {
+    for entry in unix_fs::Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if !name.as_bytes().starts_with(prefix.as_bytes())
+            || Path::new(name)
+                .extension()
+                .is_none_or(|extension| extension != "sock")
+        {
             continue;
         }
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => sockets.push((path, meta)),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        match unix_fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::Socket => {
+                sockets.push((name.to_owned(), meta));
+            }
+            Ok(_) | Err(Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(sockets)
@@ -274,32 +417,45 @@ async fn connect_socket(path: &Path) -> io::Result<UnixStream> {
 }
 
 struct BoundSocket {
-    path: PathBuf,
-    metadata: fs::Metadata,
+    directory: File,
+    name: OsString,
+    metadata: unix_fs::Stat,
     listener: UnixListener,
     lock: File,
 }
 
 impl BoundSocket {
-    async fn bind(directory: &Path, name: &str) -> io::Result<Self> {
-        let dir = verified_directory(&std::path::absolute(directory)?, true, true)?;
-        let lock = File::from(unix_fs::openat(
-            &dir,
-            "host.lock",
-            OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
-        let meta = lock.metadata()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "browser-bridge lock must be a private regular file",
-            ));
-        }
+    async fn bind(paths: &BridgePaths, name: &str) -> io::Result<Self> {
+        let directory = paths.directory.clone();
+        let prefix = paths.socket_prefix();
+        let name = OsString::from(format!("{prefix}{name}"));
+        let (dir, lock) = blocking_io(move || {
+            let dir = verified_directory(&directory, true, true)?;
+            let lock = File::from(unix_fs::openat(
+                &dir,
+                "host.lock",
+                OFlags::CREATE
+                    | OFlags::RDWR
+                    | OFlags::NOFOLLOW
+                    | OFlags::NONBLOCK
+                    | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            let meta = lock.metadata()?;
+            if !meta.is_file()
+                || meta.nlink() != 1
+                || meta.uid() != rustix::process::geteuid().as_raw()
+                || meta.mode() & 0o077 != 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "browser-bridge lock must be a private regular file",
+                ));
+            }
+            verify_acl(&lock)?;
+            Ok((dir, lock))
+        })
+        .await?;
         loop {
             let attempt = || unix_fs::flock(&lock, FlockOperation::NonBlockingLockExclusive);
             match rustix::io::retry_on_intr(attempt) {
@@ -308,22 +464,26 @@ impl BoundSocket {
                 Err(error) => return Err(error.into()),
             }
         }
-        for (path, meta) in socket_entries(directory)? {
-            if let Some(Err(error)) = UnixStream::connect(&path).now_or_never()
+        let entry_dir = dir.try_clone()?;
+        let stale_entries = blocking_io(move || socket_entries(&entry_dir, &prefix)).await?;
+        for (name, meta) in stale_entries {
+            let path = paths.directory.join(&name);
+            if let Some(Err(error)) = UnixStream::connect(path).now_or_never()
                 && matches!(
                     error.kind(),
                     io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
                 )
             {
-                remove_socket(&path, &meta);
+                remove_socket(&dir, &name, &meta);
             }
         }
-        let path = directory.join(name);
-        let listener = UnixListener::bind(&path)?;
-        let metadata = fs::symlink_metadata(&path)?;
+        let path = paths.directory.join(&name);
+        let listener = UnixListener::bind(path)?;
+        let metadata = unix_fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW)?;
         rustix::io::retry_on_intr(|| unix_fs::flock(&lock, FlockOperation::Unlock))?;
         Ok(Self {
-            path,
+            directory: dir,
+            name,
             metadata,
             listener,
             lock,
@@ -333,22 +493,32 @@ impl BoundSocket {
 
 impl Drop for BoundSocket {
     fn drop(&mut self) {
-        if rustix::io::retry_on_intr(|| unix_fs::flock(&self.lock, FlockOperation::LockExclusive))
-            .is_ok()
+        if rustix::io::retry_on_intr(|| {
+            unix_fs::flock(&self.lock, FlockOperation::NonBlockingLockExclusive)
+        })
+        .is_ok()
         {
-            remove_socket(&self.path, &self.metadata);
+            remove_socket(&self.directory, &self.name, &self.metadata);
         }
     }
 }
 
-fn remove_socket(path: &Path, metadata: &fs::Metadata) {
-    if fs::symlink_metadata(path).is_ok_and(|current| {
-        current.file_type().is_socket()
-            && current.dev() == metadata.dev()
-            && current.ino() == metadata.ino()
+fn remove_socket(dir: &File, name: &OsStr, metadata: &unix_fs::Stat) {
+    if unix_fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|current| {
+        FileType::from_raw_mode(current.st_mode) == FileType::Socket
+            && current.st_dev == metadata.st_dev
+            && current.st_ino == metadata.st_ino
     }) {
-        drop(fs::remove_file(path));
+        let _removed = unix_fs::unlinkat(dir, name, AtFlags::empty());
     }
+}
+
+async fn blocking_io<T: Send + 'static>(
+    operation: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(io::Error::other)?
 }
 
 const fn supports_browser_bridge(provider: UsageProvider) -> bool {
@@ -385,31 +555,14 @@ impl CapturedPage {
         self.provider == target.provider
             && self
                 .identity
-                .as_deref()
-                .is_none_or(|identity| match self.provider {
-                    UsageProvider::GoogleCloudBilling => identity
-                        .strip_prefix("billingAccounts/")
-                        .unwrap_or(identity)
-                        .eq_ignore_ascii_case(&target.identity),
-                    _ => identity == target.identity,
-                })
+                .as_ref()
+                .is_none_or(|identity| identity == &target.identity)
     }
 
     fn extract(&self, identity: &str, now: i64) -> extract::ExtractOutcome {
         match self.provider {
             UsageProvider::OpenAiPlatform => {
-                let evidence =
-                    extract::parse_openai_api_org_evidence(&self.responses, &self.observed_orgs);
-                if evidence.active_orgs.as_slice() != [identity] {
-                    return extract::ExtractOutcome::Pending;
-                }
-                extract::extract_openai_platform(
-                    identity,
-                    &self.page,
-                    &self.responses,
-                    &self.observed_orgs,
-                    now,
-                )
+                extract::extract_openai_platform(identity, &self.page, &self.responses, now)
             }
             UsageProvider::GoogleCloudBilling => {
                 extract::extract_google_cloud_billing(identity, &self.page, &self.responses, now)
@@ -422,96 +575,130 @@ impl CapturedPage {
 impl OwnedLogin {
     async fn ingest_bridge_capture(
         &self,
-        mut capture: CapturedPage,
+        capture: CapturedPage,
         requested: Option<&BTreeSet<Uuid>>,
         cancel: &CancellationToken,
-    ) -> Result<BTreeSet<Uuid>, LoginError> {
+    ) -> Result<Vec<BridgeTargetResult>, LoginError> {
         let now = self.now().0;
-        let captured_at = capture.captured_at.unwrap_or(now);
-        if !supports_browser_bridge(capture.provider)
-            || captured_at <= 0
-            || captured_at > now.saturating_add(snapshot::MAX_FUTURE_SKEW_SECS)
-        {
-            return Ok(BTreeSet::new());
-        }
-        capture.page.title.clear();
-        capture.page.text.clear();
-        let mut saved = BTreeSet::new();
+        let mut results = Vec::new();
         for target in self.with_registry(|db| targets(&db)).await? {
             if cancel.is_cancelled() {
                 break;
             }
-            let id = target.account_id;
-            if requested.is_some_and(|ids| !ids.contains(&id)) || !capture.matches_target(&target) {
+            if requested.is_some_and(|ids| !ids.contains(&target.account_id))
+                || !capture.matches_target(&target)
+            {
                 continue;
             }
-            let extract::ExtractOutcome::Ready(bytes) = capture.extract(&target.identity, now)
-            else {
-                continue;
-            };
-            let Ok(mut payload) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            payload["captured_at"] = json!(captured_at);
-            let grants_verified = payload["grants_verified"].as_bool().unwrap_or(false);
-            let offer_inconclusive = payload["offer_probe"].as_str() != Some("confirmed");
-            let payload = serde_json::to_vec(&payload).map_err(|_| LoginError::Encoding)?;
-            let Ok(Ok(lease)) =
-                tokio::time::timeout(CAPTURE_TIMEOUT, self.account_lease(id, cancel)).await
-            else {
-                continue;
-            };
-            let write_cancel = cancel.clone();
-            let persisted = self
-                .with_registry(move |db| {
-                    let _lease = lease;
-                    let Some((account, fetched, existing)) = db
-                        .snapshots()?
-                        .into_iter()
-                        .find(|(account, _, _)| account.id == id)
-                    else {
-                        return Ok(false);
-                    };
-                    if !bridge_account(&account)
-                        || account.provider != target.provider
-                        || db.identities()?.get(&id) != Some(&target.identity)
-                    {
-                        return Ok(false);
-                    }
-                    if fetched.is_some_and(|at| captured_at < at) {
-                        return Ok(false);
-                    }
-                    let Ok((at, incoming)) = snapshot::build_snapshot(
-                        target.provider,
-                        &target.identity,
-                        &payload,
-                        now,
-                        fetched,
-                        None,
-                    ) else {
-                        return Ok(false);
-                    };
-                    let mut merged = snapshot::merge_browser_snapshot(
-                        existing.as_ref(),
-                        &incoming,
-                        now,
-                        grants_verified,
-                        offer_inconclusive,
-                    );
-                    redact_offer(&mut merged);
-                    let version = db.version(id)?;
-                    if write_cancel.is_cancelled() {
-                        return Ok(false);
-                    }
-                    db.put_snapshot(id, version, at, &merged)?;
-                    Ok(true)
-                })
-                .await?;
-            if persisted {
-                saved.insert(id);
-            }
+            let account_id = target.account_id;
+            let status = self
+                .ingest_bridge_target(&capture, target, now, cancel)
+                .await;
+            results.push(match status {
+                Ok(status) => BridgeTargetResult::status(account_id, status),
+                Err(code) => BridgeTargetResult::failed(account_id, code),
+            });
         }
-        Ok(saved)
+        Ok(results)
+    }
+
+    async fn ingest_bridge_target(
+        &self,
+        capture: &CapturedPage,
+        target: BridgeTarget,
+        now: i64,
+        cancel: &CancellationToken,
+    ) -> Result<BridgeTargetStatus, BridgeFailureCode> {
+        let observed_at_ms = capture.observed_at_ms;
+        let captured_at = observed_at_ms.div_euclid(1000);
+        if observed_at_ms < MIN_OBSERVED_AT_MS
+            || observed_at_ms
+                > now
+                    .saturating_add(snapshot::MAX_FUTURE_SKEW_SECS)
+                    .saturating_mul(1000)
+                    .saturating_add(999)
+        {
+            return Err(BridgeFailureCode::InvalidObservation);
+        }
+        let bytes = match capture.extract(&target.identity, now) {
+            extract::ExtractOutcome::Ready(bytes) => bytes,
+            extract::ExtractOutcome::AuthRequired(_) => return Ok(BridgeTargetStatus::NotSignedIn),
+            extract::ExtractOutcome::IdentityMismatch { .. } => {
+                return Ok(BridgeTargetStatus::IdentityMismatch);
+            }
+            extract::ExtractOutcome::ParseError(_) => return Err(BridgeFailureCode::Parse),
+            extract::ExtractOutcome::RequestFailed { status } => {
+                return Err(match status {
+                    408 | 504 => BridgeFailureCode::Timeout,
+                    429 => BridgeFailureCode::RateLimited,
+                    _ => BridgeFailureCode::Service,
+                });
+            }
+            extract::ExtractOutcome::Pending => return Err(BridgeFailureCode::CaptureUnavailable),
+        };
+        let mut payload: Value =
+            serde_json::from_slice(&bytes).map_err(|_| BridgeFailureCode::Parse)?;
+        payload["captured_at"] = json!(captured_at);
+        let grants_verified = payload["grants_verified"].as_bool().unwrap_or(false);
+        let offer_inconclusive = payload["offer_probe"].as_str() != Some("confirmed");
+        let payload = serde_json::to_vec(&payload).map_err(|_| BridgeFailureCode::Parse)?;
+        let id = target.account_id;
+        let lease = tokio::time::timeout(CAPTURE_TIMEOUT, self.account_lease(id, cancel))
+            .await
+            .map_err(|_| BridgeFailureCode::Timeout)?
+            .map_err(|_| BridgeFailureCode::Storage)?;
+        let cancel = cancel.clone();
+        self.with_registry(move |mut db| {
+            let _lease = lease;
+            let Some((account, fetched, existing)) = db
+                .snapshots()?
+                .into_iter()
+                .find(|(account, _, _)| account.id == id)
+            else {
+                return Ok(Ok(BridgeTargetStatus::IdentityMismatch));
+            };
+            if !bridge_account(&account)
+                || account.provider != target.provider
+                || db.identities()?.get(&id) != Some(&target.identity)
+            {
+                return Ok(Ok(BridgeTargetStatus::IdentityMismatch));
+            }
+            if fetched.is_some_and(|at| captured_at < at)
+                || existing
+                    .as_ref()
+                    .and_then(|value| value["observed_at_ms"].as_i64())
+                    .is_some_and(|previous| observed_at_ms <= previous)
+            {
+                return Ok(Err(BridgeFailureCode::StaleObservation));
+            }
+            let Ok((at, incoming)) = snapshot::build_snapshot(
+                target.provider,
+                &target.identity,
+                &payload,
+                now,
+                fetched,
+                None,
+            ) else {
+                return Ok(Err(BridgeFailureCode::Parse));
+            };
+            let mut merged = snapshot::merge_browser_snapshot(
+                existing.as_ref(),
+                &incoming,
+                now,
+                grants_verified,
+                offer_inconclusive,
+            );
+            merged["observed_at_ms"] = json!(observed_at_ms);
+            redact_offer(&mut merged);
+            let version = db.version(id)?;
+            if db.put_browser_snapshot(id, version, at, &merged, &cancel)? {
+                Ok(Ok(BridgeTargetStatus::Captured))
+            } else {
+                Ok(Err(BridgeFailureCode::CaptureUnavailable))
+            }
+        })
+        .await
+        .map_err(|_| BridgeFailureCode::Storage)?
     }
 }
 
@@ -524,7 +711,10 @@ fn redact_offer(snapshot: &mut Value) {
             continue;
         };
         offer.remove("detail");
-        if offer.get("unit").and_then(Value::as_str) != Some("tokens") {
+        if !matches!(
+            offer.get("unit").and_then(Value::as_str),
+            Some("tokens" | "tokens/day")
+        ) {
             offer.remove("unit");
         }
     }
@@ -532,7 +722,7 @@ fn redact_offer(snapshot: &mut Value) {
 
 struct PendingRefresh {
     accounts: BTreeSet<Uuid>,
-    saved: BTreeSet<Uuid>,
+    captures: BTreeMap<Uuid, BridgeTargetResult>,
     in_flight: usize,
     results: Option<Vec<BridgeTargetResult>>,
     cancel: CancellationToken,
@@ -540,29 +730,48 @@ struct PendingRefresh {
 }
 
 impl PendingRefresh {
+    fn protocol_error(&mut self) {
+        if self.results.is_none() {
+            self.results = Some(self.failures(BridgeFailureCode::Protocol));
+        }
+    }
+
+    fn failures(&self, code: BridgeFailureCode) -> Vec<BridgeTargetResult> {
+        self.accounts
+            .iter()
+            .map(|&id| BridgeTargetResult::failed(id, code))
+            .collect()
+    }
+
+    fn complete_capture(&mut self, results: Result<Vec<BridgeTargetResult>, LoginError>) {
+        self.in_flight -= 1;
+        let results = results.unwrap_or_else(|_| self.failures(BridgeFailureCode::Storage));
+        for result in results {
+            let current = self.captures.entry(result.account_id).or_insert(result);
+            if current.status != BridgeTargetStatus::Captured {
+                *current = result;
+            }
+        }
+    }
+
     fn results(&mut self) -> Vec<BridgeTargetResult> {
         let mut reported: BTreeMap<_, _> = self
             .results
             .take()
             .unwrap_or_default()
             .into_iter()
-            .map(|result| (result.account_id, result.status))
+            .map(|result| (result.account_id, result))
             .collect();
         self.accounts
             .iter()
-            .map(|&account_id| {
-                let status = if self.saved.contains(&account_id) {
-                    BridgeTargetStatus::Captured
-                } else {
-                    match reported.remove(&account_id) {
-                        Some(BridgeTargetStatus::NotSignedIn) => BridgeTargetStatus::NotSignedIn,
-                        Some(BridgeTargetStatus::IdentityMismatch) => {
-                            BridgeTargetStatus::IdentityMismatch
-                        }
-                        _ => BridgeTargetStatus::Error,
-                    }
-                };
-                BridgeTargetResult { account_id, status }
+            .map(|&id| {
+                if let Some(result) = self.captures.remove(&id) {
+                    return result;
+                }
+                match reported.remove(&id) {
+                    Some(result) if result.status != BridgeTargetStatus::Captured => result,
+                    _ => BridgeTargetResult::failed(id, BridgeFailureCode::CaptureUnavailable),
+                }
             })
             .collect()
     }
@@ -633,8 +842,12 @@ async fn serve_host(
         }
         None => return Ok(()),
     }
-    let directory = bridge_directory(owned.database()).map_err(bridge_error)?;
-    let socket = BoundSocket::bind(&directory, socket_name)
+    let database = owned.database().to_path_buf();
+    let paths = blocking_io(move || BridgePaths::new(&database))
+        .await
+        .map_err(bridge_error)?;
+    let owned = owned.with_database(paths.database.clone());
+    let socket = BoundSocket::bind(&paths, socket_name)
         .await
         .map_err(bridge_error)?;
     write_message(
@@ -647,10 +860,12 @@ async fn serve_host(
     .map_err(bridge_error)?;
 
     let pending = Pending::default();
+    let shutdown = cancel.child_token();
+    let _shutdown_guard = shutdown.clone().drop_guard();
     let (send, receive) = mpsc::channel(MAX_CLIENTS);
     tokio::select! {
-        result = read_extension(owned, input, &pending, cancel) => result,
-        result = accept_clients(owned, &socket.listener, &send, &pending) => result.map_err(bridge_error),
+        result = read_extension(&owned, input, &pending, &shutdown) => result,
+        result = accept_clients(&owned, &paths.database_id, &socket.listener, &send, &pending, &shutdown) => result.map_err(bridge_error),
         result = write_extension(output, receive) => result.map_err(bridge_error),
     }
 }
@@ -664,21 +879,31 @@ async fn read_extension(
     let mut captures = JoinSet::new();
     let slots = Arc::new(Semaphore::new(MAX_CAPTURE_TASKS));
     let bytes = Arc::new(Semaphore::new(MAX_QUEUED_CAPTURE_BYTES));
-    while let Some((message, frame_bytes)) =
-        read_sized_message(input).await.map_err(bridge_error)?
-    {
+    let passive = Arc::new(Semaphore::new(MAX_PASSIVE_CAPTURES));
+    while let Some(frame) = read_frame(input).await.map_err(bridge_error)? {
+        let frame_bytes = frame.len();
+        let Ok(message) = serde_json::from_str(&frame) else {
+            reject_bad_message(pending, &frame).await;
+            continue;
+        };
         while captures.try_join_next().is_some() {}
         match message {
             BridgeFromExtension::Capture {
                 request_id,
                 capture,
             } => {
-                let limit = if request_id.is_some() {
-                    MAX_QUEUED_CAPTURES
+                let passive_slot = if request_id.is_none() {
+                    let (Ok(passive_slot), Ok(capture_slot)) = (
+                        Arc::clone(&passive).try_acquire_owned(),
+                        Arc::clone(&slots).try_acquire_owned(),
+                    ) else {
+                        continue;
+                    };
+                    Some((passive_slot, capture_slot))
                 } else {
-                    MAX_CAPTURE_TASKS / 4
+                    None
                 };
-                if captures.len() >= limit {
+                if captures.len() >= MAX_QUEUED_CAPTURES {
                     continue;
                 }
                 let Ok(reserved) = Arc::clone(&bytes)
@@ -700,27 +925,29 @@ async fn read_extension(
                 let pending = Arc::clone(pending);
                 let slots = Arc::clone(&slots);
                 captures.spawn(async move {
-                    let slot = tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => None,
-                        slot = slots.acquire() => slot.ok(),
+                    let manual_slot = if passive_slot.is_none() {
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => None,
+                            slot = slots.acquire_owned() => slot.ok(),
+                        }
+                    } else {
+                        None
                     };
-                    let saved = if let Some(_slot) = slot {
+                    let results = if manual_slot.is_some() || passive_slot.is_some() {
                         owned
                             .ingest_bridge_capture(capture, requested.as_ref(), &cancel)
                             .await
-                            .unwrap_or_default()
                     } else {
-                        BTreeSet::new()
+                        Ok(Vec::new())
                     };
-                    drop(reserved);
+                    drop((reserved, passive_slot, manual_slot));
                     let Some(id) = request_id else { return };
                     let mut entries = pending.lock().await;
                     let Some(entry) = entries.get_mut(&id) else {
                         return;
                     };
-                    entry.in_flight -= 1;
-                    entry.saved.extend(saved);
+                    entry.complete_capture(results);
                     finish_refresh(&mut entries, &id);
                 });
             }
@@ -741,6 +968,24 @@ async fn read_extension(
     Ok(())
 }
 
+async fn reject_bad_message(pending: &Pending, frame: &str) {
+    let mut entries = pending.lock().await;
+    let ids = match serde_json::from_str::<Value>(frame) {
+        Ok(message) => message["request_id"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+        Err(_) => entries.keys().cloned().collect::<Vec<_>>(),
+    };
+    for id in ids {
+        if let Some(entry) = entries.get_mut(&id) {
+            entry.protocol_error();
+            finish_refresh(&mut entries, &id);
+        }
+    }
+}
+
 async fn write_extension(
     output: &mut (impl AsyncWrite + Unpin),
     mut receive: mpsc::Receiver<BridgeToExtension>,
@@ -753,9 +998,11 @@ async fn write_extension(
 
 async fn accept_clients(
     owned: &OwnedLogin,
+    database_id: &str,
     listener: &UnixListener,
     outbound: &mpsc::Sender<BridgeToExtension>,
     pending: &Pending,
+    shutdown: &CancellationToken,
 ) -> io::Result<()> {
     let mut clients = FuturesUnordered::new();
     loop {
@@ -763,7 +1010,7 @@ async fn accept_clients(
             stream = listener.accept(), if clients.len() < MAX_CLIENTS => {
                 let (stream, _) = stream?;
                 if stream.peer_cred().is_ok_and(|peer| peer.uid() == rustix::process::geteuid().as_raw()) {
-                    clients.push(serve_client(owned, stream, outbound, pending));
+                    clients.push(serve_client(owned, database_id, stream, outbound, pending, shutdown));
                 }
             }
             result = clients.next(), if !clients.is_empty() => {
@@ -775,55 +1022,97 @@ async fn accept_clients(
 
 async fn serve_client(
     owned: &OwnedLogin,
+    database_id: &str,
     mut stream: UnixStream,
     outbound: &mpsc::Sender<BridgeToExtension>,
     pending: &Pending,
+    shutdown: &CancellationToken,
 ) -> io::Result<()> {
-    let deadline = tokio::time::Instant::now() + HOST_TIMEOUT;
-    let transport_deadline = deadline + Duration::from_secs(1);
     let Some(BridgeUdsRequest::Refresh {
+        database_id: requested_database,
         request_id,
-        targets: requested,
-    }) = tokio::time::timeout_at(deadline, read_message(&mut stream)).await??
+        targets,
+    }) = tokio::time::timeout(UDS_REQUEST_TIMEOUT, read_message(&mut stream)).await??
     else {
         return Ok(());
     };
-    let requested: BTreeMap<_, _> = requested
-        .into_iter()
-        .map(|target| (target.account_id, target))
-        .collect();
-    let targets: Vec<_> = tokio::time::timeout_at(deadline, owned.with_registry(|db| targets(&db)))
-        .await?
-        .map_err(|_| io::Error::other("could not read browser bridge accounts"))?
-        .into_iter()
-        .filter(|target| requested.get(&target.account_id) == Some(target))
-        .collect();
-    let mut batches = FuturesUnordered::new();
-    for batch in targets.chunks(MAX_REFRESH_TARGETS) {
-        batches.push(refresh_extension_batch(
-            batch.to_vec(),
-            outbound,
-            pending,
-            deadline,
-            transport_deadline,
-        ));
+    if requested_database != database_id {
+        return Err(invalid_data("browser bridge database identity mismatch"));
     }
-    let mut results = Vec::new();
-    let mut failure = None;
-    while let Some(batch) = batches.next().await {
-        match batch {
-            Ok(batch) => results.extend(batch),
-            Err(error) => failure = Some(error),
+    let deadline = tokio::time::Instant::now() + refresh_timeout(targets.len());
+    let cancel = shutdown.child_token();
+    let _cancel_guard = cancel.clone().drop_guard();
+    let refresh = serve_refresh(owned, targets, outbound, pending, deadline, &cancel);
+    tokio::pin!(refresh);
+    let mut probe = [0];
+    let results = tokio::select! {
+        biased;
+        _ = stream.read(&mut probe) => {
+            cancel.cancel();
+            refresh.await;
+            return Ok(());
         }
-    }
-    if let Some(error) = failure {
-        return Err(error);
-    }
+        results = &mut refresh => results,
+    };
     let response = BridgeUdsResponse::RefreshDone {
         request_id,
         results,
     };
-    tokio::time::timeout_at(transport_deadline, write_message(&mut stream, &response)).await?
+    tokio::time::timeout(UDS_REPLY_TIMEOUT, write_message(&mut stream, &response)).await?
+}
+
+async fn serve_refresh(
+    owned: &OwnedLogin,
+    requested: Vec<BridgeTarget>,
+    outbound: &mpsc::Sender<BridgeToExtension>,
+    pending: &Pending,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Vec<BridgeTargetResult> {
+    let requested: BTreeMap<_, _> = requested
+        .into_iter()
+        .map(|target| (target.account_id, target))
+        .collect();
+    let registry = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Vec::new(),
+        result = tokio::time::timeout_at(deadline, owned.with_registry(|db| targets(&db))) => result,
+    };
+    let targets: Vec<_> = match registry {
+        Ok(Ok(targets)) => targets
+            .into_iter()
+            .filter(|target| requested.get(&target.account_id) == Some(target))
+            .collect(),
+        Ok(Err(_)) => {
+            return requested
+                .keys()
+                .map(|&id| BridgeTargetResult::failed(id, BridgeFailureCode::Storage))
+                .collect();
+        }
+        Err(_) => {
+            return requested
+                .keys()
+                .map(|&id| BridgeTargetResult::failed(id, BridgeFailureCode::Timeout))
+                .collect();
+        }
+    };
+    targets
+        .chunks(MAX_REFRESH_TARGETS)
+        .map(|batch| {
+            refresh_extension_batch(
+                batch.to_vec(),
+                outbound,
+                pending,
+                deadline,
+                cancel.child_token(),
+            )
+        })
+        .collect::<FuturesUnordered<_>>()
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 async fn refresh_extension_batch(
@@ -831,51 +1120,63 @@ async fn refresh_extension_batch(
     outbound: &mpsc::Sender<BridgeToExtension>,
     pending: &Pending,
     deadline: tokio::time::Instant,
-    transport_deadline: tokio::time::Instant,
-) -> io::Result<Vec<BridgeTargetResult>> {
+    cancel: CancellationToken,
+) -> Vec<BridgeTargetResult> {
     let extension_id = Uuid::new_v4().to_string();
-    let (reply, mut receive) = oneshot::channel();
+    let accounts: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
+    let (reply, receive) = oneshot::channel();
     pending.lock().await.insert(
         extension_id.clone(),
         PendingRefresh {
-            accounts: targets.iter().map(|target| target.account_id).collect(),
-            saved: BTreeSet::new(),
+            accounts: accounts.clone(),
+            captures: BTreeMap::new(),
             in_flight: 0,
             results: None,
-            cancel: CancellationToken::new(),
+            cancel: cancel.clone(),
             reply,
         },
     );
-    let results = tokio::time::timeout_at(deadline, async {
-        outbound
-            .send(BridgeToExtension::Refresh {
-                request_id: extension_id.clone(),
-                targets,
-            })
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "browser extension disconnected")
-            })?;
-        (&mut receive).await.map_err(io::Error::other)
-    })
-    .await;
-    if let Ok(results) = results {
-        if results.is_err() {
-            pending.lock().await.remove(&extension_id);
+    let mut sent = false;
+    let result = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(BridgeFailureCode::Disconnected),
+        result = tokio::time::timeout_at(deadline, async {
+            outbound.send(BridgeToExtension::Refresh { request_id: extension_id.clone(), targets })
+                .await.map_err(|_| BridgeFailureCode::Disconnected)?;
+            sent = true;
+            receive.await.map_err(|_| BridgeFailureCode::Disconnected)
+        }) => result.unwrap_or(Err(BridgeFailureCode::Timeout)),
+    };
+    match result {
+        Ok(results) => results,
+        Err(code) => {
+            cancel.cancel();
+            let captured = pending
+                .lock()
+                .await
+                .remove(&extension_id)
+                .map(|entry| entry.captures)
+                .unwrap_or_default();
+            if sent {
+                let _sent = tokio::time::timeout(
+                    DISCOVERY_TIMEOUT,
+                    outbound.send(BridgeToExtension::Cancel {
+                        request_id: extension_id,
+                    }),
+                )
+                .await;
+            }
+            accounts
+                .into_iter()
+                .map(|id| {
+                    captured
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| BridgeTargetResult::failed(id, code))
+                })
+                .collect()
         }
-        return results;
     }
-    {
-        let mut entries = pending.lock().await;
-        if let Some(entry) = entries.get_mut(&extension_id) {
-            entry.cancel.cancel();
-            entry.results.get_or_insert_with(Vec::new);
-            finish_refresh(&mut entries, &extension_id);
-        }
-    }
-    let settled = tokio::time::timeout_at(transport_deadline, receive).await;
-    pending.lock().await.remove(&extension_id);
-    settled?.map_err(io::Error::other)
 }
 
 fn bridge_outcomes(
@@ -902,15 +1203,20 @@ impl OwnedLogin {
         if !accounts.iter().any(|account| bridge_account(account)) {
             return outcomes;
         }
-        let sockets = match bridge_directory(self.database()).and_then(|dir| socket_entries(&dir)) {
-            Ok(sockets) => sockets,
+        let database = self.database().to_path_buf();
+        let discovery = blocking_io(move || {
+            let paths = BridgePaths::new(&database)?;
+            Ok((paths.discover()?, paths))
+        });
+        let (sockets, paths) = match discovery.await {
+            Ok(discovered) => discovered,
             Err(error) => {
                 return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
             }
         };
         let probes = sockets
             .into_iter()
-            .map(|(path, _)| async move { connect_socket(&path).await })
+            .map(|path| async move { connect_socket(&path).await })
             .collect::<FuturesUnordered<_>>();
         let streams: Vec<_> = tokio::select! {
             biased;
@@ -920,7 +1226,8 @@ impl OwnedLogin {
         if streams.is_empty() {
             return outcomes;
         }
-        let mut targets = match self.with_registry(|db| targets(&db)).await {
+        let owned = self.with_database(paths.database);
+        let mut targets = match owned.with_registry(|db| targets(&db)).await {
             Ok(targets) => targets,
             Err(error) => {
                 return bridge_outcomes(&accounts, || Err(LoginError::Capture(plain(&error))));
@@ -933,14 +1240,33 @@ impl OwnedLogin {
         let requested: BTreeSet<_> = targets.iter().map(|target| target.account_id).collect();
         let mut requests = JoinSet::new();
         for stream in streams {
-            requests.spawn(request_refresh(stream, targets.clone()));
+            requests.spawn(request_refresh(
+                stream,
+                paths.database_id.clone(),
+                targets.clone(),
+            ));
         }
+        let mut transport_failure = None;
         while let Some(response) = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             response = requests.join_next() => response,
         } {
-            let Ok(Ok(results)) = response else { continue };
+            let results = match response {
+                Ok(Ok(results)) => results,
+                Ok(Err(error)) => {
+                    transport_failure = Some(match error.kind() {
+                        io::ErrorKind::TimedOut => BridgeFailureCode::Timeout,
+                        io::ErrorKind::InvalidData => BridgeFailureCode::Protocol,
+                        _ => BridgeFailureCode::Disconnected,
+                    });
+                    continue;
+                }
+                Err(_) => {
+                    transport_failure = Some(BridgeFailureCode::Disconnected);
+                    continue;
+                }
+            };
             for result in results {
                 if !requested.contains(&result.account_id) {
                     continue;
@@ -956,37 +1282,49 @@ impl OwnedLogin {
                         *current = Ok(Some(SkipReason::BrowserSignInRequired));
                     }
                     BridgeTargetStatus::Error if !matches!(current, Ok(None)) => {
-                        *current = Err(LoginError::Capture(
-                            "browser extension could not refresh the billing snapshot".to_owned(),
-                        ));
+                        *current = Err(result
+                            .code
+                            .unwrap_or(BridgeFailureCode::CaptureUnavailable)
+                            .into());
                     }
                     _ => {}
                 }
             }
         }
         for id in requested {
-            if let Some(current @ Ok(Some(SkipReason::BrowserNotConnected))) = outcomes.get_mut(&id)
-            {
-                *current = if cancel.is_cancelled() {
-                    Err(LoginError::Cancelled)
-                } else {
-                    Err(LoginError::Capture(
-                        "browser extension did not return a refresh result".to_owned(),
-                    ))
-                };
+            let Some(current) = outcomes.get_mut(&id) else {
+                continue;
+            };
+            if cancel.is_cancelled() && !matches!(current, Ok(None)) {
+                *current = Err(LoginError::Cancelled);
+            } else if matches!(current, Ok(Some(SkipReason::BrowserNotConnected))) {
+                *current = Err(transport_failure
+                    .unwrap_or(BridgeFailureCode::Protocol)
+                    .into());
             }
         }
         outcomes
     }
 }
 
+fn refresh_timeout(target_count: usize) -> Duration {
+    let waves = target_count
+        .min(MAX_REFRESH_TARGETS + EXTENSION_REFRESH_CONCURRENCY)
+        .div_ceil(EXTENSION_REFRESH_CONCURRENCY);
+    let waves = u32::try_from(waves + 1).unwrap_or(u32::MAX);
+    EXTENSION_TARGET_TIMEOUT * waves + CAPTURE_TIMEOUT
+}
+
 async fn request_refresh(
     mut stream: UnixStream,
+    database_id: String,
     targets: Vec<BridgeTarget>,
 ) -> io::Result<Vec<BridgeTargetResult>> {
     let request_id = Uuid::new_v4().to_string();
-    tokio::time::timeout(CLIENT_TIMEOUT, async {
+    let timeout = UDS_REQUEST_TIMEOUT + refresh_timeout(targets.len()) + UDS_REPLY_TIMEOUT;
+    tokio::time::timeout(timeout, async {
         let request = BridgeUdsRequest::Refresh {
+            database_id,
             request_id: request_id.clone(),
             targets,
         };
@@ -996,7 +1334,11 @@ async fn request_refresh(
                 request_id: response_id,
                 results,
             }) if response_id == request_id => Ok(results),
-            _ => Ok(Vec::new()),
+            Some(_) => Err(invalid_data("mismatched browser bridge response")),
+            None => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "browser bridge disconnected",
+            )),
         }
     })
     .await?
@@ -1024,14 +1366,22 @@ fn verify_directory_metadata(dir: &File, private: bool) -> io::Result<()> {
     if private && (owner != user || mode & 0o077 != 0) {
         return Err(private_directory_error());
     }
-    if (owner != 0 && owner != user)
-        || (mode & 0o022 != 0 && !(owner == 0 && mode & 0o1777 == 0o1777))
-    {
+    if (owner != 0 && owner != user) || (mode & 0o022 != 0 && !(owner == 0 && mode & 0o1000 != 0)) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "native messaging directory has unsafe ownership or permissions",
         ));
     }
+    verify_acl(dir)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_acl(file: &File) -> io::Result<()> {
+    jackin_darwin_acl::verify_trusted_write_access(file, rustix::process::geteuid().as_raw())
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn verify_acl(_file: &File) -> io::Result<()> {
     Ok(())
 }
 
@@ -1078,25 +1428,132 @@ fn verified_directory(path: &Path, create: bool, private: bool) -> io::Result<Fi
     Ok(dir)
 }
 
-fn verify_executable(executable: &Path) -> io::Result<()> {
+fn verify_executable(executable: &Path) -> io::Result<fs::Metadata> {
     let parent = verified_directory(usage_directory(executable)?, false, false)?;
     let name = executable
         .file_name()
         .ok_or_else(|| invalid_data("native messaging executable must have a file name"))?;
-    let metadata = unix_fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-        || metadata.st_uid != rustix::process::geteuid().as_raw()
-        || metadata.st_mode & 0o022 != 0
+    let file = open_install_file(&parent, name)?;
+    let metadata = file.metadata()?;
+    let owner = metadata.uid();
+    if !metadata.is_file()
+        || (owner != 0 && owner != rustix::process::geteuid().as_raw())
+        || metadata.mode() & 0o022 != 0
+        || metadata.mode() & 0o111 == 0
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "native messaging executable must be a regular file owned by the current user without group or other write access",
+            "native messaging executable must be a regular executable owned by root or the current user without group or other write access",
         ));
     }
-    Ok(())
+    verify_acl(&file)?;
+    Ok(metadata)
 }
 
-fn write_install_file(directory: &File, name: &OsStr, mode: u32, bytes: &[u8]) -> io::Result<()> {
+fn open_install_file(directory: &File, name: &OsStr) -> io::Result<File> {
+    Ok(File::from(unix_fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+
+#[cfg(target_os = "macos")]
+const LAUNCHER_ATTRIBUTE: &str = "com.tailrocks.jackin.browser-bridge";
+#[cfg(not(target_os = "macos"))]
+const LAUNCHER_ATTRIBUTE: &str = "user.jackin.browser-bridge";
+
+fn install_alias_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "native messaging paths alias the usage database or jackin executable",
+    )
+}
+
+fn reject_install_alias(
+    path: &Path,
+    database: &Path,
+    executable: &Path,
+    database_metadata: Option<&fs::Metadata>,
+    executable_metadata: &fs::Metadata,
+) -> io::Result<()> {
+    if path == database || path == executable {
+        return Err(install_alias_error());
+    }
+    match path.metadata() {
+        Ok(metadata)
+            if same_file(&metadata, executable_metadata)
+                || database_metadata.is_some_and(|db| same_file(&metadata, db)) =>
+        {
+            Err(install_alias_error())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn same_file(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    first.dev() == second.dev() && first.ino() == second.ino()
+}
+
+fn launcher_marker(database_id: &str, script: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(database_id.as_bytes());
+    digest.update([0]);
+    digest.update(script);
+    URL_SAFE_NO_PAD.encode(digest.finalize())
+}
+
+fn existing_launcher(
+    directory: &File,
+    name: &OsStr,
+    database_id: &str,
+) -> io::Result<Option<File>> {
+    let file = match open_install_file(directory, name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    let unmanaged = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "existing launcher is not managed by Jackin",
+        )
+    };
+    let mut marker = [0; 43];
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+        || !unix_fs::fgetxattr(&file, LAUNCHER_ATTRIBUTE, &mut marker)
+            .is_ok_and(|len| len == marker.len())
+    {
+        return Err(unmanaged());
+    }
+    verify_acl(&file)?;
+    const MAX_LAUNCHER_BYTES: u64 = 64 * 1024;
+    let mut script = Vec::new();
+    (&file)
+        .take(MAX_LAUNCHER_BYTES + 1)
+        .read_to_end(&mut script)?;
+    if script.len() > usize::try_from(MAX_LAUNCHER_BYTES).unwrap_or(usize::MAX)
+        || marker.as_slice() != launcher_marker(database_id, &script).as_bytes()
+    {
+        return Err(unmanaged());
+    }
+    Ok(Some(file))
+}
+
+fn write_install_file(
+    directory: &File,
+    name: &OsStr,
+    mode: u32,
+    bytes: &[u8],
+    launcher: Option<(&str, Option<&File>)>,
+) -> io::Result<()> {
     let temporary = format!(".{NATIVE_HOST_NAME}-{}", Uuid::new_v4());
     let fd = unix_fs::openat(
         directory,
@@ -1108,6 +1565,33 @@ fn write_install_file(directory: &File, name: &OsStr, mode: u32, bytes: &[u8]) -
     let result = (|| {
         file.write_all(bytes)?;
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        verify_acl(&file)?;
+        if let Some((database_id, prior)) = launcher {
+            let marker = launcher_marker(database_id, bytes);
+            unix_fs::fsetxattr(
+                &file,
+                LAUNCHER_ATTRIBUTE,
+                marker.as_bytes(),
+                unix_fs::XattrFlags::CREATE,
+            )?;
+            if let Some(prior) = prior {
+                let current = open_install_file(directory, name)?.metadata()?;
+                if !same_file(&current, &prior.metadata()?) {
+                    return Err(io::Error::other(
+                        "native messaging launcher changed during installation",
+                    ));
+                }
+            } else {
+                return unix_fs::renameat_with(
+                    directory,
+                    temporary.as_str(),
+                    directory,
+                    name,
+                    unix_fs::RenameFlags::NOREPLACE,
+                )
+                .map_err(io::Error::from);
+            }
+        }
         unix_fs::renameat(directory, temporary.as_str(), directory, name).map_err(io::Error::from)
     })();
     if result.is_err() {
@@ -1140,10 +1624,21 @@ const CHROMIUM_DIRECTORIES: &[&str] = &[
     "Arc/User Data",
 ];
 
+fn chromium_config_directory(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        xdg_config_home
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| home.join(".config"), Path::to_path_buf)
+    }
+}
+
 pub fn install_native_messaging_hosts(
     database: &Path,
     executable: &Path,
     home: &Path,
+    xdg_config_home: Option<&Path>,
     extension_ids: &[String],
 ) -> io::Result<Vec<PathBuf>> {
     if extension_ids.is_empty() {
@@ -1163,15 +1658,44 @@ pub fn install_native_messaging_hosts(
     }
 
     let database = std::path::absolute(database)?;
-    let executable = std::path::absolute(executable)?;
-    verify_executable(&executable)?;
     let usage = usage_directory(&database)?;
-    let wrapper_name = OsStr::new("browser-bridge-host");
-    let wrapper = usage.join(wrapper_name);
+    verified_directory(usage, true, true)?;
+    let paths = BridgePaths::new(&database)?;
+    let database_metadata = match paths.database.metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => Some(metadata),
+        Ok(_) => {
+            return Err(invalid_data(
+                "usage database must be a regular file without hard links",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let executable = executable.canonicalize()?;
+    let executable_metadata = verify_executable(&executable)?;
+    if executable == paths.database
+        || database_metadata
+            .as_ref()
+            .is_some_and(|db| same_file(db, &executable_metadata))
+    {
+        return Err(install_alias_error());
+    }
+    let wrapper_name = OsStr::new("host");
+    let launcher_directory = paths.launcher_directory();
+    let wrapper = launcher_directory.join(wrapper_name);
+    reject_install_alias(
+        &wrapper,
+        &paths.database,
+        &executable,
+        database_metadata.as_ref(),
+        &executable_metadata,
+    )?;
+    let launcher_dir = verified_directory(&launcher_directory, true, true)?;
+    let prior = existing_launcher(&launcher_dir, wrapper_name, &paths.database_id)?;
     let script = format!(
         "#!/bin/sh\nexec {} usage browser-bridge --database {} \"$@\"\n",
         shell_quote(&executable)?,
-        shell_quote(&database)?,
+        shell_quote(&paths.database)?,
     );
     let mut chromium = json!({
         "name": NATIVE_HOST_NAME,
@@ -1188,25 +1712,33 @@ pub fn install_native_messaging_hosts(
     let chromium = serde_json::to_vec_pretty(&chromium)?;
 
     let home = std::path::absolute(home)?;
-    let chromium_base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else {
-        home.join(".config")
-    };
+    let chromium_base = chromium_config_directory(&home, xdg_config_home);
     let name = format!("{NATIVE_HOST_NAME}.json");
-    let usage = verified_directory(usage, true, true)?;
     let directories = CHROMIUM_DIRECTORIES
         .iter()
         .map(|directory| {
             let path = chromium_base.join(directory).join("NativeMessagingHosts");
             let dir = verified_directory(&path, true, false)?;
+            reject_install_alias(
+                &path.join(&name),
+                &paths.database,
+                &executable,
+                database_metadata.as_ref(),
+                &executable_metadata,
+            )?;
             Ok((path, dir))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    write_install_file(&usage, wrapper_name, 0o755, script.as_bytes())?;
+    write_install_file(
+        &launcher_dir,
+        wrapper_name,
+        0o700,
+        script.as_bytes(),
+        Some((&paths.database_id, prior.as_ref())),
+    )?;
     let mut installed = Vec::new();
     for (path, dir) in directories {
-        write_install_file(&dir, OsStr::new(&name), 0o600, &chromium)?;
+        write_install_file(&dir, OsStr::new(&name), 0o600, &chromium, None)?;
         installed.push(path.join(&name));
     }
     Ok(installed)
@@ -1252,6 +1784,13 @@ mod tests {
         let task =
             tokio::spawn(async move { run_host(&owned, reader, writer, &name, &cancel).await });
         (browser, task)
+    }
+
+    fn socket_path(owned: &OwnedLogin, name: &str) -> TestResult<PathBuf> {
+        let paths = BridgePaths::new(owned.database())?;
+        Ok(paths
+            .directory
+            .join(format!("{}{name}", paths.socket_prefix())))
     }
 
     async fn receive(browser: &mut DuplexStream) -> TestResult<Value> {
@@ -1322,29 +1861,35 @@ mod tests {
         let owned = service(root.path());
         let directory = root.path().join("usage/browser-bridge");
         let (mut browser, task) = start_host(&owned, "first.sock", CancellationToken::new());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
         assert_eq!(fs::metadata(&directory)?.mode() & 0o777, 0o700);
 
-        let stale = directory.join("stale.sock");
+        let stale = socket_path(&owned, "stale.sock")?;
         drop(UnixListener::bind(&stale)?);
-        fs::write(directory.join("ordinary.sock"), b"ordinary")?;
-        symlink("first.sock", directory.join("link.sock"))?;
+        fs::write(socket_path(&owned, "ordinary.sock")?, b"ordinary")?;
+        symlink(
+            socket_path(&owned, "first.sock")?,
+            socket_path(&owned, "link.sock")?,
+        )?;
         let cancel = CancellationToken::new();
         let (mut second, second_task) = start_host(&owned, "second.sock", cancel.clone());
-        hello(&mut second, 1).await?;
+        hello(&mut second, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut second).await?["type"], "hello_ack");
         assert!(!stale.exists());
-        assert!(directory.join("first.sock").exists());
-        assert_eq!(fs::read(directory.join("ordinary.sock"))?, b"ordinary");
-        assert!(fs::symlink_metadata(directory.join("link.sock"))?.is_symlink());
+        assert!(socket_path(&owned, "first.sock")?.exists());
+        assert_eq!(
+            fs::read(socket_path(&owned, "ordinary.sock")?)?,
+            b"ordinary"
+        );
+        assert!(fs::symlink_metadata(socket_path(&owned, "link.sock")?)?.is_symlink());
         cancel.cancel();
         second_task.await??;
-        assert!(!directory.join("second.sock").exists());
+        assert!(!socket_path(&owned, "second.sock")?.exists());
 
         browser.shutdown().await?;
         task.await??;
-        assert!(!directory.join("first.sock").exists());
+        assert!(!socket_path(&owned, "first.sock")?.exists());
         Ok(())
     }
 
@@ -1364,8 +1909,8 @@ mod tests {
         let second_cancel = CancellationToken::new();
         let (mut first, first_task) = start_host(&owned, "first.sock", first_cancel.clone());
         let (mut second, second_task) = start_host(&owned, "second.sock", second_cancel.clone());
-        hello(&mut first, 1).await?;
-        hello(&mut second, 1).await?;
+        hello(&mut first, PROTOCOL_VERSION).await?;
+        hello(&mut second, PROTOCOL_VERSION).await?;
         let any_ack = async {
             tokio::select! {
                 response = receive(&mut first) => response,
@@ -1378,20 +1923,20 @@ mod tests {
         {
             return Err("host acknowledged before the socket directory lock was released".into());
         }
-        assert!(!directory.join("first.sock").exists());
-        assert!(!directory.join("second.sock").exists());
+        assert!(!socket_path(&owned, "first.sock")?.exists());
+        assert!(!socket_path(&owned, "second.sock")?.exists());
         unix_fs::flock(&lock, FlockOperation::Unlock)?;
         assert_eq!(receive(&mut first).await?["type"], "hello_ack");
         assert_eq!(receive(&mut second).await?["type"], "hello_ack");
-        UnixStream::connect(directory.join("first.sock")).await?;
-        UnixStream::connect(directory.join("second.sock")).await?;
+        UnixStream::connect(socket_path(&owned, "first.sock")?).await?;
+        UnixStream::connect(socket_path(&owned, "second.sock")?).await?;
         first_cancel.cancel();
         first_task.await??;
-        assert!(!directory.join("first.sock").exists());
-        UnixStream::connect(directory.join("second.sock")).await?;
+        assert!(!socket_path(&owned, "first.sock")?.exists());
+        UnixStream::connect(socket_path(&owned, "second.sock")?).await?;
         second_cancel.cancel();
         second_task.await??;
-        assert!(!directory.join("second.sock").exists());
+        assert!(!socket_path(&owned, "second.sock")?.exists());
         Ok(())
     }
 
@@ -1401,7 +1946,7 @@ mod tests {
         let owned = service(root.path());
         let directory = root.path().join("usage/browser-bridge");
         let (mut browser, task) = start_host(&owned, "bridge.sock", CancellationToken::new());
-        hello(&mut browser, 2).await?;
+        hello(&mut browser, PROTOCOL_VERSION + 1).await?;
         assert!(
             matches!(task.await?, Err(error) if error.to_string().contains("protocol version"))
         );
@@ -1413,18 +1958,18 @@ mod tests {
         fs::create_dir(&directory)?;
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
         let (mut browser, task) = start_host(&owned, "bridge.sock", CancellationToken::new());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert!(
             matches!(task.await?, Err(error) if error.to_string().contains("no group or other access"))
         );
-        assert!(!directory.join("bridge.sock").exists());
+        assert!(!socket_path(&owned, "bridge.sock")?.exists());
 
         fs::remove_dir(&directory)?;
         let linked = root.path().join("linked");
         DirBuilder::new().mode(0o700).create(&linked)?;
         symlink(&linked, &directory)?;
         let (mut browser, task) = start_host(&owned, "bridge.sock", CancellationToken::new());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert!(
             matches!(task.await?, Err(error) if error.to_string().contains("no group or other access"))
         );
@@ -1443,8 +1988,8 @@ mod tests {
         let executable = root.path().join("my jackin's executable");
         fs::write(&executable, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n")?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
-        let parent = database.parent().ok_or("missing test database parent")?;
-        let wrapper = parent.join("browser-bridge-host");
+        let paths = BridgePaths::new(&database)?;
+        let wrapper = paths.launcher_directory().join("host");
         let id_a = "a".repeat(32);
         let id_b = "p".repeat(32);
         for invalid in [
@@ -1454,7 +1999,7 @@ mod tests {
             vec!["a".repeat(31)],
         ] {
             assert!(matches!(
-                install_native_messaging_hosts(&database, &executable, &home, &invalid),
+                install_native_messaging_hosts(&database, &executable, &home, None, &invalid),
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput
             ));
         }
@@ -1465,6 +2010,7 @@ mod tests {
             &database,
             &executable,
             &home,
+            None,
             &[id_b.clone(), id_a.clone(), id_b.clone()],
         )?;
         let chrome = if cfg!(target_os = "macos") {
@@ -1495,7 +2041,7 @@ mod tests {
             assert!(manifest.get("allowed_extensions").is_none());
         }
 
-        assert_eq!(fs::metadata(&wrapper)?.mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(&wrapper)?.mode() & 0o777, 0o700);
         let output = tokio::process::Command::new("/bin/sh")
             .arg(&wrapper)
             .args(["origin with spaces", "--browser-arg"])
@@ -1510,7 +2056,10 @@ mod tests {
                 "usage",
                 "browser-bridge",
                 "--database",
-                database.to_str().ok_or("invalid test database path")?,
+                paths
+                    .database
+                    .to_str()
+                    .ok_or("invalid test database path")?,
                 "origin with spaces",
                 "--browser-arg"
             ]
@@ -1533,6 +2082,7 @@ mod tests {
                 &database,
                 &executable,
                 &home,
+                None,
                 std::slice::from_ref(&id)
             ),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied
@@ -1549,6 +2099,7 @@ mod tests {
                 &unsafe_database,
                 &executable,
                 &home,
+                None,
                 std::slice::from_ref(&id)
             ),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied
@@ -1566,6 +2117,7 @@ mod tests {
                 &database,
                 &executable,
                 &unsafe_home,
+                None,
                 std::slice::from_ref(&id)
             ),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied
@@ -1574,11 +2126,136 @@ mod tests {
         let linked_home = root.path().join("linked-home");
         symlink(&unsafe_parent, &linked_home)?;
         assert!(matches!(
-            install_native_messaging_hosts(&database, &executable, &linked_home, &[id]),
+            install_native_messaging_hosts(&database, &executable, &linked_home, None, &[id]),
             Err(error) if matches!(error.raw_os_error(), Some(code)
                 if code == Errno::NOTDIR.raw_os_error() || code == Errno::LOOP.raw_os_error())
         ));
         assert_eq!(fs::read_dir(&unsafe_parent)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn installer_replaces_only_jackin_managed_launchers_and_checks_aliases() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("usage/accounts.db");
+        let home = root.path().join("home");
+        let executable = Path::new("/bin/sh");
+        let ids = ["a".repeat(32)];
+        assert_eq!(fs::metadata(executable)?.uid(), 0);
+        let launcher = BridgePaths::new(&database)?
+            .launcher_directory()
+            .join("host");
+        let manifests = install_native_messaging_hosts(&database, executable, &home, None, &ids)?;
+        let installed = fs::read(&launcher)?;
+        assert_eq!(
+            fs::metadata(launcher.parent().ok_or("missing launcher directory")?)?.mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            manifests,
+            install_native_messaging_hosts(&database, executable, &home, None, &ids)?
+        );
+        assert_eq!(fs::read(&launcher)?, installed);
+
+        fs::write(&launcher, b"locally edited script")?;
+        assert!(
+            matches!(install_native_messaging_hosts(&database, executable, &home, None, &ids), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read(&launcher)?, b"locally edited script");
+        fs::remove_file(&launcher)?;
+
+        fs::write(&database, b"database contents")?;
+        symlink(&database, &launcher)?;
+        assert!(
+            matches!(install_native_messaging_hosts(&database, executable, &home, None, &ids), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(fs::read(&database)?, b"database contents");
+        assert!(fs::symlink_metadata(&launcher)?.is_symlink());
+        fs::remove_file(&launcher)?;
+
+        let local_executable = root.path().join("jackin");
+        fs::write(&local_executable, b"executable contents")?;
+        fs::set_permissions(&local_executable, fs::Permissions::from_mode(0o700))?;
+        fs::hard_link(&local_executable, &launcher)?;
+        assert!(
+            matches!(install_native_messaging_hosts(&database, &local_executable, &home, None, &ids), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(fs::read(&local_executable)?, b"executable contents");
+        assert_eq!(fs::read(&launcher)?, b"executable contents");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installer_resolves_absolute_xdg_config_home() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("usage/accounts.db");
+        let home = root.path().join("home");
+        let config = root.path().join("custom-config");
+        let ids = ["a".repeat(32)];
+        let executable = Path::new("/bin/sh");
+        let custom =
+            install_native_messaging_hosts(&database, executable, &home, Some(&config), &ids)?;
+        assert!(
+            custom
+                .iter()
+                .all(|manifest| manifest.is_file() && manifest.starts_with(&config))
+        );
+        assert!(!home.exists());
+        let default = install_native_messaging_hosts(
+            &database,
+            executable,
+            &home,
+            Some(Path::new("relative")),
+            &ids,
+        )?;
+        assert!(
+            default
+                .iter()
+                .all(|manifest| manifest.is_file() && manifest.starts_with(home.join(".config")))
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installer_rejects_untrusted_darwin_acls_on_open_files() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let usage = root.path().join("usage");
+        DirBuilder::new().mode(0o700).create(&usage)?;
+        let database = usage.join("accounts.db");
+        let executable = root.path().join("jackin");
+        fs::write(&executable, b"fixture")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        let home = root.path().join("home");
+        let ids = ["a".repeat(32)];
+        let chmod = |flags: &[&str], path: &Path| -> TestResult {
+            assert!(
+                std::process::Command::new("/bin/chmod")
+                    .args(flags)
+                    .arg(path)
+                    .status()?
+                    .success()
+            );
+            Ok(())
+        };
+        chmod(&["+a", "everyone allow write,writeattr"], &executable)?;
+        assert!(
+            matches!(install_native_messaging_hosts(&database, &executable, &home, None, &ids), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert!(!home.exists());
+        assert_eq!(fs::read(&executable)?, b"fixture");
+        chmod(&["-N"], &executable)?;
+
+        chmod(&["+a", "everyone allow add_file,delete_child"], &usage)?;
+        assert!(
+            matches!(install_native_messaging_hosts(&database, &executable, &home, None, &ids), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert!(!usage.join("browser-bridge").exists());
+        chmod(&["-N"], &usage)?;
+        assert!(
+            !install_native_messaging_hosts(&database, &executable, &home, None, &ids)?.is_empty()
+        );
         Ok(())
     }
 
@@ -1610,45 +2287,43 @@ mod tests {
             "request_id": request_id,
             "provider": "openai-platform",
             "identity": identity,
-            "captured_at": at,
-            "page": {
-                "url": "https://platform.openai.com/settings/organization/billing/overview",
-                "title": "Billing",
-                "text": "Billing account observer@example.invalid",
-            },
+            "observed_at_ms": at,
+            "page": {"url": "https://platform.openai.com/settings/organization/billing/overview"},
             "responses": [
                 {
                     "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
                     "status": 200,
                     "request_org_header": evidence_org,
+                    "request_method": "GET",
                     "body": json!({"total_available": balance, "grants": [], "headers": {"cookie": "fixture-cookie"}}).to_string(),
                 },
                 {
                     "url": "https://api.openai.com/v1/dashboard/data_sharing/status",
                     "status": 200,
                     "request_org_header": evidence_org,
+                    "request_method": "GET",
                     "body": json!({"state": "eligible", "detail": "Bearer fixture-bearer observer@example.invalid", "unit": "observer@example.invalid", "value": 100}).to_string(),
                 },
             ],
-            "observed_orgs": [evidence_org],
         })
     }
 
-    fn gcp_capture(identity: Option<&str>, at: i64) -> Value {
+    fn gcp_capture(identity: &str, at: i64) -> Value {
         json!({
             "type": "capture",
             "provider": "google-cloud-billing",
             "identity": identity,
-            "captured_at": at,
-            "page": {
-                "url": "https://console.cloud.google.com/billing/012345-abcdef-678901/credits",
-                "title": "Billing",
-                "text": "Credits",
-            },
+            "observed_at_ms": at,
+            "page": {"url": format!("https://console.cloud.google.com/billing/{identity}/credits")},
             "responses": [{
-                "url": "https://console.cloud.google.com/m/billing/012345-abcdef-678901/credits",
+                "url": format!("https://console.cloud.google.com/m/billing/{identity}/credits"),
                 "status": 200,
-                "body": json!({"currencyCode": "USD", "units": "123", "nanos": 500_000_000}).to_string(),
+                "request_method": "GET",
+                "request_billing_account_id": identity,
+                "body": json!({
+                    "billingAccountIds": [identity],
+                    "remainingAmount": {"currencyCode": "USD", "units": 123, "nanos": 500_000_000},
+                }).to_string(),
             }],
         })
     }
@@ -1668,35 +2343,26 @@ mod tests {
         .await?;
         let now = owned.now().0;
         let (mut browser, task) = start_host(&owned, "bridge.sock", CancellationToken::new());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         let ack = receive(&mut browser).await?;
         assert_eq!(ack["type"], "hello_ack");
-        assert_eq!(ack["protocol_version"], 1);
+        assert_eq!(ack["protocol_version"], PROTOCOL_VERSION);
         assert!(ack.get("targets").is_none());
 
-        let passive = openai_capture(None, None, "org-alpha", now, 10);
+        let observed = now * 1000;
+        let passive = openai_capture(None, None, "org-alpha", observed, 10);
         write_message(&mut browser, &passive).await?;
-        let mismatched = openai_capture(None, Some("org-beta"), "org-alpha", now + 1, 99);
+        let mismatched = openai_capture(None, Some("org-beta"), "org-alpha", observed + 1, 99);
         write_message(&mut browser, &mismatched).await?;
-        let mut mixed_org = openai_capture(None, None, "org-beta", now + 1, 99);
-        let mut other_org = mixed_org["responses"][0].clone();
-        other_org["request_org_header"] = json!("org-alpha");
-        mixed_org["responses"]
-            .as_array_mut()
-            .ok_or("missing responses")?
-            .push(other_org);
-        write_message(&mut browser, &mixed_org).await?;
-        let mut dom_only = openai_capture(None, None, "org-beta", now + 1, 99);
-        dom_only["responses"] = json!([]);
-        dom_only["page"]["text"] = json!("Credit balance\n$99.00\norg-beta");
-        write_message(&mut browser, &dom_only).await?;
-        let stale = openai_capture(None, None, "org-alpha", now - 1, 50);
+        let mut conflicting = openai_capture(None, Some("org-beta"), "org-beta", observed + 1, 99);
+        conflicting["responses"][0]["body"] =
+            json!(json!({"org_id": "org-alpha", "total_available": 99}).to_string());
+        write_message(&mut browser, &conflicting).await?;
+        let seconds = openai_capture(None, Some("org-beta"), "org-beta", now, 99);
+        write_message(&mut browser, &seconds).await?;
+        let stale = openai_capture(None, None, "org-alpha", observed - 1, 50);
         write_message(&mut browser, &stale).await?;
-        write_message(
-            &mut browser,
-            &gcp_capture(Some("billingAccounts/012345-abcdef-678901"), now),
-        )
-        .await?;
+        write_message(&mut browser, &gcp_capture("012345-ABCDEF-678901", observed)).await?;
         browser.shutdown().await?;
         task.await??;
 
@@ -1761,10 +2427,10 @@ mod tests {
         }
 
         let (mut chrome, chrome_task) = start_host(&owned, "chrome.sock", cancel.clone());
-        hello(&mut chrome, 1).await?;
+        hello(&mut chrome, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut chrome).await?["type"], "hello_ack");
         let (mut second_profile, second_task) = start_host(&owned, "second.sock", cancel.clone());
-        hello(&mut second_profile, 1).await?;
+        hello(&mut second_profile, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut second_profile).await?["type"], "hello_ack");
 
         let refresh = owned.refresh_browser_accounts(&accounts, RefreshTrigger::Manual, &cancel);
@@ -1788,7 +2454,7 @@ mod tests {
                     "type": "refresh_done",
                     "request_id": second_id,
                     "results": [
-                        {"account_id": ids[0], "status": "error"},
+                        {"account_id": ids[0], "status": "error", "code": "network"},
                         {"account_id": ids[1], "status": "not_signed_in"},
                         {"account_id": ids[2], "status": "not_signed_in"},
                         {"account_id": Uuid::new_v4(), "status": "captured"},
@@ -1796,7 +2462,7 @@ mod tests {
                 }),
             )
             .await?;
-            let at = owned.now().0;
+            let at = owned.now().0 * 1000;
             write_message(
                 &mut chrome,
                 &openai_capture(Some(first_id), Some("org-alpha"), "org-alpha", at, 30),
@@ -1810,7 +2476,7 @@ mod tests {
                     "results": [
                         {"account_id": ids[0], "status": "captured"},
                         {"account_id": ids[1], "status": "not_signed_in"},
-                        {"account_id": ids[2], "status": "error"},
+                        {"account_id": ids[2], "status": "error", "code": "parse"},
                     ],
                 }),
             )
@@ -1827,7 +2493,7 @@ mod tests {
         ));
         assert!(matches!(
             outcomes.get(&ids[2]),
-            Some(Err(LoginError::Capture(_)))
+            Some(Err(LoginError::Bridge(BridgeFailureCode::Parse)))
         ));
         let snapshots = owned.with_registry(|db| db.snapshots()).await?;
         let saved = snapshots[0]
@@ -1836,6 +2502,22 @@ mod tests {
             .ok_or("snapshot not available after refresh")?;
         assert_eq!(saved["resources"]["platformCredits"]["available"], 3000.0);
         assert!(snapshots[1].2.is_none() && snapshots[2].2.is_none());
+        for id in &ids[..2] {
+            let id = *id;
+            assert!(
+                owned
+                    .with_registry(move |db| db.failure(id))
+                    .await?
+                    .is_none()
+            );
+        }
+        let failed_id = ids[2];
+        let failure = owned
+            .with_registry(move |db| db.failure(failed_id))
+            .await?
+            .ok_or("missing browser failure")?;
+        assert_eq!(failure.kind, FailureKind::Parse);
+        assert_eq!(failure.message, BridgeFailureCode::Parse.to_string());
         cancel.cancel();
         chrome_task.await??;
         second_task.await??;
@@ -1850,11 +2532,11 @@ mod tests {
         let accounts = owned.with_registry(|db| db.list()).await?;
         let now = owned.now().0;
         let (mut browser, task) = start_host(&owned, "seed.sock", CancellationToken::new());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
         write_message(
             &mut browser,
-            &openai_capture(None, None, "org-alpha", now, 20),
+            &openai_capture(None, None, "org-alpha", now * 1000 + 500, 20),
         )
         .await?;
         browser.shutdown().await?;
@@ -1862,9 +2544,9 @@ mod tests {
 
         let cancel = CancellationToken::new();
         let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
-        for (at, credits) in [(now - 1, 50), (now + 1, 30)] {
+        for (at, credits) in [(now * 1000 + 499, 50), (now * 1000 + 501, 30)] {
             let refresh = owned.refresh_via_bridge(&accounts, &cancel);
             let extension = async {
                 let request = receive(&mut browser).await?;
@@ -1889,21 +2571,186 @@ mod tests {
             extension?;
             let snapshots = owned.with_registry(|db| db.snapshots()).await?;
             let stored = snapshots[0].2.as_ref().ok_or("missing snapshot")?;
-            if at < now {
+            if at < now * 1000 + 500 {
                 assert!(matches!(
                     outcomes.get(&ids[0]),
-                    Some(Err(LoginError::Capture(_)))
+                    Some(Err(LoginError::Bridge(BridgeFailureCode::StaleObservation)))
                 ));
                 assert_eq!(snapshots[0].1, Some(now));
                 assert_eq!(stored["resources"]["platformCredits"]["available"], 2000.0);
             } else {
                 assert!(matches!(outcomes.get(&ids[0]), Some(Ok(None))));
-                assert_eq!(snapshots[0].1, Some(at));
+                assert_eq!(snapshots[0].1, Some(now));
+                assert_eq!(stored["observed_at_ms"], at);
                 assert_eq!(stored["resources"]["platformCredits"]["available"], 3000.0);
             }
         }
         cancel.cancel();
         task.await??;
+        Ok(())
+    }
+
+    async fn send_client_request(
+        owned: &OwnedLogin,
+        socket_name: &str,
+        database_id: String,
+    ) -> TestResult<UnixStream> {
+        let targets = owned.with_registry(|db| targets(&db)).await?;
+        let request = BridgeUdsRequest::Refresh {
+            database_id,
+            request_id: Uuid::new_v4().to_string(),
+            targets,
+        };
+        let mut stream = UnixStream::connect(socket_path(owned, socket_name)?).await?;
+        write_message(&mut stream, &request).await?;
+        Ok(stream)
+    }
+
+    #[tokio::test]
+    async fn sibling_databases_use_distinct_sockets_and_reject_cross_database_requests()
+    -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let first = service(root.path());
+        let second = first.with_database(first.database().with_file_name("other.db"));
+        let first_ids =
+            add_accounts(&first, &[(UsageProvider::OpenAiPlatform, "org-alpha")]).await?;
+        let second_ids =
+            add_accounts(&second, &[(UsageProvider::OpenAiPlatform, "org-alpha")]).await?;
+        let socket = "bridge.sock";
+        let (mut first_browser, first_task) = start_host(&first, socket, CancellationToken::new());
+        hello(&mut first_browser, PROTOCOL_VERSION).await?;
+        assert_eq!(receive(&mut first_browser).await?["type"], "hello_ack");
+        let (mut second_browser, second_task) =
+            start_host(&second, socket, CancellationToken::new());
+        hello(&mut second_browser, PROTOCOL_VERSION).await?;
+        assert_eq!(receive(&mut second_browser).await?["type"], "hello_ack");
+        assert_ne!(socket_path(&first, socket)?, socket_path(&second, socket)?);
+
+        let mut wrong = send_client_request(
+            &first,
+            socket,
+            BridgePaths::new(second.database())?.database_id,
+        )
+        .await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), read_frame(&mut wrong)).await??,
+            None
+        );
+        let mut correct = send_client_request(
+            &first,
+            socket,
+            BridgePaths::new(first.database())?.database_id,
+        )
+        .await?;
+        let request = receive(&mut first_browser).await?;
+        let request_id = request["request_id"]
+            .as_str()
+            .ok_or("missing extension refresh ID")?;
+        write_message(
+            &mut first_browser,
+            &openai_capture(
+                Some(request_id),
+                Some("org-alpha"),
+                "org-alpha",
+                first.now().0 * 1000,
+                25,
+            ),
+        )
+        .await?;
+        write_message(
+            &mut first_browser,
+            &json!({"type": "refresh_done", "request_id": request_id,
+                "results": [{"account_id": first_ids[0], "status": "captured"}],
+            }),
+        )
+        .await?;
+        let response: BridgeUdsResponse = read_message(&mut correct)
+            .await?
+            .ok_or("missing refresh response")?;
+        let BridgeUdsResponse::RefreshDone { results, .. } = response;
+        assert_eq!(
+            results,
+            [BridgeTargetResult::status(
+                first_ids[0],
+                BridgeTargetStatus::Captured
+            )]
+        );
+        let first_snapshot = first.with_registry(|db| db.snapshots()).await?;
+        assert_eq!(
+            first_snapshot[0]
+                .2
+                .as_ref()
+                .ok_or("missing first snapshot")?["resources"]["platformCredits"]["available"],
+            2500.0
+        );
+        let second_snapshot = second.with_registry(|db| db.snapshots()).await?;
+        assert_eq!(second_snapshot[0].0.id, second_ids[0]);
+        assert!(second_snapshot[0].2.is_none());
+        first_browser.shutdown().await?;
+        second_browser.shutdown().await?;
+        first_task.await??;
+        second_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn closing_the_client_cancels_in_flight_capture_and_prevents_late_persistence()
+    -> TestResult {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let owned = service(root.path());
+        let ids = add_accounts(&owned, &[(UsageProvider::OpenAiPlatform, "org-alpha")]).await?;
+        let cancel = CancellationToken::new();
+        let lease = owned.account_lease(ids[0], &cancel).await?;
+        let socket = "bridge.sock";
+        let (mut browser, task) = start_host(&owned, socket, cancel.clone());
+        hello(&mut browser, PROTOCOL_VERSION).await?;
+        assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
+        let database_id = BridgePaths::new(owned.database())?.database_id;
+        let client = send_client_request(&owned, socket, database_id.clone()).await?;
+        let request = receive(&mut browser).await?;
+        let id = request["request_id"].as_str().ok_or("missing refresh ID")?;
+        let capture = openai_capture(
+            Some(id),
+            Some("org-alpha"),
+            "org-alpha",
+            owned.now().0 * 1000,
+            75,
+        );
+        write_message(&mut browser, &capture).await?;
+        drop(client);
+        assert_eq!(
+            receive(&mut browser).await?,
+            json!({"type": "cancel", "request_id": id})
+        );
+        write_message(&mut browser, &capture).await?;
+        drop(lease);
+        let mut next_client = send_client_request(&owned, socket, database_id).await?;
+        let request = receive(&mut browser).await?;
+        write_message(
+            &mut browser,
+            &json!({"type": "refresh_done", "request_id": request["request_id"],
+                "results": [{"account_id": ids[0], "status": "not_signed_in"}],
+            }),
+        )
+        .await?;
+        let response: BridgeUdsResponse = read_message(&mut next_client)
+            .await?
+            .ok_or("missing subsequent refresh response")?;
+        let BridgeUdsResponse::RefreshDone { results, .. } = response;
+        assert_eq!(
+            results,
+            [BridgeTargetResult::status(
+                ids[0],
+                BridgeTargetStatus::NotSignedIn
+            )]
+        );
+        browser.shutdown().await?;
+        task.await??;
+        assert!(
+            owned.with_registry(|db| db.snapshots()).await?[0]
+                .2
+                .is_none()
+        );
         Ok(())
     }
 
@@ -1936,10 +2783,10 @@ mod tests {
         let accounts = owned.with_registry(|db| db.list()).await?;
         let cancel = CancellationToken::new();
         let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert_eq!(
             receive(&mut browser).await?,
-            json!({"type": "hello_ack", "protocol_version": 1})
+            json!({"type": "hello_ack", "protocol_version": PROTOCOL_VERSION})
         );
 
         let refresh = owned.refresh_via_bridge(&accounts, &cancel);
@@ -1998,7 +2845,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let lease = owned.account_lease(ids[0], &cancel).await?;
         let (mut browser, task) = start_host(&owned, "bridge.sock", cancel.clone());
-        hello(&mut browser, 1).await?;
+        hello(&mut browser, PROTOCOL_VERSION).await?;
         assert_eq!(receive(&mut browser).await?["type"], "hello_ack");
 
         let refresh = owned.refresh_via_bridge(&accounts, &cancel);
@@ -2009,7 +2856,8 @@ mod tests {
         };
         let id = request["request_id"].as_str().ok_or("missing refresh ID")?;
         for identity in ["org-alpha", "org-beta"] {
-            let capture = openai_capture(Some(id), Some(identity), identity, owned.now().0, 20);
+            let capture =
+                openai_capture(Some(id), Some(identity), identity, owned.now().0 * 1000, 20);
             write_message(&mut browser, &capture).await?;
         }
         write_message(

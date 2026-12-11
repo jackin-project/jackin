@@ -627,6 +627,44 @@ async fn browser_refresh_skips_availability_without_failures_and_scheduled_captu
 }
 
 #[tokio::test]
+async fn whole_second_import_preserves_a_newer_browser_observation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW, NOW + DAY))
+        .await?;
+    let (_, recorded) = stored(&path, id)?;
+    let mut recorded = recorded.expect("seeded browser snapshot");
+    recorded["observed_at_ms"] = json!(NOW * 1000 + 500);
+    let db = registry(&path)?;
+    db.put_snapshot(id, db.version(id)?, NOW, &recorded)?;
+    drop(db);
+
+    assert!(
+        service
+            .import_browser_snapshot(id, &openai_payload(NOW, NOW + 2 * DAY))
+            .await
+            .is_err()
+    );
+    assert_eq!(stored(&path, id)?, (Some(NOW), Some(recorded)));
+    assert!(registry(&path)?.failure(id)?.is_none());
+
+    service
+        .import_browser_snapshot(id, &openai_payload(NOW + 1, NOW + 2 * DAY))
+        .await?;
+    assert_eq!(stored(&path, id)?.0, Some(NOW + 1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn future_captured_at_is_rejected_at_the_skew_boundary_and_prior_is_kept() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
