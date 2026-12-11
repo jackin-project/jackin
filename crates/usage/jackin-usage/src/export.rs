@@ -8,7 +8,11 @@ use crate::accounts::{ConnectedAccount, FailureKind, UsageProvider};
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
-use crate::view::{SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, UrgencyTier};
+use crate::view::priority::round2;
+use crate::view::{
+    AccountSpendPlan, ScheduleActionKind, SchedulePhase, SpendKind, SpendPriorityRow,
+    SpendPriorityStep, SpendRoute, UrgencyTier,
+};
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -23,6 +27,8 @@ pub struct UsageExportReport {
     pub accounts: Vec<AccountExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spend_priority: Vec<SpendPriorityExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spend_plan: Vec<SpendPlanExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,10 +79,6 @@ pub struct SpendPriorityExport {
     pub steps: Vec<SpendPriorityStepExport>,
 }
 
-fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
 impl From<SpendPriorityRow> for SpendPriorityExport {
     fn from(row: SpendPriorityRow) -> Self {
         let steps = if row.steps.len() > 1 {
@@ -106,6 +108,70 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             steps,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SchedulePhaseExport {
+    pub kind: ScheduleActionKind,
+    pub starts_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_pct_per_hour: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_number: Option<usize>,
+    pub summary: String,
+}
+
+impl From<SchedulePhase> for SchedulePhaseExport {
+    fn from(phase: SchedulePhase) -> Self {
+        Self {
+            kind: phase.kind,
+            starts_at: phase.starts_at.0,
+            ends_at: phase.ends_at.map(|ts| ts.0),
+            target_pct_per_hour: phase.target_pct_per_hour.map(round2),
+            reset_number: phase.reset_number,
+            summary: phase.summary,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SpendPlanExport {
+    pub rank: usize,
+    pub account_id: Uuid,
+    pub provider: String,
+    pub account: String,
+    pub route: SpendRoute,
+    pub urgency: UrgencyTier,
+    pub current_action: String,
+    pub phases: Vec<SchedulePhaseExport>,
+}
+
+impl From<AccountSpendPlan> for SpendPlanExport {
+    fn from(plan: AccountSpendPlan) -> Self {
+        Self {
+            rank: plan.rank,
+            account_id: plan.account_id,
+            provider: plan.provider,
+            account: plan.account,
+            route: plan.route,
+            urgency: plan.urgency,
+            current_action: plan.current_action,
+            phases: plan
+                .phases
+                .into_iter()
+                .map(SchedulePhaseExport::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UsagePlanExport {
+    pub schema: u32,
+    pub generated_at: i64,
+    pub spend_plan: Vec<SpendPlanExport>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

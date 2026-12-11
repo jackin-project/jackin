@@ -154,6 +154,13 @@ pub enum UsageCommand {
         #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Show a time-ordered spend schedule for each account")]
+    Plan {
+        #[command(flatten)]
+        filter: UsageFilter,
+        #[arg(long, help = "Print JSON")]
+        json: bool,
+    },
     #[command(about = "Show saved account limits, reset inventory and usage history")]
     Details {
         #[command(flatten)]

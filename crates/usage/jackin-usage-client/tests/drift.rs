@@ -63,6 +63,7 @@ fn report(accounts: Vec<AccountExport>) -> UsageExportReport {
         generated_at: 2_000,
         accounts,
         spend_priority: Vec::new(),
+        spend_plan: Vec::new(),
         providers: None,
         summary: None,
     }

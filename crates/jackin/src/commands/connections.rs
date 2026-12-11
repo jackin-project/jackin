@@ -443,6 +443,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         UsageCommand::Capture { account } => capture(app, account).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
+        UsageCommand::Plan { filter, json } => overview::plan(app, &filter, json),
         UsageCommand::Details { filter, json } => details::show(app, &filter, json).await,
         UsageCommand::Local(args) => local::run(app, &args).await,
         UsageCommand::Providers { .. }
