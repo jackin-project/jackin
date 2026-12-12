@@ -204,6 +204,20 @@ fn meter_falls_back_past_non_finite_values_and_rejects_all_non_finite() -> Resul
     });
     expect_fraction(&nan_util, 75.0, 100.0, 0.75)?;
 
+    let overflow_util = consumption(Consumption {
+        utilization: Some(1e308),
+        remaining_percent: Some(25.0),
+        ..Consumption::default()
+    });
+    expect_fraction(&overflow_util, 75.0, 100.0, 0.75)?;
+
+    let overflow_rem = consumption(Consumption {
+        remaining_fraction: Some(-1e308),
+        remaining_percent: Some(25.0),
+        ..Consumption::default()
+    });
+    expect_fraction(&overflow_rem, 75.0, 100.0, 0.75)?;
+
     let only_non_finite = consumption(Consumption {
         used: Some(num(f64::NAN)),
         limit: Some(num(100.0)),
@@ -306,6 +320,20 @@ fn meter_hides_unlimited_not_in_plan_and_unreported_even_when_rolled_over() {
             ..status(hidden.clone())
         };
         assert_eq!(meter(&consumption(rolled)), None, "rolled {hidden:?}");
+
+        let quota_hidden = Reading::Quota(Quota {
+            remaining_fraction: Some(0.5),
+            status: Some(hidden.clone()),
+            ..Quota::default()
+        });
+        assert_eq!(meter(&quota_hidden), None, "quota {hidden:?}");
+        let quota_rolled = Reading::Quota(Quota {
+            remaining_fraction: Some(0.5),
+            rolled_over: true,
+            status: Some(hidden.clone()),
+            ..Quota::default()
+        });
+        assert_eq!(meter(&quota_rolled), None, "quota rolled {hidden:?}");
     }
 }
 
@@ -319,11 +347,25 @@ fn meter_shows_an_exhausted_window_full() -> Result<(), ClientError> {
     });
     expect_fraction(&partial, 100.0, 100.0, 1.0)?;
 
+    let scaled = consumption(Consumption {
+        used: Some(num(1950.0)),
+        limit: Some(num(2000.0)),
+        status: Some(Status::Exhausted),
+        ..Consumption::default()
+    });
+    expect_fraction(&scaled, 2000.0, 2000.0, 1.0)?;
+
     let bare = consumption(Consumption {
         status: Some(Status::Exhausted),
         ..Consumption::default()
     });
-    expect_fraction(&bare, 100.0, 100.0, 1.0)
+    expect_fraction(&bare, 100.0, 100.0, 1.0)?;
+
+    let quota_exhausted = Reading::Quota(Quota {
+        status: Some(Status::Exhausted),
+        ..Quota::default()
+    });
+    expect_fraction(&quota_exhausted, 100.0, 100.0, 1.0)
 }
 
 #[test]
@@ -413,7 +455,12 @@ fn meter_covers_every_window_in_the_fixtures_and_nothing_else() -> Result<(), Cl
                     );
                     windows += 1;
                 }
-                Reading::Quota(_) => {
+                Reading::Quota(q)
+                    if !matches!(
+                        q.status,
+                        Some(Status::Unlimited | Status::NotInPlan | Status::Unreported)
+                    ) =>
+                {
                     let found =
                         found.ok_or_else(|| fail(format!("no meter for {}", resource.key)))?;
                     assert!(
@@ -424,6 +471,7 @@ fn meter_covers_every_window_in_the_fixtures_and_nothing_else() -> Result<(), Cl
                     windows += 1;
                 }
                 Reading::Consumption(_)
+                | Reading::Quota(_)
                 | Reading::Balance(_)
                 | Reading::Amount(_)
                 | Reading::Offer(_)
@@ -535,6 +583,8 @@ fn title_humanises_unknown_keys() -> Result<(), ClientError> {
         ("snake_case-key", "Snake case key"),
         ("x", "X"),
         ("model5Max", "Model5 max"),
+        ("a//b", "A b"),
+        ("/leading", "Leading"),
         ("", ""),
     ];
     for (key, expected) in table {
@@ -703,6 +753,7 @@ fn balance_text_renders_minor_units_with_exponent_decimals() {
         (-5.0, 2, "-0.05"),
         (-12345.0, 2, "-123.45"),
         (1.0, 18, "0.000000000000000001"),
+        (9_007_199_254_740_992.0, 2, "90071992547409.92"),
     ];
     for (available, exponent, expected) in table {
         let balance = money(Some(num(available)), Some(exponent));
@@ -745,11 +796,19 @@ fn balance_text_refuses_what_it_cannot_render_exactly() {
         exact: Some("12.5".to_owned()),
     };
     assert_eq!(balance_text(&money(Some(num(1.5)), Some(2))), None);
+    assert_eq!(balance_text(&money(Some(num(1e-16)), Some(2))), None);
+    assert_eq!(balance_text(&money(Some(num(-1e-16)), Some(2))), None);
+    assert_eq!(balance_text(&money(Some(num(1e25)), Some(2))), None);
+    assert_eq!(
+        balance_text(&money(Some(num(9_007_199_254_740_994.0)), Some(2))),
+        None
+    );
     assert_eq!(
         balance_text(&money(Some(non_int_with_int_val), Some(2))),
         None
     );
     assert_eq!(balance_text(&money(Some(exact("12.5")), Some(2))), None);
+    assert_eq!(balance_text(&money(Some(exact("100.")), Some(2))), None);
     assert_eq!(balance_text(&money(Some(exact(".00")), Some(2))), None);
     assert_eq!(balance_text(&money(Some(exact("1e3")), Some(2))), None);
     assert_eq!(balance_text(&money(Some(exact("")), Some(2))), None);
@@ -776,6 +835,19 @@ fn balance_text_names_the_currency_from_currency_then_unit() {
         unit: Some("sgd".to_owned()),
         ..money(Some(num(100.0)), Some(2))
     };
+    let minimax_unit = Balance {
+        unit: Some("monetary units".to_owned()),
+        ..money(Some(num(100.0)), Some(2))
+    };
+    let credits_unit = Balance {
+        unit: Some("credits".to_owned()),
+        ..money(Some(num(50.0)), Some(0))
+    };
+    let invalid_currency = Balance {
+        currency: Some("bad_code".to_owned()),
+        unit: Some("usd".to_owned()),
+        ..money(Some(num(100.0)), Some(2))
+    };
     let neither = money(Some(num(100.0)), Some(2));
     assert_eq!(
         balance_text(&both),
@@ -787,6 +859,27 @@ fn balance_text_names_the_currency_from_currency_then_unit() {
     assert_eq!(
         balance_text(&unit_only).and_then(|t| t.currency).as_deref(),
         Some("SGD")
+    );
+    assert_eq!(
+        balance_text(&minimax_unit),
+        Some(MoneyText {
+            amount: "1.00".to_owned(),
+            currency: None
+        })
+    );
+    assert_eq!(
+        balance_text(&credits_unit),
+        Some(MoneyText {
+            amount: "50".to_owned(),
+            currency: None
+        })
+    );
+    assert_eq!(
+        balance_text(&invalid_currency),
+        Some(MoneyText {
+            amount: "1.00".to_owned(),
+            currency: None
+        })
     );
     assert_eq!(balance_text(&neither).and_then(|t| t.currency), None);
 }

@@ -5,6 +5,7 @@ use crate::{Balance, Consumption, Number, ProviderId, Quota, Reading, Status};
 
 const PERCENT: f64 = 100.0;
 const MAX_EXPONENT: usize = 18;
+const MAX_EXACT_F64_INTEGER: f64 = 9_007_199_254_740_992.0;
 const PREPAID_PREFIX: &str = "prepaidCredits/";
 
 const KNOWN: &[(&str, &str)] = &[
@@ -91,6 +92,10 @@ fn percent_meter(used: f64) -> Meter {
     }
 }
 
+fn finite_percent_meter(used: f64) -> Option<Meter> {
+    used.is_finite().then(|| percent_meter(used))
+}
+
 fn measured(shape: &Shape<'_>) -> Option<Meter> {
     if let (Some(used), Some(limit)) = (shape.used, shape.limit)
         && used.value.is_finite()
@@ -106,19 +111,16 @@ fn measured(shape: &Shape<'_>) -> Option<Meter> {
     }
     shape
         .utilization
-        .filter(|value| value.is_finite())
-        .map(|fraction| percent_meter(fraction * PERCENT))
+        .and_then(|fraction| finite_percent_meter(fraction * PERCENT))
         .or_else(|| {
             shape
                 .remaining_percent
-                .filter(|value| value.is_finite())
-                .map(|remaining| percent_meter(PERCENT - remaining))
+                .and_then(|remaining| finite_percent_meter(PERCENT - remaining))
         })
         .or_else(|| {
             shape
                 .remaining_fraction
-                .filter(|value| value.is_finite())
-                .map(|remaining| percent_meter((1.0 - remaining) * PERCENT))
+                .and_then(|remaining| finite_percent_meter((1.0 - remaining) * PERCENT))
         })
 }
 
@@ -131,7 +133,15 @@ fn shaped(shape: &Shape<'_>) -> Option<Meter> {
             stale: true,
             ..measured(shape).unwrap_or_else(|| percent_meter(0.0))
         }),
-        Some(Status::Exhausted) => Some(percent_meter(PERCENT)),
+        Some(Status::Exhausted) => {
+            let base = measured(shape).unwrap_or_else(|| percent_meter(0.0));
+            Some(Meter {
+                used: base.limit,
+                limit: base.limit,
+                fraction_used: 1.0,
+                stale: false,
+            })
+        }
         _ => measured(shape),
     }
 }
@@ -152,7 +162,9 @@ fn humanise(key: &str) -> String {
     let mut previous: Option<char> = None;
     for c in key.chars() {
         if matches!(c, '/' | '-' | '_') {
-            words.push(' ');
+            if !words.is_empty() && !words.ends_with(' ') {
+                words.push(' ');
+            }
         } else {
             if c.is_uppercase() && previous.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit())
             {
@@ -204,19 +216,33 @@ fn minor_units(amount: &Number) -> Option<String> {
         Some(exact) => {
             let trimmed = exact.trim();
             let whole = match trimmed.split_once('.') {
-                Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole,
+                Some((whole, fraction))
+                    if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') =>
+                {
+                    whole
+                }
                 Some(_) => return None,
                 None => trimmed,
             };
             whole.to_owned()
         }
-        None if amount.value.is_finite() && amount.value.fract().abs() < f64::EPSILON => {
+        None if amount.value.is_finite()
+            && amount.value.fract() == 0.0
+            && amount.value.abs() <= MAX_EXACT_F64_INTEGER =>
+        {
             format!("{:.0}", amount.value)
         }
         None => return None,
     };
     let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
+fn currency_code(candidate: Option<&String>) -> Option<String> {
+    candidate
+        .map(String::as_str)
+        .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase)
 }
 
 #[must_use]
@@ -239,12 +265,9 @@ pub fn balance_text(balance: &Balance) -> Option<MoneyText> {
     } else {
         format!("{sign}{whole}.{fraction}")
     };
-    Some(MoneyText {
-        amount,
-        currency: balance
-            .currency
-            .as_ref()
-            .or(balance.unit.as_ref())
-            .map(|code| code.to_ascii_uppercase()),
-    })
+    let currency = match &balance.currency {
+        Some(code) => currency_code(Some(code)),
+        None => currency_code(balance.unit.as_ref()),
+    };
+    Some(MoneyText { amount, currency })
 }
