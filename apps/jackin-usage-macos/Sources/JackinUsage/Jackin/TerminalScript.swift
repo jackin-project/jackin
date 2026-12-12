@@ -20,7 +20,12 @@ enum TerminalScriptRequest: Equatable, Sendable {
 
 protocol TerminalScriptProviding: Sendable {
     var isAvailable: Bool { get }
+    func prepare(using connection: ValidatedJackinConnection) async
     func script(for request: TerminalScriptRequest, using connection: ValidatedJackinConnection) throws(TerminalActionFailure) -> TerminalScript
+}
+
+extension TerminalScriptProviding {
+    func prepare(using connection: ValidatedJackinConnection) async {}
 }
 
 struct NoTerminalScripts: TerminalScriptProviding {

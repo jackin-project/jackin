@@ -19,7 +19,8 @@ struct PriorityDashboardView: View {
                 onShowAllUsage: { popover.dashboardTab = .allUsage },
                 runner: popover.terminalRunner,
                 onRefresh: { providerID in Task { await dataStore.refresh(providerID: providerID, force: true) } },
-                onHide: { layout.setMetrics($0, shown: false) }
+                onHide: { layout.setMetrics($0, shown: false) },
+                onTerminalAction: { popover.startTerminalAction($0) }
             )
         }
     }
@@ -34,6 +35,7 @@ struct PriorityBoardList: View {
     var runner: (any TerminalActionRunning)?
     var onRefresh: ((String) -> Void)?
     var onHide: (([String]) -> Void)?
+    var onTerminalAction: (@MainActor (TerminalAction) -> Void)?
     @Environment(\.accountConcealment) private var accountConcealment
 
     @State private var expandedSpend: Set<String> = []
@@ -234,7 +236,12 @@ struct PriorityBoardList: View {
     }
 
     private func actionButton(_ attention: AccountAttention) -> some View {
-        AttentionActionButton(attention: attention, runner: runner, onRefresh: onRefresh)
+        AttentionActionButton(
+            attention: attention,
+            runner: runner,
+            onRefresh: onRefresh,
+            onTerminalAction: onTerminalAction
+        )
     }
 
     private func section(

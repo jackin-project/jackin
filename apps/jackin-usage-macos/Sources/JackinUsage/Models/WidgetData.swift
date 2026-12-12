@@ -207,6 +207,6 @@ extension WidgetData {
     }
 
     var isFreshSessionWindow: Bool {
-        startsOnFirstUse && hasData && limit != nil && used <= 0 && resetsAt == nil
+        startsOnFirstUse && hasData && limit != nil && !isRolledOver && used <= 0 && resetsAt == nil
     }
 }

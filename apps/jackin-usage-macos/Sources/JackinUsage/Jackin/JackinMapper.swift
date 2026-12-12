@@ -61,6 +61,10 @@ enum JackinMapper {
         "opencode:session",
     ]
 
+    static func startsOnFirstUse(provider: String, key: String) -> Bool {
+        startsOnFirstUseKeys.contains("\(provider):\(key)")
+    }
+
     static func mapOverview(_ overview: JackinWireOverview) -> JackinMappedOverview {
         let providerNames = Dictionary(
             overview.providers.map { ($0.id, $0.name) },
@@ -253,7 +257,8 @@ enum JackinMapper {
                 resource: resource,
                 rawProvider: entry.account.provider,
                 plan: plan,
-                provider: provider
+                provider: provider,
+                now: fallbackTimestamp
             ) else { continue }
             descriptors.append(mapped.descriptor)
             if mapped.descriptor.metricLabel != mapped.descriptor.title {
@@ -305,11 +310,12 @@ enum JackinMapper {
         resource: WireResource,
         rawProvider: String,
         plan: String?,
-        provider: Provider
+        provider: Provider,
+        now: Date
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
         let title = resourceTitle(key: key, rawProvider: rawProvider, plan: plan)
         let lookupLabel = (isOrgPrepaid(key) || key == "extraUsage") ? key : title
-        let startsOnFirstUse = startsOnFirstUseKeys.contains("\(rawProvider):\(key)")
+        let startsOnFirstUse = startsOnFirstUse(provider: rawProvider, key: key)
 
         switch resource.kind {
         case "consumption", "quota":
@@ -324,7 +330,7 @@ enum JackinMapper {
                     .badge(label: lookupLabel, text: String(localized: "Unlimited"))
                 )
             }
-            if let meter = meterReading(for: resource, unit: resource.unit) {
+            if let meter = meterReading(for: resource, key: key, rawProvider: rawProvider, unit: resource.unit, now: now) {
                 var sample = WidgetData(
                     title: title,
                     kind: meter.format.metricKind,
@@ -387,13 +393,19 @@ enum JackinMapper {
         let used: Double
         let limit: Double
         let format: ProgressFormat
-        let resetsAt: Date?
+        var resetsAt: Date?
         let periodMs: Int?
         let rolledOver: Bool
     }
 
-    private static func meterReading(for resource: WireResource, unit: String?) -> MappedMeter? {
-        let resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+    private static func meterReading(
+        for resource: WireResource,
+        key: String,
+        rawProvider: String,
+        unit: String?,
+        now: Date
+    ) -> MappedMeter? {
+        var resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let startsAt: Date? = resource.startsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let periodMs: Int? = if let windowSeconds = resource.windowSeconds, windowSeconds > 0 {
             Int(exactly: (windowSeconds * 1000).rounded())
@@ -440,7 +452,32 @@ enum JackinMapper {
                 rolledOver: false
             )
         }
-        return measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+        guard var meter = measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs) else {
+            return nil
+        }
+        meter.resetsAt = visibleResetsAt(
+            rawProvider: rawProvider,
+            key: key,
+            resetsAt: meter.resetsAt,
+            used: meter.used,
+            now: now
+        )
+        return meter
+    }
+
+    private static func visibleResetsAt(
+        rawProvider: String,
+        key: String,
+        resetsAt: Date?,
+        used: Double,
+        now: Date
+    ) -> Date? {
+        guard let resetsAt else { return nil }
+        let idle = rawProvider == "antigravity"
+            && (key == "gemini-5h" || key == "3p-5h")
+            && used <= 0
+            && resetsAt > now
+        return idle ? nil : resetsAt
     }
 
     private static func measuredMeter(

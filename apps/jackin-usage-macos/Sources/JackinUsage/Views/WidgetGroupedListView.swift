@@ -193,7 +193,7 @@ struct WidgetGroupedListView: View {
         guard let account = container.account(cardID: providerID) else { return ResetInventory() }
         return ResetInventory(
             grants: container.details.resets(for: account.id),
-            onRedeem: { number in popover.terminalRunner.start(.redeem(providerID: providerID, reset: number)) }
+            onRedeem: { number in popover.startTerminalAction(.redeem(providerID: providerID, reset: number)) }
         )
     }
 

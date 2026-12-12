@@ -33,8 +33,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let live = ProcessUsageSource()
         self.init(
             makeSource: { live },
+            makeScripts: { ProcessTerminalScripts(locator: live.locator) },
             makeDetails: { live },
             makeConnection: { live }
+        )
+    }
+
+    func makeContainer(defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general) -> AppContainer {
+        AppContainer(
+            source: makeSource(),
+            scripts: makeScripts(),
+            detailsSource: makeDetails(),
+            connection: makeConnection(),
+            defaults: defaults,
+            pasteboard: pasteboard
         )
     }
 
@@ -58,12 +70,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.disableRelaunchOnLogin()
         AppearanceSetting.applyCurrent()
-        let container = AppContainer(
-            source: makeSource(),
-            scripts: makeScripts(),
-            detailsSource: makeDetails(),
-            connection: makeConnection()
-        )
+        let container = makeContainer()
         self.container = container
         container.terminalRunner.sweep()
         container.startRefreshing()
