@@ -48,6 +48,7 @@ final class AppContainer {
         detailsSource: any AccountDetailsProviding = NoAccountDetails(),
         connection: any JackinConnectionProviding = NoJackinConnection(),
         defaults: UserDefaults = .standard,
+        pasteboard: NSPasteboard = .general,
         now: @escaping () -> Date = Date.init,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -64,7 +65,7 @@ final class AppContainer {
         let jackin = JackinSettings(defaults: defaults)
         self.jackin = jackin
         let current: CurrentJackinConnection = { jackin.validated }
-        self.details = AccountDetailsStore(source: detailsSource, connection: current)
+        self.details = AccountDetailsStore(source: detailsSource, connection: current, now: now)
         let hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults) { AppNotifications.shared.removeDelivered() }
         self.hideFromScreenShare = hideFromScreenShare
         let registry = WidgetRegistry.from([])
@@ -77,7 +78,7 @@ final class AppContainer {
             concealment: { hideFromScreenShare.concealment },
             refreshInterval: { jackin.refreshInterval.interval }
         )
-        let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil })
+        let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil }, pasteboard: pasteboard)
         self.terminalRunner = runner
         popover.terminalRunner = runner
         runner.accountID = { [weak self] cardID in self?.account(cardID: cardID)?.id }
@@ -399,24 +400,57 @@ final class AppContainer {
             if let health { dataStore.accountHealth = health }
             return
         }
-        accounts = current
-        AppLog.conceal(labels: current.map(\.label))
-        details.prune(keeping: Set(current.map(\.id)))
-        runtimesByID = Dictionary(uniqueKeysWithValues: next.map { ($0.provider.id, $0) })
-        let registry = WidgetRegistry.from(next)
-        layout.apply(registry: registry)
-        if let id = popover.customizeProviderID, registry.provider(id: id) == nil {
-            popover.customizeProviderID = nil
-        }
-        dataStore.apply(providers: next, registry: registry)
-        dataStore.spendFirst = spendFirst ?? .empty
-        if let health { dataStore.accountHealth = health }
+        applyState(
+            accounts: current,
+            registry: WidgetRegistry.from(next),
+            providers: next,
+            spendFirst: spendFirst ?? .empty,
+            health: health
+        )
         if refreshAdded {
             let addedIDs = next.filter { previous[$0.provider.id] !== $0 }.map(\.provider.id)
             if !addedIDs.isEmpty {
                 Task { await dataStore.refresh(providerIDs: addedIDs, force: true) }
             }
         }
+    }
+
+    func applyOverview(_ mapped: JackinMappedOverview) {
+        let providers = mapped.accounts.map { account in
+            SourceRuntime(account: account, descriptors: mapped.descriptors(for: account), source: source) { [jackin] in
+                jackin.validated
+            }
+        }
+        applyState(
+            accounts: mapped.accounts,
+            registry: WidgetRegistry.from(providers),
+            providers: providers,
+            spendFirst: mapped.spendFirst,
+            health: mapped.healthByCardID
+        )
+        dataStore.snapshots = mapped.snapshotsByCardID.compactMapValues { result in
+            if case .success(let snapshot) = result { snapshot } else { nil }
+        }
+    }
+
+    private func applyState(
+        accounts current: [Account],
+        registry: WidgetRegistry,
+        providers: [SourceRuntime],
+        spendFirst: SpendFirst,
+        health: [String: AccountHealth]?
+    ) {
+        accounts = current
+        AppLog.conceal(labels: current.map(\.label))
+        details.prune(keeping: Set(current.map(\.id)))
+        runtimesByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
+        layout.apply(registry: registry)
+        if let id = popover.customizeProviderID, registry.provider(id: id) == nil {
+            popover.customizeProviderID = nil
+        }
+        dataStore.apply(providers: providers, registry: registry)
+        dataStore.spendFirst = spendFirst
+        if let health { dataStore.accountHealth = health }
     }
 }
 

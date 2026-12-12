@@ -207,19 +207,26 @@ pub enum LastOutcome {
 }
 
 impl LastOutcome {
-    pub fn from_stored(
-        failure: Option<&RefreshFailure>,
-        snapshot: Option<&Value>,
-        conceal_message: Option<&str>,
-    ) -> Self {
-        if let Some(f) = failure {
-            return Self::Failed {
+    pub fn from_failure(failure: Option<&RefreshFailure>, conceal_message: Option<&str>) -> Self {
+        match failure {
+            Some(f) => Self::Failed {
                 kind: f.kind,
                 message: conceal_message
                     .map_or_else(|| jackin_core::plain(&f.message), str::to_owned),
                 retry_at: Some(f.retry_at),
                 failed_at: f.failed_at,
-            };
+            },
+            None => Self::Ok,
+        }
+    }
+
+    pub fn from_stored(
+        failure: Option<&RefreshFailure>,
+        snapshot: Option<&Value>,
+        conceal_message: Option<&str>,
+    ) -> Self {
+        if failure.is_some() {
+            return Self::from_failure(failure, conceal_message);
         }
         if let Some(notice) = snapshot.and_then(|s| s["notice"].as_str()) {
             return Self::Failed {

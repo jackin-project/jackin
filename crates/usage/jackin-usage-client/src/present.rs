@@ -1,7 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Balance, Consumption, ExtraUsageCap, Number, ProviderId, Quota, Reading, Status};
+use crate::{
+    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Status,
+    UnixSeconds,
+};
+
+const STARTS_ON_FIRST_USE: &[(&str, &str)] = &[
+    ("claude", "session"),
+    ("antigravity", "gemini-5h"),
+    ("antigravity", "3p-5h"),
+    ("muse", "session"),
+    ("opencode", "session"),
+];
 
 const PERCENT: f64 = 100.0;
 const MAX_EXPONENT: usize = 18;
@@ -57,6 +68,12 @@ pub struct MoneyText {
 pub struct ExtraUsageCapText {
     pub label: &'static str,
     pub value: MoneyText,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyTypeText {
+    pub label: &'static str,
+    pub value: &'static str,
 }
 
 struct Shape<'a> {
@@ -212,6 +229,51 @@ pub fn title(_provider: &ProviderId, key: &str) -> String {
 }
 
 #[must_use]
+pub fn starts_on_first_use(provider: &ProviderId, key: &str) -> bool {
+    STARTS_ON_FIRST_USE.contains(&(provider.as_str(), key))
+}
+
+#[must_use]
+pub fn visible_reset(
+    provider: &ProviderId,
+    key: &str,
+    reading: &Reading,
+    now: UnixSeconds,
+) -> Option<UnixSeconds> {
+    let (resets_at, status) = match reading {
+        Reading::Consumption(measure) => (measure.resets_at, measure.status.as_ref()),
+        Reading::Quota(measure) => (measure.resets_at, measure.status.as_ref()),
+        Reading::Balance(_) | Reading::Amount(_) | Reading::Offer(_) | Reading::Unknown { .. } => {
+            (None, None)
+        }
+    };
+    let resets_at = resets_at.filter(|at| at.get() > 0)?;
+    if matches!(
+        status,
+        Some(Status::Unlimited | Status::NotInPlan | Status::Unreported)
+    ) {
+        return None;
+    }
+    let idle = provider.as_str() == "antigravity"
+        && matches!(key, "gemini-5h" | "3p-5h")
+        && resets_at > now
+        && meter(reading).is_some_and(|m| !m.stale && m.used <= 0.0);
+    (!idle).then_some(resets_at)
+}
+
+#[must_use]
+pub fn is_fresh_session_window(
+    provider: &ProviderId,
+    key: &str,
+    reading: &Reading,
+    now: UnixSeconds,
+) -> bool {
+    starts_on_first_use(provider, key)
+        && meter(reading).is_some_and(|m| !m.stale && m.used <= 0.0)
+        && visible_reset(provider, key, reading, now).is_none()
+}
+
+#[must_use]
 pub fn resource_order(_provider: &ProviderId, key: &str) -> (u16, String) {
     let family = if is_org_prepaid(key) {
         "prepaidCredits"
@@ -325,5 +387,18 @@ pub fn extra_usage_cap_text(cap: &ExtraUsageCap) -> Option<ExtraUsageCapText> {
     Some(ExtraUsageCapText {
         label: "Pay-as-you-go cap",
         value: MoneyText { amount, currency },
+    })
+}
+
+#[must_use]
+pub fn key_type_text(key_type: &KeyType) -> Option<KeyTypeText> {
+    let value = match key_type {
+        KeyType::Management => "Management",
+        KeyType::Standard => "Standard",
+        KeyType::Unknown(_) => return None,
+    };
+    Some(KeyTypeText {
+        label: "Key type",
+        value,
     })
 }

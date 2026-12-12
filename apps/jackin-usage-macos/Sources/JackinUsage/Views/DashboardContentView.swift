@@ -8,6 +8,7 @@ struct DashboardContentView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
+    @Environment(WidgetDataStore.self) private var dataStore
     @Binding var reorderLift: ReorderLift?
     @Binding var scrollPosition: ScrollPosition
     @State private var binaryPickerError: String?
@@ -17,6 +18,9 @@ struct DashboardContentView: View {
     var body: some View {
         PopoverScrollView {
             VStack(alignment: .leading, spacing: DashboardGrid.sectionSpacing) {
+                if let failure = popover.terminalFailure {
+                    terminalFailureBanner(failure)
+                }
                 widgetContent
             }
             .padding(.horizontal, PanelMetrics.margin)
@@ -30,6 +34,25 @@ struct DashboardContentView: View {
                 binaryPickerError = nil
             }
         }
+    }
+
+    private func terminalFailureBanner(_ failure: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(dataStore.concealed.actionFailure(failure))
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.notice)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button { popover.clearTerminalFailure() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder

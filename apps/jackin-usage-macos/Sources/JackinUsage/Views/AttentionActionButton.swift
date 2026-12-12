@@ -7,6 +7,7 @@ struct AttentionActionButton: View {
     let attention: AccountAttention
     var runner: (any TerminalActionRunning)?
     var onRefresh: ((String) -> Void)?
+    var onTerminalAction: (@MainActor (TerminalAction) -> Void)?
     var onFailure: @MainActor (TerminalActionFailure) -> Void = { _ in }
 
     @ViewBuilder
@@ -15,7 +16,13 @@ struct AttentionActionButton: View {
             switch attention.action {
             case .terminal(let action)?:
                 if let runner {
-                    Button(title) { runner.start(action, onFailure: onFailure) }
+                    Button(title) {
+                        if let onTerminalAction {
+                            onTerminalAction(action)
+                        } else {
+                            runner.start(action, onFailure: onFailure)
+                        }
+                    }
                         .controlSize(.small)
                         .disabled(!runner.isAvailable)
                 }

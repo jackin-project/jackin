@@ -636,40 +636,163 @@ final class JackinAdapterTests: XCTestCase {
           "accounts": [
             {
               "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
-              "details": ["Extra usage cap · 50 USD", "Pay-as-you-go cap: $50", "Tier: Pro"],
+              "details": ["Extra usage cap · 50 USD", "Pay-as-you-go cap: $50", "Tier: Pro", "Activity · 2026-12-11 · spend 1.25 · tokens 600"],
               "usage": {
                 "extraUsageCap": { "limit": 50, "unit": "usd" },
+                "key_type": "management",
+                "period_spend": {
+                  "today": { "spend": "0.45", "byokSpend": "0.05" },
+                  "thisWeek": { "spend": "4.20", "byokSpend": "0.10" },
+                  "thisMonth": { "spend": "18.75", "byokSpend": "0.25" }
+                },
                 "activity": {
-                  "as_of": "2026-12-12",
+                  "expected_days": 30,
                   "observed_days": 9,
+                  "as_of": "2026-12-12",
                   "days": {
-                    "2026-12-10": { "by_model": { "anthropic/claude-sonnet": { "tokens": 5000 } } },
-                    "2026-12-11": { "by_model": { "anthropic/claude-sonnet": { "tokens": 7000 } } }
+                    "2026-11-07": {
+                      "totals": { "spend": "99.00", "tokens": 99999 },
+                      "by_model": { "stale/old-model": { "spend": "99.00", "tokens": 99999 } }
+                    },
+                    "2026-12-10": {
+                      "totals": {
+                        "spend": "2.50",
+                        "byokSpend": "0.30",
+                        "tokens": 5000,
+                        "inputTokens": 3000,
+                        "cacheReadTokens": 1000,
+                        "outputTokens": 800,
+                        "reasoningTokens": 200
+                      },
+                      "by_model": {
+                        "anthropic/claude-sonnet": { "spend": "1.50", "byokSpend": "0.20", "tokens": 3000 },
+                        "openai/gpt-5.4": { "spend": "0.60", "tokens": 1200 },
+                        "google/gemini-3-pro": { "spend": "0.40", "tokens": 800 }
+                      }
+                    },
+                    "2026-12-11": {
+                      "totals": {
+                        "spend": "3.50",
+                        "byokSpend": "0.40",
+                        "tokens": 7000,
+                        "inputTokens": 4200,
+                        "cacheReadTokens": 1400,
+                        "outputTokens": 1100,
+                        "reasoningTokens": 300
+                      },
+                      "by_model": {
+                        "anthropic/claude-sonnet": { "spend": "1.20", "byokSpend": "0.10", "tokens": 2500 },
+                        "deepseek/deepseek-r1": { "spend": "0.90", "tokens": 1800 },
+                        "x-ai/grok-4": { "spend": "0.80", "tokens": 1600 },
+                        "meta-llama/llama-4-maverick": { "spend": "0.60", "tokens": 1100 }
+                      }
+                    },
+                    "2026-12-12": {
+                      "totals": { "spend": "50.00", "tokens": 50000 },
+                      "by_model": { "future/today-model": { "spend": "50.00", "tokens": 50000 } }
+                    },
+                    "2026-12-13": {
+                      "totals": { "spend": "60.00", "tokens": 60000 },
+                      "by_model": { "future/tomorrow-model": { "spend": "60.00", "tokens": 60000 } }
+                    }
                   },
                   "yesterday": {
                     "observedDays": 1,
-                    "totals": { "tokens": 600 },
-                    "by_model": { "anthropic/claude-sonnet": { "tokens": 600 } }
+                    "expectedDays": 1,
+                    "totals": {
+                      "spend": "1.25",
+                      "byokSpend": "0.15",
+                      "tokens": 600,
+                      "inputTokens": 350,
+                      "cacheReadTokens": 100,
+                      "outputTokens": 120,
+                      "reasoningTokens": 30
+                    },
+                    "by_model": {
+                      "anthropic/claude-sonnet": { "spend": "1.25", "byokSpend": "0.15", "tokens": 600 }
+                    }
                   },
-                  "prior30Days": { "tokens": 18000 }
+                  "prior30Days": {
+                    "spend": "6.00",
+                    "byokSpend": "0.70",
+                    "tokens": 18000,
+                    "inputTokens": 10000,
+                    "cacheReadTokens": 4000,
+                    "outputTokens": 3200,
+                    "reasoningTokens": 800
+                  }
                 }
               }
             }
           ]
         }
         """
-        let openrouterDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(openrouterDetailsJSON.utf8))
         let openrouterID = try XCTUnwrap(UUID(uuidString: "20000002-0000-4000-8000-000000000002"))
-        let openrouterDetails = try JackinMapper.mapDetails(openrouterDoc, for: openrouterID)
-        XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro"])
+        let openrouterDetails = try ProcessUsageSource.decodeDetailsResult(
+            JackinProcessResult(status: 0, stdout: Data(openrouterDetailsJSON.utf8), stderr: Data()),
+            for: openrouterID
+        )
+        XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro", "Activity · 2026-12-11 · spend 1.25 · tokens 600"])
         XCTAssertEqual(openrouterDetails.extraUsageCap, ExtraUsageCapInput(limit: 50, unit: "usd"))
-        XCTAssertEqual(JackinDetails.make(openrouterDetails, now: Date(timeIntervalSince1970: 1797041087)).extraUsageCap, "$50")
-        XCTAssertNil(openrouterDetails.history?.today)
-        XCTAssertEqual(openrouterDetails.history?.yesterday?.totals["tokens"], 600)
-        XCTAssertEqual(openrouterDetails.history?.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)
-        XCTAssertEqual(openrouterDetails.history?.last30?.observedDays, 9)
-        XCTAssertEqual(openrouterDetails.history?.last30?.totals["tokens"], 18_000)
-        XCTAssertEqual(openrouterDetails.history?.last30?.byModel["anthropic/claude-sonnet"]?["tokens"], 12_000)
+        XCTAssertEqual(openrouterDetails.keyType, .management)
+        XCTAssertNil(openrouterDetails.history)
+        let activity = try XCTUnwrap(openrouterDetails.activity)
+        XCTAssertEqual(activity.expectedDays, 30)
+        XCTAssertEqual(activity.observedDays, 9)
+        XCTAssertEqual(activity.asOf, Calendar.utcDay(from: "2026-12-12"))
+        XCTAssertEqual(activity.days.count, 5)
+        XCTAssertEqual(activity.yesterday?.observedDays, 1)
+        XCTAssertEqual(activity.yesterday?.expectedDays, 1)
+        XCTAssertEqual(activity.yesterday?.totals["spend"], 1.25)
+        XCTAssertEqual(activity.yesterday?.totals["byokSpend"], 0.15)
+        XCTAssertEqual(activity.yesterday?.totals["tokens"], 600)
+        XCTAssertEqual(activity.yesterday?.byModel["anthropic/claude-sonnet"]?["spend"], 1.25)
+        XCTAssertEqual(activity.yesterday?.byModel["anthropic/claude-sonnet"]?["byokSpend"], 0.15)
+        XCTAssertEqual(activity.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)
+        XCTAssertEqual(activity.prior30Days?["spend"], 6.00)
+        XCTAssertEqual(activity.prior30Days?["byokSpend"], 0.70)
+        XCTAssertEqual(activity.prior30Days?["tokens"], 18_000)
+
+        let mappedOpenRouter = JackinDetails.make(openrouterDetails, now: Date(timeIntervalSince1970: 1797041087))
+        XCTAssertEqual(mappedOpenRouter.extraUsageCap, "$50")
+        XCTAssertEqual(mappedOpenRouter.keyType, .management)
+        let openRouterHistory = try XCTUnwrap(mappedOpenRouter.history)
+        XCTAssertEqual(openRouterHistory.days.count, 5)
+        XCTAssertEqual(openRouterHistory.reported[.yesterday]?[.spend], 1.25)
+        XCTAssertEqual(openRouterHistory.reported[.yesterday]?[.byokSpend], 0.15)
+        XCTAssertEqual(openRouterHistory.reported[.yesterday]?[.tokens], 600)
+        XCTAssertEqual(openRouterHistory.reported[.priorDays(30)]?[.spend], 6.00)
+        XCTAssertEqual(openRouterHistory.reported[.priorDays(30)]?[.byokSpend], 0.70)
+        XCTAssertEqual(openRouterHistory.reported[.priorDays(30)]?[.tokens], 18_000)
+        XCTAssertNil(openRouterHistory.reported[.lastDays(30)])
+        XCTAssertNil(openRouterHistory.reportedModels[.priorDays(30)]?["stale/old-model"])
+        XCTAssertNil(openRouterHistory.reportedModels[.priorDays(30)]?["future/today-model"])
+        XCTAssertNil(openRouterHistory.reportedModels[.priorDays(30)]?["future/tomorrow-model"])
+        XCTAssertEqual(try XCTUnwrap(openRouterHistory.reportedModels[.priorDays(30)]?["anthropic/claude-sonnet"]?[.spend]), 2.70, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(openRouterHistory.reportedModels[.priorDays(30)]?["anthropic/claude-sonnet"]?[.byokSpend]), 0.30, accuracy: 1e-9)
+        XCTAssertEqual(openRouterHistory.reportedModels[.priorDays(30)]?["anthropic/claude-sonnet"]?[.tokens], 5500)
+
+        let priorBreakdown = UsageBreakdown(.priorDays(30), in: openRouterHistory)
+        XCTAssertEqual(priorBreakdown.modelFigures, [.cost, .tokens])
+        XCTAssertEqual(priorBreakdown.figures, ["$6", "18K tokens", "$0.70 BYOK"])
+        XCTAssertEqual(priorBreakdown.models(by: .cost).map(\.name), [
+            "anthropic/claude-sonnet", "deepseek/deepseek-r1", "x-ai/grok-4", "meta-llama/llama-4-maverick", "openai/gpt-5.4", "Other",
+        ])
+        XCTAssertEqual(priorBreakdown.models(by: .tokens).map(\.name), [
+            "anthropic/claude-sonnet", "deepseek/deepseek-r1", "x-ai/grok-4", "openai/gpt-5.4", "meta-llama/llama-4-maverick", "Other",
+        ])
+        XCTAssertEqual(try XCTUnwrap(priorBreakdown.models(by: .cost).last?.dollars), 0.40, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(priorBreakdown.models(by: .tokens).last?.tokens), 800, accuracy: 1e-9)
+
+        let openrouterProvider = Provider(id: "openrouter@\(openrouterID.uuidString.lowercased())", kind: .openrouter)
+        let rows = JackinHistoryMapper.rows(for: openrouterProvider, history: openRouterHistory)
+        XCTAssertEqual(rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/yesterday", "history/spendWeek", "history/spendMonth", "history/prior30",
+        ])
+        XCTAssertEqual(rows[0].breakdown?.totals[.tokens], nil)
+        XCTAssertEqual(rows[0].breakdown?.modelFigures, [])
+        XCTAssertEqual(rows[1].line.data.values.map(\.number), [1.25, 600])
+        XCTAssertEqual(rows[4].line.data.values.map(\.number), [6.00, 18_000])
 
         XCTAssertNil(try JackinMapper.mapDetails(detailsDoc, for: kimi.id).extraUsageCap)
         for invalidLimit in [-5, Double.nan, Double.infinity] {
@@ -684,13 +807,38 @@ final class JackinAdapterTests: XCTestCase {
             XCTAssertNil(JackinDetails.make(invalidInput, now: Date(timeIntervalSince1970: 1797041087)).extraUsageCap)
         }
 
-        let staleOpenrouterJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"2026-12-12\"", with: "\"2026-12-11\"")
+        let staleOpenrouterJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"as_of\": \"2026-12-12\"", with: "\"as_of\": \"2026-12-11\"")
         let staleDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(staleOpenrouterJSON.utf8))
-        XCTAssertNil(try JackinMapper.mapDetails(staleDoc, for: openrouterID).history)
+        let staleDetails = try JackinMapper.mapDetails(staleDoc, for: openrouterID)
+        XCTAssertNil(staleDetails.activity)
+        XCTAssertTrue(staleDetails.lines.contains("Activity · 2026-12-11 · spend 1.25 · tokens 600"))
 
         let missingAsOfJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"as_of\": \"2026-12-12\",", with: "")
         let missingAsOfDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(missingAsOfJSON.utf8))
-        XCTAssertNil(try JackinMapper.mapDetails(missingAsOfDoc, for: openrouterID).history)
+        XCTAssertNil(try JackinMapper.mapDetails(missingAsOfDoc, for: openrouterID).activity)
+
+        let missingGeneratedAtJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"generated_at\": 1797041087,", with: "")
+        let missingGeneratedAtDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(missingGeneratedAtJSON.utf8))
+        XCTAssertNil(try JackinMapper.mapDetails(missingGeneratedAtDoc, for: openrouterID).activity)
+
+        let signedAsOfJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"as_of\": \"2026-12-12\"", with: "\"as_of\": \"+026-12-12\"")
+        let signedAsOfDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(signedAsOfJSON.utf8))
+        XCTAssertNil(try JackinMapper.mapDetails(signedAsOfDoc, for: openrouterID).activity)
+
+        let emptyActivityJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
+              "usage": { "resources": {}, "activity": {} }
+            }
+          ]
+        }
+        """
+        let emptyActivityDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(emptyActivityJSON.utf8))
+        XCTAssertNil(try JackinMapper.mapDetails(emptyActivityDoc, for: openrouterID).activity)
     }
 
     @MainActor
@@ -880,5 +1028,253 @@ final class JackinAdapterTests: XCTestCase {
                        .progress(label: "Session", used: 67, limit: 100, format: .percent))
         XCTAssertEqual(store.snapshots[codex.cardID]?.line(label: "Session"),
                        .progress(label: "Session", used: 89, limit: 100, format: .percent))
+    }
+
+    func testOpenRouterKeyTypeDetailsMappingAndDeduplication() throws {
+        let accountID = try XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001"))
+        let now = Date(timeIntervalSince1970: 1_797_041_087)
+
+        func decodeDetails(keyTypeJSON: String?, details: [String]) throws -> JackinDetailsInput {
+            let keyTypeField = keyTypeJSON.map { "\"key_type\": \($0)," } ?? ""
+            let detailsJSON = String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self)
+            let json = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID.uuidString.lowercased())", "provider": "openrouter", "label": "default" },
+                  "details": \(detailsJSON),
+                  "usage": {
+                    "plan": "Pay-as-you-go",
+                    \(keyTypeField)
+                    "resources": {}
+                  }
+                }
+              ]
+            }
+            """
+            return try ProcessUsageSource.decodeDetailsResult(
+                JackinProcessResult(status: 0, stdout: Data(json.utf8), stderr: Data()),
+                for: accountID
+            )
+        }
+
+        XCTAssertEqual(KeyType.management.label, "Management")
+        XCTAssertEqual(KeyType.standard.label, "Standard")
+
+        let managementInput = try decodeDetails(
+            keyTypeJSON: "\"management\"",
+            details: [
+                "Key type · management",
+                "Key type: Management",
+                "Tier: Pro",
+                "Workspace balance and activity history require a management key.",
+            ]
+        )
+        XCTAssertEqual(managementInput.keyType, .management)
+        XCTAssertEqual(managementInput.lines, [
+            "Tier: Pro",
+            "Workspace balance and activity history require a management key.",
+        ])
+        XCTAssertEqual(JackinDetails.make(managementInput, now: now).keyType, .management)
+
+        let standardInput = try decodeDetails(
+            keyTypeJSON: "\"standard\"",
+            details: [
+                "Key type · standard",
+                "  Key Type: Standard  ",
+                "Workspace balance and activity history require a management key.",
+                "Tier: Pro",
+            ]
+        )
+        XCTAssertEqual(standardInput.keyType, .standard)
+        XCTAssertEqual(standardInput.lines, [
+            "Workspace balance and activity history require a management key.",
+            "Tier: Pro",
+        ])
+        XCTAssertEqual(JackinDetails.make(standardInput, now: now).keyType, .standard)
+
+        let rawLines = ["Key type · management", "Key type: Standard", "Tier: Pro"]
+        for invalidKeyType in ["\"enterprise\"", "\"\"", "null", nil] as [String?] {
+            let input = try decodeDetails(keyTypeJSON: invalidKeyType, details: rawLines)
+            XCTAssertNil(input.keyType)
+            XCTAssertEqual(input.lines, rawLines)
+            XCTAssertNil(JackinDetails.make(input, now: now).keyType)
+        }
+    }
+
+    func testMapsNoticeAccountsWithOkOutcomePreservingPlanWhileKeepingZaiFailures() throws {
+        let json = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 },
+            { "id": "muse", "name": "Muse", "status": "connected", "account_count": 1 },
+            { "id": "opencode", "name": "OpenCode", "status": "connected", "account_count": 1 },
+            { "id": "zai", "name": "Z.AI", "status": "connected", "account_count": 1 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "40000001-0000-4000-8000-000000000001", "provider": "grok", "label": "default" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000002-0000-4000-8000-000000000002", "provider": "muse", "label": "muse@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000003-0000-4000-8000-000000000003", "provider": "opencode", "label": "oc@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No OpenCode Go subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000004-0000-4000-8000-000000000004", "provider": "zai", "label": "default" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "limitation",
+                "message": "no active GLM Coding Plan",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            },
+            {
+              "account": { "id": "40000005-0000-4000-8000-000000000005", "provider": "grok", "label": "blank-notice@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "SuperGrok",
+                "notice": "   ",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000006-0000-4000-8000-000000000006", "provider": "grok", "label": "failed-cached@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "stale",
+              "stale": true,
+              "fetched_at": 1797040000,
+              "outcome": {
+                "state": "failed",
+                "kind": "service",
+                "message": "HTTP 500",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        let mapped = JackinMapper.mapOverview(overview)
+
+        let grokTeam = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000001-0000-4000-8000-000000000001" })
+        let grokSnap = try mapped.snapshot(for: grokTeam).get()
+        XCTAssertEqual(grokSnap.plan, "Team")
+        XCTAssertEqual(grokSnap.notice, "Grok team accounts have no personal quota.")
+        let grokHealth = try XCTUnwrap(mapped.healthByCardID[grokTeam.cardID])
+        XCTAssertEqual(grokHealth.outcome, .ok)
+        XCTAssertFalse(grokHealth.dimsReadings)
+
+        let muse = try XCTUnwrap(mapped.accounts.first { $0.kind == .muse })
+        let museSnap = try mapped.snapshot(for: muse).get()
+        XCTAssertNil(museSnap.plan)
+        XCTAssertEqual(museSnap.notice, "No Muse Code subscription on this account.")
+        XCTAssertEqual(mapped.healthByCardID[muse.cardID]?.outcome, .ok)
+
+        let opencode = try XCTUnwrap(mapped.accounts.first { $0.kind == .opencode })
+        let opencodeSnap = try mapped.snapshot(for: opencode).get()
+        XCTAssertEqual(opencodeSnap.notice, "No OpenCode Go subscription on this account.")
+        XCTAssertEqual(mapped.healthByCardID[opencode.cardID]?.outcome, .ok)
+
+        let blankNotice = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000005-0000-4000-8000-000000000005" })
+        let blankSnap = try mapped.snapshot(for: blankNotice).get()
+        XCTAssertEqual(blankSnap.plan, "SuperGrok")
+        XCTAssertNil(blankSnap.notice)
+        let blankHealth = try XCTUnwrap(mapped.healthByCardID[blankNotice.cardID])
+        XCTAssertNil(AccountAttention.make(blankHealth, now: mapped.generatedAt))
+
+        let failedCached = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000006-0000-4000-8000-000000000006" })
+        let failedCachedHealth = try XCTUnwrap(mapped.healthByCardID[failedCached.cardID])
+        let failedCachedAttention = try XCTUnwrap(AccountAttention.make(failedCachedHealth, now: mapped.generatedAt))
+        XCTAssertEqual(failedCachedAttention.note, .retry)
+        XCTAssertTrue(failedCachedAttention.countsAsAttention)
+        XCTAssertEqual(failedCachedAttention.actionTitle, "Retry")
+
+        let zai = try XCTUnwrap(mapped.accounts.first { $0.kind == .zai })
+        if case .failure(let zaiFailure) = mapped.snapshot(for: zai) {
+            XCTAssertEqual(zaiFailure.message, "no active GLM Coding Plan")
+        } else {
+            XCTFail("Expected Z.AI limitation failure without usage to return RefreshFailure")
+        }
+        let zaiHealth = try XCTUnwrap(mapped.healthByCardID[zai.cardID])
+        let zaiAttention = try XCTUnwrap(AccountAttention.make(zaiHealth, now: mapped.generatedAt))
+        XCTAssertEqual(zaiAttention.note, .retry)
+        XCTAssertTrue(zaiAttention.countsAsAttention)
+        XCTAssertEqual(zaiAttention.actionTitle, "Retry")
+
+        let detailsJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "40000001-0000-4000-8000-000000000001", "provider": "grok", "label": "default" },
+              "details": [
+                "Updated 2026-12-12T10:01:40Z",
+                "Plan · Team",
+                "Grok team accounts have no personal quota."
+              ],
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            }
+          ]
+        }
+        """
+        let detailsDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(detailsJSON.utf8))
+        let mappedDetails = try JackinMapper.mapDetails(detailsDoc, for: XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001")))
+        XCTAssertEqual(mappedDetails.notice, "Grok team accounts have no personal quota.")
+        XCTAssertEqual(mappedDetails.lines, ["Updated 2026-12-12T10:01:40Z", "Plan · Team"])
     }
 }

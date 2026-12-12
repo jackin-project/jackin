@@ -349,9 +349,14 @@ pub fn snapshot_account(
     snapshot: Option<&Value>,
     now: i64,
 ) -> Value {
-    let outcome = LastOutcome::from_stored(None, snapshot, None);
-    serde_json::to_value(export_account(account, fetched_at, snapshot, outcome, now))
-        .unwrap_or(Value::Null)
+    serde_json::to_value(export_account(
+        account,
+        fetched_at,
+        snapshot,
+        LastOutcome::Ok,
+        now,
+    ))
+    .unwrap_or(Value::Null)
 }
 
 fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
@@ -377,8 +382,19 @@ fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
     if let Some(plan) = snapshot["plan"].as_str() {
         usage["plan"] = plan.into();
     }
+    if let Some(notice) = snapshot["notice"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(jackin_core::plain)
+    {
+        usage["notice"] = notice.into();
+    }
     if let Some(cap) = public_extra_usage_cap(&snapshot["extraUsageCap"]) {
         usage["extraUsageCap"] = cap;
+    }
+    if let Some(key_type @ ("management" | "standard")) = snapshot["key_type"].as_str() {
+        usage["key_type"] = key_type.into();
     }
     usage
 }

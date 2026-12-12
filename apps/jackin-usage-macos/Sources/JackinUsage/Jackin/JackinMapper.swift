@@ -76,6 +76,10 @@ enum JackinMapper {
         "opencode:session",
     ]
 
+    static func startsOnFirstUse(provider: String, key: String) -> Bool {
+        startsOnFirstUseKeys.contains("\(provider):\(key)")
+    }
+
     static func mapOverview(
         _ overview: JackinWireOverview,
         fallbackProviderNames: [String: String] = [:]
@@ -195,11 +199,14 @@ enum JackinMapper {
                 yesterday: historyRange(ranges.yesterday),
                 last30: historyRange(ranges.last30)
             )
-        } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
+        }
+        let activity = mapActivity(entry.usage?.activity, generatedAt: document.generatedAt)
         let capInput = entry.usage?.extraUsageCap.flatMap { cap -> ExtraUsageCapInput? in
             guard cap.limit.value.isFinite, cap.limit.value >= 0 else { return nil }
             return ExtraUsageCapInput(limit: cap.limit.value, unit: cap.unit)
         }
+        let keyType = entry.usage?.keyType.flatMap(KeyType.init(rawValue:))
+        let notice = entry.usage?.notice?.trimmedNonEmpty
         var detailsLines = entry.details ?? []
         if capInput != nil {
             detailsLines.removeAll {
@@ -207,13 +214,27 @@ enum JackinMapper {
                     || $0.localizedCaseInsensitiveContains("pay-as-you-go cap")
             }
         }
+        if keyType != nil {
+            detailsLines.removeAll { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return trimmed.hasPrefix("key type ·") || trimmed.hasPrefix("key type:")
+            }
+        }
+        if let notice {
+            detailsLines.removeAll {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == notice
+            }
+        }
         return JackinDetailsInput(
             account: targetID,
             lines: detailsLines,
             resets: resets,
             history: history,
+            activity: activity,
             periodSpend: periodSpend,
-            extraUsageCap: capInput
+            notice: notice,
+            extraUsageCap: capInput,
+            keyType: keyType
         )
     }
 
@@ -278,7 +299,8 @@ enum JackinMapper {
                 resource: resource,
                 rawProvider: entry.account.provider,
                 plan: plan,
-                provider: provider
+                provider: provider,
+                now: fallbackTimestamp
             ) else { continue }
             descriptors.append(mapped.descriptor)
             if mapped.descriptor.metricLabel != mapped.descriptor.title {
@@ -299,11 +321,13 @@ enum JackinMapper {
 
         let fetchedAt = entry.fetchedAt.map { Date(timeIntervalSince1970: $0) } ?? fallbackTimestamp
         let outcome = mapOutcome(entry.outcome)
+        let notice = entry.usage?.notice?.trimmedNonEmpty
         let health = AccountHealth(
             providerID: provider.id,
             outcome: outcome,
             isStale: entry.stale ?? false,
-            acquisition: mapAcquisition(entry.acquisition)
+            acquisition: mapAcquisition(entry.acquisition),
+            notice: notice
         )
 
         if case .failed(let message, _, _) = outcome, entry.usage == nil {
@@ -314,7 +338,7 @@ enum JackinMapper {
             provider: provider,
             plan: plan,
             lines: lines,
-            notice: entry.usage?.notice,
+            notice: notice,
             refreshedAt: fetchedAt
         )
         if !lineTitles.isEmpty {
@@ -328,11 +352,12 @@ enum JackinMapper {
         resource: WireResource,
         rawProvider: String,
         plan: String?,
-        provider: Provider
+        provider: Provider,
+        now: Date
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
         let title = resourceTitle(key: key, rawProvider: rawProvider, plan: plan)
         let lookupLabel = (isOrgPrepaid(key) || key == "extraUsage") ? key : title
-        let startsOnFirstUse = startsOnFirstUseKeys.contains("\(rawProvider):\(key)")
+        let startsOnFirstUse = startsOnFirstUse(provider: rawProvider, key: key)
 
         switch resource.kind {
         case "consumption", "quota":
@@ -347,7 +372,7 @@ enum JackinMapper {
                     .badge(label: lookupLabel, text: String(localized: "Unlimited"))
                 )
             }
-            if let meter = meterReading(for: resource, unit: resource.unit) {
+            if let meter = meterReading(for: resource, key: key, rawProvider: rawProvider, unit: resource.unit, now: now) {
                 var sample = WidgetData(
                     title: title,
                     kind: meter.format.metricKind,
@@ -410,13 +435,19 @@ enum JackinMapper {
         let used: Double
         let limit: Double
         let format: ProgressFormat
-        let resetsAt: Date?
+        var resetsAt: Date?
         let periodMs: Int?
         let rolledOver: Bool
     }
 
-    private static func meterReading(for resource: WireResource, unit: String?) -> MappedMeter? {
-        let resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+    private static func meterReading(
+        for resource: WireResource,
+        key: String,
+        rawProvider: String,
+        unit: String?,
+        now: Date
+    ) -> MappedMeter? {
+        var resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let startsAt: Date? = resource.startsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let periodMs: Int? = if let windowSeconds = resource.windowSeconds, windowSeconds > 0 {
             Int(exactly: (windowSeconds * 1000).rounded())
@@ -463,7 +494,32 @@ enum JackinMapper {
                 rolledOver: false
             )
         }
-        return measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+        guard var meter = measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs) else {
+            return nil
+        }
+        meter.resetsAt = visibleResetsAt(
+            rawProvider: rawProvider,
+            key: key,
+            resetsAt: meter.resetsAt,
+            used: meter.used,
+            now: now
+        )
+        return meter
+    }
+
+    private static func visibleResetsAt(
+        rawProvider: String,
+        key: String,
+        resetsAt: Date?,
+        used: Double,
+        now: Date
+    ) -> Date? {
+        guard let resetsAt else { return nil }
+        let idle = rawProvider == "antigravity"
+            && (key == "gemini-5h" || key == "3p-5h")
+            && used <= 0
+            && resetsAt > now
+        return idle ? nil : resetsAt
     }
 
     private static func measuredMeter(
@@ -679,52 +735,44 @@ enum JackinMapper {
         }
     }
 
-    private static func activityHistory(_ activity: WireActivity?, generatedAt: Double?) -> HistoryInput? {
-        guard let activity else { return nil }
-        if let generatedAt, generatedAt > 0 {
-            guard let asOf = activity.asOf, asOf == utcDateString(generatedAt) else {
-                return nil
-            }
+    private static func mapActivity(_ activity: WireActivity?, generatedAt: Double?) -> ActivityInput? {
+        guard let activity,
+              let generatedAt, generatedAt.isFinite, generatedAt > 0,
+              let asOfText = activity.asOf,
+              let asOf = Calendar.utcDay(from: asOfText),
+              asOf == Calendar.utc.startOfDay(for: Date(timeIntervalSince1970: generatedAt)) else {
+            return nil
         }
+        let days: [Date: HistoryRangeInput] = Dictionary(uniqueKeysWithValues: (activity.days ?? [:]).compactMap { key, day in
+            guard let date = Calendar.utcDay(from: key),
+                  let mapped = historyRange(day) else { return nil }
+            return (date, mapped)
+        })
         let yesterday = historyRange(activity.yesterday)
-        let last30 = activity.prior30Days.map { totals in
-            HistoryRangeInput(
-                observedDays: activity.observedDays,
-                totals: totals.mapValues(\.value),
-                byModel: priorModels(days: activity.days)
-            )
+        let prior30Days = activity.prior30Days?.mapValues(\.value)
+        guard !days.isEmpty || yesterday != nil || prior30Days != nil else {
+            return nil
         }
-        guard yesterday != nil || last30 != nil else { return nil }
-        return HistoryInput(today: nil, yesterday: yesterday, last30: last30)
-    }
-
-    private static func utcDateString(_ timestamp: Double) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let c = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: timestamp))
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
-    }
-
-    private static func priorModels(days: [String: WireHistory.DayEntry]?) -> [String: [String: Double]] {
-        guard let days else { return [:] }
-        var aggregated: [String: [String: Double]] = [:]
-        for day in days.values {
-            for (model, fields) in day.byModel ?? [:] {
-                var current = aggregated[model] ?? [:]
-                for (field, number) in fields {
-                    current[field, default: 0] += number.value
-                }
-                aggregated[model] = current
-            }
-        }
-        return aggregated
+        return ActivityInput(
+            asOf: asOf,
+            expectedDays: activity.expectedDays,
+            observedDays: activity.observedDays,
+            days: days,
+            yesterday: yesterday,
+            prior30Days: prior30Days
+        )
     }
 
     private static func historyRange(_ entry: WireHistory.RangeEntry?) -> HistoryRangeInput? {
         guard let entry else { return nil }
         let totals = (entry.totals ?? [:]).mapValues(\.value)
         let byModel = (entry.byModel ?? [:]).mapValues { $0.mapValues(\.value) }
-        return HistoryRangeInput(observedDays: entry.observedDays, totals: totals, byModel: byModel)
+        return HistoryRangeInput(
+            observedDays: entry.observedDays,
+            expectedDays: entry.expectedDays,
+            totals: totals,
+            byModel: byModel
+        )
     }
 
     private static func stringMap(_ map: [String: WireNumber]?) -> [String: String]? {

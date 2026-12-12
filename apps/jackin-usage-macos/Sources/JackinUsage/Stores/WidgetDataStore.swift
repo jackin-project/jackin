@@ -237,8 +237,12 @@ final class WidgetDataStore {
         failures[providerID] = nil
         if let health {
             accountHealth[providerID] = health
-        } else if case .failed = accountHealth[providerID]?.outcome {
-            accountHealth[providerID]?.outcome = .ok
+        } else if var existing = accountHealth[providerID] {
+            if case .failed = existing.outcome {
+                existing.outcome = .ok
+            }
+            existing.notice = snapshot.notice
+            accountHealth[providerID] = existing
         }
         snapshots[providerID] = snapshot
         cache.save(snapshots)
@@ -270,7 +274,7 @@ final class WidgetDataStore {
     fileprivate func notice(for providerID: String) -> String? {
         if let failure = failures[providerID] { return failure.message }
         if case .failed(let message, _, _) = accountHealth[providerID]?.outcome { return message }
-        return snapshots[providerID]?.notice?.localized
+        return snapshots[providerID]?.notice?.localized.trimmedNonEmpty
     }
 
     fileprivate func usageBreakdown(for descriptor: WidgetDescriptor) -> UsageBreakdown? {
@@ -305,8 +309,12 @@ final class WidgetDataStore {
     }
 
     fileprivate func health(for providerID: String) -> AccountHealth? {
+        let snapshotNotice = snapshots[providerID]?.notice?.localized.trimmedNonEmpty
         if var reported = accountHealth[providerID] {
             reported.unconnectedSince = browserSkipSince[providerID]
+            if reported.notice == nil {
+                reported.notice = snapshotNotice
+            }
             if let activeFailure = failures[providerID] {
                 if case .failed(let existingMessage, _, _) = reported.outcome,
                    existingMessage == activeFailure.message {
@@ -316,8 +324,13 @@ final class WidgetDataStore {
             }
             return reported
         }
-        guard let message = problem(for: providerID) else { return nil }
-        return AccountHealth(providerID: providerID, outcome: .failed(message: message, recovery: .retryOrWait, retryAt: nil))
+        if let activeFailure = failures[providerID] {
+            return AccountHealth(providerID: providerID, outcome: .failed(message: activeFailure.message, recovery: .retryOrWait, retryAt: nil))
+        }
+        if let snapshotNotice {
+            return AccountHealth(providerID: providerID, outcome: .ok, notice: snapshotNotice)
+        }
+        return nil
     }
 
     private func trackBrowserSkips() {
@@ -374,8 +387,14 @@ struct ConcealedUsage {
 
     func scrub(_ text: String) -> String { scrubber.scrub(text) }
 
-    func actionFailure(_ message: String, naming typed: [String] = []) -> String {
-        scrubber.adding(typed).scrub(message)
+    func actionFailure(
+        _ message: String,
+        naming typed: [String] = [],
+        home: String = NSHomeDirectory(),
+        identity: UserIdentity = .current
+    ) -> String {
+        guard scrubber.concealment != .off else { return message }
+        return scrubber.adding(identity.labels + typed).scrub(HomeDirectoryMask.masked(message, home: home))
     }
 
     func data(for descriptor: WidgetDescriptor) -> WidgetData {

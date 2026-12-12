@@ -55,6 +55,7 @@ final class PopoverState {
             screenSlideFrom = oldValue
             screenSlideID += 1
             isCustomizingMenuBar = false
+            clearTerminalFailure()
             if screen != .accounts {
                 customizeProviderID = nil
             }
@@ -70,6 +71,7 @@ final class PopoverState {
     var dashboardTab = DashboardTab.priority {
         didSet {
             if dashboardTab != .allUsage { isCustomizingMenuBar = false }
+            if dashboardTab != oldValue { clearTerminalFailure() }
         }
     }
     var isCustomizingMenuBar = false
@@ -80,6 +82,8 @@ final class PopoverState {
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
     let upToDateNotice = TransientNotice(timeout: .seconds(2.5))
+    var terminalFailure: String?
+    @ObservationIgnored private var terminalAttempt: UInt64 = 0
     @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalRunner()
 
     @discardableResult
@@ -126,5 +130,21 @@ final class PopoverState {
         settingsTab = .general
         shareNotice.clear()
         upToDateNotice.clear()
+        clearTerminalFailure()
+    }
+
+    func clearTerminalFailure() {
+        terminalAttempt &+= 1
+        terminalFailure = nil
+    }
+
+    func startTerminalAction(_ action: TerminalAction) {
+        terminalAttempt &+= 1
+        let attempt = terminalAttempt
+        terminalFailure = nil
+        terminalRunner.start(action) { [weak self] failure in
+            guard let self, self.terminalAttempt == attempt else { return }
+            self.terminalFailure = failure.message
+        }
     }
 }

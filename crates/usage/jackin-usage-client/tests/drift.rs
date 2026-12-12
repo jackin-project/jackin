@@ -839,3 +839,219 @@ fn snapshot_account_round_trips_and_omits_extra_usage_cap() -> Result<(), Client
     );
     Ok(())
 }
+
+#[test]
+fn snapshot_account_round_trips_and_omits_key_type() -> Result<(), ClientError> {
+    use jackin_usage::export::export_account;
+
+    let management = connected(UsageProvider::OpenRouter, "router-management");
+    let standard = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(31),
+        ..connected(UsageProvider::OpenRouter, "router-standard")
+    };
+    let absent = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(32),
+        ..connected(UsageProvider::OpenRouter, "router-absent")
+    };
+    let unlisted = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(33),
+        ..connected(UsageProvider::OpenRouter, "router-unlisted")
+    };
+
+    let management_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "management",
+        "resources": {}
+    });
+    let standard_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "standard",
+        "resources": {}
+    });
+    let absent_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "resources": {}
+    });
+    let unlisted_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "enterprise",
+        "resources": {}
+    });
+
+    let exported = vec![
+        export_account(
+            &management,
+            Some(1_000),
+            Some(&management_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &standard,
+            Some(1_000),
+            Some(&standard_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &absent,
+            Some(1_000),
+            Some(&absent_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &unlisted,
+            Some(1_000),
+            Some(&unlisted_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+    ];
+    let decoded = decode(&report(exported))?;
+    assert_eq!(decoded.accounts.len(), 4);
+
+    let key_type_of = |index: usize| {
+        decoded.accounts[index]
+            .usage
+            .as_ref()
+            .and_then(|u| u.key_type.clone())
+    };
+    assert_eq!(key_type_of(0), Some(KeyType::Management));
+    assert_eq!(key_type_of(1), Some(KeyType::Standard));
+    assert_eq!(key_type_of(2), None);
+    assert_eq!(key_type_of(3), None);
+    Ok(())
+}
+
+#[test]
+fn snapshot_account_round_trips_notice_accounts_with_ok_outcome_and_keeps_limitation_failures()
+-> Result<(), ClientError> {
+    use jackin_usage::accounts::RefreshFailure;
+    use jackin_usage::export::export_account;
+
+    let grok = connected(UsageProvider::Grok, "grok-team");
+    let muse = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(31),
+        ..connected(UsageProvider::Muse, "muse-free")
+    };
+    let opencode = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(32),
+        ..connected(UsageProvider::OpenCode, "opencode-free")
+    };
+    let zai = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(33),
+        ..connected(UsageProvider::Zai, "zai-free")
+    };
+
+    let grok_raw = serde_json::json!({
+        "plan": "SuperGrok",
+        "notice": "Grok team accounts have no personal quota.",
+        "resources": {}
+    });
+    let muse_raw = serde_json::json!({
+        "notice": "No Muse Code subscription on this account.",
+        "resources": {}
+    });
+    let opencode_raw = serde_json::json!({
+        "notice": "No OpenCode Go subscription on this account.",
+        "resources": {}
+    });
+    let zai_failure = RefreshFailure {
+        kind: ExportFailureKind::Limitation,
+        message: "no active GLM Coding Plan".into(),
+        retry_at: 5_600,
+        failures: 1,
+        failed_at: Some(2_000),
+    };
+
+    let exported = vec![
+        export_account(
+            &grok,
+            Some(1_800),
+            Some(&grok_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &muse,
+            Some(1_800),
+            Some(&muse_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &opencode,
+            Some(1_800),
+            Some(&opencode_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &zai,
+            None,
+            None,
+            LastOutcome::from_failure(Some(&zai_failure), None),
+            2_000,
+        ),
+    ];
+    let decoded = decode(&report(exported))?;
+    assert_eq!(decoded.accounts.len(), 4);
+
+    assert_eq!(decoded.accounts[0].outcome, Outcome::Ok);
+    assert!(!decoded.accounts[0].stale);
+    assert_eq!(
+        decoded.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.plan.as_deref()),
+        Some("SuperGrok")
+    );
+    assert_eq!(
+        decoded.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("Grok team accounts have no personal quota.")
+    );
+
+    assert_eq!(decoded.accounts[1].outcome, Outcome::Ok);
+    assert_eq!(
+        decoded.accounts[1]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("No Muse Code subscription on this account.")
+    );
+
+    assert_eq!(decoded.accounts[2].outcome, Outcome::Ok);
+    assert_eq!(
+        decoded.accounts[2]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("No OpenCode Go subscription on this account.")
+    );
+
+    match &decoded.accounts[3].outcome {
+        Outcome::Failed {
+            kind: FailureKind::Limitation,
+            message,
+            retry_at,
+            recovery: Recovery::RetryOrWait,
+        } => {
+            assert_eq!(message, "no active GLM Coding Plan");
+            assert_eq!(
+                retry_at.map(jackin_usage_client::UnixSeconds::get),
+                Some(5_600)
+            );
+        }
+        other => {
+            return Err(ClientError::Internal {
+                detail: format!("unexpected zai outcome: {other:?}"),
+            });
+        }
+    }
+    assert!(decoded.accounts[3].usage.is_none());
+    Ok(())
+}

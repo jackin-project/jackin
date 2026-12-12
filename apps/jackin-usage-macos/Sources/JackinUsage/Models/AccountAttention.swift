@@ -46,6 +46,7 @@ struct AccountHealth: Equatable, Sendable {
     var unconnectedSince: Date?
     var isStale = false
     var acquisition: Acquisition?
+    var notice: String?
 
     static let browserGrace: TimeInterval = 24 * 60 * 60
 
@@ -60,16 +61,18 @@ struct AccountHealth: Equatable, Sendable {
     }
 
     func scrubbing(_ scrubber: AccountScrubber) -> AccountHealth {
-        guard case .failed(let message, let recovery, let retryAt) = outcome else { return self }
         var copy = self
-        copy.outcome = .failed(message: scrubber.scrub(message), recovery: recovery, retryAt: retryAt)
+        if case .failed(let message, let recovery, let retryAt) = outcome {
+            copy.outcome = .failed(message: scrubber.scrub(message), recovery: recovery, retryAt: retryAt)
+        }
+        copy.notice = notice.map(scrubber.scrub)
         return copy
     }
 }
 
 struct AccountAttention: Identifiable, Equatable, Sendable {
     enum Note: Equatable, Sendable {
-        case reconnect, recapture, waitForStatusLine, retry
+        case reconnect, recapture, waitForStatusLine, retry, notice
         case rateLimitHold, pushFeedOnly, openExtension, capturedOnDemand
     }
 
@@ -99,7 +102,7 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
     func lines(now: Date) -> [String] {
         var lines: [String] = []
         switch note {
-        case .reconnect, .retry:
+        case .reconnect, .retry, .notice:
             if let message, !message.isEmpty { lines.append(message) }
         case .recapture:
             lines.append(String(localized: "Open the browser with the Jackin extension signed in"))
@@ -123,9 +126,15 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
     static func make(_ health: AccountHealth, now: Date) -> AccountAttention? {
         let id = health.providerID
         func upcoming(_ date: Date?) -> Date? { date.flatMap { $0 > now ? $0 : nil } }
+        let trimmedNotice = health.notice?.trimmedNonEmpty
+        func noticeAttention() -> AccountAttention? {
+            trimmedNotice.map {
+                AccountAttention(providerID: id, note: .notice, message: $0, countsAsAttention: false)
+            }
+        }
         switch health.outcome {
         case .ok:
-            return nil
+            return noticeAttention()
         case .failed(let message, let recovery, let retryAt):
             let (note, action): (Note, Action?) = switch recovery {
             case .reconnect: (.reconnect, .terminal(.reconnect(providerID: id)))
@@ -139,9 +148,9 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
         case .skipped(let reason, let retryAt):
             switch reason {
             case .withinPollCooldown, .unknown:
-                return nil
+                return noticeAttention()
             case .rateLimitHold:
-                guard let until = upcoming(retryAt) else { return nil }
+                guard let until = upcoming(retryAt) else { return noticeAttention() }
                 return AccountAttention(providerID: id, note: .rateLimitHold, retryAt: until, countsAsAttention: false)
             case .pushFeedOnly:
                 return AccountAttention(providerID: id, note: .pushFeedOnly, countsAsAttention: false)
@@ -152,5 +161,12 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
                 return AccountAttention(providerID: id, note: .capturedOnDemand, countsAsAttention: false)
             }
         }
+    }
+}
+
+extension String {
+    var trimmedNonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

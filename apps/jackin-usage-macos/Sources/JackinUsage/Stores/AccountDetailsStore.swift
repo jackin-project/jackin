@@ -60,8 +60,16 @@ final class AccountDetailsStore {
         details(for: account)?.lines.map(usage.scrub) ?? []
     }
 
+    func notice(for account: UUID, in usage: ConcealedUsage) -> String? {
+        details(for: account)?.notice.map(usage.scrub)
+    }
+
     func extraUsageCap(for account: UUID, in usage: ConcealedUsage) -> String? {
         details(for: account)?.extraUsageCap.map(usage.scrub)
+    }
+
+    func keyType(for account: UUID, in usage: ConcealedUsage) -> String? {
+        details(for: account)?.keyType.map { usage.scrub($0.label) }
     }
 
     func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {
@@ -82,6 +90,10 @@ final class AccountDetailsStore {
         } catch {
             if details(for: account) == nil { write(.failed(error.localizedDescription), for: account) }
         }
+    }
+
+    func apply(_ input: JackinDetailsInput) {
+        write(.loaded(JackinDetails.make(input, now: now())), for: input.account)
     }
 
     func invalidate(_ account: UUID) {

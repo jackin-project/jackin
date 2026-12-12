@@ -140,6 +140,7 @@ private struct AccountNameLabel: View {
 struct AccountStatus {
     var refreshing = false
     var notice: String?
+    var isInformational = false
     var staleness: String?
     var acquisition: AccountHealth.Acquisition?
     var onFix: (() -> Void)?
@@ -164,9 +165,9 @@ struct AccountStatus {
                 .accessibilityLabel("Refreshing")
         } else if let notice {
             Button { onFix?() } label: {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: isInformational ? "info.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.notice)
+                    .foregroundStyle(isInformational ? AnyShapeStyle(.secondary) : Theme.notice)
             }
             .buttonStyle(.plain)
             .disabled(onFix == nil)

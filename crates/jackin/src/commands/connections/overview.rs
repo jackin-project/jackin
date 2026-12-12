@@ -38,9 +38,8 @@ pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(
             let conceal = bundle.settings.conceal_names;
             accounts.reserve(bundle.entries.len());
             for (index, ((account, at, payload), fault)) in bundle.entries.iter().enumerate() {
-                let outcome = LastOutcome::from_stored(
+                let outcome = LastOutcome::from_failure(
                     fault.as_ref(),
-                    payload.as_ref(),
                     conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
                 );
                 accounts.push(exported_account(
@@ -251,19 +250,14 @@ pub(super) fn emit(
                     if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
                         LastOutcome::RefreshSkipped { reason }
                     } else if let Some(fault) = fault.as_ref() {
-                        LastOutcome::from_stored(
+                        LastOutcome::from_failure(
                             Some(fault),
-                            payload.as_ref(),
                             conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
                         )
                     } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
                         concealed_failed_outcome(conceal, message, now.0)
                     } else {
-                        LastOutcome::from_stored(
-                            None,
-                            payload.as_ref(),
-                            conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
-                        )
+                        LastOutcome::Ok
                     };
                 rows.push(exported_account(
                     account,
