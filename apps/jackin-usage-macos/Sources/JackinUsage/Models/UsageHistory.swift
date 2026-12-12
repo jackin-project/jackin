@@ -104,6 +104,34 @@ enum UsageWindow: Codable, Hashable, Sendable {
     }
 }
 
+extension Calendar {
+    static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    static func utcDay(from text: String) -> Date? {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else {
+            return nil
+        }
+        var components = DateComponents()
+        components.calendar = utc
+        components.timeZone = .gmt
+        components.year = year
+        components.month = month
+        components.day = day
+        guard let date = utc.date(from: components) else { return nil }
+        let check = utc.dateComponents([.year, .month, .day], from: date)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
+        return date
+    }
+}
+
 struct UsageHistory: Hashable, Sendable {
     let calendar: Calendar
     let asOf: Date
@@ -117,6 +145,9 @@ struct UsageHistory: Hashable, Sendable {
     }
 
     func summary(over window: UsageWindow) -> (usage: UsageDay, unread: Int) {
+        if let reported = reported[window] {
+            return (UsageDay(totals: reported, byModel: reportedModels[window]), 0)
+        }
         var usage = UsageDay(totals: UsageTotals())
         var unread = 0
         if let offsets = window.dayOffsets {
@@ -125,10 +156,6 @@ struct UsageHistory: Hashable, Sendable {
             }
         } else if let interval = calendar.dateInterval(of: window == .thisWeek ? .weekOfYear : .month, for: asOf) {
             for day in days.filter({ interval.contains($0.key) }).values { usage.add(day) }
-        }
-        if let reported = reported[window] {
-            usage.totals.values.merge(reported.values) { _, reported in reported }
-            unread = 0
         }
         if let models = reportedModels[window] { usage.byModel = models }
         return (usage, unread)

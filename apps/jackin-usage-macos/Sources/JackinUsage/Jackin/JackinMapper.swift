@@ -163,7 +163,8 @@ enum JackinMapper {
                 yesterday: historyRange(ranges.yesterday),
                 last30: historyRange(ranges.last30)
             )
-        } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
+        }
+        let activity = mapActivity(entry.usage?.activity, generatedAt: document.generatedAt)
         let capInput = entry.usage?.extraUsageCap.flatMap { cap -> ExtraUsageCapInput? in
             guard cap.limit.value.isFinite, cap.limit.value >= 0 else { return nil }
             return ExtraUsageCapInput(limit: cap.limit.value, unit: cap.unit)
@@ -180,6 +181,7 @@ enum JackinMapper {
             lines: detailsLines,
             resets: resets,
             history: history,
+            activity: activity,
             periodSpend: periodSpend,
             extraUsageCap: capInput
         )
@@ -647,52 +649,44 @@ enum JackinMapper {
         }
     }
 
-    private static func activityHistory(_ activity: WireActivity?, generatedAt: Double?) -> HistoryInput? {
-        guard let activity else { return nil }
-        if let generatedAt, generatedAt > 0 {
-            guard let asOf = activity.asOf, asOf == utcDateString(generatedAt) else {
-                return nil
-            }
+    private static func mapActivity(_ activity: WireActivity?, generatedAt: Double?) -> ActivityInput? {
+        guard let activity,
+              let generatedAt, generatedAt.isFinite, generatedAt > 0,
+              let asOfText = activity.asOf,
+              let asOf = Calendar.utcDay(from: asOfText),
+              asOf == Calendar.utc.startOfDay(for: Date(timeIntervalSince1970: generatedAt)) else {
+            return nil
         }
+        let days: [Date: HistoryRangeInput] = Dictionary(uniqueKeysWithValues: (activity.days ?? [:]).compactMap { key, day in
+            guard let date = Calendar.utcDay(from: key),
+                  let mapped = historyRange(day) else { return nil }
+            return (date, mapped)
+        })
         let yesterday = historyRange(activity.yesterday)
-        let last30 = activity.prior30Days.map { totals in
-            HistoryRangeInput(
-                observedDays: activity.observedDays,
-                totals: totals.mapValues(\.value),
-                byModel: priorModels(days: activity.days)
-            )
+        let prior30Days = activity.prior30Days?.mapValues(\.value)
+        guard !days.isEmpty || yesterday != nil || prior30Days != nil else {
+            return nil
         }
-        guard yesterday != nil || last30 != nil else { return nil }
-        return HistoryInput(today: nil, yesterday: yesterday, last30: last30)
-    }
-
-    private static func utcDateString(_ timestamp: Double) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let c = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: timestamp))
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
-    }
-
-    private static func priorModels(days: [String: WireHistory.DayEntry]?) -> [String: [String: Double]] {
-        guard let days else { return [:] }
-        var aggregated: [String: [String: Double]] = [:]
-        for day in days.values {
-            for (model, fields) in day.byModel ?? [:] {
-                var current = aggregated[model] ?? [:]
-                for (field, number) in fields {
-                    current[field, default: 0] += number.value
-                }
-                aggregated[model] = current
-            }
-        }
-        return aggregated
+        return ActivityInput(
+            asOf: asOf,
+            expectedDays: activity.expectedDays,
+            observedDays: activity.observedDays,
+            days: days,
+            yesterday: yesterday,
+            prior30Days: prior30Days
+        )
     }
 
     private static func historyRange(_ entry: WireHistory.RangeEntry?) -> HistoryRangeInput? {
         guard let entry else { return nil }
         let totals = (entry.totals ?? [:]).mapValues(\.value)
         let byModel = (entry.byModel ?? [:]).mapValues { $0.mapValues(\.value) }
-        return HistoryRangeInput(observedDays: entry.observedDays, totals: totals, byModel: byModel)
+        return HistoryRangeInput(
+            observedDays: entry.observedDays,
+            expectedDays: entry.expectedDays,
+            totals: totals,
+            byModel: byModel
+        )
     }
 
     private static func stringMap(_ map: [String: WireNumber]?) -> [String: String]? {

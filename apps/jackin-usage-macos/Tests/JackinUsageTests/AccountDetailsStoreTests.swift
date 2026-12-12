@@ -379,4 +379,205 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertTrue(withoutCap.contains("Tier: Pro"), "\(withoutCap)")
         XCTAssertFalse(withoutCap.contains { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }, "\(withoutCap)")
     }
+
+    func testOpenRouterActivityReachesAccountDetailsStoreAndAccountDetailViewForManagementKeysOnly() async throws {
+        useAccessibilityTree()
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-openrouter-details-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let nowTimestamp = 1_797_041_087
+        let utc = Calendar.utc
+        let todayDate = Date(timeIntervalSince1970: TimeInterval(nowTimestamp))
+        let yesterdayDate = utc.date(byAdding: .day, value: -1, to: todayDate)!
+        let twoDaysAgoDate = utc.date(byAdding: .day, value: -2, to: todayDate)!
+        func utcDay(_ date: Date) -> String {
+            let c = utc.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        }
+        let todayKey = utcDay(todayDate)
+        let yesterdayKey = utcDay(yesterdayDate)
+        let twoDaysAgoKey = utcDay(twoDaysAgoDate)
+
+        func runOpenRouter(activityJSON: String?, keyType: String) async throws -> (
+            texts: [String], rows: [AccountHistoryRow]
+        ) {
+            let accountID = "10000014-0000-4000-8000-000000000014"
+            let activityField = activityJSON.map { "\"activity\": \($0)," } ?? ""
+            let overviewJSON = """
+            {
+              "schema": 3,
+              "generated_at": \(nowTimestamp),
+              "providers": [
+                { "id": "openrouter", "name": "OpenRouter", "status": "connected", "account_count": 1 }
+              ],
+              "spend_priority": [],
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID)", "provider": "openrouter", "label": "OpenRouter Account" },
+                  "acquisition": "polled_api",
+                  "freshness": "fresh",
+                  "stale": false,
+                  "fetched_at": \(nowTimestamp),
+                  "outcome": { "state": "ok" },
+                  "usage": {
+                    "plan": "Pay-as-you-go",
+                    "key_type": "\(keyType)",
+                    "resources": {
+                      "balance": { "kind": "balance", "unit": "usd", "available": "19.95" }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let detailsJSON = """
+            {
+              "schema": 3,
+              "generated_at": \(nowTimestamp),
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID)", "provider": "openrouter", "label": "OpenRouter Account" },
+                  "acquisition": "polled_api",
+                  "freshness": "fresh",
+                  "stale": false,
+                  "fetched_at": \(nowTimestamp),
+                  "outcome": { "state": "ok" },
+                  "details": ["Plan · Pay-as-you-go", "Activity · \(yesterdayKey) · spend 0.85 · tokens 31000"],
+                  "usage": {
+                    "plan": "Pay-as-you-go",
+                    "key_type": "\(keyType)",
+                    "resources": {
+                      "balance": { "kind": "balance", "unit": "usd", "available": "19.95" }
+                    },
+                    \(activityField)
+                    "period_spend": {
+                      "today": { "spend": "0.45", "byokSpend": "0.05" },
+                      "thisWeek": { "spend": "4.20", "byokSpend": "0.10" },
+                      "thisMonth": { "spend": "18.75", "byokSpend": "0.25" }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let overviewFile = dir.appending(path: "overview-\(UUID().uuidString).json", directoryHint: .notDirectory)
+            let detailsFile = dir.appending(path: "details-\(UUID().uuidString).json", directoryHint: .notDirectory)
+            try Data(overviewJSON.utf8).write(to: overviewFile)
+            try Data(detailsJSON.utf8).write(to: detailsFile)
+
+            let executable = dir.appending(path: "jackin-\(UUID().uuidString)", directoryHint: .notDirectory)
+            let script = """
+            #!/bin/sh
+            case "$1" in
+              --version)
+                echo "jackin 0.1.0"
+                exit 0
+                ;;
+              usage)
+                if [ "$2" = "details" ]; then
+                  cat "\(detailsFile.path)"
+                else
+                  cat "\(overviewFile.path)"
+                fi
+                exit 0
+                ;;
+            esac
+            exit 1
+            """
+            try Data(script.utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+            let defaults = isolatedDefaults()
+            defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
+            defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
+            let source = ProcessUsageSource()
+            let container = AppContainer(
+                source: source,
+                detailsSource: source,
+                connection: source,
+                defaults: defaults,
+                now: { todayDate }
+            )
+            await container.syncAccounts()
+            let openrouter = try XCTUnwrap(container.accounts.first { $0.kind == .openrouter })
+            let view = AccountDetailView(
+                providerID: openrouter.cardID,
+                reorderLift: .constant(nil),
+                frameStore: ReorderFrameStore()
+            )
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+            let (window, host) = show(view)
+            defer { window.close() }
+            try await waitUntil { container.details.status(for: openrouter.id) == .loaded }
+            try await waitUntil {
+                accessibilityNodes(in: host).contains { node in
+                    let text = node.value(forKey: "accessibilityValue") as? String
+                        ?? node.value(forKey: "accessibilityLabel") as? String
+                    return text == "Plan · Pay-as-you-go"
+                }
+            }
+            let texts = accessibilityNodes(in: host).flatMap { node in
+                ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { key in
+                    (node.value(forKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 }
+                }
+            }
+            let rows = container.details.historyRows(for: openrouter.id, provider: openrouter.provider)
+            return (texts, rows)
+        }
+
+        let managementActivity = """
+        {
+          "as_of": "\(todayKey)",
+          "expected_days": 30,
+          "observed_days": 2,
+          "days": {
+            "\(twoDaysAgoKey)": {
+              "totals": { "spend": "1.10", "byokSpend": "0.10", "tokens": 42000 },
+              "by_model": { "anthropic/claude-sonnet-4.5": { "spend": "1.10", "tokens": 42000 } }
+            },
+            "\(yesterdayKey)": {
+              "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 31000 },
+              "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 31000 } }
+            }
+          },
+          "yesterday": {
+            "observedDays": 1,
+            "expectedDays": 1,
+            "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 31000 },
+            "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 31000 } }
+          },
+          "prior30Days": { "spend": "1.95", "byokSpend": "0.15", "tokens": 73000 }
+        }
+        """
+        let management = try await runOpenRouter(activityJSON: managementActivity, keyType: "management")
+        XCTAssertEqual(management.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/yesterday", "history/spendWeek", "history/spendMonth", "history/prior30",
+        ])
+        XCTAssertEqual(management.rows[1].line.data.values.map(\.number), [0.85, 31_000])
+        XCTAssertEqual(management.rows[4].line.data.values.map(\.number), [1.95, 73_000])
+        XCTAssertTrue(management.rows.allSatisfy { $0.breakdown != nil })
+        XCTAssertEqual(management.rows[4].breakdown?.modelFigures, [.cost, .tokens])
+        XCTAssertTrue(management.texts.contains { $0.contains("Yesterday") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("Prior 30 Days") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("31K tokens") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("73K tokens") }, "\(management.texts)")
+
+        let standard = try await runOpenRouter(activityJSON: "null", keyType: "standard")
+        XCTAssertEqual(standard.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/spendWeek", "history/spendMonth",
+        ])
+        XCTAssertFalse(standard.texts.contains { $0.contains("Yesterday") }, "\(standard.texts)")
+        XCTAssertFalse(standard.texts.contains { $0.contains("Prior 30 Days") }, "\(standard.texts)")
+
+        let stale = try await runOpenRouter(activityJSON: managementActivity.replacingOccurrences(of: "\"\(todayKey)\"", with: "\"\(yesterdayKey)\""), keyType: "management")
+        XCTAssertEqual(stale.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/spendWeek", "history/spendMonth",
+        ])
+        XCTAssertFalse(stale.texts.contains { $0.contains("Yesterday") }, "\(stale.texts)")
+        XCTAssertFalse(stale.texts.contains { $0.contains("Prior 30 Days") }, "\(stale.texts)")
+        XCTAssertTrue(stale.texts.contains("Plan · Pay-as-you-go"), "\(stale.texts)")
+    }
 }

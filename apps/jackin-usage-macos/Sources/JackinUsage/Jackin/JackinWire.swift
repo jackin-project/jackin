@@ -224,11 +224,13 @@ struct WireHistory: Decodable, Sendable {
 
     struct RangeEntry: Decodable, Sendable {
         let observedDays: Int?
+        let expectedDays: Int?
         let totals: [String: WireNumber]?
         let byModel: [String: [String: WireNumber]]?
 
         enum CodingKeys: String, CodingKey {
             case observedDays
+            case expectedDays
             case totals
             case byModel = "by_model"
         }
@@ -255,15 +257,17 @@ struct WireHistory: Decodable, Sendable {
 }
 
 struct WireActivity: Decodable, Sendable {
-    let asOf: String?
+    let expectedDays: Int?
     let observedDays: Int?
-    let days: [String: WireHistory.DayEntry]?
+    let asOf: String?
+    let days: [String: WireHistory.RangeEntry]?
     let yesterday: WireHistory.RangeEntry?
     let prior30Days: [String: WireNumber]?
 
     enum CodingKeys: String, CodingKey {
-        case asOf = "as_of"
+        case expectedDays = "expected_days"
         case observedDays = "observed_days"
+        case asOf = "as_of"
         case days
         case yesterday
         case prior30Days
