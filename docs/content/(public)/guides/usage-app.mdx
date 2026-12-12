@@ -92,13 +92,13 @@ jackin usage app uninstall
 
 Jackin Usage uses the same version rule as `jackin --version`. Both `crates/jackin/build.rs` and `apps/jackin-usage-macos/scripts/bundle-app.ts` read the semantic version from `crates/jackin/Cargo.toml`, which inherits `[workspace.package].version` in `Cargo.toml`, and inspect `HEAD` in git:
 
-| Build state | `JackinUsageDisplayVersion` | App UI display | `jackin --version` |
+| Build state | `JackinUsageDisplayVersion` | Popover footer | `jackin --version` |
 |---|---|---|---|
 | Exact release tag `v<version>` at `HEAD` | `<version> (<short_sha>)` | `Jackin Usage <version> (<short_sha>)` | `jackin <version> (<short_sha>)` |
 | Any other git commit | `<version>-dev (<short_sha>)` | `Jackin Usage <version>-dev (<short_sha>)` | `jackin <version>-dev (<short_sha>)` |
 | No git metadata | `<version>` | `Jackin Usage <version>` | `jackin <version>` |
 
-`<short_sha>` is the first 8 hexadecimal characters of the `HEAD` commit SHA. `bundle-app.ts` writes `<version>` to `CFBundleShortVersionString` and the formatted version string to `JackinUsageDisplayVersion` in `Info.plist`. The popover footer and **About Jackin Usage** panel display `Jackin Usage <JackinUsageDisplayVersion>`.
+`<short_sha>` is the first 8 hexadecimal characters of the `HEAD` commit SHA. `bundle-app.ts` writes `<version>` to `CFBundleShortVersionString` and the formatted version string to `JackinUsageDisplayVersion` in `Info.plist`. The popover footer displays `Jackin Usage <JackinUsageDisplayVersion>`, whereas **About Jackin Usage** displays `Jackin Usage` as the panel title and `Version <JackinUsageDisplayVersion>` beneath it.
 
 ## Troubleshooting
 
