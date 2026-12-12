@@ -163,7 +163,7 @@ enum JackinMapper {
                 yesterday: historyRange(ranges.yesterday),
                 last30: historyRange(ranges.last30)
             )
-        } ?? activityHistory(entry.usage?.activity)
+        } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
         return JackinDetailsInput(
             account: targetID,
             lines: entry.details ?? [],
@@ -626,17 +626,43 @@ enum JackinMapper {
         }
     }
 
-    private static func activityHistory(_ activity: WireActivity?) -> HistoryInput? {
+    private static func activityHistory(_ activity: WireActivity?, generatedAt: Double?) -> HistoryInput? {
         guard let activity else { return nil }
+        if let asOf = activity.asOf, let generatedAt, generatedAt > 0, asOf != utcDateString(generatedAt) {
+            return nil
+        }
         let yesterday = historyRange(activity.yesterday)
         let last30 = activity.prior30Days.map { totals in
             HistoryRangeInput(
                 observedDays: activity.observedDays,
-                totals: totals.mapValues(\.value)
+                totals: totals.mapValues(\.value),
+                byModel: priorModels(days: activity.days)
             )
         }
         guard yesterday != nil || last30 != nil else { return nil }
         return HistoryInput(today: nil, yesterday: yesterday, last30: last30)
+    }
+
+    private static func utcDateString(_ timestamp: Double) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let c = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: timestamp))
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    private static func priorModels(days: [String: WireHistory.DayEntry]?) -> [String: [String: Double]] {
+        guard let days else { return [:] }
+        var aggregated: [String: [String: Double]] = [:]
+        for day in days.values {
+            for (model, fields) in day.byModel ?? [:] {
+                var current = aggregated[model] ?? [:]
+                for (field, number) in fields {
+                    current[field, default: 0] += number.value
+                }
+                aggregated[model] = current
+            }
+        }
+        return aggregated
     }
 
     private static func historyRange(_ entry: WireHistory.RangeEntry?) -> HistoryRangeInput? {

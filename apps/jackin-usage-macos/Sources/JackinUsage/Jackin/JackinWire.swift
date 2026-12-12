@@ -107,16 +107,19 @@ struct JackinWireOverview: Decodable, Sendable {
 
 struct JackinWireDetailsDocument: Decodable, Sendable {
     let schema: UInt32
+    let generatedAt: Double?
     let accounts: [WireAccountEntry]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decode(UInt32.self, forKey: .schema)
+        generatedAt = try c.decodeIfPresent(Double.self, forKey: .generatedAt)
         accounts = try c.decodeIfPresent([WireAccountEntry].self, forKey: .accounts) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
         case schema
+        case generatedAt = "generated_at"
         case accounts
     }
 }
@@ -252,12 +255,14 @@ struct WireHistory: Decodable, Sendable {
 }
 
 struct WireActivity: Decodable, Sendable {
+    let asOf: String?
     let observedDays: Int?
     let days: [String: WireHistory.DayEntry]?
     let yesterday: WireHistory.RangeEntry?
     let prior30Days: [String: WireNumber]?
 
     enum CodingKeys: String, CodingKey {
+        case asOf = "as_of"
         case observedDays = "observed_days"
         case days
         case yesterday

@@ -67,8 +67,8 @@ actor JackinLocator {
             env["XDG_CONFIG_HOME"] = configDir
         }
 
-        let needsXDGConfig = connection.configDirectory == nil && isUnset(baseEnvironment["XDG_CONFIG_HOME"])
-        let needsXDGCache = isUnset(baseEnvironment["XDG_CACHE_HOME"])
+        let needsXDGConfig = connection.configDirectory == nil && Self.isUnset(baseEnvironment["XDG_CONFIG_HOME"])
+        let needsXDGCache = Self.isUnset(baseEnvironment["XDG_CACHE_HOME"])
         var probeResult: LoginShellProbe?
         var attemptedProbe = false
         if needsXDGConfig || needsXDGCache {
@@ -151,10 +151,6 @@ actor JackinLocator {
             updated["XDG_CACHE_HOME"] = cache
         }
         return updated
-    }
-
-    private func isUnset(_ value: String?) -> Bool {
-        Self.isUnset(value)
     }
 
     private static func isUnset(_ value: String?) -> Bool {

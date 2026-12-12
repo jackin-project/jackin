@@ -201,13 +201,14 @@ function copyAppBundle(sourceApp: string, destinationApp: string): void {
   rmSync(backup, { recursive: true, force: true });
 
   runCommand(["/usr/bin/ditto", sourceApp, staging]);
-  let movedBackup = existsSync(destinationApp);
+  const movedBackup = existsSync(destinationApp);
   if (movedBackup) {
     renameSync(destinationApp, backup);
   }
   try {
     renameSync(staging, destinationApp);
   } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
     if (movedBackup && !existsSync(destinationApp) && existsSync(backup)) {
       renameSync(backup, destinationApp);
     }

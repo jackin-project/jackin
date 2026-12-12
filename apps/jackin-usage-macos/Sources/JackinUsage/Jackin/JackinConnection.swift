@@ -124,7 +124,7 @@ struct ValidatedJackinConnection: Equatable, Sendable {
                 hops += 1
                 guard hops <= maxSymlinkHops else { throw .binaryNotExecutable }
                 guard entry.uid == trust.ownerUID || entry.uid == 0 else {
-                    throw .binaryNotTrusted(at: normalizedPath(next))
+                    throw .binaryNotTrusted(at: next)
                 }
                 guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else {
                     throw .binaryNotExecutable

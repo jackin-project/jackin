@@ -573,12 +573,18 @@ final class JackinAdapterTests: XCTestCase {
         let openrouterDetailsJSON = """
         {
           "schema": 3,
+          "generated_at": 1797041087,
           "accounts": [
             {
               "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
               "usage": {
                 "activity": {
+                  "as_of": "2026-12-12",
                   "observed_days": 9,
+                  "days": {
+                    "2026-12-10": { "by_model": { "anthropic/claude-sonnet": { "tokens": 5000 } } },
+                    "2026-12-11": { "by_model": { "anthropic/claude-sonnet": { "tokens": 7000 } } }
+                  },
                   "yesterday": {
                     "observedDays": 1,
                     "totals": { "tokens": 600 },
@@ -599,5 +605,11 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(openrouterDetails.history?.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)
         XCTAssertEqual(openrouterDetails.history?.last30?.observedDays, 9)
         XCTAssertEqual(openrouterDetails.history?.last30?.totals["tokens"], 18_000)
+        XCTAssertEqual(openrouterDetails.history?.last30?.byModel["anthropic/claude-sonnet"]?["tokens"], 12_000)
+
+        let staleOpenrouterJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"2026-12-12\"", with: "\"2026-12-11\"")
+        let staleDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(staleOpenrouterJSON.utf8))
+        let staleDetails = try JackinMapper.mapDetails(staleDoc, for: openrouterID)
+        XCTAssertNil(staleDetails.history)
     }
 }

@@ -103,15 +103,16 @@ final class ProcessUsageSourceTests: XCTestCase {
 
         let noisy = try writeExecutable("""
         #!/bin/sh
-        head -c 2097152 /dev/zero | tr '\0' 'a'
+        head -c 2097152 /dev/zero | tr '\\0' 'a'
         """, in: dir, name: "jackin-huge")
         let noisyConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: noisy.path)).get()
         let runner = JackinProcessRunner(maxOutputBytes: 1024)
         do {
             _ = try await runner.run(executable: noisyConn.binaryPath!, arguments: ["usage", "--json"], environment: [:], timeout: .seconds(5))
             XCTFail("Expected output cap error")
+        } catch JackinProcessError.outputLimitExceeded {
         } catch {
-            XCTAssertFalse(error.localizedDescription.isEmpty)
+            XCTFail("Expected outputLimitExceeded, got \(error)")
         }
     }
 
