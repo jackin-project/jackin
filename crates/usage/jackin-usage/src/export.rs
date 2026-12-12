@@ -4,7 +4,7 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::{ConnectedAccount, FailureKind, UsageProvider};
+use crate::accounts::{ConnectedAccount, EmailSource, FailureKind, UsageProvider};
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
@@ -205,6 +205,9 @@ pub struct AccountExport {
 pub struct AccountRefExport {
     pub id: Uuid,
     pub provider: UsageProvider,
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_source: Option<EmailSource>,
     pub label: String,
 }
 
@@ -321,6 +324,11 @@ pub fn export_account(
         account: AccountRefExport {
             id: account.id,
             provider: account.provider,
+            email: account
+                .email
+                .as_ref()
+                .map(|email| email.as_str().to_owned()),
+            email_source: account.email_source,
             label: account.label.clone(),
         },
         acquisition: account.acquisition,

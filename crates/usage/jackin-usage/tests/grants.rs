@@ -83,7 +83,14 @@ async fn claude_exchange_requires_profile_and_preserves_organization() -> Result
         } else {
             let signed = signed?;
             assert_eq!(signed.identity.as_deref(), identity);
-            assert_eq!(signed.label, "test@example.invalid");
+            assert_eq!(
+                signed
+                    .email
+                    .as_ref()
+                    .map(jackin_usage::accounts::Email::as_str),
+                Some("test@example.invalid")
+            );
+            assert_eq!(signed.label, "");
             assert_eq!(signed.tokens.expires_at, Some(Timestamp(7300)));
         }
     }
@@ -127,13 +134,13 @@ async fn chatgpt_exchanges_form_and_reads_optional_workspace_and_email() -> Resu
             has_claims.then_some("workspace")
         );
         assert_eq!(
-            signed.label,
-            if has_claims {
-                "work@example.invalid"
-            } else {
-                "ChatGPT Account"
-            }
+            signed
+                .email
+                .as_ref()
+                .map(jackin_usage::accounts::Email::as_str),
+            has_claims.then_some("work@example.invalid")
         );
+        assert_eq!(signed.label, "");
         assert_eq!(signed.tokens.expires_at, Some(Timestamp(1900)));
     }
     assert!(server.mismatches().is_empty());

@@ -596,6 +596,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let first = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Work",
         &CandidateIdentity::OAuth(Some("Me@Example.com".to_owned())),
         &secret,
@@ -603,6 +604,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let second = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Home",
         &CandidateIdentity::OAuth(Some("me@example.com".to_owned())),
         &secret,
@@ -610,6 +612,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let other = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Work",
         &CandidateIdentity::OAuth(Some("other@example.com".to_owned())),
         &secret,
@@ -1391,6 +1394,7 @@ fn browser_capture_failure_renders_capture_failed_and_capture_command() -> Resul
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "OpenAI acct-a",
         "org-manual-fail",
     )?;
@@ -1523,6 +1527,7 @@ fn fresh_browser_capture_has_no_warning_banner_or_capture_footer() -> Result<()>
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1565,6 +1570,7 @@ fn never_captured_browser_account_shows_capture_banner() -> Result<()> {
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1595,6 +1601,7 @@ fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()>
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1651,6 +1658,7 @@ fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Browser",
         "org-stale-banner",
     )?;
@@ -1729,6 +1737,9 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
     let id = Uuid::from_u128(99);
     let mut account = AccountQuota {
         id,
+        email: None,
+        email_source: None,
+        concealed: false,
         label: "alexey".to_owned(),
         identity: Some("org-123".to_owned()),
         plan: None,

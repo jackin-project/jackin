@@ -1308,6 +1308,12 @@ async fn open_code_hides_only_untouched_rolling_reset_and_keeps_workspace() -> R
         "/console/api/go/status",
         ok(json!({"product":"go-plus"})).requires_header("x-org-id", "work"),
     );
+    server.serve(
+        p,
+        Method::Get,
+        "/console/api/user",
+        ok(json!({"email":"work@example.com"})).requires_header("x-org-id", "work"),
+    );
     let out = read(
         UsageProvider::OpenCode,
         &http,

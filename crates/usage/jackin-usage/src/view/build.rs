@@ -17,7 +17,9 @@ use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
     UsageProvider,
 };
-use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
+use crate::dashboard::{
+    CONCEALED_FAILURE, DashboardSettings, concealed_label, visible_resource_reset,
+};
 use crate::fx;
 use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
 
@@ -27,8 +29,6 @@ fn float(value: &Value) -> Option<f64> {
         other => other.as_f64(),
     }
 }
-
-const CONCEALED_FAILURE: &str = "Current usage unavailable.";
 
 const TABLE: &[(&str, &str, Role)] = &[
     ("session", "Session", Role::Overall),
@@ -176,6 +176,21 @@ fn quota(
     let meter_trees = build_meter_trees(source.account.provider, meters, now);
     AccountQuota {
         id: source.account.id,
+        email: if settings.conceal_names {
+            None
+        } else {
+            source
+                .account
+                .email
+                .as_ref()
+                .map(|email| email.as_str().to_owned())
+        },
+        email_source: if settings.conceal_names {
+            None
+        } else {
+            source.account.email_source
+        },
+        concealed: settings.conceal_names,
         label: if settings.conceal_names {
             concealed_label(source.index)
         } else {
@@ -1103,7 +1118,10 @@ fn near_limit(
                 }
                 let key = (
                     group.provider,
-                    account.label.clone(),
+                    account
+                        .email
+                        .clone()
+                        .unwrap_or_else(|| account.label.clone()),
                     meter.name.clone(),
                     meter.fraction().rounded(),
                     meter.resets_at.map(|at| at.0),

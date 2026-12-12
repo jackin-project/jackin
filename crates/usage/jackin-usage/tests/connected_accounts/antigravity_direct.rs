@@ -332,7 +332,14 @@ async fn browser_sign_in_checks_pkce_state_identity_and_duplicates() -> Result<(
         .next()
         .ok_or("missing account")?;
     assert_eq!(account.id, id);
-    assert_eq!(account.label, "Ultra@example.com");
+    assert_eq!(
+        account
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("ultra@example.com")
+    );
+    assert_eq!(account.label, "");
     let (_, _, snapshot) = registry
         .snapshots()?
         .into_iter()
@@ -508,6 +515,7 @@ fn seeded(fixture: &Fixture, email: &str, access: &str, expires: i64) -> Result<
     Ok(registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Personal",
         &CandidateIdentity::OAuth(Some(email.into())),
         &grant(access, expires)?,
@@ -1323,6 +1331,7 @@ async fn a_grant_with_an_escaped_slash_refreshes_and_the_stored_grant_reopens() 
     let id = registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Personal",
         &CandidateIdentity::OAuth(Some(EMAIL.into())),
         &escaped_slash_grant(now + 60),

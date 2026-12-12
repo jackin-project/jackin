@@ -228,6 +228,7 @@ async fn a_direct_row_without_a_credential_becomes_the_status_line_row() -> Test
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             "Personal",
             &CandidateIdentity::OAuth(Some("cached@example.com".into())),
             &SecretBytes::new(vec![1]),

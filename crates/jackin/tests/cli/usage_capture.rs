@@ -245,8 +245,12 @@ async fn usage_capture_through_connected_extension_saves_snapshot_and_guides_sig
         cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
         let path = dir.path().join(DATABASE_PATH);
         let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
-        let id =
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "Platform",
+            "org-cli",
+        )?;
 
         let terminal = ScriptedTerminal::new(Vec::new())?.0.sized(100)?;
         let account = id.to_string();
@@ -315,6 +319,7 @@ async fn browser_account_connect_validates_and_normalizes_provider_ids() -> Test
             ),
         ] {
             let terminal = ScriptedTerminal::new(vec![
+                Step::Line("billing@example.com".to_owned()),
                 Step::Line(input.to_owned()),
                 Step::Line("Billing".to_owned()),
             ])?
@@ -360,8 +365,12 @@ async fn capture_uses_only_successful_billing_request_headers_as_org_evidence() 
         cli.config_path = HostPath::parse(&dir.path().join("config.toml"))?;
         let path = dir.path().join(DATABASE_PATH);
         let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
-        let id =
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-cli")?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "Platform",
+            "org-cli",
+        )?;
         let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
         let account = id.to_string();
 

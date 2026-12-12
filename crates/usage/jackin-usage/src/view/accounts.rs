@@ -437,11 +437,23 @@ impl AccountBlock<'_> {
         };
 
         let mut label = Cell::from_spans(text::account_identity_spans(self.group, account));
-        if let Some(geometry) = geometry
-            && let [name, short] = label.spans.as_mut_slice()
-        {
-            name.text =
-                text::truncate(&name.text, geometry.widths[1].saturating_sub(short.width()));
+        if let Some(geometry) = geometry {
+            let max_width = geometry.widths[1];
+            if account.is_duplicate()
+                && label.spans.len() > 1
+                && label.width() > max_width
+                && let Some(short) = label.spans.last().cloned()
+                && short.width() < max_width
+            {
+                let mut head = render::truncate_spans(
+                    label.spans[..label.spans.len() - 1].to_vec(),
+                    max_width.saturating_sub(short.width()),
+                );
+                head.push(short);
+                label = Cell::from_spans(head);
+            } else if label.width() > max_width {
+                label = Cell::from_spans(render::truncate_spans(label.spans, max_width));
+            }
         }
 
         let provider = if self.first_in_group {

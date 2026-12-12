@@ -179,23 +179,23 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
             assert!(!text.contains("remaining"), "{}: {text}", row.title);
         }
     }
-    let row = |title: &str| {
+    let row = |provider: &str, title: &str| {
         all.rows
             .iter()
-            .find(|row| row.title.contains(title))
-            .ok_or_else(|| format!("missing row {title}"))
+            .find(|row| row.group == provider && row.title.contains(title))
+            .ok_or_else(|| format!("missing row {provider}: {title}"))
     };
     assert!(
-        row("MiMo Token Plan · Token Plan")?
+        row("MiMo", "no email · Token Plan")?
             .exact_value
             .contains("82B credits")
     );
     assert_eq!(
-        row("MiniMax Token Plan · General weekly")?.exact_value,
+        row("MiniMax", "no email · General weekly")?.exact_value,
         "34% used"
     );
     assert_eq!(
-        row("Grok Account · Weekly")?.value,
+        row("Grok", "no email · Weekly")?.value,
         "reset 1h 49m ago · was 55%"
     );
     assert!(!all.providers.is_empty());

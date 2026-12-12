@@ -5,7 +5,8 @@ use jackin_core::Timestamp;
 
 use super::card::{self, reset_phrase};
 use super::model::{
-    AccountQuota, Attention, Currency, Note, OfferState, SHORT_ID, UsageView, short_id,
+    AccountQuota, Attention, Currency, Note, OfferState, ProviderGroup, SHORT_ID, UsageView,
+    short_id,
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
@@ -68,6 +69,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         for section in [
             accounts::accounts_lines(view, ctx),
             balances::balances_lines(view, ctx),
+            missing_email_lines(view, *ctx),
         ] {
             if !section.is_empty() {
                 lines.push(Line::blank());
@@ -82,6 +84,11 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         if !bal_lines.is_empty() {
             lines.push(Line::blank());
             lines.extend(bal_lines);
+        }
+        let email_lines = missing_email_lines(view, *ctx);
+        if !email_lines.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(email_lines);
         }
         return lines;
     }
@@ -715,14 +722,39 @@ fn attention_table_lines(
     }
 }
 
-fn subject(
-    provider: crate::accounts::UsageProvider,
-    provider_name: &str,
-    account: &AccountQuota,
-    shorts: &[String],
-) -> String {
-    let label = text::compact_account_label(provider, provider_name, &account.label);
-    let mut subject = format!("{provider_name} · {label}");
+fn missing_email_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (group, quota) in view.accounts() {
+        if !quota.has_missing_email() {
+            continue;
+        }
+        let command = text::set_email_command(quota.id, text::IdForm::Hyphenated);
+        let subject = text::missing_email_subject(group.provider, group.name, quota);
+        lines.extend(text::wrap(
+            Vec::new(),
+            TITLE_INDENT,
+            &[
+                Part::new(format!("! {subject} has no email · {command}"), Tone::Warn)
+                    .atom(quota.id.hyphenated().to_string()),
+            ],
+            ctx.columns(),
+        ));
+    }
+    lines
+}
+
+fn subject(group: &ProviderGroup, account: &AccountQuota, shorts: &[String]) -> String {
+    let base = if account.concealed {
+        account.label.clone()
+    } else {
+        let compact = text::compact_account_label(group.provider, group.name, &account.label);
+        let trimmed = compact.trim();
+        let nickname = (!trimmed.is_empty()
+            && !group.provider.is_generic_placeholder_label(trimmed))
+        .then_some(trimmed);
+        crate::accounts::format_account_display(account.email.as_deref(), nickname.unwrap_or(""))
+    };
+    let mut subject = format!("{} · {base}", group.name);
     for short in shorts {
         subject.push_str(" #");
         subject.push_str(short);
@@ -767,7 +799,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "FAILING",
                 tone: Tone::Crit,
-                subject: subject(group.provider, group.name, account, &shorts),
+                subject: subject(group, account, &shorts),
                 detail,
                 command,
             })
@@ -783,7 +815,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "NEAR LIMIT",
                 tone: Tone::Crit,
-                subject: subject(group.provider, group.name, first, &shorts),
+                subject: subject(group, first, &shorts),
                 detail: format!(
                     "{} {} used · {}",
                     found.name,
@@ -821,7 +853,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
-                subject: subject(group.provider, group.name, account, &shorts),
+                subject: subject(group, account, &shorts),
                 detail: format!(
                     "{label} {} · expires {} ({relative})",
                     text::amount(amount, unit),
@@ -838,7 +870,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "DUPLICATE",
                 tone: Tone::Warn,
-                subject: subject(group.provider, group.name, first, &shorts),
+                subject: subject(group, first, &shorts),
                 detail: command.clone(),
                 command: Some(command),
             })
@@ -894,7 +926,7 @@ fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Opt
     Some(AttentionText {
         tag: "CLAIMABLE",
         tone: Tone::Warn,
-        subject: subject(group.provider, group.name, account, &shorts),
+        subject: subject(group, account, &shorts),
         detail: detail_text,
         command: None,
     })

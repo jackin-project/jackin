@@ -71,6 +71,24 @@
     },
     "AccountRef": {
       "properties": {
+        "email": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email_source": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EmailSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "format": "uuid",
           "type": "string"
@@ -231,6 +249,13 @@
         "generated_at"
       ],
       "type": "object"
+    },
+    "EmailSource": {
+      "enum": [
+        "provider",
+        "user"
+      ],
+      "type": "string"
     },
     "ExtraUsageCap": {
       "properties": {

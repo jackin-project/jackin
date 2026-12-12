@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    AccountRegistry, ConnectionError, CredentialVault, CredentialVersion, changed, replace_slot,
-    uuid,
+    AccountRegistry, ConnectionError, CredentialVault, CredentialVersion, Email, EmailSource,
+    changed, replace_slot, uuid,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{path::Path, sync::Arc};
@@ -121,11 +121,19 @@ impl AccountRegistry {
         )?;
         let linked = tx.execute(
             &format!(
-                "UPDATE accounts SET snapshot={reading},fetched_at=?2
+                "UPDATE accounts SET snapshot={reading},fetched_at=?2,
+                        email=COALESCE(?4,email),
+                        email_source=CASE WHEN ?4 IS NOT NULL THEN 'provider' ELSE email_source END,
+                        label=CASE WHEN ?4 IS NOT NULL AND lower(trim(label))=lower(?4) THEN '' ELSE label END
                       WHERE provider='antigravity' AND kind='statusline' AND identity=?3
                         AND (fetched_at IS NULL OR fetched_at<=?2)"
             ),
-            params![snapshot, now, email],
+            params![
+                snapshot,
+                now,
+                email,
+                Email::parse(email).as_ref().map(Email::as_str),
+            ],
         )?;
         tx.commit()?;
         Ok(enrolled + linked > 0)
@@ -176,11 +184,14 @@ impl AccountRegistry {
             }
             EnrollmentTarget::New => {
                 let id = Uuid::new_v4();
+                let parsed = Email::parse(&email);
+                let email_value = parsed.as_ref().map(Email::as_str);
+                let email_source = email_value.map(|_| EmailSource::Provider.as_str());
                 tx.execute(
-                    "INSERT INTO accounts(id,provider,label,kind,identity,slot,position,fetched_at,snapshot)
-                 SELECT ?1,'antigravity',?2,'statusline',?2,?1,COALESCE(MAX(position),-1)+1,?3,?4
+                    "INSERT INTO accounts(id,provider,email,email_source,label,kind,identity,slot,position,fetched_at,snapshot)
+                 SELECT ?1,'antigravity',?2,?3,'','statusline',?4,?1,COALESCE(MAX(position),-1)+1,?5,?6
                  FROM accounts",
-                    params![id.to_string(), email, fetched, snapshot],
+                    params![id.to_string(), email_value, email_source, email, fetched, snapshot],
                 )?;
                 id
             }
@@ -249,9 +260,15 @@ fn convert_direct(
     snapshot: &str,
 ) -> Result<(), ConnectionError> {
     replace_slot(tx, id, expected, id)?;
+    let parsed = Email::parse(email);
+    let email_value = parsed.as_ref().map(Email::as_str);
     changed(tx.execute(
-        "UPDATE accounts SET kind='statusline', identity=?1, fetched_at=?2, snapshot=?3
+        "UPDATE accounts SET kind='statusline', identity=?1,
+                email=COALESCE(?5,email),
+                email_source=CASE WHEN ?5 IS NOT NULL THEN 'provider' ELSE email_source END,
+                label=CASE WHEN ?5 IS NOT NULL AND lower(trim(label))=lower(?5) THEN '' ELSE label END,
+                fetched_at=?2, snapshot=?3
          WHERE id=?4 AND kind='oauth'",
-        params![email, fetched, snapshot, id.to_string()],
+        params![email, fetched, snapshot, id.to_string(), email_value],
     )?)
 }

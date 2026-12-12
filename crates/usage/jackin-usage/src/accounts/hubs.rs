@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
 use super::{
-    AccountRegistry, ConnectionError, CredentialVersion, UsageProvider, uuid as read_uuid,
+    AccountRegistry, ConnectionError, CredentialVersion, Email, EmailSource, UsageProvider,
+    uuid as read_uuid,
 };
 use jackin_core::{CriticalWrite, SecretBytes};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -304,19 +305,54 @@ fn reconcile(tx: &Connection, hub: Uuid, listing: &Listing) -> Result<(), Connec
             .id_token
             .as_ref()
             .and_then(|v| v["chatgpt_account_id"].as_str());
+        let hub_email = entry.email.as_deref().and_then(Email::parse);
+        let email_value = hub_email.as_ref().map(Email::as_str);
+        let email_source = email_value.map(|_| EmailSource::Provider.as_str());
         if let Some(id) = id {
+            if let Some(email) = email_value {
+                tx.execute(
+                    "UPDATE accounts SET email=?1, email_source='provider',
+                            label=CASE WHEN lower(trim(label))=lower(?1) THEN '' ELSE label END
+                     WHERE id=?2",
+                    params![email, id],
+                )?;
+            }
             if tx.execute("UPDATE mirrors SET auth_index=?1,workspace=?2 WHERE id=?3 AND (auth_index<>?1 OR workspace IS NOT ?2)",params![index,workspace,id])?!=0{
                 tx.execute("UPDATE accounts SET slot=?1, snapshot=NULL,fetched_at=NULL WHERE id=?2",params![Uuid::new_v4().to_string(),id])?;
             }
         } else {
-            let label = [&entry.email, &entry.account, &entry.label, &entry.name]
-                .into_iter()
-                .filter_map(|t| t.as_deref())
-                .map(str::trim)
-                .find(|s| !s.is_empty())
-                .unwrap_or(login);
+            let label = if let Some(email) = email_value {
+                [&entry.account, &entry.label, &entry.name]
+                    .into_iter()
+                    .filter_map(|t| t.as_deref())
+                    .map(str::trim)
+                    .find(|s| {
+                        !s.is_empty()
+                            && !s.eq_ignore_ascii_case(email)
+                            && !provider.is_generic_placeholder_label(s)
+                    })
+                    .unwrap_or("")
+            } else {
+                [&entry.email, &entry.account, &entry.label, &entry.name]
+                    .into_iter()
+                    .filter_map(|t| t.as_deref())
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(login)
+            };
             let id = Uuid::new_v4().to_string();
-            tx.execute("INSERT INTO accounts(id,provider,label,kind,slot,position) SELECT ?1,?2,?3,'hub',?4,COALESCE(MAX(position),-1)+1 FROM accounts",params![id,provider.as_str(),label,Uuid::new_v4().to_string()])?;
+            tx.execute(
+                "INSERT INTO accounts(id,provider,email,email_source,label,kind,slot,position)
+                 SELECT ?1,?2,?3,?4,?5,'hub',?6,COALESCE(MAX(position),-1)+1 FROM accounts",
+                params![
+                    id,
+                    provider.as_str(),
+                    email_value,
+                    email_source,
+                    label,
+                    Uuid::new_v4().to_string()
+                ],
+            )?;
             tx.execute(
                 "INSERT INTO mirrors VALUES(?1,?2,?3,?4,?5)",
                 params![id, hub, login, index, workspace],

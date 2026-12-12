@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::{LinkHints, LinkMatchKind, LinkedAccount};
-use crate::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
+use crate::accounts::{AccountRegistry, UsageProvider};
 use crate::dashboard::concealed_label;
 
 pub(super) struct LinkIndex {
@@ -57,30 +57,26 @@ impl LinkIndex {
         let list = registry.list().unwrap_or_default();
         let identities = registry.identities().unwrap_or_default();
 
-        for (
-            pos,
-            ConnectedAccount {
-                id,
-                provider,
-                label,
-                ..
-            },
-        ) in list.into_iter().enumerate()
-        {
-            let idx = index.accounts.len();
-            let raw_label = label.trim().to_owned();
+        for (pos, account) in list.into_iter().enumerate() {
+            let id = account.id;
+            let provider = account.provider;
+            let email = account.email.clone();
+            let raw_label = account.label.trim().to_owned();
             let display_label = if conceal_names {
                 concealed_label(pos)
             } else {
-                label
+                account.display_name()
             };
+            let idx = index.accounts.len();
             index.accounts.push(IndexedAccount {
                 id,
                 provider,
                 label: display_label,
             });
             let pkey = UsageProviderKey::of(provider);
-            if raw_label.contains('@') {
+            if let Some(email) = email {
+                insert_unique(&mut index.by_email, (pkey, email.as_str().to_owned()), idx);
+            } else if raw_label.contains('@') {
                 insert_unique(
                     &mut index.by_email,
                     (pkey, raw_label.to_ascii_lowercase()),

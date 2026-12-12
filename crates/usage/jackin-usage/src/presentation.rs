@@ -186,10 +186,11 @@ pub fn entries(service: &OwnedLogin) -> Result<Vec<AccountDetails>, ConnectionEr
 }
 
 pub fn entry_label(account: &AccountQuota) -> String {
+    let base = account.display_name();
     if account.is_duplicate() {
-        format!("{} #{}", account.label, account.short())
+        format!("{base} #{}", account.short())
     } else {
-        account.label.clone()
+        base
     }
 }
 
@@ -226,12 +227,13 @@ fn names_provider(label: &str, provider: &str) -> bool {
 
 pub fn usage_label(provider: &str, account: &AccountQuota) -> String {
     let provider = short_provider(provider);
+    let base = account.display_name();
     if account.is_duplicate() {
-        format!("{provider} #{} · {}", account.short(), account.label)
-    } else if names_provider(&account.label, provider) {
-        account.label.clone()
+        format!("{provider} #{} · {base}", account.short())
+    } else if names_provider(&base, provider) {
+        base
     } else {
-        format!("{provider} · {}", account.label)
+        format!("{provider} · {base}")
     }
 }
 
@@ -239,11 +241,12 @@ pub fn bare_label(name: String, account: &ConnectedAccount) -> String {
     let provider = crate::catalog::providers()
         .find(|product| product.id == account.provider.as_str())
         .map_or("", |product| short_provider(product.name));
+    let base = account.display_name();
     let tagged = format!("{provider} #{} · ", short_id(account.id));
     let short_tagged = format!("#{} · ", short_id(account.id));
     let plain = format!("{provider} · ");
-    let own_plain = (!names_provider(&account.label, provider)).then_some(plain.as_str());
-    [
+    let own_plain = (!names_provider(&base, provider)).then_some(plain.as_str());
+    let without_provider = [
         Some(tagged.as_str()),
         Some(short_tagged.as_str()),
         own_plain,
@@ -251,7 +254,18 @@ pub fn bare_label(name: String, account: &ConnectedAccount) -> String {
     .into_iter()
     .flatten()
     .find_map(|prefix| name.strip_prefix(prefix))
-    .map_or_else(|| name.clone(), str::to_owned)
+    .unwrap_or(&name);
+    let email_prefix = format!(
+        "{} · ",
+        account
+            .email
+            .as_ref()
+            .map_or("no email", crate::accounts::Email::as_str)
+    );
+    without_provider
+        .strip_prefix(&email_prefix)
+        .unwrap_or(without_provider)
+        .to_owned()
 }
 
 fn plain_lines(lines: &[Line]) -> Vec<String> {

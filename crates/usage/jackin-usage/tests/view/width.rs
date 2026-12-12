@@ -56,7 +56,7 @@ fn needing_sign_in(seeded: &Seeded) -> Result<UsageView> {
                 (
                     LastOutcome::Ok,
                     FreshnessState::Stale { .. } | FreshnessState::PastReset { .. },
-                ) if account.label == "personal@example.com" => {
+                ) if account.email.as_deref() == Some("personal@example.com") => {
                     account.acquisition = AcquisitionMode::PushStatusLine;
                 }
                 _ => {}
@@ -314,11 +314,11 @@ fn long_account_labels_wrap_instead_of_truncating_at_narrow_widths() -> Result<(
     for width in [40u16, 50, 60] {
         let shown = text(&view, width, Report::Usage);
         assert_fits(&shown, width);
-        assert!(shown.contains("Work Account With A"), "{width}: {shown}");
-        assert!(shown.contains("Very"), "{width}: {shown}");
-        assert!(shown.contains("Long"), "{width}: {shown}");
-        assert!(shown.contains("Display"), "{width}: {shown}");
-        assert!(shown.contains("Name"), "{width}: {shown}");
+        for word in [
+            "Work", "Account", "With", "A", "Very", "Long", "Display", "Name",
+        ] {
+            assert!(shown.contains(word), "{width}: {word}\n{shown}");
+        }
         assert!(!shown.contains("Work Account With A…"), "{width}: {shown}");
     }
     Ok(())

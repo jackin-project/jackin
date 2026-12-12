@@ -63,6 +63,7 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "direct",
         &CandidateIdentity::OAuth(Some("member/org".into())),
         &token,

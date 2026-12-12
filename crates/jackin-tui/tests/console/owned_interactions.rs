@@ -37,6 +37,7 @@ fn seed(
     db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         provider,
+        None,
         label,
         &identity,
         &SecretBytes::new(vec![1]),
@@ -303,5 +304,81 @@ async fn simultaneous_priority_alerts_identify_each_account_using_its_concealed_
             "{shown}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_usage_board_shows_missing_email_notice_until_concealed() -> TestResult {
+    let mut lab = Lab::open().await?;
+    let mut db = registry(&lab)?;
+    let snapshot = json!({"resources":{"weekly":{"kind":"consumption","unit":"percent","used":30,"limit":100}}});
+    let visible_email: accounts::Email = "visible@example.com".parse()?;
+    db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        Some((&visible_email, accounts::EmailSource::Provider)),
+        "",
+        &CandidateIdentity::OAuth(Some("org-visible".into())),
+        &SecretBytes::new(vec![1]),
+        (lab.rig.world.clock.now().0, &snapshot),
+    )?;
+    db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Zai,
+        None,
+        "default",
+        &CandidateIdentity::api_key(&Secret::new("zai-no-email".into())),
+        &SecretBytes::new(vec![1]),
+        (lab.rig.world.clock.now().0, &snapshot),
+    )?;
+    let path = lab
+        .console
+        .config()
+        .path()
+        .as_path()
+        .parent()
+        .ok_or("config directory")?
+        .join(accounts::DATABASE_PATH);
+    let fake_clock = Arc::clone(&lab.rig.world.clock);
+    let clock: Arc<dyn Clock> = fake_clock;
+    let endpoints = lab.rig.world.usage.get().await?.endpoints();
+    let vault: Arc<dyn accounts::CredentialVault> = Arc::new(FixtureVault);
+    let service = jackin_usage::onboarding::OwnedLogin::new(path, endpoints, clock, vault);
+
+    open_all(&mut lab).await?;
+    let screen_open = lab.console.screen_at(160, 65);
+    assert!(screen_open.contains("visible@example.com"), "{screen_open}");
+    assert!(screen_open.contains("no email"), "{screen_open}");
+    let board_open = jackin_tui::read_usage_board(&service, false)?;
+    assert!(
+        board_open
+            .notices
+            .iter()
+            .any(|n| n.contains("has no email") && n.contains("set-email")),
+        "{:?}",
+        board_open.notices
+    );
+
+    let mut settings = db.dashboard_settings()?;
+    settings.conceal_names = true;
+    db.set_dashboard_settings(&settings)?;
+    open_all(&mut lab).await?;
+    let screen_concealed = lab.console.screen_at(160, 65);
+    assert!(screen_concealed.contains("Account 1"), "{screen_concealed}");
+    assert!(screen_concealed.contains("Account 2"), "{screen_concealed}");
+    assert!(
+        !screen_concealed.contains("visible@example.com"),
+        "{screen_concealed}"
+    );
+    assert!(!screen_concealed.contains("no email"), "{screen_concealed}");
+    let board_concealed = jackin_tui::read_usage_board(&service, false)?;
+    assert!(
+        !board_concealed
+            .notices
+            .iter()
+            .any(|n| n.contains("has no email") || n.contains("set-email")),
+        "{:?}",
+        board_concealed.notices
+    );
     Ok(())
 }

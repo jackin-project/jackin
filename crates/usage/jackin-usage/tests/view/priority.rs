@@ -92,6 +92,12 @@ pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timesta
     }
 }
 
+fn account_name(row: &jackin_usage::view::SpendPriorityRow) -> &str {
+    row.account
+        .strip_prefix("no email · ")
+        .unwrap_or(&row.account)
+}
+
 pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
     let mut meters = meters.into_iter();
     let meter_trees = meters
@@ -104,6 +110,9 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
         .collect();
     AccountQuota {
         id: Uuid::from_u128(id),
+        email: None,
+        email_source: None,
+        concealed: false,
         label: label.to_owned(),
         identity: None,
         plan: None,
@@ -252,7 +261,7 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
     let rows = spend_priority_rows(&view);
     let found: Vec<_> = rows
         .iter()
-        .map(|row| (row.deadline_at, row.kind, row.account.as_str()))
+        .map(|row| (row.deadline_at, row.kind, account_name(row)))
         .collect();
     assert_eq!(
         found,
@@ -505,7 +514,7 @@ fn spend_priority_excludes_quota_windows_blocked_by_exhausted_overall_limits() {
     ]));
     let summary: Vec<_> = rows
         .iter()
-        .map(|row| (row.account.as_str(), row.spendable.as_str()))
+        .map(|row| (account_name(row), row.spendable.as_str()))
         .collect();
     assert_eq!(
         summary,
@@ -526,6 +535,8 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
                 ConnectedAccount {
                     id: Uuid::from_u128(35),
                     provider: UsageProvider::ChatGpt,
+                    email: None,
+                    email_source: None,
                     label: "hidden_weekly".to_owned(),
                     position: 0,
                     preferences: AccountPreferences {
@@ -567,6 +578,8 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
                 ConnectedAccount {
                     id: Uuid::from_u128(36),
                     provider: UsageProvider::MiniMax,
+                    email: None,
+                    email_source: None,
                     label: "minimax_model_pair".to_owned(),
                     position: 0,
                     preferences: AccountPreferences::default(),
@@ -661,7 +674,14 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
 
     let schedule: Vec<_> = spend_priority_rows(&view)
         .into_iter()
-        .map(|row| (row.account, row.rank, row.parallel_count, row.run))
+        .map(|row| {
+            (
+                account_name(&row).to_owned(),
+                row.rank,
+                row.parallel_count,
+                row.run,
+            )
+        })
         .collect();
     let expected = [
         ("first", 1, 1, "now"),
@@ -854,10 +874,13 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
     ]);
     let rows = spend_priority_rows(&view);
     assert_eq!(rows.len(), 5);
-    assert!(rows.iter().all(|row| row.account != "at cap no reset"));
+    assert!(
+        rows.iter()
+            .all(|row| account_name(row) != "at cap no reset")
+    );
     let row = |account| {
         rows.iter()
-            .find(|row| row.account == account)
+            .find(|row| account_name(row) == account)
             .expect("eligible account")
     };
     assert_eq!(row("matching").spendable, "Weekly 92% used");
@@ -1133,7 +1156,7 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     assert!(
         narrow[1]
             .text()
-            .starts_with("   1  Claude · account 0 · 100 USD")
+            .starts_with("   1  Claude · no email · account 0 · 100 USD")
     );
     assert_eq!(
         narrow[2]
@@ -1182,11 +1205,11 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         UsageProvider::Kimi,
         vec![early_balance, sooner_scoped],
     ));
-    assert_eq!(rows[0].account, "early_bal");
+    assert_eq!(account_name(&rows[0]), "early_bal");
     assert_eq!(rows[0].deadline_at, at(HOUR));
     assert_eq!(rows[0].recommendation, "1. Spend booster first");
     assert_eq!(rows[0].recommendation_tone, Tone::Crit);
-    assert_eq!(rows[1].account, "sooner_scoped");
+    assert_eq!(account_name(&rows[1]), "sooner_scoped");
     assert_eq!(rows[1].deadline_at, at(2 * HOUR));
     assert!(rows[1].spendable.starts_with("Fable weekly"), "{rows:?}");
 
@@ -1311,21 +1334,21 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
             .map(|row| (row[0].as_str(), row[1].as_str(), row[2].as_str()))
             .collect::<Vec<_>>(),
         [
-            ("1", "Claude", "first"),
+            ("1", "Claude", "no email · first"),
             ("", "", ""),
-            ("1", "Claude", "parallel"),
-            ("2", "Claude", "next stage")
+            ("1", "Claude", "no email · parallel"),
+            ("2", "Claude", "no email · next stage")
         ]
     );
     for (index, rank, name) in [
-        (4, "1", "first"),
-        (6, "1", "parallel"),
-        (8, "2", "next stage"),
+        (4, "1", "no email · first"),
+        (6, "1", "no email · parallel"),
+        (8, "2", "no email · next stage"),
     ] {
         for (value, tone) in [
             (rank, Tone::Strong),
             ("Claude", Tone::Plain),
-            (name, Tone::Strong),
+            (name, Tone::Dim),
         ] {
             assert_span(&lines[index], value, tone);
         }
@@ -1430,7 +1453,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         let rows = spend_priority_rows(&view);
         assert_eq!((rows[0].rank, rows[0].deadline_at), (1, reset_at));
         assert_eq!(
-            (rows[1].rank, rows[1].account.as_str()),
+            (rows[1].rank, account_name(&rows[1])),
             (2, "due in the next stage")
         );
     }
@@ -1611,9 +1634,7 @@ fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
     ));
     let rows = spend_priority_rows(&view(accounts));
     assert_eq!(
-        rows.iter()
-            .map(|row| row.account.as_str())
-            .collect::<Vec<_>>(),
+        rows.iter().map(account_name).collect::<Vec<_>>(),
         [
             "quota inside",
             "reset inside",
@@ -1896,7 +1917,7 @@ fn spend_priority_classifies_routes_and_decouples_api_key_and_browser_balances()
     let rows = spend_priority_rows(&view);
     let find = |acct: &str, route: SpendRoute| -> &jackin_usage::view::SpendPriorityRow {
         rows.iter()
-            .find(|r| r.account == acct && r.route == route)
+            .find(|r| account_name(r) == acct && r.route == route)
             .expect("missing expected row")
     };
 
@@ -2007,17 +2028,17 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
         capped_no_reset,
         blocked_scoped,
     ]));
-    assert!(rows.iter().all(|r| r.account != "capped_no_reset"));
+    assert!(rows.iter().all(|r| account_name(r) != "capped_no_reset"));
     assert_eq!(
         rows.iter()
-            .find(|r| r.account == "blocked_scoped")
+            .find(|r| account_name(r) == "blocked_scoped")
             .map(|r| (r.kind, r.steps.len())),
         Some((SpendKind::ResetCredit, 1))
     );
 
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing capped row")
     };
 
@@ -2219,7 +2240,7 @@ fn spend_priority_scores_pace_urgency_and_sorts_by_total_order_across_tiers() {
 
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing scored row")
     };
     assert_eq!(by_name("urgent_colliding").urgency, UrgencyTier::UrgentNow);
@@ -2241,7 +2262,7 @@ fn spend_priority_scores_pace_urgency_and_sorts_by_total_order_across_tiers() {
     assert_eq!(by_name("low_reset").urgency, UrgencyTier::Low);
     assert_eq!(by_name("other_api").urgency, UrgencyTier::OtherClient);
 
-    let ordered: Vec<_> = rows.iter().map(|r| r.account.as_str()).collect();
+    let ordered: Vec<_> = rows.iter().map(account_name).collect();
     assert_eq!(
         ordered,
         [
@@ -2403,7 +2424,7 @@ fn spend_priority_allows_coterminous_and_reset_cleared_capped_quotas() {
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing row")
     };
 
@@ -2485,7 +2506,7 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing multi-pool row")
     };
 
@@ -2583,7 +2604,7 @@ fn spend_priority_multi_pool_assigns_scoped_before_wildcard_resets() {
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing multi-pool row")
     };
 
@@ -2703,7 +2724,7 @@ fn spend_priority_scores_all_independent_pools_on_multi_pool_account() {
         UsageProvider::Antigravity,
         vec![low_only, active_only, mixed],
     ));
-    let ordered: Vec<_> = rows.iter().map(|r| r.account.as_str()).collect();
+    let ordered: Vec<_> = rows.iter().map(account_name).collect();
     assert_eq!(ordered, ["ag_mixed_pools", "ag_active_only", "ag_low_only"]);
 
     let mixed_row = &rows[0];
@@ -2750,7 +2771,7 @@ fn spend_priority_distributes_same_expiry_wildcard_reset_bucket_across_capped_po
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing bucket row")
     };
 
@@ -2889,7 +2910,7 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
     ));
     let ag_cleared = ag_rows
         .iter()
-        .find(|r| r.account == "ag_pool_cleared")
+        .find(|r| account_name(r) == "ag_pool_cleared")
         .expect("missing ag_pool_cleared");
     assert_eq!(ag_cleared.urgency, UrgencyTier::UrgentNow);
     assert_eq!(ag_cleared.steps[0].spendable, "1 ready gemini reset");
@@ -2904,7 +2925,7 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
 
     let ag_blocked = ag_rows
         .iter()
-        .find(|r| r.account == "ag_partial_blocked")
+        .find(|r| account_name(r) == "ag_partial_blocked")
         .expect("missing ag_partial_blocked");
     assert_eq!(ag_blocked.kind, SpendKind::ResetCredit);
     assert_eq!(ag_blocked.steps.len(), 1);
@@ -2953,7 +2974,7 @@ fn spend_priority_ignores_passive_buffer_resets_and_preserves_quota_pace() {
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing row")
     };
 
@@ -3011,7 +3032,7 @@ fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
     ));
     let by_name = |name: &str| {
         rows.iter()
-            .find(|r| r.account == name)
+            .find(|r| account_name(r) == name)
             .expect("missing row")
     };
 

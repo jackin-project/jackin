@@ -4,9 +4,11 @@
   "accounts": [
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000001",
-        "provider": "codex",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "codex"
       },
       "acquisition": "satellite_uplink",
       "freshness": "quantum",
@@ -54,9 +56,11 @@
     },
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000002",
-        "provider": "claude",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -127,9 +131,11 @@
     },
     {
       "account": {
+        "email": "user2@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000004",
-        "provider": "claude",
-        "label": "user2@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -210,9 +216,11 @@
     },
     {
       "account": {
+        "email": "user3@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000006",
-        "provider": "codex",
-        "label": "user3@example.com"
+        "label": "",
+        "provider": "codex"
       },
       "acquisition": "polled_api",
       "freshness": "stale",

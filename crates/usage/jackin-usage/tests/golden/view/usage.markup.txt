@@ -10,7 +10,7 @@
 [yellow]Stale[/]  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
 
 [bold]Spend first (9)[/]
-[bold]  1  [/]MiniMax · default · Weekly 34% used
+[bold]  1  [/]MiniMax · no email · Weekly 34% used
      [red]in 8h 27m[/][dim] · [/][dim]Wed 07:04[/] · [red]Use or lose; prioritize now[/]
 [bold]  2  [/]Claude · work@example.com · Weekly 9% used
      [yellow]in 2d 15h[/][dim] · [/][dim]Fri 13:59[/] · [yellow]Behind pace; shift work here[/]
@@ -21,13 +21,13 @@
 [bold]  4  [/]OpenAI · home@example.com · Weekly 2% used
      in 4d 12h[dim] · [/][dim]Sun 11:35[/] · 1. Burn weekly first
      [dim]└─ [/]1 ready full reset · in 7d 7h[dim] · [/][dim]2 Dec[/] · [dim]2. Reset buffer; claim at cap[/]
-[bold]  4  [/]Z.AI · default · Weekly 0% used
+[bold]  4  [/]Z.AI · no email · Weekly 0% used
      in 5d 0h[dim] · [/][dim]Sun 22:49[/] · Untouched; route work here
 [bold]  4  [/]Claude · work2@example.com · Weekly 2% used
      in 5d 3h[dim] · [/][dim]Mon 02:00[/] · Untouched; route work here
 [bold]  5  [/]OpenCode · work@example.com · Weekly 8% used
      in 5d 8h[dim] · [/][dim]Mon 07:00[/] · On pace; keep steady
-[bold]  5  [/]Kimi · default · Weekly <1% used
+[bold]  5  [/]Kimi · no email · Weekly <1% used
      in 5d 22h[dim] · [/][dim]Mon 21:33[/] · On pace; keep steady
 
 [bold]Subscriptions (13)[/]
@@ -72,17 +72,17 @@
     [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 11h 26m ago · 11:10[/] [dim]· was 9%[/]
 
 [bold]Grok[/]                                                                   [dim]1 account[/]
-  [dim]default[/]                                            [yellow]reset · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]reset · fetched 13h 57m ago[/]
     [dim]SuperGrok Heavy[/]
     Weekly           [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1h 49m ago · 20:47[/] [dim]· was 55%[/]
 
 [bold]Kimi[/]                                                                   [dim]1 account[/]
-  [dim]default[/]                                            [yellow]reset · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]reset · fetched 13h 57m ago[/]
     Weekly           [green]█[/][dim]░░░░░░░[/]  <1% used  5d 22h  Mon 21:33
     [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 10h 3m ago · 12:33[/] [dim]· was 0%[/]
 
 [bold]Z.AI[/]                                                                   [dim]1 account[/]
-  [dim]default[/]                                            [yellow]stale · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]stale · fetched 13h 57m ago[/]
     [dim]GLM Coding Max[/]
     Weekly           [dim]░░░░░░░░[/]   0% used   5d 0h  Sun 22:49
     [dim]├─ [/]Session       [dim]░░░░░░░░[/]   0% used  [dim]     -  not reported[/]
@@ -92,12 +92,12 @@
     [dim]└─ [/]Weekly reset  [dim]1 queued          [/]  [dim]28d 0h[/]  [dim]22 Dec[/]
 
 [bold]MiniMax[/]                                                                [dim]1 account[/]
-  [dim]default[/]                                            [yellow]reset · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]reset · fetched 13h 57m ago[/]
     General weekly   [green]███[/][dim]░░░░░[/]  34% used  [red]8h 27m[/]  Wed 07:04
     [dim]└─ [/]General 5h    [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 8h 57m ago · 13:39[/] [dim]· was 0%[/]
 
 [bold]MiMo[/]                                                                   [dim]1 account[/]
-  [dim]default[/]                                            [yellow]stale · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]stale · fetched 13h 57m ago[/]
     [dim]max[/]
     Token Plan       [green]███[/][dim]░░░░░[/]  38% used  [dim]17d 8h[/]  [dim]12 Dec[/]
                      [dim]31.5B of 82B credits used · 50.5B left[/]
@@ -130,8 +130,21 @@
 [bold]Balances (1)[/]
 
 [bold]OpenRouter[/]                                                             [dim]1 account[/]
-  [dim]default[/]                                            [yellow]stale · fetched 13h 57m ago[/]
+  [dim]no email[/]                                           [yellow]stale · fetched 13h 57m ago[/]
     [dim]Pay-as-you-go[/]
     Free requests    [dim]░░░░░░░░[/]   0% used  [red]8h 23m[/]  Wed 07:00
                      [dim]0 of 1,000 requests used · 1,000 left[/]
       Spend          today 0 USD · week 0 USD · month 0 USD
+
+[yellow]! Grok has no email · jackin account usage set-email[/]
+  [yellow]a0000007-0000-4000-8000-000000000007 <email>[/]
+[yellow]! Kimi has no email · jackin account usage set-email[/]
+  [yellow]a0000008-0000-4000-8000-000000000008 <email>[/]
+[yellow]! Z.AI has no email · jackin account usage set-email[/]
+  [yellow]a0000009-0000-4000-8000-000000000009 <email>[/]
+[yellow]! MiniMax has no email · jackin account usage set-email[/]
+  [yellow]a0000010-0000-4000-8000-000000000010 <email>[/]
+[yellow]! MiMo has no email · jackin account usage set-email[/]
+  [yellow]a0000011-0000-4000-8000-000000000011 <email>[/]
+[yellow]! OpenRouter has no email · jackin account usage set-email[/]
+  [yellow]a0000012-0000-4000-8000-000000000012 <email>[/]

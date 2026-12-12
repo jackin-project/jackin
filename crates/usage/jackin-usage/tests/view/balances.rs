@@ -143,6 +143,9 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
 fn platform_account(label: &str, org: &str) -> AccountQuota {
     AccountQuota {
         id: Uuid::nil(),
+        email: None,
+        email_source: None,
+        concealed: false,
         label: label.to_owned(),
         identity: Some(org.to_owned()),
         plan: None,

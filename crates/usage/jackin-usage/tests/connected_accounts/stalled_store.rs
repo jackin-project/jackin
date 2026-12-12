@@ -72,6 +72,7 @@ fn two_accounts(
     let first = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "first",
         &scoped("user/first"),
         &bytes("first-secret"),
@@ -79,6 +80,7 @@ fn two_accounts(
     let second = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "second",
         &scoped("user/second"),
         &bytes("second-secret"),
@@ -166,6 +168,7 @@ fn a_writer_waiting_on_a_busy_store_fails_with_a_message_naming_the_keychain() -
         .add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "third",
             &scoped("user/third"),
             &bytes("third-secret"),
@@ -180,6 +183,7 @@ fn a_writer_waiting_on_a_busy_store_fails_with_a_message_naming_the_keychain() -
     registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "third",
         &scoped("user/third"),
         &bytes("third-secret"),
@@ -237,6 +241,7 @@ async fn refresh_names_the_keychain_when_one_credential_read_stalls_and_the_rest
     let stuck = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "stuck",
         &CandidateIdentity::api_key(&stuck_key),
         &KeyConnection::Zai.encode(&stuck_key)?,
@@ -244,6 +249,7 @@ async fn refresh_names_the_keychain_when_one_credential_read_stalls_and_the_rest
     let fine = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "fine",
         &CandidateIdentity::api_key(&fine_key),
         &KeyConnection::Zai.encode(&fine_key)?,
@@ -341,6 +347,16 @@ async fn a_login_stores_its_issued_credentials_even_when_cancelled_while_the_key
     let cancel = CancellationToken::new();
     let login = service.connect(UsageProvider::Zai, None, None, tx, &cancel);
     tokio::pin!(login);
+    let email_prompt = tokio::select! {
+        prompt = rx.recv() => prompt.ok_or("missing email prompt")?,
+        result = &mut login => return Err(format!("login ended before the email: {result:?}").into()),
+    };
+    let LoginPrompt::Field { reply, .. } = email_prompt else {
+        return Err("unexpected email prompt".into());
+    };
+    reply
+        .send(Secret::new("zai@example.com".into()))
+        .map_err(|_| "email prompt closed")?;
     let prompt = tokio::select! {
         prompt = rx.recv() => prompt.ok_or("missing key prompt")?,
         result = &mut login => return Err(format!("login ended before the key: {result:?}").into()),

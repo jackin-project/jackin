@@ -242,6 +242,7 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
         let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
         let id = db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "Platform",
             "org-empty",
         )?;
@@ -315,10 +316,14 @@ fn seed_spend_priority(cli: &Harness) -> Result<(Uuid, Uuid), Failure> {
         .ok_or("config directory")?
         .join(DATABASE_PATH);
     let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
-    let budget =
-        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "budget", "org-budget")?;
+    let budget = db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "budget",
+        "org-budget",
+    )?;
     let usage =
-        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "work", "org-work")?;
+        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, None, "work", "org-work")?;
     db.put_snapshot(
         budget,
         db.version(budget)?,
@@ -385,7 +390,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "rank": 1,
             "account_id": budget,
             "provider": "OpenAI API",
-            "account": "budget",
+            "account": "no email · budget",
             "route": "running_client",
             "urgency": "urgent_now",
             "current_action": "Redeem reset #1 before Wed 04:37",
@@ -410,7 +415,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "rank": 2,
             "account_id": usage,
             "provider": "OpenAI API",
-            "account": "work",
+            "account": "no email · work",
             "route": "running_client",
             "urgency": "urgent_now",
             "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
@@ -426,7 +431,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "rank": 3,
             "account_id": budget,
             "provider": "OpenAI API",
-            "account": "budget",
+            "account": "no email · budget",
             "route": "api_key",
             "urgency": "other_client",
             "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
@@ -455,7 +460,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 1, "parallel_count": 1, "account_id": budget,
                 "route": "running_client", "urgency": "urgent_now",
-                "kind": "reset_credit", "provider": "OpenAI API", "account": "budget",
+                "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "now",
                 "recommendation": "Claim reset today or lose it"
@@ -463,7 +468,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 2, "parallel_count": 1, "account_id": usage,
                 "route": "running_client", "urgency": "urgent_now",
-                "kind": "quota_window", "provider": "OpenAI API", "account": "work",
+                "kind": "quota_window", "provider": "OpenAI API", "account": "no email · work",
                 "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
                 "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "next",
                 "recommendation": "Use or lose; prioritize now",
@@ -473,7 +478,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 3, "parallel_count": 1, "account_id": budget,
                 "route": "api_key", "urgency": "other_client",
-                "kind": "expiring_balance", "provider": "OpenAI API", "account": "budget",
+                "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "now",
                 "recommendation": "Use or lose; drain today"
@@ -548,6 +553,7 @@ fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
     let codex = db.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::ChatGpt,
+        None,
         "codex",
         &CandidateIdentity::OAuth(Some("acct-codex".to_owned())),
         &SecretBytes::new(Vec::new()),
@@ -576,6 +582,7 @@ fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
     let claude = db.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "claude-work",
         &CandidateIdentity::OAuth(Some("acct-claude".to_owned())),
         &SecretBytes::new(Vec::new()),
@@ -595,8 +602,12 @@ fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
             }),
         ),
     )?;
-    let openai =
-        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "openai-prepaid", "org-p")?;
+    let openai = db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "openai-prepaid",
+        "org-p",
+    )?;
     db.put_snapshot(
         openai,
         db.version(openai)?,
@@ -638,7 +649,12 @@ async fn check_missing_and_unfetched_plan(cli: &Harness) -> Result<(), Failure> 
     assert!(!path.exists());
 
     let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
-    db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "never-read", "org-none")?;
+    db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "never-read",
+        "org-none",
+    )?;
     drop(db);
 
     let unfetched = cli.run(&["usage", "plan"]).await?;
@@ -728,7 +744,10 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
             .as_array()
             .ok_or("provider spend_plan")?;
         assert_eq!(provider_arr.len(), 1);
-        assert_eq!(provider_arr[0]["account"], json!("openai-prepaid"));
+        assert_eq!(
+            provider_arr[0]["account"],
+            json!("no email · openai-prepaid")
+        );
 
         let by_provider_text = cli
             .run(&["usage", "plan", "--provider", "openai-platform"])
@@ -746,7 +765,7 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
             .cloned()
             .ok_or("account spend_plan")?;
         assert_eq!(account_arr.len(), 1);
-        assert_eq!(account_arr[0]["account"], json!("claude-work"));
+        assert_eq!(account_arr[0]["account"], json!("no email · claude-work"));
 
         for args in [
             &["usage", "plan", "--provider", "bogus"][..],
@@ -818,12 +837,14 @@ async fn usage_refresh_json_populates_spend_plan_and_omits_failed_accounts() -> 
         let zai = db.add(
             &CriticalWrite::begin(),
             UsageProvider::Zai,
+            None,
             "zai-work",
             &CandidateIdentity::api_key(&zai_key),
             &KeyConnection::Zai.encode(&zai_key)?,
         )?;
         let openai = db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "openai-skip",
             "org-skip",
         )?;
@@ -929,6 +950,7 @@ async fn check_single_failing_zai(zai_key: &jackin_core::Secret) -> Result<(), F
     only_db.add(
         &CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "zai-fail",
         &CandidateIdentity::api_key(zai_key),
         &KeyConnection::Zai.encode(zai_key)?,

@@ -13,6 +13,8 @@ fn public_snapshot_keeps_quantities_and_excludes_credentials_inventory_and_histo
     let account = ConnectedAccount {
         id: Uuid::new_v4(),
         provider: UsageProvider::Claude,
+        email: None,
+        email_source: None,
         label: "Work".into(),
         position: 2,
         preferences: AccountPreferences::default(),
@@ -28,7 +30,7 @@ fn public_snapshot_keeps_quantities_and_excludes_credentials_inventory_and_histo
     assert_eq!(
         snapshot_account(&account, Some(20), Some(&private), 620),
         json!({
-            "account":{"id":account.id,"label":"Work","provider":"claude"},
+            "account":{"id":account.id,"email":null,"label":"Work","provider":"claude"},
             "acquisition":"polled_api",
             "freshness":"stale",
             "fetched_at":20,
@@ -61,6 +63,8 @@ fn exact_string_amounts_pass_through_the_snapshot_and_the_details_without_quotes
     let account = ConnectedAccount {
         id: Uuid::new_v4(),
         provider: UsageProvider::OpenRouter,
+        email: None,
+        email_source: None,
         label: "Router".into(),
         position: 0,
         preferences: AccountPreferences::default(),
@@ -119,6 +123,8 @@ fn stored_amount_text_is_written_in_canonical_form_and_only_amount_fields_take_t
     let account = ConnectedAccount {
         id: Uuid::new_v4(),
         provider: UsageProvider::OpenRouter,
+        email: None,
+        email_source: None,
         label: "Router".into(),
         position: 0,
         preferences: AccountPreferences::default(),
@@ -146,6 +152,8 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
     let openai = ConnectedAccount {
         id: Uuid::new_v4(),
         provider: UsageProvider::OpenAiPlatform,
+        email: None,
+        email_source: None,
         label: "Platform".into(),
         position: 0,
         preferences: AccountPreferences::default(),
@@ -230,6 +238,8 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
     let google = ConnectedAccount {
         id: Uuid::new_v4(),
         provider: UsageProvider::GoogleCloudBilling,
+        email: None,
+        email_source: None,
         label: "Cloud".into(),
         position: 1,
         preferences: AccountPreferences::default(),

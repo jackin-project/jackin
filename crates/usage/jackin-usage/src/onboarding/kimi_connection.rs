@@ -191,11 +191,12 @@ pub(super) async fn connect(
         expires_at,
     };
     Ok(Candidate {
+        email: None,
         label: profile
             .nickname
             .map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Kimi Code".into()),
+            .filter(|n| !n.is_empty() && n != "Kimi Code")
+            .unwrap_or_default(),
         identity: CandidateIdentity::OAuth(Some(identity)),
         material: credential.encode()?,
         snapshot: Ok(snapshot),

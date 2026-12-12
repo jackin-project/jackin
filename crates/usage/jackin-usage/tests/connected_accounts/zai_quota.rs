@@ -23,6 +23,7 @@ async fn a_percentage_only_tokens_limit_is_skipped_instead_of_failing_the_accoun
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "work",
         &CandidateIdentity::api_key(&key),
         &KeyConnection::Zai.encode(&key)?,

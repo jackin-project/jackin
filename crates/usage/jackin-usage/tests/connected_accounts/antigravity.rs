@@ -214,6 +214,7 @@ async fn untouched_antigravity_sessions_hide_their_future_reset_and_pace() -> Re
     let other = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Other",
         &super::scoped("other"),
         &super::bytes("fixture"),
@@ -351,6 +352,7 @@ async fn direct_sign_in_for_a_status_line_google_account_is_a_duplicate() -> Res
     let error = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Direct",
         &oauth("Me@Example.com"),
         &super::bytes("grant"),
@@ -365,6 +367,7 @@ async fn direct_sign_in_for_a_status_line_google_account_is_a_duplicate() -> Res
     registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Other",
         &oauth("other@example.com"),
         &super::bytes("grant"),
@@ -390,6 +393,7 @@ async fn direct_sign_in_can_replace_a_status_line_account_of_the_same_google_acc
         id,
         version,
         &oauth("me@example.com"),
+        None,
         &super::bytes("grant"),
     )?;
     assert_eq!(registry.list()?.len(), 1);
@@ -397,6 +401,7 @@ async fn direct_sign_in_can_replace_a_status_line_account_of_the_same_google_acc
     let error = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Again",
         &oauth("me@example.com"),
         &super::bytes("grant"),
@@ -428,6 +433,7 @@ fn direct_row(
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         label,
         &oauth("me@example.com"),
         &super::bytes("grant"),
@@ -688,6 +694,7 @@ async fn direct_sign_in_cannot_convert_a_status_line_row_to_another_google_accou
         id,
         version,
         &oauth("other@example.com"),
+        None,
         &super::bytes("grant"),
     );
     assert!(
@@ -699,13 +706,20 @@ async fn direct_sign_in_cannot_convert_a_status_line_row_to_another_google_accou
         jackin_usage::AcquisitionMode::PushStatusLine
     );
     let kept = registry.list()?.remove(0);
-    assert_eq!(kept.label, "me@example.com");
+    assert_eq!(
+        kept.email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("me@example.com")
+    );
+    assert_eq!(kept.label, "");
     let version = registry.version(id)?;
     registry.replace(
         &jackin_core::CriticalWrite::begin(),
         id,
         version,
         &oauth("ME@example.com"),
+        None,
         &super::bytes("grant"),
     )?;
     assert_eq!(

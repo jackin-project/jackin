@@ -3,8 +3,8 @@
 
 use jackin_core::{Clock, Secret, SecretBytes};
 use jackin_usage::accounts::{
-    AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, FailureKind,
-    UsageProvider,
+    AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, Email, EmailSource,
+    FailureKind, UsageProvider,
 };
 use serde_json::Value;
 use std::{path::Path, sync::Arc, time::Duration};
@@ -19,6 +19,8 @@ pub const USAGE_VIEW_OFFSET: i32 = 25_200;
 pub struct ProfileAccount {
     pub id: Uuid,
     pub provider: UsageProvider,
+    pub email: Option<String>,
+    pub stored_label: String,
     pub label: String,
     pub snapshot: Value,
 }
@@ -69,11 +71,14 @@ pub fn seed_usage_profile(
             }
             _ => CandidateIdentity::OAuth(Some(format!("synthetic-subject-{label}"))),
         };
+        let (email, stored_label) = stored_fields(provider, &label);
+        let stored_email = stored_email(provider, email.as_ref());
         let snapshot = row["snapshot"].clone();
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             provider,
-            &label,
+            stored_email,
+            &stored_label,
             &identity,
             &SecretBytes::new(vec![1]),
             (now, &snapshot),
@@ -81,6 +86,8 @@ pub fn seed_usage_profile(
         accounts.push(ProfileAccount {
             id,
             provider,
+            email: email.map(|value| value.as_str().to_owned()),
+            stored_label,
             label,
             snapshot,
         });
@@ -117,11 +124,14 @@ pub fn seed_usage_view(path: &Path) -> Result<Vec<ProfileAccount>, Box<dyn std::
             ) => CandidateIdentity::api_key(&Secret::new(format!("synthetic-{index}-{label}"))),
             _ => CandidateIdentity::OAuth(Some(format!("synthetic-subject-{index}-{label}"))),
         };
+        let (email, stored_label) = stored_fields(provider, &label);
+        let stored_email = stored_email(provider, email.as_ref());
         let snapshot = row["snapshot"].clone();
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             provider,
-            &label,
+            stored_email,
+            &stored_label,
             &identity,
             &SecretBytes::new(vec![1]),
             (fetched_at, &snapshot),
@@ -140,6 +150,8 @@ pub fn seed_usage_view(path: &Path) -> Result<Vec<ProfileAccount>, Box<dyn std::
         accounts.push(ProfileAccount {
             id,
             provider,
+            email: email.map(|value| value.as_str().to_owned()),
+            stored_label,
             label,
             snapshot,
         });
@@ -176,10 +188,13 @@ pub fn seed_usage_rows(
             ) => CandidateIdentity::api_key(&Secret::new(format!("row-{index}-{}", row.label))),
             _ => CandidateIdentity::OAuth(Some(format!("row-subject-{index}-{}", row.label))),
         };
+        let (email, stored_label) = stored_fields(row.provider, row.label);
+        let stored_email = stored_email(row.provider, email.as_ref());
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             row.provider,
-            row.label,
+            stored_email,
+            &stored_label,
             &identity,
             &SecretBytes::new(vec![1]),
             (row.fetched_at, &row.snapshot),
@@ -191,6 +206,8 @@ pub fn seed_usage_rows(
         accounts.push(ProfileAccount {
             id,
             provider: row.provider,
+            email: email.map(|value| value.as_str().to_owned()),
+            stored_label,
             label: row.label.to_owned(),
             snapshot: row.snapshot,
         });
@@ -202,4 +219,27 @@ pub fn pin_usage_view_clock(clock: &FakeClock) {
     let behind = USAGE_VIEW_NOW.saturating_sub(clock.now().0);
     clock.advance(Duration::from_secs(u64::try_from(behind).unwrap_or(0)));
     clock.set_utc_offset(USAGE_VIEW_OFFSET);
+}
+
+fn stored_fields(provider: UsageProvider, label: &str) -> (Option<Email>, String) {
+    let email = Email::parse(label);
+    let stored_label = if email.is_some() || provider.is_generic_placeholder_label(label) {
+        String::new()
+    } else {
+        label.trim().to_owned()
+    };
+    (email, stored_label)
+}
+
+fn stored_email(provider: UsageProvider, email: Option<&Email>) -> Option<(&Email, EmailSource)> {
+    email.map(|email| {
+        (
+            email,
+            if provider.is_provider_email_sourced() {
+                EmailSource::Provider
+            } else {
+                EmailSource::User
+            },
+        )
+    })
 }
