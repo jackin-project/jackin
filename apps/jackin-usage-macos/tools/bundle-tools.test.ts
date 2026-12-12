@@ -42,6 +42,7 @@ import { verifyBundle } from "./verify";
 
 const tempDirs: string[] = [];
 const originalCodesignEnv = process.env.JACKIN_USAGE_CODESIGN_IDENTITY;
+const SUBPROCESS_TEST_TIMEOUT_MS = 30_000;
 
 function createTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -296,7 +297,9 @@ Load command 11
     expect(() => compareDotVersions("26.x", "26.0")).toThrow(/Invalid version comparison/);
   });
 
-  test("restampSdkVersion updates sdk 15.0 to 26.0, preserves mode, cleans temp files, and rejects invalid binaries", () => {
+  test(
+    "restampSdkVersion updates sdk 15.0 to 26.0, preserves mode, cleans temp files, and rejects invalid binaries",
+    () => {
     const dir = createTempDir("jackin-restamp-");
     const binPath = join(dir, "TestBin");
     compileFixtureBinary(binPath, { restampSdk: "15.0" });
@@ -315,7 +318,9 @@ Load command 11
     writeFileSync(notMachO, "hello\n", "utf8");
     expect(() => restampSdkVersion(notMachO)).toThrow();
     expect(() => restampSdkVersion(join(dir, "missing"))).toThrow();
-  });
+  },
+    SUBPROCESS_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("icon compilation, runtime signing, atomic copy, and zip archive", () => {
@@ -336,7 +341,9 @@ describe("icon compilation, runtime signing, atomic copy, and zip archive", () =
     expect(resolveCodesignIdentity()).toBe("-");
   });
 
-  test("signAppBundle applies hardened runtime without get-task-allow, copyAppBundle swaps cleanly, and archiveAppBundle creates zip", () => {
+  test(
+    "signAppBundle applies hardened runtime without get-task-allow, copyAppBundle swaps cleanly, and archiveAppBundle creates zip",
+    () => {
     const dir = createTempDir("jackin-sign-copy-");
     const appPath = createValidBundleFixture(dir);
 
@@ -356,11 +363,15 @@ describe("icon compilation, runtime signing, atomic copy, and zip archive", () =
     archiveAppBundle(destApp, zipPath);
     const listing = runCommand(["/usr/bin/unzip", "-l", zipPath]);
     expect(listing).toContain("Jackin Usage.app/Contents/MacOS/JackinUsage");
-  });
+  },
+    SUBPROCESS_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("verifyBundle and bundle CLI", () => {
-  test("passes on a valid hermetic bundle and verify.ts CLI exits 0", () => {
+  test(
+    "passes on a valid hermetic bundle and verify.ts CLI exits 0",
+    () => {
     const dir = createTempDir("jackin-verify-ok-");
     const appPath = createValidBundleFixture(dir);
     const result = verifyBundle(appPath, repoRootPath());
@@ -376,9 +387,13 @@ describe("verifyBundle and bundle CLI", () => {
     ]);
     expect(cli.exitCode).toBe(0);
     expect(cli.stdout).toContain(`Verified ${appPath}`);
-  });
+  },
+    SUBPROCESS_TEST_TIMEOUT_MS,
+  );
 
-  test("rejects Sparkle, PostHog, SkyLight, and non-exempt OpenUsage references", () => {
+  test(
+    "rejects Sparkle, PostHog, SkyLight, and non-exempt OpenUsage references",
+    () => {
     const dir = createTempDir("jackin-verify-strings-");
     const baseApp = createValidBundleFixture(dir);
 
@@ -421,9 +436,13 @@ describe("verifyBundle and bundle CLI", () => {
     signAppBundle(plistLeakApp, "-");
     const plistLeakRes = verifyBundle(plistLeakApp, repoRootPath());
     expect(plistLeakRes.failures.some((msg) => msg.includes("Disallowed OpenUsage reference in Info.plist key CFBundleGetInfoString"))).toBe(true);
-  });
+  },
+    SUBPROCESS_TEST_TIMEOUT_MS,
+  );
 
-  test("rejects plist, architecture, SDK, library, network symbol, signature, and structure defects", () => {
+  test(
+    "rejects plist, architecture, SDK, library, network symbol, signature, and structure defects",
+    () => {
     const dir = createTempDir("jackin-verify-defects-");
     const baseApp = createValidBundleFixture(dir);
 
@@ -543,7 +562,9 @@ describe("verifyBundle and bundle CLI", () => {
     ]);
     expect(cliFail.exitCode).toBe(1);
     expect(cliFail.stderr).toContain("Info.plist JackinUsageSchema expected 3, got 99");
-  });
+  },
+    SUBPROCESS_TEST_TIMEOUT_MS,
+  );
 
   test("verify.ts and bundle-app.ts reject invalid CLI arguments", () => {
     const verifyUnknown = tryCommand([
