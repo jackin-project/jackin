@@ -12,9 +12,9 @@
  │     OpenCode                                                               │ 
  │     OpenCode · work@example.com  Monthly       11% used · 13d 15h          │ 
  │     OpenRouter                                                             │ 
- │   ▎ OpenRouter Account           Free          0% used · 8h 23m            │ 
+ │   ▎ OpenRouter · no email        Free          0% used · 8h 23m            │ 
  │                                  requests                                  │ 
- │    OpenRouter Account                                         OpenRouter   │ 
+ │    OpenRouter · no email                                      OpenRouter   │ 
  │    ─────────────────────────────────────────────────────────────────────   │ 
  │    Free requests                  0% used · 8h 23m                         │ 
  │    Spend                          today 0 USD · week 0 USD · month 0 USD   │ 

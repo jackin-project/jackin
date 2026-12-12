@@ -4,9 +4,11 @@
   "accounts": [
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000001",
-        "provider": "codex",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "codex"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -875,9 +877,11 @@
     },
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000002",
-        "provider": "claude",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -1011,9 +1015,11 @@
     },
     {
       "account": {
+        "email": "user2@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000004",
-        "provider": "claude",
-        "label": "user2@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -1120,9 +1126,11 @@
     },
     {
       "account": {
+        "email": "user3@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000006",
-        "provider": "codex",
-        "label": "user3@example.com"
+        "label": "",
+        "provider": "codex"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -1900,9 +1908,11 @@
     },
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000007",
-        "provider": "muse",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "muse"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -1952,9 +1962,11 @@
     },
     {
       "account": {
+        "email": "user1@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000008",
-        "provider": "opencode",
-        "label": "user1@example.com"
+        "label": "",
+        "provider": "opencode"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2021,9 +2033,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000009",
-        "provider": "grok",
-        "label": "account-1"
+        "label": "account-1",
+        "provider": "grok"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2060,9 +2073,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000010",
-        "provider": "kimi",
-        "label": "account-2"
+        "label": "account-2",
+        "provider": "kimi"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2116,9 +2130,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000011",
-        "provider": "zai",
-        "label": "account-3"
+        "label": "account-3",
+        "provider": "zai"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2222,9 +2237,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000012",
-        "provider": "minimax",
-        "label": "account-4"
+        "label": "account-4",
+        "provider": "minimax"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2284,9 +2300,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000013",
-        "provider": "mimo",
-        "label": "account-5"
+        "label": "account-5",
+        "provider": "mimo"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2333,9 +2350,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000014",
-        "provider": "openrouter",
-        "label": "account-6"
+        "label": "account-6",
+        "provider": "openrouter"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2398,9 +2416,11 @@
     },
     {
       "account": {
+        "email": "user4@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000015",
-        "provider": "antigravity",
-        "label": "user4@example.com"
+        "label": "",
+        "provider": "antigravity"
       },
       "acquisition": "polled_api",
       "freshness": "past_reset",
@@ -2475,9 +2495,11 @@
     },
     {
       "account": {
+        "email": "user5@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000016",
-        "provider": "claude",
-        "label": "user5@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -2546,9 +2568,11 @@
     },
     {
       "account": {
+        "email": "user2@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000018",
-        "provider": "codex",
-        "label": "user2@example.com"
+        "label": "",
+        "provider": "codex"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -3472,9 +3496,11 @@
     },
     {
       "account": {
+        "email": "user6@example.com",
+        "email_source": "provider",
         "id": "00000000-0000-4000-8000-000000000019",
-        "provider": "claude",
-        "label": "user6@example.com"
+        "label": "",
+        "provider": "claude"
       },
       "acquisition": "polled_api",
       "freshness": "stale",
@@ -3543,9 +3569,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000021",
-        "provider": "openai-platform",
-        "label": "account-7"
+        "label": "account-7",
+        "provider": "openai-platform"
       },
       "acquisition": "browser_capture",
       "freshness": "fresh",
@@ -3576,9 +3603,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000022",
-        "provider": "openai-platform",
-        "label": "account-8"
+        "label": "account-8",
+        "provider": "openai-platform"
       },
       "acquisition": "browser_capture",
       "freshness": "fresh",
@@ -3609,9 +3637,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000023",
-        "provider": "google-cloud-billing",
-        "label": "account-9"
+        "label": "account-9",
+        "provider": "google-cloud-billing"
       },
       "acquisition": "browser_capture",
       "freshness": "fresh",
@@ -3654,9 +3683,10 @@
     },
     {
       "account": {
+        "email": null,
         "id": "00000000-0000-4000-8000-000000000024",
-        "provider": "openai-platform",
-        "label": "account-10"
+        "label": "account-10",
+        "provider": "openai-platform"
       },
       "acquisition": "browser_capture",
       "freshness": "fresh",

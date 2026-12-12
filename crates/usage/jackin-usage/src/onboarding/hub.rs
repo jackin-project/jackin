@@ -128,7 +128,13 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
     ) -> Result<Value, LoginError> {
         let session = self.mirror_session(db, account, link).await?;
-        let previous = trigger.previous(db, account.id)?;
+        let mut previous = trigger.previous(db, account.id)?;
+        if account.email.is_none()
+            && account.provider == UsageProvider::Claude
+            && let Some(obj) = previous.as_mut().and_then(Value::as_object_mut)
+        {
+            obj.remove("planReadAt");
+        }
         let result = crate::quota::read_with_policy(
             account.provider,
             &session.http,

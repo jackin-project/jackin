@@ -1,7 +1,7 @@
-PROVIDER   ACCOUNT               PLAN  STATUS      FLAGS
-Claude     work@example.com      Max   failing 2m
-Google AI  personal@example.com  Max   fresh 2m    duplicate
-Google AI  personal@example.com  Max   failing 2m  duplicate
+PROVIDER   ACCOUNT                         PLAN  STATUS      FLAGS
+Claude     work@example.com                Max   failing 2m
+Google AI  personal@example.com #a0000002  Max   fresh 2m    duplicate
+Google AI  personal@example.com #a0000003  Max   failing 2m  duplicate
 
 3 accounts · 2 providers · 2 failing · 1 duplicate
 ! Google AI: personal@example.com is connected twice.

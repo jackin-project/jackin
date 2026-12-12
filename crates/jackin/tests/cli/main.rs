@@ -41,6 +41,7 @@ mod usage_app;
 mod usage_bridge;
 mod usage_capture;
 mod usage_client;
+mod usage_connect;
 mod usage_details;
 mod usage_local;
 mod usage_ls;

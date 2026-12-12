@@ -36,6 +36,8 @@ fn account(
         account: AccountRefExport {
             id: Uuid::from_u128(7),
             provider,
+            email: None,
+            email_source: None,
             label: "drift".into(),
         },
         acquisition,
@@ -491,6 +493,8 @@ fn connected(provider: UsageProvider, label: &str) -> jackin_usage::accounts::Co
             _ => 13,
         }),
         provider,
+        email: None,
+        email_source: None,
         label: label.to_owned(),
         position: 0,
         preferences: AccountPreferences::default(),
@@ -706,5 +710,50 @@ fn details_account_absence_and_exporter_sanitization_round_trip() -> Result<(), 
     assert_eq!(activity.as_of, None);
     assert!(!activity.days.contains_key("not-a-day"));
     assert!(activity.days.contains_key("2026-12-10"));
+    Ok(())
+}
+
+#[test]
+fn exporter_email_round_trip_and_invalid_wire_emails_fail_cleanly() -> Result<(), ClientError> {
+    let mut with_email = plain(UsageProvider::Claude);
+    with_email.account.email = Some("USER1@EXAMPLE.COM".into());
+    with_email.account.email_source = Some(jackin_usage::accounts::EmailSource::Provider);
+    with_email.account.label = "Work".into();
+    let decoded_account = only_account(report(vec![with_email]))?;
+    assert_eq!(decoded_account.email.as_deref(), Some("user1@example.com"));
+    assert_eq!(
+        decoded_account.email_source,
+        Some(jackin_usage_client::EmailSource::Provider)
+    );
+    assert_eq!(decoded_account.label, "Work");
+    assert_eq!(decoded_account.display_name(), "user1@example.com · Work");
+
+    for invalid_email in ["", "not-an-email", "a b@example.com", "a@b@example.com"] {
+        let mut bad = plain(UsageProvider::Grok);
+        bad.account.email = Some(invalid_email.into());
+        bad.account.email_source = Some(jackin_usage::accounts::EmailSource::User);
+        let bytes = serde_json::to_vec(&report(vec![bad])).map_err(|e| ClientError::Internal {
+            detail: e.to_string(),
+        })?;
+        assert!(
+            matches!(
+                decode_snapshot(&bytes),
+                Err(ClientError::InvalidDocument { .. })
+            ),
+            "expected InvalidDocument for {invalid_email:?}"
+        );
+    }
+
+    let mut orphan_source = plain(UsageProvider::Grok);
+    orphan_source.account.email = None;
+    orphan_source.account.email_source = Some(jackin_usage::accounts::EmailSource::User);
+    let bytes =
+        serde_json::to_vec(&report(vec![orphan_source])).map_err(|e| ClientError::Internal {
+            detail: e.to_string(),
+        })?;
+    assert!(matches!(
+        decode_snapshot(&bytes),
+        Err(ClientError::InvalidDocument { .. })
+    ));
     Ok(())
 }

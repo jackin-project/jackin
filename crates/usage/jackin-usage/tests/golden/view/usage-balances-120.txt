@@ -8,7 +8,7 @@ DUPLICATE   Google AI · personal@example.com #a0000014
             Duplicate of #a0000013
             ↳ jackin account usage rm a0000014-0000-4000-8000-000000000014
 
-CAPTURE     OpenAI API · acct-a
+CAPTURE     OpenAI API · no email · acct-a
             Browser capture needed
             ↳ jackin usage capture 00000000-0000-0000-0000-000000000000
 Stale  all 14 readings, fetched 13h 57m to 1d 7h ago · jackin usage refresh
@@ -18,7 +18,7 @@ Spend first (9)
 ┌───┬───────────┬────────────────────┬────────────────────────────┬────────┬───────────┬───────────────────────────────┐
 │ # │ Provider  │ Account            │ Spendable                  │     In │ Date      │ Plan                          │
 ├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
-│ 1 │ MiniMax   │ default            │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now   │
+│ 1 │ MiniMax   │ no email           │ Weekly  ███░░░░░  34% used │ 8h 27m │ Wed 07:04 │ Use or lose; prioritize now   │
 ├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
 │ 2 │ Claude    │ work@example.com   │ Weekly  █░░░░░░░   9% used │ 2d 15h │ Fri 13:59 │ Behind pace; shift work here  │
 ├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
@@ -27,19 +27,19 @@ Spend first (9)
 │ 4 │ OpenAI    │ work@example.com   │ Weekly  █░░░░░░░   1% used │  4d 6h │ Sun 05:12 │ Untouched; route work here    │
 │ 4 │ OpenAI    │ home@example.com   │ Weekly  █░░░░░░░   2% used │ 4d 12h │ Sun 11:35 │ 1. Burn weekly first          │
 │   │           │                    │ └─ 1 ready full reset      │  7d 7h │ 2 Dec     │ 2. Reset buffer; claim at cap │
-│ 4 │ Z.AI      │ default            │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here    │
+│ 4 │ Z.AI      │ no email           │ Weekly  ░░░░░░░░   0% used │  5d 0h │ Sun 22:49 │ Untouched; route work here    │
 │ 4 │ Claude    │ work2@example.com  │ Weekly  █░░░░░░░   2% used │  5d 3h │ Mon 02:00 │ Untouched; route work here    │
 ├───┼───────────┼────────────────────┼────────────────────────────┼────────┼───────────┼───────────────────────────────┤
 │ 5 │ OpenCode  │ work@example.com   │ Weekly  █░░░░░░░   8% used │  5d 8h │ Mon 07:00 │ On pace; keep steady          │
-│ 5 │ Kimi      │ default            │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady          │
+│ 5 │ Kimi      │ no email           │ Weekly  █░░░░░░░  <1% used │ 5d 22h │ Mon 21:33 │ On pace; keep steady          │
 └───┴───────────┴────────────────────┴────────────────────────────┴────────┴───────────┴───────────────────────────────┘
 
 Other clients (1)
-┌───┬────────────┬─────────┬──────────────────────┬───────┬───────────┬────────────────────────────────────┐
-│ # │ Provider   │ Account │ Spendable            │    In │ Date      │ Plan                               │
-├───┼────────────┼─────────┼──────────────────────┼───────┼───────────┼────────────────────────────────────┤
-│ 6 │ OpenAI API │ acct-a  │ 200 USD · API credit │ 1d 0h │ Wed 22:37 │ [API key] Use or lose; drain today │
-└───┴────────────┴─────────┴──────────────────────┴───────┴───────────┴────────────────────────────────────┘
+┌───┬────────────┬───────────────────┬──────────────────────┬───────┬───────────┬────────────────────────────────────┐
+│ # │ Provider   │ Account           │ Spendable            │    In │ Date      │ Plan                               │
+├───┼────────────┼───────────────────┼──────────────────────┼───────┼───────────┼────────────────────────────────────┤
+│ 6 │ OpenAI API │ no email · acct-a │ 200 USD · API credit │ 1d 0h │ Wed 22:37 │ [API key] Use or lose; drain today │
+└───┴────────────┴───────────────────┴──────────────────────┴───────┴───────────┴────────────────────────────────────┘
 
 Subscriptions (13)
 ┌───────────┬────────────────────────┬───────────────────┬────────────────┬─────────┬──────────────────┬───────────────┐
@@ -71,23 +71,23 @@ Subscriptions (13)
 │ Muse      │ work@example.com       │ Weekly            │ ███████░  99%  │   5d 8h │ Mon 07:00        │ reset 13h 57m │
 │           │ Muse Code Max          │ └─ Session        │ ╌╌╌╌╌╌╌╌    -  │ 11h 26m ago · was 9%       │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
-│ Grok      │ default                │ Weekly            │ ╌╌╌╌╌╌╌╌    -  │ 1h 49m ago · was 55%       │ reset 13h 57m │
+│ Grok      │ no email               │ Weekly            │ ╌╌╌╌╌╌╌╌    -  │ 1h 49m ago · was 55%       │ reset 13h 57m │
 │           │ SuperGrok Heavy        │                   │                                             │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
-│ Kimi      │ default                │ Weekly            │ █░░░░░░░  <1%  │  5d 22h │ Mon 21:33        │ reset 13h 57m │
+│ Kimi      │ no email               │ Weekly            │ █░░░░░░░  <1%  │  5d 22h │ Mon 21:33        │ reset 13h 57m │
 │           │                        │ └─ Session        │ ╌╌╌╌╌╌╌╌    -  │ 10h 3m ago · was 0%        │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
-│ Z.AI      │ default                │ Weekly            │ ░░░░░░░░   0%  │   5d 0h │ Sun 22:49        │ stale 13h 57m │
+│ Z.AI      │ no email               │ Weekly            │ ░░░░░░░░   0%  │   5d 0h │ Sun 22:49        │ stale 13h 57m │
 │           │ GLM Coding Max         │ ├─ Session        │ ░░░░░░░░   0%  │       - │ not reported     │               │
 │           │                        │ ├─ Web searches   │ █░░░░░░░  <1%  │   7d 1h │ 2 Dec            │               │
 │           │                        │ │  └─ 10 of 4,000 searches used · 3,990 left                                    │
 │           │                        │ ├─ Weekly reset   │ 1 ready        │  28d 0h │ 22 Dec           │               │
 │           │                        │ └─ Weekly reset   │ 1 queued       │  28d 0h │ 22 Dec           │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
-│ MiniMax   │ default                │ General weekly    │ ███░░░░░  34%  │  8h 27m │ Wed 07:04        │ reset 13h 57m │
+│ MiniMax   │ no email               │ General weekly    │ ███░░░░░  34%  │  8h 27m │ Wed 07:04        │ reset 13h 57m │
 │           │                        │ └─ General 5h     │ ╌╌╌╌╌╌╌╌    -  │ 8h 57m ago · was 0%        │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
-│ MiMo      │ default                │ Token Plan        │ ███░░░░░  38%  │  17d 8h │ 12 Dec           │ stale 13h 57m │
+│ MiMo      │ no email               │ Token Plan        │ ███░░░░░  38%  │  17d 8h │ 12 Dec           │ stale 13h 57m │
 │           │ max                    │    └─ 31.5B of 82B credits used · 50.5B left                                    │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
 │ Google AI │ personal@ex… #a0000013 │ Weekly            │ █░░░░░░░  <1%  │  3d 20h │ Sat 19:05        │ reset 1d 7h   │
@@ -109,11 +109,19 @@ Subscriptions (13)
 └───────────┴────────────────────────┴───────────────────┴────────────────┴─────────┴──────────────────┴───────────────┘
 
 Balances (2)
-┌────────────┬───────────────┬───────────────┬─────────┬────────┬───────────┬───────────────┐
-│ Provider   │ Account       │ Wallet        │ Balance │     In │ Date      │ Updated       │
-├────────────┼───────────────┼───────────────┼─────────┼────────┼───────────┼───────────────┤
-│ OpenAI API │ acct-a        │ org-AAAA      │ 200 USD │  1d 0h │ Wed 22:37 │ browser never │
-│ OpenRouter │ default       │ Free requests │ 0% used │ 8h 23m │ Wed 07:00 │ stale 13h 57m │
-│            │ Pay-as-you-go │ ├─ 0 of 1,000 requests used · 1,000 left                     │
-│            │               │ └─ Spend · today 0 USD · week 0 USD · month 0 USD            │
-└────────────┴───────────────┴───────────────┴─────────┴────────┴───────────┴───────────────┘
+┌────────────┬───────────────────┬───────────────┬─────────┬────────┬───────────┬───────────────┐
+│ Provider   │ Account           │ Wallet        │ Balance │     In │ Date      │ Updated       │
+├────────────┼───────────────────┼───────────────┼─────────┼────────┼───────────┼───────────────┤
+│ OpenAI API │ no email · acct-a │ org-AAAA      │ 200 USD │  1d 0h │ Wed 22:37 │ browser never │
+│ OpenRouter │ no email          │ Free requests │ 0% used │ 8h 23m │ Wed 07:00 │ stale 13h 57m │
+│            │ Pay-as-you-go     │ ├─ 0 of 1,000 requests used · 1,000 left                     │
+│            │                   │ └─ Spend · today 0 USD · week 0 USD · month 0 USD            │
+└────────────┴───────────────────┴───────────────┴─────────┴────────┴───────────┴───────────────┘
+
+! Grok has no email · jackin account usage set-email a0000007-0000-4000-8000-000000000007 <email>
+! Kimi has no email · jackin account usage set-email a0000008-0000-4000-8000-000000000008 <email>
+! Z.AI has no email · jackin account usage set-email a0000009-0000-4000-8000-000000000009 <email>
+! MiniMax has no email · jackin account usage set-email a0000010-0000-4000-8000-000000000010 <email>
+! MiMo has no email · jackin account usage set-email a0000011-0000-4000-8000-000000000011 <email>
+! OpenRouter has no email · jackin account usage set-email a0000012-0000-4000-8000-000000000012 <email>
+! OpenAI API (acct-a) has no email · jackin account usage set-email 00000000-0000-0000-0000-000000000000 <email>

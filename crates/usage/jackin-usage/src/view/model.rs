@@ -4,7 +4,7 @@
 use jackin_core::Timestamp;
 use uuid::Uuid;
 
-use crate::accounts::UsageProvider;
+use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
@@ -52,6 +52,9 @@ pub struct MatchedLocalProfile {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountQuota {
     pub id: Uuid,
+    pub email: Option<String>,
+    pub email_source: Option<EmailSource>,
+    pub concealed: bool,
     pub label: String,
     pub identity: Option<String>,
     pub plan: Option<String>,
@@ -309,6 +312,17 @@ impl Meter {
 impl AccountQuota {
     pub fn short(&self) -> String {
         short_id(self.id)
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.concealed {
+            return self.label.clone();
+        }
+        format_account_display(self.email.as_deref(), &self.label)
+    }
+
+    pub fn has_missing_email(&self) -> bool {
+        !self.concealed && self.email.is_none()
     }
 
     pub fn fetched_at(&self) -> Option<Timestamp> {

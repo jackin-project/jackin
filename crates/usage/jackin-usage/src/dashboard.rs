@@ -197,6 +197,8 @@ struct Projection<'a> {
     now: i64,
 }
 
+pub const CONCEALED_FAILURE: &str = "Current usage unavailable.";
+
 pub fn concealed_label(index: usize) -> String {
     format!("Account {}", index + 1)
 }
@@ -323,7 +325,7 @@ impl Dashboard {
             let label = if settings.conceal_names {
                 concealed_label(index)
             } else {
-                account.label.clone()
+                account.display_name()
             };
             let failed = db.failure(account.id)?;
             let notice = failed
@@ -336,7 +338,7 @@ impl Dashboard {
                     provider: account.provider,
                     label: label.clone(),
                     message: if settings.conceal_names {
-                        "Current usage unavailable.".into()
+                        CONCEALED_FAILURE.into()
                     } else {
                         message.to_owned()
                     },

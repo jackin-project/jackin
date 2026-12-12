@@ -141,16 +141,9 @@ pub fn antigravity_statusline(
 }
 
 pub fn antigravity_account_email(value: &str) -> Result<String, ProviderError> {
-    let email = value.trim();
-    if email.len() > 320
-        || email.chars().any(|c| c.is_control() || c.is_whitespace())
-        || !email.split_once('@').is_some_and(|(user, domain)| {
-            !user.is_empty() && !domain.is_empty() && !domain.contains('@')
-        })
-    {
-        return Err(ProviderError::Decode(
+    crate::accounts::Email::parse(value)
+        .map(|email| email.as_str().to_owned())
+        .ok_or(ProviderError::Decode(
             "enter the Google account email used in Antigravity",
-        ));
-    }
-    Ok(email.to_ascii_lowercase())
+        ))
 }

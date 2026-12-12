@@ -19,8 +19,12 @@ async fn piped_stdin_capture_cancels_before_the_writer_closes() -> TestResult {
         let xdg = TempDir::new()?;
         let db_path = xdg.path().join("jackin").join(DATABASE_PATH);
         let mut db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
-        let id =
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "OpenAI", "org-piped")?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "OpenAI",
+            "org-piped",
+        )?;
         drop(db);
 
         let (reader, mut writer) = std::io::pipe()?;
@@ -68,16 +72,22 @@ async fn piped_stdin_capture_imports_json_and_guides_claude_payload_imports() ->
         let xdg = TempDir::new()?;
         let db_path = xdg.path().join("jackin").join(DATABASE_PATH);
         let mut db = AccountRegistry::with_vault(&db_path, MemoryVault::shared())?;
-        let openai_id =
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "OpenAI", "org-piped")?;
+        let openai_id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "OpenAI",
+            "org-piped",
+        )?;
         let gcp_id = db.add_browser_snapshot_account(
             UsageProvider::GoogleCloudBilling,
+            None,
             "GCP",
             "012345-ABCDEF-678901",
         )?;
         let claude_id = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "Claude",
             &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
             &SecretBytes::new(b"{}".to_vec()),

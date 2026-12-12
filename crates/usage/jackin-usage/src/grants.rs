@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::accounts::Email;
 use crate::browser::{BrowserGrant, BrowserProvider, CHATGPT_CLIENT, CLAUDE_CLIENT, CLAUDE_SCOPES};
 
 const CLAUDE_TOKEN: &str = "https://platform.claude.com/v1/oauth/token";
@@ -20,10 +21,12 @@ pub struct Tokens {
     pub access: Secret,
     pub refresh: Option<Secret>,
     pub expires_at: Option<Timestamp>,
+    pub email: Option<Email>,
 }
 
 #[derive(Debug)]
 pub struct SignedIn {
+    pub email: Option<Email>,
     pub label: String,
     pub identity: Option<String>,
     pub organization: Option<String>,
@@ -67,6 +70,12 @@ impl TokenReply {
                     .ok_or(ProviderError::OUT_OF_RANGE)
             })
             .transpose()?;
+        let email = self
+            .id_token
+            .as_deref()
+            .and_then(claims)
+            .and_then(|claim| field(&claim, "/email"))
+            .and_then(|value| Email::parse(&value));
         Ok(Tokens {
             access: Secret::new(self.access_token),
             refresh: self
@@ -74,6 +83,7 @@ impl TokenReply {
                 .filter(|token| !token.is_empty())
                 .map(Secret::new),
             expires_at,
+            email,
         })
     }
 }
@@ -104,12 +114,13 @@ pub async fn exchange(
             let (identity, organization) = claude_identity(&profile).ok_or(
                 ProviderError::Decode("Claude did not return a valid account profile"),
             )?;
-            let label = field(&profile, "/account/email")
+            let email = field(&profile, "/account/email")
                 .or_else(|| field(&profile, "/email"))
-                .unwrap_or_else(|| "Claude Account".to_owned());
+                .and_then(|value| Email::parse(&value));
             Ok(SignedIn {
                 tokens,
-                label,
+                email,
+                label: String::new(),
                 identity: Some(identity),
                 organization,
             })
@@ -140,17 +151,19 @@ pub async fn exchange_chatgpt(
     let decoded = TokenReply::decode(reply)?;
     let organization = claims(&decoded.access_token)
         .and_then(|claim| field(&claim, "/https:~1~1api.openai.com~1auth/chatgpt_account_id"));
-    let email = decoded
+    let email_str = decoded
         .id_token
         .as_deref()
         .and_then(claims)
         .and_then(|claim| field(&claim, "/email"));
+    let email = email_str.as_deref().and_then(Email::parse);
     let identity = organization
         .as_ref()
-        .zip(email.as_ref())
+        .zip(email_str.as_ref())
         .map(|(account, email)| format!("{account}/{email}"));
     Ok(SignedIn {
-        label: email.unwrap_or_else(|| "ChatGPT Account".to_owned()),
+        email,
+        label: String::new(),
         organization,
         identity,
         tokens: decoded.tokens(now)?,

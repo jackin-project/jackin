@@ -32,6 +32,7 @@ fn priority_distinguishes_waiting_hidden_attention_empty_and_spent() -> Result {
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "private@example.invalid",
         &scoped("a"),
         &bytes("sample"),
@@ -122,6 +123,7 @@ fn warnings_rearm_after_recovery_and_fast_pace_latches_until_ninety_percent() ->
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Account",
         &scoped("a"),
         &bytes("sample"),
@@ -182,6 +184,7 @@ fn unified_limits_keep_members_units_and_the_earliest_reset() -> Result {
         registry.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             label,
             &scoped(label),
             &bytes("sample"),
@@ -226,6 +229,7 @@ fn a_pooled_row_of_exact_amounts_does_not_inherit_an_exhausted_member() -> Resul
         registry.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             label,
             &scoped(label),
             &bytes("sample"),
@@ -265,6 +269,7 @@ fn unused_warning_needs_a_long_non_spend_window_and_an_observed_reset() -> Resul
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Account",
         &scoped("a"),
         &bytes("sample"),
@@ -342,6 +347,7 @@ fn past_reset_meters_suppress_alerts_priority_and_pooled_usage() -> Result {
     let first = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "One",
         &scoped("one"),
         &bytes("one"),
@@ -349,6 +355,7 @@ fn past_reset_meters_suppress_alerts_priority_and_pooled_usage() -> Result {
     let second = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Two",
         &scoped("two"),
         &bytes("two"),
@@ -426,6 +433,7 @@ fn mixed_within_ttl_past_reset_preserves_live_meter_alerts_and_ttl_stale_suppres
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Mixed",
         &scoped("mixed"),
         &bytes("mixed"),
@@ -454,6 +462,7 @@ fn mixed_within_ttl_past_reset_preserves_live_meter_alerts_and_ttl_stale_suppres
     let stale_id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "MixedStale",
         &scoped("mixed-stale"),
         &bytes("mixed-stale"),

@@ -35,11 +35,18 @@ pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(
         );
         let mut accounts = Vec::new();
         if let Some(bundle) = bundle.as_ref() {
+            let conceal = bundle.settings.conceal_names;
             accounts.reserve(bundle.entries.len());
-            for ((account, at, payload), fault) in &bundle.entries {
-                let outcome = LastOutcome::from_stored(fault.as_ref(), payload.as_ref(), None);
-                accounts.push(export_account(
+            for (index, ((account, at, payload), fault)) in bundle.entries.iter().enumerate() {
+                let outcome = LastOutcome::from_stored(
+                    fault.as_ref(),
+                    payload.as_ref(),
+                    conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
+                );
+                accounts.push(exported_account(
                     account,
+                    index,
+                    conceal,
                     *at,
                     payload.as_ref(),
                     outcome,
@@ -75,6 +82,24 @@ pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(
         Report::Usage,
     )
     .await
+}
+
+fn exported_account(
+    account: &jackin_usage::accounts::ConnectedAccount,
+    index: usize,
+    conceal_names: bool,
+    fetched_at: Option<i64>,
+    payload: Option<&serde_json::Value>,
+    outcome: LastOutcome,
+    now: i64,
+) -> jackin_usage::export::AccountExport {
+    let mut exported = export_account(account, fetched_at, payload, outcome, now);
+    if conceal_names {
+        exported.account.email = None;
+        exported.account.email_source = None;
+        exported.account.label = jackin_usage::dashboard::concealed_label(index);
+    }
+    exported
 }
 
 pub(super) fn context(app: &App) -> Ctx {
@@ -219,25 +244,31 @@ pub(super) fn emit(
         .map_err(failure)?;
     let mut rows = Vec::new();
     if let Some(bundle) = bundle.as_ref() {
-        for ((account, fetched_at, payload), fault) in &bundle.entries {
+        let conceal = bundle.settings.conceal_names;
+        for (index, ((account, fetched_at, payload), fault)) in bundle.entries.iter().enumerate() {
             if selected(account, filter, provider) {
                 let outcome =
                     if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
                         LastOutcome::RefreshSkipped { reason }
                     } else if let Some(fault) = fault.as_ref() {
-                        LastOutcome::from_stored(Some(fault), payload.as_ref(), None)
+                        LastOutcome::from_stored(
+                            Some(fault),
+                            payload.as_ref(),
+                            conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
+                        )
                     } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
-                        LastOutcome::Failed {
-                            kind: FailureKind::Service,
-                            message: message.to_owned(),
-                            retry_at: None,
-                            failed_at: Some(now.0),
-                        }
+                        concealed_failed_outcome(conceal, message, now.0)
                     } else {
-                        LastOutcome::from_stored(None, payload.as_ref(), None)
+                        LastOutcome::from_stored(
+                            None,
+                            payload.as_ref(),
+                            conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
+                        )
                     };
-                rows.push(export_account(
+                rows.push(exported_account(
                     account,
+                    index,
+                    conceal,
                     *fetched_at,
                     payload.as_ref(),
                     outcome,
@@ -659,4 +690,18 @@ pub(super) fn refresh_entry(
         )],
         columns,
     )
+}
+
+fn concealed_failed_outcome(conceal: bool, message: &str, now: i64) -> LastOutcome {
+    let visible = if conceal {
+        jackin_usage::dashboard::CONCEALED_FAILURE
+    } else {
+        message
+    };
+    LastOutcome::Failed {
+        kind: FailureKind::Service,
+        message: visible.to_owned(),
+        retry_at: None,
+        failed_at: Some(now),
+    }
 }

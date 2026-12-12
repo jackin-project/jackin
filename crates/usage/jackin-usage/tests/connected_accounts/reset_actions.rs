@@ -36,6 +36,7 @@ async fn claude_confirmation_checks_fresh_grant_and_remembers_spent_selection() 
     let id = db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "work",
         &CandidateIdentity::OAuth(Some(format!("member/{org}"))),
         &bytes,
@@ -143,6 +144,7 @@ async fn chatgpt_ambiguous_consume_can_replay_without_selecting_another_credit()
     let id = db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::ChatGpt,
+        None,
         "work",
         &CandidateIdentity::OAuth(Some("workspace/member".into())),
         &bytes,
@@ -270,6 +272,7 @@ async fn zai_earliest_reset_is_rechecked_and_ambiguous_claim_is_never_retried() 
     let id = db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "work",
         &CandidateIdentity::api_key(&key),
         &KeyConnection::Zai.encode(&key)?,

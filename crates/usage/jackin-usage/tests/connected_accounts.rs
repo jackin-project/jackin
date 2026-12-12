@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use jackin_core::{Secret, SecretBytes};
 use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault,
-    FailureKind, UsageProvider,
+    Email, EmailSource, FailureKind, UsageProvider,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -140,6 +140,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
     let id = registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "same",
         &a,
         &secret,
@@ -148,6 +149,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
     let other = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "same",
         &b,
         &secret,
@@ -156,6 +158,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
         registry.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "other",
             &a,
             &secret
@@ -171,7 +174,14 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
     registry.reorder(&[other, id])?;
     let old = registry.version(id)?;
     assert!(matches!(
-        registry.replace(&jackin_core::CriticalWrite::begin(), id, old, &b, &secret),
+        registry.replace(
+            &jackin_core::CriticalWrite::begin(),
+            id,
+            old,
+            &b,
+            None,
+            &secret
+        ),
         Err(ConnectionError::DifferentIdentity)
     ));
     vault.lock_write.store(true, Ordering::Release);
@@ -181,6 +191,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
             id,
             old,
             &a,
+            None,
             &bytes("second")
         ),
         Err(ConnectionError::Vault)
@@ -189,6 +200,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
         registry.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "third",
             &scoped("x"),
             &secret
@@ -208,6 +220,7 @@ fn reconnect_preserves_unique_scoped_accounts_and_settings() -> Result<()> {
         id,
         registry.version(id)?,
         &a,
+        None,
         &bytes("new"),
         (6, &json!({"left":10})),
     )?;
@@ -246,6 +259,7 @@ fn key_replacement_rejects_duplicates_and_retires_old_slots() -> Result<()> {
     let id = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::OpenRouter,
+        None,
         "A",
         &a,
         &bytes("first"),
@@ -253,6 +267,7 @@ fn key_replacement_rejects_duplicates_and_retires_old_slots() -> Result<()> {
     registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::OpenRouter,
+        None,
         "B",
         &b,
         &bytes("other"),
@@ -264,6 +279,7 @@ fn key_replacement_rejects_duplicates_and_retires_old_slots() -> Result<()> {
             id,
             generation,
             &b,
+            None,
             &bytes("second")
         ),
         Err(ConnectionError::Duplicate)
@@ -274,6 +290,7 @@ fn key_replacement_rejects_duplicates_and_retires_old_slots() -> Result<()> {
             id,
             generation,
             &scoped("x"),
+            None,
             &bytes("second")
         ),
         Err(ConnectionError::CredentialKind)
@@ -284,6 +301,7 @@ fn key_replacement_rejects_duplicates_and_retires_old_slots() -> Result<()> {
         id,
         generation,
         &c,
+        None,
         &bytes("second"),
     )?;
     assert_eq!(registry.credential(id)?.1.expose(), b"second");
@@ -361,6 +379,7 @@ fn a_failed_add_leaves_no_row_and_no_orphaned_slot() -> Result<()> {
     let failed = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "label",
         &scoped("member/org"),
         &bytes("first"),
@@ -379,6 +398,7 @@ fn a_failed_add_leaves_no_row_and_no_orphaned_slot() -> Result<()> {
     registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "label",
         &scoped("member/org"),
         &bytes("first"),
@@ -386,6 +406,7 @@ fn a_failed_add_leaves_no_row_and_no_orphaned_slot() -> Result<()> {
     let duplicate = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "again",
         &scoped("member/org"),
         &bytes("second"),
@@ -405,6 +426,7 @@ fn removing_browser_snapshot_accounts_cleans_legacy_vault_slots() -> Result<()> 
     let mut registry = db(&path, &vault)?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Platform",
         "org-legacy",
     )?;
@@ -431,6 +453,7 @@ fn removing_browser_snapshot_accounts_cleans_legacy_vault_slots() -> Result<()> 
     );
     let missing_entry = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Platform",
         "org-missing-entry",
     )?;
@@ -459,6 +482,7 @@ async fn hub_reconciliation_preserves_local_preferences_and_filters_upstream_log
     let direct = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "same",
         &scoped("direct"),
         &bytes("fixture"),
@@ -594,6 +618,7 @@ fn retry_after_holds_manual_refresh_and_stale_failures_cannot_restore_a_connecti
     let id = registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "fixture",
         &identity,
         &bytes("first"),
@@ -620,6 +645,7 @@ fn retry_after_holds_manual_refresh_and_stale_failures_cannot_restore_a_connecti
         id,
         v,
         &identity,
+        None,
         &bytes("replacement"),
     )?;
     assert!(
@@ -646,6 +672,7 @@ fn a_pre_change_failure_table_is_reset_at_registry_initialization() -> Result<()
     let id = registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "fixture",
         &scoped("subject/org"),
         &bytes("first"),
@@ -768,6 +795,9 @@ mod claude_budget_tests;
 #[path = "connected_accounts/regional_device.rs"]
 mod regional_device;
 
+#[path = "connected_accounts/provider_emails.rs"]
+mod provider_emails;
+
 #[test]
 fn openrouter_account_details_explain_key_scope_in_the_console_and_cli() -> Result<()> {
     use jackin_testkit::FakeClock;
@@ -806,6 +836,7 @@ fn openrouter_account_details_explain_key_scope_in_the_console_and_cli() -> Resu
         registry.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::OpenRouter,
+            None,
             "Work",
             &CandidateIdentity::api_key(&Secret::new("fixture".into())),
             &bytes("fixture"),
@@ -857,6 +888,7 @@ fn usage_inspectors_keep_account_quota_and_leave_history_in_details() -> Result<
         registry.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             label,
             &CandidateIdentity::OAuth(Some(label.to_owned())),
             &bytes(label),
@@ -878,7 +910,7 @@ fn usage_inspectors_keep_account_quota_and_leave_history_in_details() -> Result<
     ] {
         let entry = entries
             .iter()
-            .find(|entry| entry.label == format!("Claude · {label}"))
+            .find(|entry| entry.label == format!("Claude · no email · {label}"))
             .ok_or(label)?;
         assert!(
             entry
@@ -939,6 +971,7 @@ fn usage_overview_compacts_large_known_quantities_and_details_keep_exact_values(
     registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Mimo,
+        None,
         "Work",
         &CandidateIdentity::api_key(&Secret::new("fixture".into())),
         &bytes("fixture"),
@@ -1019,8 +1052,12 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
 
     let path = temp.path().join("usage/accounts.sqlite3");
     let mut rw = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
-    let id =
-        rw.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-wal")?;
+    let id = rw.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "Platform",
+        "org-wal",
+    )?;
 
     let writer = rusqlite::Connection::open(&path)?;
     let mode: String = writer.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
@@ -1051,7 +1088,7 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     let raw = rusqlite::Connection::open(&delete_path)?;
     raw.execute_batch(
         "PRAGMA journal_mode=DELETE;
-         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, email TEXT NULL, email_source TEXT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
     )?;
     drop(raw);
     #[cfg(unix)]
@@ -1073,57 +1110,466 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
 }
 
 #[test]
-fn update_stale_label_preserves_custom_labels_and_rejects_generic_replacements() -> Result<()> {
+fn email_precedence_and_nickname_sanitization() -> Result<()> {
+    for invalid in [
+        "",
+        "not-an-email",
+        "a\u{200b}b@example.com",
+        "a\u{200d}b@example.com",
+        "a\u{202e}b@example.com",
+        "a\u{2028}b@example.com",
+        "a\u{00a0}b@example.com",
+        "a\u{3164}b@example.com",
+    ] {
+        assert!(
+            matches!(invalid.parse::<Email>(), Err(ConnectionError::InvalidEmail)),
+            "{invalid:?}"
+        );
+    }
+    assert!(Email::parse("  User@Example.COM ").is_some());
+
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("usage/accounts.db");
     let vault = Arc::new(Vault::default());
     let mut reg = db(&path, &vault)?;
     let w = jackin_core::CriticalWrite::begin();
+
     let kimi_id = reg.add(
         &w,
         UsageProvider::Kimi,
-        "Kimi Code",
+        None,
+        "Work@Example.com",
         &CandidateIdentity::OAuth(Some("kimi-user-1".to_owned())),
         &bytes("{}"),
     )?;
-    reg.update_stale_label(kimi_id, "Kimi Code")?;
-    assert_eq!(reg.list()?[0].label, "Kimi Code");
+    let user_email: Email = "work@example.com".parse()?;
+    reg.set_user_email(kimi_id, &user_email)?;
+    let kimi_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_id)
+        .ok_or("missing kimi row")?;
+    assert_eq!(kimi_row.email.as_ref(), Some(&user_email));
+    assert_eq!(kimi_row.email_source, Some(EmailSource::User));
+    assert_eq!(kimi_row.label, "");
 
-    reg.update_stale_label(kimi_id, "work@example.com")?;
-    assert_eq!(reg.list()?[0].label, "work@example.com");
+    let provider_email: Email = "provider@example.com".parse()?;
+    reg.record_provider_email(kimi_id, &provider_email)?;
+    let kimi_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_id)
+        .ok_or("missing kimi row")?;
+    assert_eq!(kimi_row.email.as_ref(), Some(&provider_email));
+    assert_eq!(kimi_row.email_source, Some(EmailSource::Provider));
 
-    reg.update_stale_label(kimi_id, "should-not-overwrite@example.com")?;
-    assert_eq!(reg.list()?[0].label, "work@example.com");
+    let attempted: Email = "manual@example.com".parse()?;
+    assert!(matches!(
+        reg.set_user_email(kimi_id, &attempted),
+        Err(ConnectionError::ProviderEmailImmutable)
+    ));
+    let kimi_after = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_id)
+        .ok_or("missing kimi row")?;
+    assert_eq!(kimi_after.email.as_ref(), Some(&provider_email));
+    assert_eq!(kimi_after.email_source, Some(EmailSource::Provider));
 
     let muse_id = reg.add(
         &w,
         UsageProvider::Muse,
-        "Muse Code Account",
+        None,
+        "My Custom Muse",
         &CandidateIdentity::OAuth(None),
         &bytes("{}"),
     )?;
-    reg.rename(muse_id, "My Custom Muse")?;
-    reg.update_stale_label(muse_id, "muse@example.com")?;
+    let muse_email: Email = "muse@example.com".parse()?;
+    reg.record_provider_email(muse_id, &muse_email)?;
     let muse_row = reg
         .list()?
         .into_iter()
         .find(|row| row.id == muse_id)
         .ok_or("missing muse row")?;
+    assert_eq!(muse_row.email.as_ref(), Some(&muse_email));
+    assert_eq!(muse_row.email_source, Some(EmailSource::Provider));
     assert_eq!(muse_row.label, "My Custom Muse");
 
     let zai_id = reg.add(
         &w,
         UsageProvider::Zai,
-        "Z.AI Account",
+        None,
+        "zai@example.com",
         &CandidateIdentity::api_key(&Secret::new("zai-secret-key".into())),
         &bytes("{}"),
     )?;
-    reg.update_stale_label(zai_id, "default")?;
+    let zai_email: Email = "ZAI@example.com".parse()?;
+    reg.record_provider_email(zai_id, &zai_email)?;
     let zai_row = reg
         .list()?
         .into_iter()
         .find(|row| row.id == zai_id)
         .ok_or("missing zai row")?;
-    assert_eq!(zai_row.label, "Z.AI Account");
+    assert_eq!(zai_row.email.as_ref(), Some(&zai_email));
+    assert_eq!(zai_row.email_source, Some(EmailSource::Provider));
+    assert_eq!(zai_row.label, "");
     Ok(())
+}
+
+#[test]
+fn rename_and_email_validation_sanitize_placeholders_and_invisible_characters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut reg = db(&path, &vault)?;
+    let w = jackin_core::CriticalWrite::begin();
+
+    let kimi_placeholder_id = reg.add(
+        &w,
+        UsageProvider::Kimi,
+        None,
+        "CustomBeforeReset",
+        &CandidateIdentity::OAuth(Some("kimi-user-placeholder".to_owned())),
+        &bytes("{}"),
+    )?;
+    reg.rename(kimi_placeholder_id, "Kimi Code")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_placeholder_id)
+            .ok_or("missing renamed kimi row")?
+            .label,
+        ""
+    );
+    reg.rename(kimi_placeholder_id, "no email")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_placeholder_id)
+            .ok_or("missing no-email kimi row")?
+            .label,
+        ""
+    );
+    let raw = rusqlite::Connection::open(&path)?;
+    raw.execute(
+        "UPDATE accounts SET label='Kimi Code' WHERE id=?1",
+        [kimi_placeholder_id.to_string()],
+    )?;
+    drop(raw);
+    let placeholder_email: Email = "kimi-placeholder@example.com".parse()?;
+    reg.set_user_email(kimi_placeholder_id, &placeholder_email)?;
+    let placeholder_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_placeholder_id)
+        .ok_or("missing kimi placeholder row")?;
+    assert_eq!(placeholder_row.email.as_ref(), Some(&placeholder_email));
+    assert_eq!(placeholder_row.label, "");
+
+    let kimi_custom_id = reg.add(
+        &w,
+        UsageProvider::Kimi,
+        None,
+        "My Custom Kimi",
+        &CandidateIdentity::OAuth(Some("kimi-user-custom".to_owned())),
+        &bytes("{}"),
+    )?;
+    let custom_email: Email = "kimi-custom@example.com".parse()?;
+    reg.set_user_email(kimi_custom_id, &custom_email)?;
+    let custom_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_custom_id)
+        .ok_or("missing kimi custom row")?;
+    assert_eq!(custom_row.email.as_ref(), Some(&custom_email));
+    assert_eq!(custom_row.label, "My Custom Kimi");
+    reg.rename(kimi_custom_id, "KIMI-CUSTOM@EXAMPLE.COM")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_custom_id)
+            .ok_or("missing cleared custom kimi row")?
+            .label,
+        ""
+    );
+    Ok(())
+}
+
+fn seed_legacy_email_registry(path: &Path) -> Result<HashMap<&'static str, Uuid>> {
+    use rusqlite::{Connection, params};
+
+    let usage_dir = path.parent().ok_or("missing parent")?;
+    std::fs::create_dir_all(usage_dir)?;
+    std::fs::set_permissions(usage_dir, std::fs::Permissions::from_mode(0o700))?;
+    let mut ids = HashMap::new();
+    let conn = Connection::open(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    conn.execute_batch(
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
+            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT,
+            UNIQUE(provider, kind, identity)
+        );
+        CREATE TABLE antigravity_enrollments (
+            ticket TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
+            fetched_at INTEGER, snapshot TEXT
+        );
+        CREATE TABLE refresh_failures (
+            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
+            retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
+        );
+        CREATE TABLE claude_windows (
+            scope TEXT PRIMARY KEY, generation INTEGER NOT NULL, strikes INTEGER NOT NULL, until INTEGER NOT NULL
+        );
+        CREATE TABLE claude_profile_scopes (
+            account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, slot TEXT NOT NULL, scope TEXT NOT NULL
+        );
+        CREATE TABLE reset_claims (
+            account TEXT NOT NULL, target TEXT NOT NULL, request TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account,target)
+        );
+        CREATE TABLE dashboard_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+        CREATE TABLE usage_proxy(id INTEGER PRIMARY KEY CHECK(id=1),slot TEXT NOT NULL);
+        CREATE TABLE hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL,slot TEXT NOT NULL,refused INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login TEXT NOT NULL,auth_index TEXT NOT NULL,workspace TEXT, UNIQUE(hub,login));
+        CREATE TABLE retired_slots (slot TEXT PRIMARY KEY);",
+    )?;
+    let rows: [(&str, &str, &str, &str, Option<&str>); 13] = [
+        (
+            "claude_email",
+            "claude",
+            "Claude.One@example.com",
+            "oauth",
+            Some("org-1"),
+        ),
+        (
+            "codex_email",
+            "codex",
+            "Codex.One@example.com",
+            "oauth",
+            Some("acct-1"),
+        ),
+        ("grok_email", "grok", "Grok.One@example.com", "oauth", None),
+        (
+            "muse_email",
+            "muse",
+            "Muse.One@example.com",
+            "oauth",
+            Some("other"),
+        ),
+        (
+            "opencode_email",
+            "opencode",
+            "OpenCode.One@example.com",
+            "oauth",
+            None,
+        ),
+        (
+            "ag_oauth_email",
+            "antigravity",
+            "AG.OAuth@example.com",
+            "oauth",
+            None,
+        ),
+        (
+            "codex_nick",
+            "codex",
+            "Work",
+            "oauth",
+            Some("acct/Codex.Id@example.com"),
+        ),
+        (
+            "muse_ident",
+            "muse",
+            "Muse Code Account",
+            "oauth",
+            Some("muse:Muse.Id@example.com"),
+        ),
+        (
+            "muse_placeholder",
+            "muse",
+            "Default",
+            "oauth",
+            Some("muse:opaque"),
+        ),
+        (
+            "ag_statusline",
+            "antigravity",
+            "ag.sl@example.com",
+            "statusline",
+            Some("ag.sl@example.com"),
+        ),
+        ("zai_placeholder", "zai", "default", "key", Some("zai-hash")),
+        ("or_nick", "openrouter", "Prod", "key", Some("or-hash")),
+        (
+            "claude_team",
+            "claude",
+            "Team Account",
+            "oauth",
+            Some("bad email@x"),
+        ),
+    ];
+    for (pos, (key, provider, label, kind, identity)) in rows.into_iter().enumerate() {
+        let id = Uuid::new_v4();
+        let slot = Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO accounts(id, provider, label, kind, identity, slot, position, preferences)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '{}')",
+            params![
+                id.to_string(),
+                provider,
+                label,
+                kind,
+                identity,
+                slot.to_string(),
+                i64::try_from(pos)?,
+            ],
+        )?;
+        ids.insert(key, id);
+    }
+    Ok(ids)
+}
+
+async fn verify_hub_email_reconcile(
+    path: &Path,
+    rw: &mut AccountRegistry,
+    vault: &Arc<Vault>,
+    legacy_ids: &HashMap<&'static str, Uuid>,
+) -> Result<()> {
+    use jackin_core::Provider;
+    use jackin_testkit::{FakeClock, Method, Route, UsageServer};
+    use jackin_usage::onboarding::OwnedLogin;
+    use tokio_util::sync::CancellationToken;
+
+    let server = UsageServer::start().await?;
+    server.serve(
+        Provider::Claude,
+        Method::Get,
+        "/v0/management/auth-files",
+        Route::json(
+            200,
+            r#"{"files":[
+                {"id":"hub-work","provider":"codex","auth_index":"1","email":"WorkHub@example.com","account":"Work"},
+                {"id":"hub-dup","provider":"claude","auth_index":"2","email":"DupHub@example.com","account":"duphub@example.com"},
+                {"id":"hub-bad","provider":"xai","auth_index":"3","email":"bad email@x","account":"Custom Grok"}
+            ]}"#,
+        )
+        .requires_header("authorization", "Bearer hub-secret"),
+    );
+    let service = OwnedLogin::new(
+        path.to_path_buf(),
+        server.endpoints(),
+        Arc::new(FakeClock::new()),
+        Arc::<Vault>::clone(vault),
+    );
+    let hub_id = service
+        .connect_hub(
+            &format!("{}/management.html", server.provider_base(Provider::Claude)),
+            &Secret::new("hub-secret".into()),
+            None,
+            &CancellationToken::new(),
+        )
+        .await?;
+    let hub_version = rw.hub_version(hub_id)?;
+    let updated_listing: jackin_usage::accounts::hubs::Listing = serde_json::from_value(json!({
+        "files": [
+            {"id":"hub-work","provider":"codex","auth_index":"1","email":"WorkHub2@example.com","account":"Ignored"},
+            {"id":"hub-dup","provider":"claude","auth_index":"2","email":"DupHub@example.com","account":"duphub@example.com"},
+            {"id":"hub-bad","provider":"xai","auth_index":"3","email":"bad email@x","account":"Custom Grok"}
+        ]
+    }))?;
+    rw.sync_hub(hub_id, hub_version, &updated_listing)?;
+    let mirrors = rw.list()?;
+    let work = mirrors
+        .iter()
+        .find(|r| r.label == "Work" && !legacy_ids.values().any(|&id| id == r.id))
+        .ok_or("missing Work mirror")?;
+    assert_eq!(
+        work.email.as_ref().map(Email::as_str),
+        Some("workhub2@example.com")
+    );
+    assert_eq!(work.email_source, Some(EmailSource::Provider));
+    let bad = mirrors
+        .iter()
+        .find(|r| r.provider == UsageProvider::Grok && !legacy_ids.values().any(|&id| id == r.id))
+        .ok_or("missing Grok mirror")?;
+    assert_eq!(bad.email, None);
+    assert_eq!(bad.label, "bad email@x");
+    let dup = mirrors
+        .iter()
+        .find(|r| r.email.as_ref().map(Email::as_str) == Some("duphub@example.com"))
+        .ok_or("missing DupHub mirror")?;
+    assert_eq!(dup.label, "");
+    assert_eq!(dup.email_source, Some(EmailSource::Provider));
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_registry_migrates_backfills_and_auto_upgrades_read_only() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let vault = Arc::new(Vault::default());
+    let ids = seed_legacy_email_registry(&path)?;
+
+    let ro = AccountRegistry::open_read_only_with_vault(&path, Arc::<Vault>::clone(&vault))?
+        .ok_or("missing migrated registry")?;
+    let list = ro.list()?;
+    let row = |key: &'static str| list.iter().find(|r| r.id == ids[key]).ok_or(key);
+    for (key, expected_email) in [
+        ("claude_email", "claude.one@example.com"),
+        ("codex_email", "codex.one@example.com"),
+        ("grok_email", "grok.one@example.com"),
+        ("muse_email", "muse.one@example.com"),
+        ("opencode_email", "opencode.one@example.com"),
+        ("ag_oauth_email", "ag.oauth@example.com"),
+        ("muse_ident", "muse.id@example.com"),
+        ("ag_statusline", "ag.sl@example.com"),
+    ] {
+        let r = row(key)?;
+        assert_eq!(
+            r.email.as_ref().map(Email::as_str),
+            Some(expected_email),
+            "{key}"
+        );
+        assert_eq!(r.email_source, Some(EmailSource::Provider), "{key}");
+        assert_eq!(r.label, "", "{key}");
+    }
+    let codex_nick = row("codex_nick")?;
+    assert_eq!(
+        codex_nick.email.as_ref().map(Email::as_str),
+        Some("codex.id@example.com")
+    );
+    assert_eq!(codex_nick.email_source, Some(EmailSource::Provider));
+    assert_eq!(codex_nick.label, "Work");
+    assert_eq!(row("muse_placeholder")?.email, None);
+    assert_eq!(row("muse_placeholder")?.label, "");
+    assert_eq!(row("zai_placeholder")?.email, None);
+    assert_eq!(row("zai_placeholder")?.label, "");
+    assert_eq!(row("or_nick")?.email, None);
+    assert_eq!(row("or_nick")?.label, "Prod");
+    let claude_team = row("claude_team")?;
+    assert_eq!(claude_team.email, None);
+    assert_eq!(claude_team.email_source, None);
+    assert_eq!(claude_team.label, "Team Account");
+    drop(ro);
+
+    let mut rw = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    let provider_email: Email = "override@example.com".parse()?;
+    assert!(matches!(
+        rw.set_user_email(ids["claude_email"], &provider_email),
+        Err(ConnectionError::ProviderEmailImmutable)
+    ));
+    let team_email: Email = "team.manual@example.com".parse()?;
+    rw.set_user_email(ids["claude_team"], &team_email)?;
+    let updated_team = rw
+        .list()?
+        .into_iter()
+        .find(|r| r.id == ids["claude_team"])
+        .ok_or("missing team")?;
+    assert_eq!(updated_team.email.as_ref(), Some(&team_email));
+    assert_eq!(updated_team.email_source, Some(EmailSource::User));
+    assert_eq!(updated_team.label, "Team Account");
+
+    verify_hub_email_reconcile(&path, &mut rw, &vault, &ids).await
 }

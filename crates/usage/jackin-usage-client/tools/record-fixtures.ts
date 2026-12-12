@@ -377,14 +377,17 @@ const RESOURCES: ReadonlySet<string> = new Set([
   "weekly",
 ]);
 
+const EMAIL_PATH = "accounts.account.email";
 const LABEL_PATHS: ReadonlySet<string> = new Set([
   "accounts.account.label",
   "spend_priority.account",
 ]);
 const DEFAULT_LABEL = "default";
+const NO_EMAIL_LABEL = "no email";
 
 const MAX_PLACEHOLDER = 9999;
 const TEXT_PLACEHOLDER = /^text-[1-9]\d{0,3}$/;
+const EMAIL_PLACEHOLDER = /^user[1-9]\d{0,3}@example\.com$/;
 const ACCOUNT_PLACEHOLDER = /^(?:account-[1-9]\d{0,3}|user[1-9]\d{0,3}@example\.com)$/;
 const PROJECT_PLACEHOLDER = /^project-[1-9]\d{0,3}$/;
 const KEY_PLACEHOLDER = /^key-[1-9]\d{0,3}$/;
@@ -814,6 +817,7 @@ type Role =
       readonly uuid: boolean;
     }
   | { readonly tag: "num" }
+  | { readonly tag: "email" }
   | { readonly tag: "label" }
   | { readonly tag: "project" }
   | { readonly tag: "key"; readonly kind: KeyKind };
@@ -1096,7 +1100,9 @@ function parseLocated(text: string): Located {
 }
 
 function valueRole(type: Type | undefined, trail: readonly string[], leaf: string): Role {
-  if (LABEL_PATHS.has(trail.join("."))) return { tag: "label" };
+  const path = trail.join(".");
+  if (path === EMAIL_PATH) return { tag: "email" };
+  if (LABEL_PATHS.has(path)) return { tag: "label" };
   if (leaf === "project") return { tag: "project" };
   if (type?.text?.format === "numeric") return { tag: "num" };
   return {
@@ -1145,8 +1151,10 @@ function resetLine(text: string): { n: string; kind: string; rest: string } | un
 
 function keepsConstant(rules: Rules, role: Role, text: string): boolean {
   switch (role.tag) {
+    case "email":
+      return false;
     case "label":
-      return text === DEFAULT_LABEL;
+      return text === "" || text === DEFAULT_LABEL || text === NO_EMAIL_LABEL;
     case "project":
       return false;
     case "num":
@@ -1177,6 +1185,8 @@ function keepsConstant(rules: Rules, role: Role, text: string): boolean {
 
 function placeholderShaped(rules: Rules, role: Role, text: string): boolean {
   switch (role.tag) {
+    case "email":
+      return EMAIL_PLACEHOLDER.test(text);
     case "label":
       return ACCOUNT_PLACEHOLDER.test(text);
     case "project":
@@ -1278,6 +1288,8 @@ export class Sanitizer {
   private replace(role: Role, raw: string): string {
     const normal = normalize(raw);
     switch (role.tag) {
+      case "email":
+        return this.placeholder("email", raw, (n) => `user${n}@example.com`);
       case "label":
         return normal.includes("@")
           ? this.placeholder("email", raw, (n) => `user${n}@example.com`)

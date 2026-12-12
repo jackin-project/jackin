@@ -25,12 +25,15 @@ async fn profile(
         AccountRegistry::open_read_only_with_vault(&path, jackin_testkit::MemoryVault::shared())?
             .ok_or("missing fixture registry")?;
     let rows = db.list()?;
-    assert!(
-        entries
-            .iter()
-            .zip(rows)
-            .all(|(e, stored)| e.id == stored.id && e.label == stored.label)
-    );
+    assert!(entries.iter().zip(rows).all(|(e, stored)| {
+        e.id == stored.id
+            && e.stored_label == stored.label
+            && e.email.as_deref()
+                == stored
+                    .email
+                    .as_ref()
+                    .map(jackin_usage::accounts::Email::as_str)
+    }));
     lab.console.resize(80, 24);
     lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
@@ -130,7 +133,7 @@ async fn eleven_simultaneous_accounts_have_distinct_readings_at_eighty_columns()
         ("MiniMax Global", "General weekly", "10% used"),
         ("MiMo Global", "Token Plan", "20% used"),
         ("OpenCode Work", "Session", "0% used"),
-        ("Grok account", "Weekly", "15% used"),
+        ("Grok · no email", "Weekly", "15% used"),
         ("Codex Home", "Tokens", "today 71"),
         ("Codex Work", "Today", "Unavailable"),
     ] {
@@ -146,11 +149,16 @@ async fn eleven_simultaneous_accounts_have_distinct_readings_at_eighty_columns()
         lab.step("esc").await?;
     }
     assert!(!result.iter().any(|line| line.contains("OpenRouter")));
-    for (account, metric, detail) in [
-        ("MiniMax Global", "General weekly", "10% used"),
-        ("Grok account", "Weekly", "85% left"),
+    for (row_label, account, metric, detail) in [
+        (
+            "MiniMax Global",
+            "MiniMax Global",
+            "General weekly",
+            "10% used",
+        ),
+        ("Grok · no email", "no email", "Weekly", "85% left"),
     ] {
-        let index = position(&result, account, "")?;
+        let index = position(&result, row_label, "")?;
         inspect(&mut lab, index).await?;
         assert_reading_detail(&mut lab, &format!("{account} · {metric}"), detail).await?;
         lab.step("esc").await?;

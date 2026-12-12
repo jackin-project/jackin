@@ -633,6 +633,18 @@ pub(super) fn load(
             notices.push(display::waiting(&entry.label));
         }
     }
+    if !priority {
+        for (group, quota) in view.accounts() {
+            if quota.has_missing_email() {
+                notices.push(view::text::missing_email_notice(
+                    group.provider,
+                    group.name,
+                    quota,
+                    view::text::IdForm::Hyphenated,
+                ));
+            }
+        }
+    }
     let attention = attention(&view, &accounts);
     if priority
         && data.shows_clear_row

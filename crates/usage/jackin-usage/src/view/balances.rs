@@ -13,7 +13,8 @@ use crate::state::LastOutcome;
 use super::accounts;
 use super::card::{self, card as render_account_card};
 use super::model::{
-    AccountQuota, Currency, MatchedLocalProfile, Meter, Note, ProviderGroup, Unit, UsageView, Used,
+    AccountQuota, Currency, MatchedLocalProfile, Meter, Note, ProviderGroup, SHORT_ID, Unit,
+    UsageView, Used,
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, RowKind, Segment, Span, Tone};
 use super::text::{self, DAY, DeadlineKind};
@@ -27,6 +28,7 @@ pub struct BalanceRow {
     pub account_id: Uuid,
     pub account: String,
     pub account_spans: Vec<Span>,
+    pub is_duplicate: bool,
     pub wallet: String,
     pub balance: String,
     pub balance_spans: Vec<Span>,
@@ -155,6 +157,7 @@ fn build_balance_row(
             account_id: account.id,
             account: account_text,
             account_spans,
+            is_duplicate: account.is_duplicate(),
             wallet,
             balance,
             balance_spans,
@@ -279,6 +282,7 @@ fn build_empty_balance_row(
         account_id: account.id,
         account: account_text,
         account_spans,
+        is_duplicate: account.is_duplicate(),
         wallet,
         balance,
         balance_spans,
@@ -397,10 +401,20 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         "Balances ({})",
         rows.len()
     ))])];
+    lines.extend(render_balances_table(view, &rows, show_approx, columns));
+    lines
+}
+
+fn build_balances_table_rows(
+    view: &UsageView,
+    rows: &[BalanceRow],
+    show_approx: bool,
+    account_width: Option<usize>,
+) -> Vec<RowKind> {
     let mut table_rows = Vec::new();
     let mut seen_accounts = std::collections::HashSet::new();
-    for row in &rows {
-        table_rows.push(balance_table_row(row, show_approx));
+    for row in rows {
+        table_rows.push(balance_table_row(row, show_approx, account_width));
         if seen_accounts.insert(row.account_id) {
             if let Some((_, account)) = view.account(row.account_id)
                 && is_metered_balance_card(account)
@@ -414,11 +428,16 @@ pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             }
         }
     }
-    lines.extend(render_balances_table(show_approx, columns, &table_rows));
-    lines
+    table_rows
 }
 
-fn balance_table_row(row: &BalanceRow, show_approx: bool) -> RowKind {
+fn balance_table_row(row: &BalanceRow, show_approx: bool, account_width: Option<usize>) -> RowKind {
+    let account_spans = match account_width {
+        Some(width) => {
+            render::truncate_account_spans(row.account_spans.clone(), row.is_duplicate, width)
+        }
+        None => row.account_spans.clone(),
+    };
     let mut data = vec![
         Segment {
             span: 1,
@@ -428,7 +447,7 @@ fn balance_table_row(row: &BalanceRow, show_approx: bool) -> RowKind {
         Segment {
             span: 1,
             align: Align::Left,
-            cell: Cell::from_spans(row.account_spans.clone()),
+            cell: Cell::from_spans(account_spans),
         },
         Segment {
             span: 1,
@@ -765,7 +784,18 @@ fn expand_spanned_widths(widths: &mut [usize], table_rows: &[RowKind]) {
     }
 }
 
-fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKind]) -> Vec<Line> {
+fn render_balances_table(
+    view: &UsageView,
+    rows: &[BalanceRow],
+    show_approx: bool,
+    columns: usize,
+) -> Vec<Line> {
+    let mut table_rows = build_balances_table_rows(view, rows, show_approx, None);
+    let account_floor = if rows.iter().any(|row| row.is_duplicate) {
+        SHORT_ID + 3
+    } else {
+        0
+    };
     if show_approx {
         let headers = [
             "Provider", "Account", "Wallet", "Balance", "≈ USD", "In", "Date", "Updated",
@@ -780,18 +810,37 @@ fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKin
             Align::Left,
             Align::Left,
         ];
-        render::table_rich(headers, aligns, table_rows, |widths| {
-            expand_spanned_widths(widths, table_rows);
-            let locked = usize::MAX;
-            let mins = headers.map(text::width);
-            for floors in [
-                [locked, locked, 10, locked, locked, 6, 10, locked],
-                [locked, 12, 8, locked, locked, 6, 10, locked],
-                [8, 10, 8, locked, locked, 6, 10, 8],
-                mins,
-            ] {
-                render::shrink_columns(widths, columns, floors);
-            }
+        let mut widths = render::column_widths(headers, &table_rows);
+        expand_spanned_widths(&mut widths, &table_rows);
+        let initial_account_width = widths[1];
+        let locked = usize::MAX;
+        let mins = headers.map(text::width);
+        let acct_min = mins[1].max(account_floor);
+        for floors in [
+            [locked, locked, 10, locked, locked, 6, 10, locked],
+            [
+                locked,
+                12.max(account_floor),
+                8,
+                locked,
+                locked,
+                6,
+                10,
+                locked,
+            ],
+            [8, 10.max(account_floor), 8, locked, locked, 6, 10, 8],
+            [
+                mins[0], acct_min, mins[2], mins[3], mins[4], mins[5], mins[6], mins[7],
+            ],
+            mins,
+        ] {
+            render::shrink_columns(&mut widths, columns, floors);
+        }
+        if widths[1] < initial_account_width {
+            table_rows = build_balances_table_rows(view, rows, show_approx, Some(widths[1]));
+        }
+        render::table_rich(headers, aligns, &table_rows, |target| {
+            *target = widths;
         })
     } else {
         let headers = [
@@ -806,18 +855,28 @@ fn render_balances_table(show_approx: bool, columns: usize, table_rows: &[RowKin
             Align::Left,
             Align::Left,
         ];
-        render::table_rich(headers, aligns, table_rows, |widths| {
-            expand_spanned_widths(widths, table_rows);
-            let locked = usize::MAX;
-            let mins = headers.map(text::width);
-            for floors in [
-                [locked, locked, 10, locked, 6, 10, locked],
-                [locked, 12, 8, locked, 6, 10, locked],
-                [8, 10, 8, locked, 6, 10, 8],
-                mins,
-            ] {
-                render::shrink_columns(widths, columns, floors);
-            }
+        let mut widths = render::column_widths(headers, &table_rows);
+        expand_spanned_widths(&mut widths, &table_rows);
+        let initial_account_width = widths[1];
+        let locked = usize::MAX;
+        let mins = headers.map(text::width);
+        let acct_min = mins[1].max(account_floor);
+        for floors in [
+            [locked, locked, 10, locked, 6, 10, locked],
+            [locked, 12.max(account_floor), 8, locked, 6, 10, locked],
+            [8, 10.max(account_floor), 8, locked, 6, 10, 8],
+            [
+                mins[0], acct_min, mins[2], mins[3], mins[4], mins[5], mins[6],
+            ],
+            mins,
+        ] {
+            render::shrink_columns(&mut widths, columns, floors);
+        }
+        if widths[1] < initial_account_width {
+            table_rows = build_balances_table_rows(view, rows, show_approx, Some(widths[1]));
+        }
+        render::table_rich(headers, aligns, &table_rows, |target| {
+            *target = widths;
         })
     }
 }
@@ -873,12 +932,24 @@ pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
 }
 
 fn push_balance_card_header(lines: &mut Vec<Line>, row: &BalanceRow, columns: usize) {
-    let mut header = vec![Span::plain("  ")];
-    header.extend(row.account_spans.clone());
+    let prefix = Span::plain("  ");
+    let prefix_w = prefix.width();
     let right = Span::new(&row.updated, row.updated_tone);
-    let left_w: usize = header.iter().map(Span::width).sum();
     let right_w = right.width();
-    let gap = columns.saturating_sub(left_w + right_w).max(2);
+    let min_gap = 2;
+    let account_spans = if prefix_w + right_w + min_gap < columns {
+        render::truncate_account_spans(
+            row.account_spans.clone(),
+            row.is_duplicate,
+            columns - prefix_w - right_w - min_gap,
+        )
+    } else {
+        row.account_spans.clone()
+    };
+    let mut header = vec![prefix];
+    header.extend(account_spans);
+    let left_w: usize = header.iter().map(Span::width).sum();
+    let gap = columns.saturating_sub(left_w + right_w).max(min_gap);
     header.push(Span::plain(" ".repeat(gap)));
     header.push(right);
     lines.push(Line::of(render::truncate_spans(header, columns)));

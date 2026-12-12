@@ -148,7 +148,7 @@ fn an_authentication_failure_names_the_sign_in_command_and_no_retry() -> Result<
         NOW.0 - 60,
     ));
     let mut timing = row(UsageProvider::ChatGpt, json!({"plan":"Pro","resources":{}}));
-    timing.label = "Slow";
+    timing.label = "slow@example.com";
     timing.failure = Some((FailureKind::Timeout, "refresh timed out", NOW.0 - 60));
     let rows = Rows::new(vec![failing, timing])?;
     let text = rows.text(Report::Usage)?;

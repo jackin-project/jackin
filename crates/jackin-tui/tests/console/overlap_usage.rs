@@ -280,6 +280,11 @@ async fn opencode_org_windows_preserve_reported_zero() -> TestResult {
                 "/console/api/go/status",
                 json!({"product": "go-plus"}),
             ),
+            (
+                Method::Get,
+                "/console/api/user",
+                json!({"email": "work@example.com"}),
+            ),
         ],
         Expected {
             account: &["Go Plus", "Session", "0%", "Monthly", "46%"],

@@ -6,8 +6,8 @@ use jackin::ExitClass;
 use jackin_core::{Clock, SecretBytes};
 use jackin_testkit::{TestResult, World, guard};
 use jackin_usage::accounts::{
-    AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, FailureKind,
-    UsageProvider,
+    AccountRegistry, CandidateIdentity, ConnectionError, CredentialVault, Email, EmailSource,
+    FailureKind, UsageProvider,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -51,6 +51,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "Work",
             &CandidateIdentity::OAuth(None),
             &secret,
@@ -62,6 +63,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         let pending = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Grok,
+            None,
             "Personal",
             &CandidateIdentity::OAuth(None),
             &secret,
@@ -69,6 +71,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::OpenCode,
+            None,
             "Hidden workspace",
             &CandidateIdentity::OAuth(None),
             &secret,
@@ -94,7 +97,7 @@ async fn offline_snapshot_filters_accounts_and_preserves_absence_and_zero() -> T
         assert!(
             overview
                 .stdout
-                .contains("FAILING     OpenCode · Hidden workspace")
+                .contains("FAILING     OpenCode · no email · Hidden workspace")
         );
         assert_eq!(
             overview.stdout.matches("Reconnect this workspace").count(),
@@ -243,6 +246,7 @@ async fn control_bytes_in_a_failure_message_never_reach_the_text_report() -> Tes
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "Work",
             &CandidateIdentity::OAuth(None),
             &SecretBytes::new(vec![]),
@@ -264,6 +268,235 @@ async fn control_bytes_in_a_failure_message_never_reach_the_text_report() -> Tes
             assert!(!ran.stdout.contains('\u{1b}'), "{}", ran.stdout);
             assert!(!ran.stdout.contains('\u{7}'), "{}", ran.stdout);
             assert!(ran.stdout.contains("denied"), "{}", ran.stdout);
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn seed_conceal_fixture(
+    db_path: &std::path::Path,
+    now: i64,
+) -> Result<Uuid, super::support::Failure> {
+    let mut db = AccountRegistry::with_vault(db_path, Arc::new(WriteOnly))?;
+    let hidden_email: Email = "hidden@example.com".parse()?;
+    let claude_id = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Claude,
+        Some((&hidden_email, EmailSource::Provider)),
+        "Secret Nick",
+        &CandidateIdentity::OAuth(None),
+        &SecretBytes::new(vec![]),
+        (
+            now,
+            &json!({
+                "plan": "Max",
+                "resources": {
+                    "weekly": {"kind": "consumption", "unit": "percent", "used": 80, "limit": 100, "resetsAt": now + 3600}
+                }
+            }),
+        ),
+    )?;
+    let version = db.version(claude_id)?;
+    db.record_failure(
+        claude_id,
+        version,
+        now,
+        FailureKind::Service,
+        None,
+        "SECRET_CANARY_FAILURE for hidden@example.com",
+    )?;
+    let router_id = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::OpenRouter,
+        None,
+        "",
+        &CandidateIdentity::api_key(&jackin_core::Secret::new("or-secret".into())),
+        &SecretBytes::new(vec![]),
+        (
+            now,
+            &json!({
+                "plan": "Pay-as-you-go",
+                "resources": {
+                    "budget": {"kind": "consumption", "unit": "usd", "used": 1.25, "limit": 10.0}
+                },
+                "period_spend": {
+                    "today": {"spend": "1.25", "byokSpend": "0"}
+                }
+            }),
+        ),
+    )?;
+    let codex_email: Email = "spend.codex@example.com".parse()?;
+    db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::ChatGpt,
+        Some((&codex_email, EmailSource::Provider)),
+        "Spend Nick",
+        &CandidateIdentity::OAuth(Some("org-spend".into())),
+        &SecretBytes::new(vec![]),
+        (
+            now,
+            &json!({
+                "plan": "Plus",
+                "resources": {
+                    "weekly": {"kind": "consumption", "unit": "percent", "used": 20, "limit": 100, "resetsAt": now + 3600}
+                }
+            }),
+        ),
+    )?;
+    let mut settings = db.dashboard_settings()?;
+    settings.conceal_names = false;
+    db.set_dashboard_settings(&settings)?;
+    Ok(router_id)
+}
+
+#[tokio::test]
+async fn conceal_names_hides_emails_sources_and_missing_email_hints_across_all_outputs()
+-> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let root = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let db_path = root.join("usage/accounts.sqlite3");
+        let router_id = seed_conceal_fixture(&db_path, world.clock.now().0)?;
+
+        for args in [
+            &["usage"][..],
+            &["usage", "--json"][..],
+            &["usage", "snapshot", "--json"][..],
+            &["usage", "details", "--json"][..],
+            &["account", "usage", "ls"][..],
+            &["account", "usage", "ls", "--json"][..],
+        ] {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            assert!(
+                ran.stdout.contains("hidden@example.com"),
+                "{args:?}: {}",
+                ran.stdout
+            );
+        }
+        let open_ls = cli.run(&["account", "usage", "ls"]).await?;
+        open_ls.ok()?;
+        assert!(
+            open_ls.stdout.contains("has no email"),
+            "{}",
+            open_ls.stdout
+        );
+        assert!(open_ls.stdout.contains("Secret Nick"), "{}", open_ls.stdout);
+        let open_details = cli.run(&["usage", "details", "--json"]).await?;
+        open_details.ok()?;
+        assert!(
+            open_details.stdout.contains("SECRET_CANARY_FAILURE"),
+            "{}",
+            open_details.stdout
+        );
+
+        let db = AccountRegistry::with_vault(&db_path, Arc::new(WriteOnly))?;
+        let mut settings = db.dashboard_settings()?;
+        settings.conceal_names = true;
+        db.set_dashboard_settings(&settings)?;
+        drop(db);
+
+        for args in [
+            &["usage"][..],
+            &["usage", "--json"][..],
+            &["usage", "snapshot", "--json"][..],
+            &["usage", "details", "--json"][..],
+            &["account", "usage", "ls"][..],
+            &["account", "usage", "ls", "--json"][..],
+        ] {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            for forbidden in [
+                "hidden@example.com",
+                "Secret Nick",
+                "spend.codex@example.com",
+                "Spend Nick",
+                "SECRET_CANARY_FAILURE",
+                "has no email",
+                "set-email",
+                "no email",
+            ] {
+                assert!(
+                    !ran.stdout.contains(forbidden),
+                    "{args:?} leaked {forbidden:?}: {}",
+                    ran.stdout
+                );
+            }
+        }
+
+        let usage_json: Value = serde_json::from_str(&cli.run(&["usage", "--json"]).await?.stdout)?;
+        for row in usage_json["accounts"].as_array().ok_or("usage accounts")? {
+            assert!(row["account"]["email"].is_null(), "{row}");
+            assert!(row["account"]["email_source"].is_null(), "{row}");
+        }
+        let spend_priority = usage_json["spend_priority"]
+            .as_array()
+            .ok_or("spend_priority array")?;
+        assert!(!spend_priority.is_empty(), "{usage_json}");
+        for item in spend_priority {
+            let account = item["account"].as_str().unwrap_or_default();
+            assert!(account.starts_with("Account "), "{item}");
+        }
+        let spend_plan = usage_json["spend_plan"]
+            .as_array()
+            .ok_or("spend_plan array")?;
+        assert!(!spend_plan.is_empty(), "{usage_json}");
+        for item in spend_plan {
+            let account = item["account"].as_str().unwrap_or_default();
+            assert!(account.starts_with("Account "), "{item}");
+        }
+
+        let snap_json: Value =
+            serde_json::from_str(&cli.run(&["usage", "snapshot", "--json"]).await?.stdout)?;
+        for row in snap_json["accounts"]
+            .as_array()
+            .ok_or("snapshot accounts")?
+        {
+            assert!(row["account"]["email"].is_null(), "{row}");
+            assert!(row["account"]["email_source"].is_null(), "{row}");
+        }
+
+        let details_json: Value =
+            serde_json::from_str(&cli.run(&["usage", "details", "--json"]).await?.stdout)?;
+        for row in details_json["accounts"]
+            .as_array()
+            .ok_or("details accounts")?
+        {
+            assert!(row["account"]["email"].is_null(), "{row}");
+            assert!(row["account"]["email_source"].is_null(), "{row}");
+        }
+        assert!(
+            details_json["accounts"][0]["outcome"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Current usage unavailable.")),
+            "{details_json}"
+        );
+        assert!(
+            !details_json["accounts"][1]["account"]["id"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+            "{router_id}"
+        );
+
+        let ls_json: Value =
+            serde_json::from_str(&cli.run(&["account", "usage", "ls", "--json"]).await?.stdout)?;
+        for row in ls_json.as_array().ok_or("ls accounts")? {
+            assert!(row["email"].is_null(), "{row}");
+            assert!(row["email_source"].is_null(), "{row}");
+            assert!(
+                row["label"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("Account "),
+                "{row}"
+            );
         }
         Ok(())
     })

@@ -254,6 +254,15 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 out["plan"] = json!(name);
             }
         }
+        if let Ok(profile) = ctx
+            .get("https://opencode.ai/console/api/user", &[("x-org-id", org)])
+            .await
+            && let Some(email) = profile["email"]
+                .as_str()
+                .and_then(crate::accounts::Email::parse)
+        {
+            out["accountEmail"] = json!(email.as_str());
+        }
         out["planReadAt"] = json!(ctx.now);
     } else {
         ctx.restore(&mut out, &["plan", "planReadAt"]);

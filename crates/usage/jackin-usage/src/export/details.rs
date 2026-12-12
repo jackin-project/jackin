@@ -309,7 +309,7 @@ pub fn details_account(
         row.2.as_ref(),
         settings
             .conceal_names
-            .then_some("Current usage unavailable."),
+            .then_some(crate::dashboard::CONCEALED_FAILURE),
     );
     let mut out = export_account(&row.0, row.1, row.2.as_ref(), outcome, now.0);
     if let Some(data) = row.2.as_ref()
@@ -342,17 +342,24 @@ pub fn details_account(
     let view = (!display_data.is_null()).then_some(display_data);
     let (label, mut lines) =
         crate::presentation::export_detail_lines((row.0, row.1, view), now, settings);
-    out.account.label = if settings.conceal_names {
-        crate::dashboard::concealed_label(index)
+    if settings.conceal_names {
+        out.account.email = None;
+        out.account.email_source = None;
+        out.account.label = crate::dashboard::concealed_label(index);
     } else {
-        label
-    };
+        out.account.label = label;
+    }
     if let Some(f) = failure {
+        let message = if settings.conceal_names {
+            crate::dashboard::CONCEALED_FAILURE
+        } else {
+            &f.message
+        };
         lines.insert(
             0,
             format!(
                 "{} · retry {}",
-                plain(&f.message),
+                plain(message),
                 Timestamp(f.retry_at).rfc3339()
             ),
         );

@@ -6,6 +6,21 @@ use std::time::Duration;
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+const BLANK_GLYPHS: [char; 5] = ['\u{3164}', '\u{2800}', '\u{115f}', '\u{1160}', '\u{ffa0}'];
+
+pub fn is_invisible_or_separator(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || BLANK_GLYPHS.contains(&c)
+        || matches!(
+            get_general_category(c),
+            GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+                | GeneralCategory::SpaceSeparator
+        )
+}
+
 pub fn plain(value: impl Display) -> String {
     let text = value.to_string();
     let mut out = String::with_capacity(text.len());
