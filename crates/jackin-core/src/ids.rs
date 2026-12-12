@@ -626,6 +626,12 @@ string_id!(ImageTag, "image tag", with check_image_tag);
 string_id!(RoleUrl, "role URL", with check_role_url);
 string_id!(RoleRev, "role revision", with check_role_rev);
 
+impl AsRef<str> for GatewayName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ImageId(Sha256);
