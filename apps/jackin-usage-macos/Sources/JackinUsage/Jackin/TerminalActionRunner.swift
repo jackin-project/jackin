@@ -106,22 +106,21 @@ final class TerminalActionRunner: TerminalActionRunning {
     }
 
     private func makePreparedScript(for action: TerminalAction) async throws(TerminalActionFailure) -> TerminalScript {
-        if case .rename(_, let label) = action { AppLog.conceal(labels: [label]) }
-        let scriptRequest = try request(for: action)
-        switch connection() {
-        case .success(let connection):
-            await scripts.prepare(using: connection)
-            return try scripts.script(for: scriptRequest, using: connection)
-        case .failure(let failure):
-            throw .script(failure.message)
-        }
+        let (scriptRequest, validated) = try resolveScriptTarget(for: action)
+        await scripts.prepare(using: validated)
+        return try scripts.script(for: scriptRequest, using: validated)
     }
 
     private func makeScript(for action: TerminalAction) throws(TerminalActionFailure) -> TerminalScript {
+        let (scriptRequest, validated) = try resolveScriptTarget(for: action)
+        return try scripts.script(for: scriptRequest, using: validated)
+    }
+
+    private func resolveScriptTarget(for action: TerminalAction) throws(TerminalActionFailure) -> (TerminalScriptRequest, ValidatedJackinConnection) {
         if case .rename(_, let label) = action { AppLog.conceal(labels: [label]) }
         let scriptRequest = try request(for: action)
         switch connection() {
-        case .success(let connection): return try scripts.script(for: scriptRequest, using: connection)
+        case .success(let validated): return (scriptRequest, validated)
         case .failure(let failure): throw .script(failure.message)
         }
     }

@@ -572,7 +572,7 @@ final class TerminalActionRunnerTests: XCTestCase {
             guard case .script = error as? TerminalActionFailure else { return XCTFail("\(error)") }
         }
         for badKey in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME"] {
-            for badValue in ["/cfg\ndir", "/cfg\u{1b}dir"] {
+            for badValue in ["/cfg\ndir", "/cfg\n", "/cfg\u{1b}dir"] {
                 let badEnvScripts = ProcessTerminalScripts(
                     trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]),
                     systemDirectories: [],
@@ -580,7 +580,7 @@ final class TerminalActionRunnerTests: XCTestCase {
                 )
                 let cleanConnection = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: jackin.path)).get()
                 XCTAssertThrowsError(try badEnvScripts.script(for: .remove(account: account), using: cleanConnection)) { error in
-                    guard case .script = error as? TerminalActionFailure else { return XCTFail("\(error)") }
+                    XCTAssertEqual(error as? TerminalActionFailure, .script(String(localized: "The XDG directory is not printable text.")))
                 }
             }
         }
@@ -652,6 +652,22 @@ final class TerminalActionRunnerTests: XCTestCase {
         )
         let directScript = try directEnvScripts.script(for: .remove(account: account), using: .automatic)
         XCTAssertTrue(directScript.displayCommand.hasPrefix("XDG_CONFIG_HOME='\(overrideCfg.path.replacingOccurrences(of: "'", with: "'\\''"))' "))
+
+        for overriddenEnv in ["relative/bad\ncfg", "/abs/bad\ncfg"] {
+            let overriddenInvalidEnvScripts = ProcessTerminalScripts(
+                trust: trust,
+                locator: locator,
+                systemDirectories: [],
+                environment: { ["HOME": rootPath, "PATH": binDir.path, "XDG_CONFIG_HOME": overriddenEnv] }
+            )
+            let overriddenScript = try overriddenInvalidEnvScripts.script(for: .remove(account: account), using: partialConnection)
+            XCTAssertTrue(
+                overriddenScript.displayCommand.hasPrefix(
+                    "XDG_CONFIG_HOME='\(overrideCfg.path.replacingOccurrences(of: "'", with: "'\\''"))' XDG_CACHE_HOME='\(probedCache.path)' "
+                ),
+                overriddenScript.displayCommand
+            )
+        }
 
         let cleanScripts = ProcessTerminalScripts(
             trust: trust,

@@ -55,17 +55,16 @@ struct ProcessTerminalScripts: TerminalScriptProviding {
         environment: [String: String],
         probe: LoginShellProbe?
     ) throws(TerminalActionFailure) -> String {
-        let explicitConfig = try Self.xdgDirectory(connection.configDirectory)
-        let envConfig = try Self.xdgDirectory(environment["XDG_CONFIG_HOME"])
-        let probeConfig = try Self.xdgDirectory(probe?.xdgConfigHome)
-        let envCache = try Self.xdgDirectory(environment["XDG_CACHE_HOME"])
-        let probeCache = try Self.xdgDirectory(probe?.xdgCacheHome)
-        let configDir = explicitConfig ?? envConfig ?? probeConfig
-        let cacheDir = envCache ?? probeCache
+        let configDir = Self.absoluteCandidate(connection.configDirectory)
+            ?? Self.absoluteCandidate(environment["XDG_CONFIG_HOME"])
+            ?? Self.absoluteCandidate(probe?.xdgConfigHome)
+        let cacheDir = Self.absoluteCandidate(environment["XDG_CACHE_HOME"])
+            ?? Self.absoluteCandidate(probe?.xdgCacheHome)
         var prefix = ""
         for (key, value) in [("XDG_CONFIG_HOME", configDir), ("XDG_CACHE_HOME", cacheDir)] {
             guard let value else { continue }
-            prefix += "\(key)=\(Self.quote(value)) "
+            let checked = try Self.printable(value, failureMessage: String(localized: "The XDG directory is not printable text."))
+            prefix += "\(key)=\(Self.quote(checked)) "
         }
         return prefix
     }
@@ -141,13 +140,13 @@ struct ProcessTerminalScripts: TerminalScriptProviding {
         "'\(text.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    private static func xdgDirectory(_ text: String?) throws(TerminalActionFailure) -> String? {
-        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+    private static func absoluteCandidate(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: CharacterSet(charactersIn: " ")),
+              !trimmed.isEmpty,
+              trimmed.hasPrefix("/") else {
             return nil
         }
-        let checked = try printable(trimmed, failureMessage: String(localized: "The XDG directory is not printable text."))
-        guard checked.hasPrefix("/") else { return nil }
-        return checked
+        return trimmed
     }
 
     private static func printable(_ text: String, failureMessage: String) throws(TerminalActionFailure) -> String {

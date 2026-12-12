@@ -36,7 +36,7 @@ struct DashboardContentView: View {
                 .foregroundStyle(Theme.notice)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            Button { popover.terminalFailure = nil } label: {
+            Button { popover.clearTerminalFailure() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
