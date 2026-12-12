@@ -451,7 +451,7 @@ async fn mirrored_claude_hub_refresh_persists_profile_email_and_strips_snapshot_
     registry.put_snapshot(
         good_id,
         good_version,
-        now - 10,
+        now - 600,
         &json!({"planReadAt": now - 10, "resources": {}}),
     )?;
 
@@ -459,7 +459,7 @@ async fn mirrored_claude_hub_refresh_persists_profile_email_and_strips_snapshot_
         .refresh(&account_row(&registry, bad_id)?, &cancel)
         .await?;
     service
-        .refresh(&account_row(&registry, good_id)?, &cancel)
+        .refresh_if_due(&account_row(&registry, good_id)?, false, &cancel)
         .await?;
 
     let snapshots = registry.snapshots()?;

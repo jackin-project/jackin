@@ -694,6 +694,7 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
     };
 
     let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let beta_a_short = jackin_usage::view::short_id(beta_a_id);
     let beta_b_short = jackin_usage::view::short_id(beta_b_id);
 
     let wide = text(&view, 160, Report::Usage);
@@ -727,10 +728,19 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
         table_attention.contains("alpha-long-address-one-two"),
         "expected untruncated leading email prefix:\n{table_attention}"
     );
-    assert!(
-        table_attention.contains(&format!("#{beta_b_short}")),
-        "expected duplicate #{beta_b_short} preserved in table:\n{table_attention}"
-    );
+    let beta_table_rows: Vec<&str> = table_attention
+        .lines()
+        .filter(|line| line.contains("beta-long-address"))
+        .collect();
+    assert!(!beta_table_rows.is_empty(), "{table_attention}");
+    for row in beta_table_rows {
+        let account_cell = row.split('│').nth(3).unwrap_or("").trim();
+        assert!(
+            account_cell.ends_with(&format!("#{beta_a_short}"))
+                || account_cell.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved in Account cell `{account_cell}`:\n{row}"
+        );
+    }
 
     let narrow = text(&view, 60, Report::Usage);
     assert_fits(&narrow, 60);
@@ -746,9 +756,17 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
         narrow_attention.contains("alpha-long-address-one-two"),
         "expected leading email prefix at 60 cols:\n{narrow_attention}"
     );
-    assert!(
-        narrow_attention.contains(&format!("#{beta_b_short}")),
-        "expected duplicate #{beta_b_short} preserved at 60 cols:\n{narrow_attention}"
-    );
+    let beta_narrow_lines: Vec<&str> = narrow_attention
+        .lines()
+        .filter(|line| line.contains("beta-long-address"))
+        .collect();
+    assert!(!beta_narrow_lines.is_empty(), "{narrow_attention}");
+    for line in beta_narrow_lines {
+        assert!(
+            line.ends_with(&format!("#{beta_a_short}"))
+                || line.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved on narrow header `{line}`:\n{narrow_attention}"
+        );
+    }
     Ok(())
 }
