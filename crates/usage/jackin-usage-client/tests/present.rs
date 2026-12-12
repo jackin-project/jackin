@@ -176,7 +176,29 @@ fn meter_prefers_used_and_limit_and_falls_back_in_order() -> Result<(), ClientEr
         remaining_fraction: Some(0.94),
         ..Quota::default()
     });
-    expect_fraction(&remaining_fraction, 6.0, 100.0, 0.06)
+    expect_fraction(&remaining_fraction, 6.0, 100.0, 0.06)?;
+
+    let boosted = consumption(Consumption {
+        used: Some(num(60.0)),
+        limit: Some(num(100.0)),
+        utilization: Some(0.6),
+        remaining_percent: Some(80.0),
+        base_remaining_percent: Some(40.0),
+        boost_permille: Some(2000),
+        ..Consumption::default()
+    });
+    expect_fraction(&boosted, 20.0, 100.0, 0.2)?;
+
+    let unboosted_thousand = consumption(Consumption {
+        used: Some(num(60.0)),
+        limit: Some(num(100.0)),
+        utilization: Some(0.6),
+        remaining_percent: Some(40.0),
+        base_remaining_percent: Some(40.0),
+        boost_permille: Some(1000),
+        ..Consumption::default()
+    });
+    expect_fraction(&unboosted_thousand, 60.0, 100.0, 0.6)
 }
 
 #[test]

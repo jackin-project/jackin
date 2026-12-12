@@ -59,6 +59,7 @@ struct Shape<'a> {
     utilization: Option<f64>,
     remaining_percent: Option<f64>,
     remaining_fraction: Option<f64>,
+    boost_permille: Option<i64>,
     status: Option<&'a Status>,
     rolled_over: bool,
 }
@@ -73,6 +74,7 @@ macro_rules! shape_of {
                     utilization: measure.utilization,
                     remaining_percent: measure.remaining_percent,
                     remaining_fraction: measure.remaining_fraction,
+                    boost_permille: None,
                     status: measure.status.as_ref(),
                     rolled_over: measure.rolled_over,
                 }
@@ -97,6 +99,13 @@ fn finite_percent_meter(used: f64) -> Option<Meter> {
 }
 
 fn measured(shape: &Shape<'_>) -> Option<Meter> {
+    if shape.boost_permille.is_some_and(|boost| boost != 1000)
+        && let Some(meter) = shape
+            .remaining_percent
+            .and_then(|remaining| finite_percent_meter(PERCENT - remaining))
+    {
+        return Some(meter);
+    }
     if let (Some(used), Some(limit)) = (shape.used, shape.limit)
         && used.value.is_finite()
         && limit.value.is_finite()
@@ -149,7 +158,10 @@ fn shaped(shape: &Shape<'_>) -> Option<Meter> {
 #[must_use]
 pub fn meter(reading: &Reading) -> Option<Meter> {
     match reading {
-        Reading::Consumption(measure) => shaped(&Shape::from(measure)),
+        Reading::Consumption(measure) => shaped(&Shape {
+            boost_permille: measure.boost_permille,
+            ..Shape::from(measure)
+        }),
         Reading::Quota(measure) => shaped(&Shape::from(measure)),
         Reading::Balance(_) | Reading::Amount(_) | Reading::Offer(_) | Reading::Unknown { .. } => {
             None
