@@ -204,7 +204,8 @@ fn stale(
 
 fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision {
     let sandbox = view.name.clone();
-    let recreatable = done.created >= 1 && !done.steps.contains(&LaunchStep::Ready);
+    let created_here = done.created >= 1;
+    let served = done.steps.contains(&LaunchStep::Ready);
     let wait_ready = |phase: Phase| {
         waiting(done.waited.ready, limits.ready, Wait::Ready, |after| {
             (
@@ -231,24 +232,27 @@ fn settling(view: &SandboxView, done: &Done, limits: &LaunchLimits) -> Decision 
                 sandbox: sandbox.clone(),
             },
         ),
-        Phase::Error { exit_code: None } if recreatable => {
+        Phase::Error { exit_code: None } => {
+            if served {
+                return ended(view);
+            }
             let Provisioning::Failed { message } = &view.provisioning else {
                 return ended(view);
             };
-            if done.created < limits.create_attempts.get() {
-                Decision::Run(Act::Replace(sandbox.clone()))
-            } else {
-                Decision::Fail(
-                    LaunchStep::Sandbox,
-                    LaunchError::ProvisioningFailed {
-                        sandbox: sandbox.clone(),
-                        attempts: done.created,
-                        message: message.clone(),
-                    },
-                )
+            if created_here && done.created < limits.create_attempts.get() {
+                return Decision::Run(Act::Replace(sandbox.clone()));
             }
+            let attempts = if created_here { done.created } else { 1 };
+            Decision::Fail(
+                LaunchStep::Sandbox,
+                LaunchError::ProvisioningFailed {
+                    sandbox: sandbox.clone(),
+                    attempts,
+                    message: message.clone(),
+                },
+            )
         }
-        Phase::Deleting if recreatable => wait_ready(Phase::Deleting),
+        Phase::Deleting if !served => wait_ready(Phase::Deleting),
         Phase::Ready | Phase::Completed { .. } | Phase::Error { .. } | Phase::Deleting => {
             ended(view)
         }
