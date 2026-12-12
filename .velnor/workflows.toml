@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+# SPDX-License-Identifier: Apache-2.0
+
+[[workflow]]
+file = "macos-app"
+name = "macOS app"
+runner = "macos-26"
+hosted = true
+
+[workflow.concurrency]
+group = "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
+cancel_in_progress = true
+
+[workflow.on]
+schedule = ["17 9 * * *"]
+
+[workflow.on.workflow_dispatch]
+
+[workflow.on.push]
+branches = ["main"]
+
+[workflow.on.pull_request]
+types = ["opened", "synchronize", "reopened"]
+branches = ["main"]
+paths = [
+  "apps/jackin-usage-macos/**",
+  "crates/usage/jackin-usage-client/**",
+  "crates/usage/jackin-usage-ffi/**",
+  "Cargo.lock",
+  "mise.toml",
+  "mise.lock",
+  ".velnor/workflows.toml",
+]
+
+[[workflow.job]]
+id = "app"
+name = "Jackin Usage app"
+timeout_minutes = 60
+permissions = { contents = "read" }
+env = { DEVELOPER_DIR = "/Applications/Xcode_26.1.app/Contents/Developer" }
+
+[[workflow.job.step]]
+uses = "checkout"
+
+[[workflow.job.step]]
+uses = "mise"
+with = { version = "2026.11.10", sha256 = "3f4ba9d21c6f2170048d0870fd98ab287e04730b76a6fc8e83964d59c80eb704", install_args = "bun" }
+
+[[workflow.job.step]]
+name = "Build Jackin Usage app"
+working_directory = "apps/jackin-usage-macos"
+run = "swift build"
+
+[[workflow.job.step]]
+name = "Test Jackin Usage app"
+working_directory = "apps/jackin-usage-macos"
+run = "swift test"
+
+[[workflow.job.step]]
+name = "Test macOS bundle script"
+if = "hashFiles('apps/jackin-usage-macos/scripts/bundle-app.test.ts') != ''"
+working_directory = "apps/jackin-usage-macos"
+run = "bun --no-env-file --config=/dev/null test scripts/bundle-app.test.ts"
+
+[[workflow.job.step]]
+name = "Bundle and smoke-test Jackin Usage app"
+if = "hashFiles('apps/jackin-usage-macos/scripts/bundle-app.ts') != ''"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --smoke"
+
+[[workflow.job.step]]
+uses = "upload-artifact"
+with = { name = "jackin-usage-app", path = "dist/jackin-usage-app.zip", if-no-files-found = "ignore" }
