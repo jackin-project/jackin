@@ -94,17 +94,24 @@ struct AccountDetailView: View {
         }
     }
 
+    private var detailLines: [String] {
+        guard let accountUUID else { return [] }
+        var lines = details.lines(for: accountUUID, in: usage)
+        if detailAttention?.note != .notice, let noticeLine = details.notice(for: accountUUID, in: usage) {
+            lines.append(noticeLine)
+        }
+        if let keyTypeLine = details.keyType(for: accountUUID, in: usage) {
+            lines.append(usage.scrub("Key type: \(keyTypeLine)"))
+        }
+        if let capLine = details.extraUsageCap(for: accountUUID, in: usage) {
+            lines.append(usage.scrub("Pay-as-you-go cap: \(capLine)"))
+        }
+        return lines
+    }
+
     @ViewBuilder
     private var detailsSection: some View {
-        let keyTypeLine = accountUUID.flatMap { details.keyType(for: $0, in: usage) }.map { usage.scrub("Key type: \($0)") }
-        let capLine = accountUUID.flatMap { details.extraUsageCap(for: $0, in: usage) }.map { usage.scrub("Pay-as-you-go cap: \($0)") }
-        let noticeLine = detailAttention?.note == .notice
-            ? nil
-            : accountUUID.flatMap { details.notice(for: $0, in: usage) }
-        let lines = (accountUUID.map { details.lines(for: $0, in: usage) } ?? [])
-            + (noticeLine.map { [$0] } ?? [])
-            + (keyTypeLine.map { [$0] } ?? [])
-            + (capLine.map { [$0] } ?? [])
+        let lines = detailLines
         switch accountUUID.flatMap({ details.status(for: $0) }) {
         case .loaded? where !lines.isEmpty:
             VStack(alignment: .leading, spacing: 0) {
