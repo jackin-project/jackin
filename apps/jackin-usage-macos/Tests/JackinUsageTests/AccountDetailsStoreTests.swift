@@ -827,4 +827,95 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertTrue(failedTexts.contains("Details"), "\(failedTexts)")
         XCTAssertTrue(failedTexts.contains("No Muse Code subscription on this account."), "\(failedTexts)")
     }
+
+    func testUnifiedNoticeMemberDoesNotMaskSubsequentFailedMemberInGroupedList() async throws {
+        useAccessibilityTree()
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-unified-notice-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let noticeID = UUID(uuidString: "80000001-0000-4000-8000-000000000001")!
+        let failedID = UUID(uuidString: "80000002-0000-4000-8000-000000000002")!
+
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "\(noticeID)", "provider": "grok", "label": "teamnotice" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(failedID)", "provider": "grok", "label": "brokenwork" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "network",
+                "message": "Network error",
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            }
+          ]
+        }
+        """
+
+        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
+        try Data(overviewJSON.utf8).write(to: overviewFile)
+
+        let executable = dir.appending(path: "jackin-unified", directoryHint: .notDirectory)
+        let script = """
+        #!/bin/sh
+        case "$1" in
+          --version) echo "jackin 0.1.0"; exit 0 ;;
+          usage) cat "\(overviewFile.path)"; exit 0 ;;
+        esac
+        exit 1
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let defaults = isolatedDefaults()
+        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
+        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
+        let source = ProcessUsageSource()
+        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
+        await container.syncAccounts()
+        await container.dataStore.refreshAll(force: true)
+        XCTAssertTrue(container.layout.setUnifiesAccounts(true, of: .grok))
+
+        let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
+        let view = WidgetGroupedListView(reorderLift: .constant(nil))
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+        let (window, host) = show(view)
+        defer { window.close() }
+
+        var warningButton: NSObject?
+        try await waitUntil {
+            warningButton = accessibilityNodes(in: host).first { node in
+                (node.value(forKey: "accessibilityRole") as? String) == NSAccessibility.Role.button.rawValue
+                    && (node.value(forKey: "accessibilityLabel") as? String) == "Network error"
+            }
+            return warningButton != nil
+        }
+
+        let button = try XCTUnwrap(warningButton)
+        XCTAssertEqual((button as AnyObject).accessibilityPerformPress?(), true)
+        XCTAssertEqual(container.popover.screen, .accounts)
+        XCTAssertEqual(container.popover.customizeProviderID, failedAccount.cardID)
+    }
 }
