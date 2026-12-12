@@ -107,6 +107,7 @@ pub struct SpendPriorityRow {
 pub(super) struct Candidate {
     pub(super) row: SpendPriorityRow,
     account_spans: Vec<Span>,
+    is_duplicate: bool,
     remaining: Remaining,
     at_risk_pct_per_hour: f64,
     pub(super) failed: bool,
@@ -794,6 +795,7 @@ fn build_candidate(
             steps: exported_steps,
         },
         account_spans,
+        is_duplicate: account.is_duplicate(),
         remaining,
         at_risk_pct_per_hour,
         failed,
@@ -2133,26 +2135,18 @@ fn narrow_lines(
         widths[index] -= removed;
         excess -= removed;
     }
-    let identity = cells
-        .into_iter()
-        .enumerate()
-        .zip(widths)
-        .map(|((index, cell), width)| {
-            if index == 1
-                && let Some((base, suffix)) = cell.rsplit_once(" #")
-                && suffix.len() == 8
-                && suffix.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                let tag = format!(" #{suffix}");
-                let tag_w = text::width(&tag);
-                if width > tag_w {
-                    return format!("{}{tag}", text::truncate(base, width - tag_w));
-                }
-            }
-            text::truncate(cell, width)
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let mut header = vec![
+        rank,
+        Span::plain(text::truncate(cells[0], widths[0])),
+        Span::plain(" · "),
+    ];
+    header.extend(render::truncate_account_spans(
+        candidate.account_spans.clone(),
+        candidate.is_duplicate,
+        widths[1],
+    ));
+    header.push(Span::plain(" · "));
+    header.push(Span::plain(text::truncate(cells[2], widths[2])));
     let deadline = Deadline::new(view, first);
     let indent = " ".repeat(indent_width);
     let mut timing = vec![
@@ -2169,10 +2163,7 @@ fn narrow_lines(
         format!("{}{}", route_plan_prefix(row.route), row.recommendation),
         row.recommendation_tone,
     );
-    let mut lines = vec![Line::of(render::truncate_spans(
-        vec![rank, Span::plain(identity)],
-        columns,
-    ))];
+    let mut lines = vec![Line::of(render::truncate_spans(header, columns))];
     if timing_width + text::width(" · ") + plan.width() <= columns {
         timing.push(Span::plain(" · "));
         timing.push(plan);
@@ -2233,7 +2224,11 @@ fn narrow_lines(
     lines
 }
 
-fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Line> {
+fn priority_table_rows(
+    view: &UsageView,
+    candidates: &[Candidate],
+    account_width: Option<usize>,
+) -> (Vec<RowKind>, usize) {
     let mut rows = Vec::new();
     let mut previous_rank = None;
     let mut spendable_min = 26;
@@ -2245,14 +2240,18 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
         previous_rank = Some(row.rank);
         for (index, step) in candidate.steps.iter().enumerate() {
             let identity = if index == 0 {
-                let mut account_cell = Cell::from_spans(candidate.account_spans.clone());
-                if candidate.account_spans.len() == 2 {
-                    account_cell = account_cell.shrink_at(0);
-                }
+                let account_spans = match account_width {
+                    Some(width) => render::truncate_account_spans(
+                        candidate.account_spans.clone(),
+                        candidate.is_duplicate,
+                        width,
+                    ),
+                    None => candidate.account_spans.clone(),
+                };
                 [
                     Cell::styled(row.rank.to_string(), Tone::Strong),
                     Cell::plain(&row.provider),
-                    account_cell,
+                    Cell::from_spans(account_spans),
                 ]
             } else {
                 [Cell::plain(""), Cell::plain(""), Cell::plain("")]
@@ -2297,77 +2296,85 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Ve
             ));
         }
     }
-    let account_floor = if candidates
-        .iter()
-        .any(|candidate| candidate.account_spans.len() > 1)
-    {
+    (rows, spendable_min)
+}
+
+fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Line> {
+    let (mut rows, spendable_min) = priority_table_rows(view, candidates, None);
+    let account_floor = if candidates.iter().any(|candidate| candidate.is_duplicate) {
         SHORT_ID + 3
     } else {
         HEADERS.map(text::width)[2]
     };
-    render::table_rich(HEADERS, ALIGNMENTS, &rows, |widths| {
-        let locked = usize::MAX;
-        let headers = HEADERS.map(text::width);
-        let acct_min = headers[2].max(account_floor);
-        for minimums in [
-            [
-                locked,
-                locked,
-                16.max(account_floor),
-                locked,
-                locked,
-                locked,
-                locked,
-            ],
-            [
-                locked,
-                13,
-                12.max(account_floor),
-                locked,
-                locked,
-                locked,
-                locked,
-            ],
-            [locked, locked, locked, locked, locked, locked, 22],
-            [
-                locked,
-                locked,
-                locked,
-                spendable_min,
-                locked,
-                locked,
-                locked,
-            ],
-            [
-                locked,
-                headers[1],
-                acct_min,
-                spendable_min,
-                locked,
-                locked,
-                headers[6],
-            ],
-            [
-                headers[0],
-                headers[1],
-                acct_min,
-                spendable_min,
-                headers[4],
-                headers[5],
-                headers[6],
-            ],
-            [
-                headers[0],
-                headers[1],
-                headers[2],
-                spendable_min,
-                headers[4],
-                headers[5],
-                headers[6],
-            ],
-            headers,
-        ] {
-            render::shrink_columns(widths, columns, minimums);
-        }
+    let mut widths = render::column_widths(HEADERS, &rows);
+    let initial_account_width = widths[2];
+    let locked = usize::MAX;
+    let headers = HEADERS.map(text::width);
+    let acct_min = headers[2].max(account_floor);
+    for minimums in [
+        [
+            locked,
+            locked,
+            16.max(account_floor),
+            locked,
+            locked,
+            locked,
+            locked,
+        ],
+        [
+            locked,
+            13,
+            12.max(account_floor),
+            locked,
+            locked,
+            locked,
+            locked,
+        ],
+        [locked, locked, locked, locked, locked, locked, 22],
+        [
+            locked,
+            locked,
+            locked,
+            spendable_min,
+            locked,
+            locked,
+            locked,
+        ],
+        [
+            locked,
+            headers[1],
+            acct_min,
+            spendable_min,
+            locked,
+            locked,
+            headers[6],
+        ],
+        [
+            headers[0],
+            headers[1],
+            acct_min,
+            spendable_min,
+            headers[4],
+            headers[5],
+            headers[6],
+        ],
+        [
+            headers[0],
+            headers[1],
+            headers[2],
+            spendable_min,
+            headers[4],
+            headers[5],
+            headers[6],
+        ],
+        headers,
+    ] {
+        render::shrink_columns(&mut widths, columns, minimums);
+    }
+    if widths[2] < initial_account_width {
+        (rows, _) = priority_table_rows(view, candidates, Some(widths[2]));
+    }
+    render::table_rich(HEADERS, ALIGNMENTS, &rows, |target| {
+        *target = widths;
     })
 }

@@ -767,6 +767,13 @@ fn missing_email_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
 }
 
 fn subject(group: &ProviderGroup, account: &AccountQuota, shorts: &[String]) -> String {
+    if shorts.is_empty() && !account.is_duplicate() {
+        return format!(
+            "{} · {}",
+            group.name,
+            text::account_identity_text(group, account)
+        );
+    }
     let base = if account.concealed {
         account.label.clone()
     } else {
@@ -830,7 +837,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
         Attention::NearLimit { accounts, meter } => {
             let (group, first) = view.account(*accounts.first()?)?;
             let found = first.meters().find(|candidate| &candidate.name == meter)?;
-            let shorts: Vec<String> = if first.is_duplicate() {
+            let shorts: Vec<String> = if first.is_duplicate() || accounts.len() > 1 {
                 accounts.iter().copied().map(short_id).collect()
             } else {
                 Vec::new()

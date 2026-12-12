@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use jackin::ExitClass;
-use jackin_core::Provider;
+use jackin_core::{Clock, Provider};
 use jackin_testkit::{Method, Route, TestResult, UsageServer, World, guard};
 use jackin_usage::accounts::{AccountRegistry, DATABASE_PATH};
 use serde_json::Value;
@@ -85,6 +85,67 @@ async fn connect_user_provider_requires_email_on_tty_and_rejects_non_tty() -> Te
         assert_eq!(row["email_source"], "user");
         assert_eq!(row["label"], "");
         assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn redeem_confirmation_prompt_displays_account_email_when_label_is_empty() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let root = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let mut db =
+            AccountRegistry::with_vault(&root.join(DATABASE_PATH), Arc::clone(&cli.usage_vault))?;
+        let email = jackin_usage::accounts::Email::parse("redeem@example.com").ok_or("email")?;
+        let now = world.clock.now().0;
+        let snapshot = serde_json::json!({
+            "resets": [
+                {
+                    "id": "grant-1",
+                    "kind": "weekly",
+                    "usable": true,
+                    "expiresAt": now + 86_400,
+                    "remaining": 1
+                }
+            ]
+        });
+        let id = db.add_with_snapshot(
+            &jackin_core::CriticalWrite::begin(),
+            jackin_usage::accounts::UsageProvider::Claude,
+            Some((&email, jackin_usage::accounts::EmailSource::Provider)),
+            "",
+            &jackin_usage::accounts::CandidateIdentity::OAuth(Some("org-redeem".to_owned())),
+            &jackin_core::SecretBytes::new(b"{}".to_vec()),
+            (now, &snapshot),
+        )?;
+        drop(db);
+
+        let terminal = ScriptedTerminal::new(vec![Step::Line(String::new())])?
+            .0
+            .sized(120)?;
+        let ran = cli
+            .command(&["usage", "redeem", &id.to_string(), "1"])
+            .terminal(terminal)
+            .run()
+            .await?;
+        assert_ne!(ran.exit, ExitClass::Ok);
+        assert!(
+            ran.stderr.contains(&format!("redeem@example.com ({id})")),
+            "stderr:\n{}",
+            ran.stderr
+        );
+        assert!(
+            !ran.stderr.starts_with(&format!(" ({id})"))
+                && !ran.stderr.contains(&format!("\n ({id})")),
+            "stderr:\n{}",
+            ran.stderr
+        );
         Ok(())
     })
     .await

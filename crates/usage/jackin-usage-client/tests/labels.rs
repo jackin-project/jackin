@@ -158,3 +158,31 @@ fn email_account_with_empty_nickname_decodes_empty_label_and_displays_email()
     assert_eq!(codex.display_name(), "user1@example.com");
     Ok(())
 }
+
+#[test]
+fn email_decoding_rejects_invisible_and_separator_characters()
+-> Result<(), Box<dyn std::error::Error>> {
+    for bad in [
+        "a\u{200b}b@example.com",
+        "a\u{200d}b@example.com",
+        "a\u{202e}b@example.com",
+        "a\u{2028}b@example.com",
+        "a\u{00a0}b@example.com",
+        "a\u{3164}b@example.com",
+    ] {
+        let encoded = serde_json::Value::String(bad.to_owned()).to_string();
+        let document = USAGE.replacen(
+            "\"email\": \"user1@example.com\"",
+            &format!("\"email\": {encoded}"),
+            1,
+        );
+        assert!(
+            matches!(
+                decode_snapshot(document.as_bytes()),
+                Err(ClientError::InvalidDocument { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+    Ok(())
+}

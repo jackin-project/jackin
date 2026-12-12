@@ -1111,14 +1111,21 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
 
 #[test]
 fn email_precedence_and_nickname_sanitization() -> Result<()> {
-    assert!(matches!(
-        "".parse::<Email>(),
-        Err(ConnectionError::InvalidEmail)
-    ));
-    assert!(matches!(
-        "not-an-email".parse::<Email>(),
-        Err(ConnectionError::InvalidEmail)
-    ));
+    for invalid in [
+        "",
+        "not-an-email",
+        "a\u{200b}b@example.com",
+        "a\u{200d}b@example.com",
+        "a\u{202e}b@example.com",
+        "a\u{2028}b@example.com",
+        "a\u{00a0}b@example.com",
+        "a\u{3164}b@example.com",
+    ] {
+        assert!(
+            matches!(invalid.parse::<Email>(), Err(ConnectionError::InvalidEmail)),
+            "{invalid:?}"
+        );
+    }
     assert!(Email::parse("  User@Example.COM ").is_some());
 
     let dir = tempfile::tempdir()?;
@@ -1211,11 +1218,34 @@ fn email_precedence_and_nickname_sanitization() -> Result<()> {
         &w,
         UsageProvider::Kimi,
         None,
-        "Kimi Code",
+        "CustomBeforeReset",
         &CandidateIdentity::OAuth(Some("kimi-user-placeholder".to_owned())),
         &bytes("{}"),
     )?;
     reg.rename(kimi_placeholder_id, "Kimi Code")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_placeholder_id)
+            .ok_or("missing renamed kimi row")?
+            .label,
+        ""
+    );
+    reg.rename(kimi_placeholder_id, "no email")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_placeholder_id)
+            .ok_or("missing no-email kimi row")?
+            .label,
+        ""
+    );
+    let raw = rusqlite::Connection::open(&path)?;
+    raw.execute(
+        "UPDATE accounts SET label='Kimi Code' WHERE id=?1",
+        [kimi_placeholder_id.to_string()],
+    )?;
+    drop(raw);
     let placeholder_email: Email = "kimi-placeholder@example.com".parse()?;
     reg.set_user_email(kimi_placeholder_id, &placeholder_email)?;
     let placeholder_row = reg
@@ -1243,6 +1273,15 @@ fn email_precedence_and_nickname_sanitization() -> Result<()> {
         .ok_or("missing kimi custom row")?;
     assert_eq!(custom_row.email.as_ref(), Some(&custom_email));
     assert_eq!(custom_row.label, "My Custom Kimi");
+    reg.rename(kimi_custom_id, "KIMI-CUSTOM@EXAMPLE.COM")?;
+    assert_eq!(
+        reg.list()?
+            .into_iter()
+            .find(|row| row.id == kimi_custom_id)
+            .ok_or("missing cleared custom kimi row")?
+            .label,
+        ""
+    );
     Ok(())
 }
 

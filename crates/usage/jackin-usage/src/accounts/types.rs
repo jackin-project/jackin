@@ -23,7 +23,7 @@ impl Email {
         let trimmed = value.trim();
         if trimmed.is_empty()
             || trimmed.len() > 320
-            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+            || trimmed.chars().any(jackin_core::is_invisible_or_separator)
         {
             return None;
         }

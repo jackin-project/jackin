@@ -642,3 +642,135 @@ fn openrouter_single_key_limit_subrows_do_not_truncate_at_wide_width() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn balances_table_and_card_preserve_duplicate_short_id_across_approx_modes() -> Result<()> {
+    use std::collections::BTreeMap;
+
+    use jackin_usage::accounts::{
+        AccountPreferences, ConnectedAccount, Email, EmailSource, SnapshotBundle,
+    };
+    use jackin_usage::view::build_from_bundle;
+    use serde_json::json;
+
+    let alpha_id = Uuid::from_u128(0x1111_0001_0000_4000_8000_0000_0000_0001);
+    let beta_a_id = Uuid::from_u128(0x2222_0001_0000_4000_8000_0000_0000_0002);
+    let beta_b_id = Uuid::from_u128(0x3333_0002_0000_4000_8000_0000_0000_0003);
+
+    let alpha_email =
+        Email::parse("alpha-very-long-balance-account-name@example.com").ok_or("alpha email")?;
+    let beta_email =
+        Email::parse("beta-very-long-balance-account-name@example.com").ok_or("beta email")?;
+
+    let mut identities = BTreeMap::new();
+    identities.insert(alpha_id, "org-alpha".to_owned());
+    identities.insert(beta_a_id, "org-beta-dup".to_owned());
+    identities.insert(beta_b_id, "org-beta-dup".to_owned());
+
+    let make_bundle = |currency: &str, approx_usd: Option<f64>| {
+        let mut resource = json!({
+            "kind": "balance",
+            "label": "PrepaidLongWalletNameForTableShrink",
+            "available": 123.45,
+            "unit": currency,
+            "expiresAt": NOW.0 + 5 * 86_400,
+        });
+        if let Some(approx) = approx_usd {
+            resource["approxUsd"] = json!(approx);
+        }
+        let snap = json!({ "resources": { "prepaid": resource } });
+        let row = |id, email: &Email, label: &str, position| {
+            (
+                (
+                    ConnectedAccount {
+                        id,
+                        provider: UsageProvider::OpenRouter,
+                        email: Some(email.clone()),
+                        email_source: Some(EmailSource::Provider),
+                        label: label.to_owned(),
+                        position,
+                        preferences: AccountPreferences::default(),
+                        acquisition: AcquisitionMode::PolledApi,
+                    },
+                    Some(NOW.0 - 60),
+                    Some(snap.clone()),
+                ),
+                None,
+            )
+        };
+        SnapshotBundle {
+            identities: identities.clone(),
+            entries: vec![
+                row(alpha_id, &alpha_email, "Alpha", 0),
+                row(beta_a_id, &beta_email, "Beta", 1),
+                row(beta_b_id, &beta_email, "Beta", 2),
+            ],
+            ..SnapshotBundle::default()
+        }
+    };
+
+    let beta_a_short = jackin_usage::view::short_id(beta_a_id);
+    let beta_b_short = jackin_usage::view::short_id(beta_b_id);
+
+    for (currency, approx) in [("usd", None), ("cny", Some(17.5))] {
+        let bundle = make_bundle(currency, approx);
+        let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+
+        let table = render::plain(&balances_lines(&view, &Ctx::new(120)));
+        assert!(
+            table.contains('┌'),
+            "expected Balances table for {currency}:\n{table}"
+        );
+        let alpha_row = table
+            .lines()
+            .find(|line| line.contains("alpha-very-long-balance"))
+            .ok_or("missing alpha balance row")?;
+        let alpha_account = alpha_row.split('│').nth(2).unwrap_or("").trim();
+        assert!(
+            !alpha_account.contains("… · Alpha"),
+            "expected email ahead of nickname in Balances Account `{alpha_account}`:\n{table}"
+        );
+        let beta_row = table
+            .lines()
+            .find(|line| line.contains("beta-very-long-balance"))
+            .ok_or("missing beta balance row")?;
+        let beta_account = beta_row.split('│').nth(2).unwrap_or("").trim();
+        assert!(
+            beta_account.ends_with(&format!("#{beta_a_short}"))
+                || beta_account.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved in Balances Account `{beta_account}`:\n{table}"
+        );
+
+        let narrow_report = render::plain(&report(&view, &Ctx::new(50), Report::Usage));
+        let balances_section = narrow_report
+            .split("Balances (")
+            .nth(1)
+            .ok_or("missing narrow Balances section")?;
+        let alpha_card = balances_section
+            .lines()
+            .find(|line| line.contains("alpha-very-long-balance"))
+            .ok_or("missing alpha card header")?;
+        assert!(
+            !alpha_card.contains("… · Alpha"),
+            "expected email ahead of nickname in narrow card `{alpha_card}`:\n{balances_section}"
+        );
+        assert!(
+            alpha_card.ends_with("1m ago"),
+            "expected timestamp preserved on alpha card `{alpha_card}`:\n{balances_section}"
+        );
+        let beta_card = balances_section
+            .lines()
+            .find(|line| line.contains("beta-very-long-balance"))
+            .ok_or("missing beta card header")?;
+        assert!(
+            beta_card.contains(&format!("#{beta_a_short}"))
+                || beta_card.contains(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved in narrow card `{beta_card}`:\n{balances_section}"
+        );
+        assert!(
+            beta_card.ends_with("1m ago"),
+            "expected timestamp preserved on beta card `{beta_card}`:\n{balances_section}"
+        );
+    }
+    Ok(())
+}

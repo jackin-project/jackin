@@ -1276,7 +1276,7 @@ async fn redeem(app: &mut App, id: Uuid, index: usize) -> Result<(), CommandErro
     let terminal = app.terminal.as_mut().ok_or(CommandError::NoTerminal)?;
     app.io.ask(&format!(
         "{} ({}) — {} Type RESET to confirm: ",
-        TerminalText::sanitize(account.label.as_bytes()),
+        TerminalText::sanitize(account.display_name().as_bytes()),
         id,
         selection.description()
     ));

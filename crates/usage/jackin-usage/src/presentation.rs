@@ -255,13 +255,20 @@ pub fn bare_label(name: String, account: &ConnectedAccount) -> String {
     .flatten()
     .find_map(|prefix| name.strip_prefix(prefix))
     .unwrap_or(&name);
-    let email_prefix = format!(
-        "{} · ",
-        account
+    let email_or_none = account
+        .email
+        .as_ref()
+        .map_or("no email", crate::accounts::Email::as_str);
+    let trimmed = without_provider.trim();
+    if trimmed.eq_ignore_ascii_case("no email")
+        || account
             .email
             .as_ref()
-            .map_or("no email", crate::accounts::Email::as_str)
-    );
+            .is_some_and(|email| trimmed.eq_ignore_ascii_case(email.as_str()))
+    {
+        return String::new();
+    }
+    let email_prefix = format!("{email_or_none} · ");
     without_provider
         .strip_prefix(&email_prefix)
         .unwrap_or(without_provider)

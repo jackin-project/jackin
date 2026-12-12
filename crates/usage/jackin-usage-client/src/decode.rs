@@ -85,7 +85,7 @@ fn parse_email(raw: &str) -> Decoded<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 320
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed.chars().any(crate::label::is_invisible_or_separator)
     {
         return Err(invalid(format!("invalid account email {raw:?}")));
     }

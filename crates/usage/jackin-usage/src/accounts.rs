@@ -711,9 +711,21 @@ impl AccountRegistry {
     }
 
     pub fn rename(&self, id: Uuid, label: &str) -> Result<(), ConnectionError> {
+        let row: Option<(String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT provider, email FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (provider_str, email_raw) = row.ok_or(ConnectionError::Changed)?;
+        let provider: UsageProvider = provider_str.parse()?;
+        let email = email_raw.as_deref().and_then(Email::parse);
+        let next_label = sanitize_label(provider, label, email.as_ref());
         changed(self.db.execute(
             "UPDATE accounts SET label=?1 WHERE id=?2",
-            params![label.trim(), id.to_string()],
+            params![next_label, id.to_string()],
         )?)
     }
 
@@ -1143,7 +1155,8 @@ fn reject_cross_kind(
 
 fn sanitize_label<'a>(provider: UsageProvider, label: &'a str, email: Option<&Email>) -> &'a str {
     let trimmed = label.trim();
-    if provider.is_generic_placeholder_label(trimmed)
+    if trimmed.eq_ignore_ascii_case("no email")
+        || provider.is_generic_placeholder_label(trimmed)
         || email.is_some_and(|email| trimmed.eq_ignore_ascii_case(email.as_str()))
     {
         ""

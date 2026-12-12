@@ -3130,3 +3130,111 @@ fn spend_priority_checks_capped_credit_burn_deadline_against_exhausted_blockers(
     assert_eq!(row.steps[2].deadline_at, at(3 * DAY));
     assert_eq!(row.steps[2].recommendation, "3. Burn weekly next");
 }
+
+#[test]
+fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplicate_short_id()
+-> Result<()> {
+    use std::collections::BTreeMap;
+
+    use jackin_usage::accounts::{Email, EmailSource};
+
+    let alpha_id = Uuid::from_u128(0x1111_0001_0000_4000_8000_0000_0000_0001);
+    let beta_a_id = Uuid::from_u128(0x2222_0001_0000_4000_8000_0000_0000_0002);
+    let beta_b_id = Uuid::from_u128(0x3333_0002_0000_4000_8000_0000_0000_0003);
+
+    let alpha_email =
+        Email::parse("alpha-long-address-one-two@example.com").ok_or("alpha email")?;
+    let beta_email = Email::parse("beta-long-address@example.com").ok_or("beta email")?;
+
+    let mut identities = BTreeMap::new();
+    identities.insert(alpha_id, "org-alpha".to_owned());
+    identities.insert(beta_a_id, "org-beta-dup".to_owned());
+    identities.insert(beta_b_id, "org-beta-dup".to_owned());
+
+    let entry = |id, email: &Email, label: &str, position| {
+        (
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Claude,
+                    email: Some(email.clone()),
+                    email_source: Some(EmailSource::Provider),
+                    label: label.to_owned(),
+                    position,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({
+                    "resources": {
+                        "weekly": {
+                            "kind": "consumption",
+                            "unit": "percent",
+                            "used": 45.0,
+                            "limit": 100.0,
+                            "resets_at": NOW.0 + 3 * DAY,
+                        }
+                    }
+                })),
+            ),
+            None,
+        )
+    };
+
+    let bundle = SnapshotBundle {
+        identities,
+        entries: vec![
+            entry(alpha_id, &alpha_email, "Nick #1234abcd", 0),
+            entry(beta_a_id, &beta_email, "Beta", 1),
+            entry(beta_b_id, &beta_email, "Beta", 2),
+        ],
+        ..SnapshotBundle::default()
+    };
+
+    let built = build_from_bundle(&bundle, &ViewFilter::default(), NOW, OFFSET);
+    let beta_a_short = jackin_usage::view::short_id(beta_a_id);
+    let beta_b_short = jackin_usage::view::short_id(beta_b_id);
+
+    let table = render::plain(&spend_priority_lines(&built, &Ctx::new(120)));
+    assert!(table.contains('┌'), "expected 120-col table:\n{table}");
+    assert!(
+        !table.contains("#1234abcd"),
+        "non-duplicate #1234abcd suffix must not be artificially preserved:\n{table}"
+    );
+    assert!(
+        table.contains("alpha-long-address-one-two"),
+        "expected leading email on alpha row:\n{table}"
+    );
+    let beta_rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.contains("beta-long-address"))
+        .collect();
+    assert!(!beta_rows.is_empty(), "{table}");
+    for row in beta_rows {
+        let account_cell = row.split('│').nth(3).unwrap_or("").trim();
+        assert!(
+            account_cell.ends_with(&format!("#{beta_a_short}"))
+                || account_cell.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved in priority Account cell `{account_cell}`:\n{row}"
+        );
+    }
+
+    let narrow = render::plain(&spend_priority_lines(&built, &Ctx::new(55)));
+    assert!(
+        !narrow.contains("#1234abcd"),
+        "non-duplicate #1234abcd suffix must truncate in narrow priority view:\n{narrow}"
+    );
+    let beta_narrow: Vec<&str> = narrow
+        .lines()
+        .filter(|line| line.contains("beta-long-"))
+        .collect();
+    assert_eq!(beta_narrow.len(), 1, "{narrow}");
+    for line in beta_narrow {
+        assert!(
+            line.contains(&format!("#{beta_a_short}"))
+                || line.contains(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved in narrow priority header `{line}`:\n{narrow}"
+        );
+    }
+    Ok(())
+}
