@@ -4,9 +4,26 @@
 import Foundation
 
 protocol UsageSource: Sendable {
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async
     func accounts(using connection: ValidatedJackinConnection) async -> [Account]
     func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor]
     func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure>
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection, force: Bool) async -> Result<ProviderSnapshot, RefreshFailure>
+    func spendFirst(using connection: ValidatedJackinConnection) async -> SpendFirst?
+    func accountHealth(using connection: ValidatedJackinConnection) async -> [String: AccountHealth]?
+}
+
+extension UsageSource {
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
+        _ = connection
+        _ = force
+    }
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection, force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
+        _ = force
+        return await snapshot(for: account, using: connection)
+    }
+    func spendFirst(using _: ValidatedJackinConnection) async -> SpendFirst? { nil }
+    func accountHealth(using _: ValidatedJackinConnection) async -> [String: AccountHealth]? { nil }
 }
 
 struct EmptyUsageSource: UsageSource {
@@ -23,6 +40,16 @@ protocol ProviderRuntime: AnyObject {
     var widgetDescriptors: [WidgetDescriptor] { get }
 
     func refresh() async -> Result<ProviderSnapshot, RefreshFailure>
+    func refresh(force: Bool) async -> Result<ProviderSnapshot, RefreshFailure>
+    func accountHealth() async -> AccountHealth?
+}
+
+extension ProviderRuntime {
+    func refresh(force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
+        _ = force
+        return await refresh()
+    }
+    func accountHealth() async -> AccountHealth? { nil }
 }
 
 @MainActor
@@ -32,6 +59,7 @@ final class SourceRuntime: ProviderRuntime {
     let account: Account
     private let source: any UsageSource
     private let connection: CurrentJackinConnection
+    private var lastHealth: AccountHealth?
 
     init(account: Account, descriptors: [WidgetDescriptor], source: any UsageSource, connection: @escaping CurrentJackinConnection) {
         self.provider = account.provider
@@ -42,11 +70,20 @@ final class SourceRuntime: ProviderRuntime {
     }
 
     func refresh() async -> Result<ProviderSnapshot, RefreshFailure> {
+        await refresh(force: false)
+    }
+
+    func refresh(force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
         switch connection() {
         case .success(let connection):
-            await source.snapshot(for: account, using: connection)
+            let result = await source.snapshot(for: account, using: connection, force: force)
+            lastHealth = await source.accountHealth(using: connection)?[account.cardID]
+            return result
         case .failure(let failure):
-            .failure(RefreshFailure(message: failure.message, logMessage: "jackin settings are invalid"))
+            lastHealth = nil
+            return .failure(RefreshFailure(message: failure.message, logMessage: "jackin settings are invalid"))
         }
     }
+
+    func accountHealth() async -> AccountHealth? { lastHealth }
 }

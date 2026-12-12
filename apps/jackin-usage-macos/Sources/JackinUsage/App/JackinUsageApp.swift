@@ -14,20 +14,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let makeScripts: @MainActor () -> any TerminalScriptProviding
     private let makeDetails: @MainActor () -> any AccountDetailsProviding
+    private let makeConnection: @MainActor () -> any JackinConnectionProviding
 
     init(
         makeSource: @escaping @MainActor () -> any UsageSource,
         makeScripts: @escaping @MainActor () -> any TerminalScriptProviding = { NoTerminalScripts() },
-        makeDetails: @escaping @MainActor () -> any AccountDetailsProviding = { NoAccountDetails() }
+        makeDetails: @escaping @MainActor () -> any AccountDetailsProviding = { NoAccountDetails() },
+        makeConnection: @escaping @MainActor () -> any JackinConnectionProviding = { NoJackinConnection() }
     ) {
         self.makeSource = makeSource
         self.makeScripts = makeScripts
         self.makeDetails = makeDetails
+        self.makeConnection = makeConnection
         super.init()
     }
 
     public override convenience init() {
-        self.init(makeSource: { EmptyUsageSource() })
+        let live = ProcessUsageSource()
+        self.init(
+            makeSource: { live },
+            makeDetails: { live },
+            makeConnection: { live }
+        )
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
@@ -50,12 +58,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.disableRelaunchOnLogin()
         AppearanceSetting.applyCurrent()
-        let container = AppContainer(source: makeSource(), scripts: makeScripts(), detailsSource: makeDetails())
+        let container = AppContainer(
+            source: makeSource(),
+            scripts: makeScripts(),
+            detailsSource: makeDetails(),
+            connection: makeConnection()
+        )
         self.container = container
         container.terminalRunner.sweep()
         container.startRefreshing()
         statusItemController = StatusItemController(container: container)
         let launchDurationMS = Int((ProcessInfo.processInfo.systemUptime - processStartedAt) * 1_000)
         AppLog.info(.lifecycle, "launch to status item ready: \(launchDurationMS) ms")
+    }
+
+    public func applicationShouldHandleReopen(_ _: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        statusItemController?.presentPanel()
+        return true
     }
 }

@@ -260,6 +260,12 @@ final class StatusItemController: NSObject {
         }
     }
 
+    func presentPanel() {
+        if !panel.isVisible {
+            showPanel()
+        }
+    }
+
     func togglePopover() {
         if panel.isVisible {
             hidePanel()

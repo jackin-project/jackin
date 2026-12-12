@@ -91,7 +91,10 @@ final class AppContainer {
         guard !isRefreshingNow else { return }
         isRefreshingNow = true
         defer { isRefreshingNow = false }
-        await syncAccounts()
+        if case .success(let validated) = jackin.validated {
+            await source.beginRefresh(using: validated, force: true)
+        }
+        await syncAccounts(refreshAdded: false)
         await dataStore.refreshAll(force: true)
     }
 
@@ -130,7 +133,10 @@ final class AppContainer {
 
     private func refreshPass() async {
         await connection.refresh(with: jackin.connection)
-        await syncAccounts()
+        if case .success(let validated) = jackin.validated {
+            await source.beginRefresh(using: validated, force: false)
+        }
+        await syncAccounts(refreshAdded: false)
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
@@ -145,19 +151,21 @@ final class AppContainer {
         )
     }
 
-    func syncAccounts() async {
+    func syncAccounts(refreshAdded: Bool = true) async {
         let previous = syncTail
         let pass = Task { [self] in
             await previous?.value
-            await applyAccounts()
+            await applyAccounts(refreshAdded: refreshAdded)
         }
         syncTail = pass
         await pass.value
     }
 
-    private func applyAccounts() async {
+    private func applyAccounts(refreshAdded: Bool) async {
         guard case .success(let validated) = jackin.validated else { return }
         let current = await source.accounts(using: validated)
+        let spendFirst = await source.spendFirst(using: validated)
+        let health = await source.accountHealth(using: validated)
         var next: [SourceRuntime] = []
         for account in current {
             let descriptors = await source.descriptors(for: account, using: validated)
@@ -170,7 +178,11 @@ final class AppContainer {
         }
         let previous = dataStore.providersByID
         let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
-        guard !unchanged || current != accounts else { return }
+        guard !unchanged || current != accounts else {
+            dataStore.spendFirst = spendFirst ?? .empty
+            if let health { dataStore.accountHealth = health }
+            return
+        }
         accounts = current
         AppLog.conceal(labels: current.map(\.label))
         details.prune(keeping: Set(current.map(\.id)))
@@ -181,8 +193,13 @@ final class AppContainer {
             popover.customizeProviderID = nil
         }
         dataStore.apply(providers: next, registry: registry)
-        for runtime in next where previous[runtime.provider.id] !== runtime {
-            Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
+        dataStore.spendFirst = spendFirst ?? .empty
+        if let health { dataStore.accountHealth = health }
+        if refreshAdded {
+            let addedIDs = next.filter { previous[$0.provider.id] !== $0 }.map(\.provider.id)
+            if !addedIDs.isEmpty {
+                Task { await dataStore.refresh(providerIDs: addedIDs, force: true) }
+            }
         }
     }
 }
