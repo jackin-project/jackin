@@ -324,7 +324,7 @@ fn reconcile(tx: &Connection, hub: Uuid, listing: &Listing) -> Result<(), Connec
             let label = if let Some(email) = email_value {
                 [&entry.account, &entry.label, &entry.name]
                     .into_iter()
-                    .filter_map(|t| t.as_deref())
+                    .filter_map(Option::as_deref)
                     .map(str::trim)
                     .find(|s| {
                         !s.is_empty()
@@ -335,7 +335,7 @@ fn reconcile(tx: &Connection, hub: Uuid, listing: &Listing) -> Result<(), Connec
             } else {
                 [&entry.email, &entry.account, &entry.label, &entry.name]
                     .into_iter()
-                    .filter_map(|t| t.as_deref())
+                    .filter_map(Option::as_deref)
                     .map(str::trim)
                     .find(|s| !s.is_empty())
                     .unwrap_or(login)
