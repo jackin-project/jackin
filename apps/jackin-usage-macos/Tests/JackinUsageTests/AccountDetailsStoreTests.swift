@@ -381,12 +381,6 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
     }
 
     func testNoticeAccountsSurfaceInformationalNoticeWithoutRetryAcrossDashboardAndAccountDetails() async throws {
-        useAccessibilityTree()
-
-        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-notice-test-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-
         let grokID = "50000001-0000-4000-8000-000000000001"
         let museID = "50000002-0000-4000-8000-000000000002"
         let opencodeID = "50000003-0000-4000-8000-000000000003"
@@ -531,40 +525,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
-        let detailsFile = dir.appending(path: "details.json", directoryHint: .notDirectory)
-        try Data(overviewJSON.utf8).write(to: overviewFile)
-        try Data(detailsJSON.utf8).write(to: detailsFile)
-
-        let executable = dir.appending(path: "jackin-notice", directoryHint: .notDirectory)
-        let script = """
-        #!/bin/sh
-        case "$1" in
-          --version)
-            echo "jackin 0.1.0"
-            exit 0
-            ;;
-          usage)
-            if [ "$2" = "details" ]; then
-              cat "\(detailsFile.path)"
-            else
-              cat "\(overviewFile.path)"
-            fi
-            exit 0
-            ;;
-        esac
-        exit 1
-        """
-        try Data(script.utf8).write(to: executable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-
-        let defaults = isolatedDefaults()
-        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
-        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
-        let source = ProcessUsageSource()
-        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
-        await container.syncAccounts()
-        await container.dataStore.refreshAll(force: true)
+        let container = try await makeFixtureContainer(prefix: "jackin-notice", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
 
         let grok = try XCTUnwrap(container.accounts.first { $0.kind == .grok })
         let muse = try XCTUnwrap(container.accounts.first { $0.kind == .muse })
@@ -586,24 +547,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertEqual(noticesOnlyBoard.summary, .noReportedLimits)
         XCTAssertTrue(noticesOnlyBoard.needsAttention.isEmpty)
 
-        func detailAccessibilityTexts(for account: Account) async throws -> [String] {
-            let view = AccountDetailView(
-                providerID: account.cardID,
-                reorderLift: .constant(nil),
-                frameStore: ReorderFrameStore()
-            )
-            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
-            .jackinUsageEnvironment(container)
-            let (window, host) = show(view)
-            defer { window.close() }
-            try await waitUntil { container.details.status(for: account.id) == .loaded }
-            return accessibilityNodes(in: host).compactMap { node in
-                node.value(forKey: "accessibilityValue") as? String
-                    ?? node.value(forKey: "accessibilityLabel") as? String
-            }
-        }
-
-        let grokTexts = try await detailAccessibilityTexts(for: grok)
+        let grokTexts = try await detailAccessibilityTexts(in: container, for: grok)
         XCTAssertEqual(
             container.details.lines(for: grok.id, in: container.dataStore.concealed),
             ["Plan · Team"]
@@ -617,19 +561,19 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertTrue(grokTexts.contains("Grok team accounts have no personal quota for Grok Team Secret."), "\(grokTexts)")
         XCTAssertFalse(grokTexts.contains("Retry"), "\(grokTexts)")
 
-        let museTexts = try await detailAccessibilityTexts(for: muse)
+        let museTexts = try await detailAccessibilityTexts(in: container, for: muse)
         XCTAssertTrue(container.details.lines(for: muse.id, in: container.dataStore.concealed).isEmpty)
         XCTAssertTrue(museTexts.contains("No Muse Code subscription on this account."), "\(museTexts)")
         XCTAssertFalse(museTexts.contains("Details"), "\(museTexts)")
         XCTAssertFalse(museTexts.contains("Retry"), "\(museTexts)")
 
-        let opencodeTexts = try await detailAccessibilityTexts(for: opencode)
+        let opencodeTexts = try await detailAccessibilityTexts(in: container, for: opencode)
         XCTAssertTrue(container.details.lines(for: opencode.id, in: container.dataStore.concealed).isEmpty)
         XCTAssertTrue(opencodeTexts.contains("No OpenCode Go subscription on this account."), "\(opencodeTexts)")
         XCTAssertFalse(opencodeTexts.contains("Details"), "\(opencodeTexts)")
         XCTAssertFalse(opencodeTexts.contains("Retry"), "\(opencodeTexts)")
 
-        let zaiTexts = try await detailAccessibilityTexts(for: zai)
+        let zaiTexts = try await detailAccessibilityTexts(in: container, for: zai)
         XCTAssertTrue(zaiTexts.contains("no active GLM Coding Plan"), "\(zaiTexts)")
         XCTAssertTrue(zaiTexts.contains("Retry"), "\(zaiTexts)")
 
@@ -652,7 +596,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         let maskedBoard = container.dataStore.concealed.priorityBoard(in: container.layout.displayGroups, now: Date(timeIntervalSince1970: 1_797_041_087))
         let maskedGrokNote = try XCTUnwrap(maskedBoard.notes.first { $0.provider.id == grok.cardID })
         XCTAssertEqual(maskedGrokNote.attention.lines(now: Date(timeIntervalSince1970: 1_797_041_087)), [maskedNotice])
-        let maskedTexts = try await detailAccessibilityTexts(for: grok)
+        let maskedTexts = try await detailAccessibilityTexts(in: container, for: grok)
         XCTAssertTrue(maskedTexts.contains(maskedNotice), "\(maskedTexts)")
         XCTAssertFalse(maskedTexts.contains { $0.contains("Grok Team Secret") }, "\(maskedTexts)")
 
@@ -671,12 +615,6 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
     }
 
     func testAccountDetailViewFallsBackToDetailsNoticeWhenHealthMissingAndShowsCachedNoticeAlongsideFailure() async throws {
-        useAccessibilityTree()
-
-        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-detail-branches-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-
         let fallbackID = UUID(uuidString: "70000001-0000-4000-8000-000000000001")!
         let failedID = UUID(uuidString: "70000002-0000-4000-8000-000000000002")!
 
@@ -755,71 +693,20 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
-        let detailsFile = dir.appending(path: "details.json", directoryHint: .notDirectory)
-        try Data(overviewJSON.utf8).write(to: overviewFile)
-        try Data(detailsJSON.utf8).write(to: detailsFile)
-
-        let executable = dir.appending(path: "jackin-branches", directoryHint: .notDirectory)
-        let script = """
-        #!/bin/sh
-        case "$1" in
-          --version) echo "jackin 0.1.0"; exit 0 ;;
-          usage)
-            if [ "$2" = "details" ]; then cat "\(detailsFile.path)"
-            else cat "\(overviewFile.path)"
-            fi
-            exit 0
-            ;;
-        esac
-        exit 1
-        """
-        try Data(script.utf8).write(to: executable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-
-        let defaults = isolatedDefaults()
-        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
-        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
-        let source = ProcessUsageSource()
-        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
-        await container.syncAccounts()
-        await container.dataStore.refreshAll(force: true)
+        let container = try await makeFixtureContainer(prefix: "jackin-branches", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
 
         let fallbackAccount = try XCTUnwrap(container.accounts.first { $0.id == fallbackID })
         let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
         XCTAssertNil(container.dataStore.concealed.health(for: fallbackAccount.cardID).flatMap { AccountAttention.make($0, now: Date()) })
 
-        func detailTexts(for account: Account, matching ready: @escaping ([String]) -> Bool) async throws -> [String] {
-            let view = AccountDetailView(
-                providerID: account.cardID,
-                reorderLift: .constant(nil),
-                frameStore: ReorderFrameStore()
-            )
-            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
-            .jackinUsageEnvironment(container)
-            let (window, host) = show(view)
-            defer { window.close() }
-            var captured: [String] = []
-            try await waitUntil {
-                guard container.details.status(for: account.id) == .loaded else { return false }
-                let texts = accessibilityNodes(in: host).compactMap {
-                    $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
-                }
-                guard ready(texts) else { return false }
-                captured = texts
-                return true
-            }
-            return captured
-        }
-
-        let fallbackTexts = try await detailTexts(for: fallbackAccount) {
+        let fallbackTexts = try await detailAccessibilityTexts(in: container, for: fallbackAccount) {
             $0.contains("Grok team accounts have no personal quota.")
         }
         XCTAssertTrue(fallbackTexts.contains("Grok team accounts have no personal quota."), "\(fallbackTexts)")
         XCTAssertFalse(fallbackTexts.contains("Details"), "\(fallbackTexts)")
         XCTAssertFalse(fallbackTexts.contains("Retry"), "\(fallbackTexts)")
 
-        let failedTexts = try await detailTexts(for: failedAccount) {
+        let failedTexts = try await detailAccessibilityTexts(in: container, for: failedAccount) {
             $0.contains("Network error") && $0.contains("No Muse Code subscription on this account.")
         }
         XCTAssertTrue(failedTexts.contains("Network error"), "\(failedTexts)")
@@ -829,12 +716,6 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
     }
 
     func testUnifiedNoticeMemberDoesNotMaskSubsequentFailedMemberInGroupedList() async throws {
-        useAccessibilityTree()
-
-        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-unified-notice-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-
         let noticeID = UUID(uuidString: "80000001-0000-4000-8000-000000000001")!
         let failedID = UUID(uuidString: "80000002-0000-4000-8000-000000000002")!
 
@@ -873,28 +754,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
-        try Data(overviewJSON.utf8).write(to: overviewFile)
-
-        let executable = dir.appending(path: "jackin-unified", directoryHint: .notDirectory)
-        let script = """
-        #!/bin/sh
-        case "$1" in
-          --version) echo "jackin 0.1.0"; exit 0 ;;
-          usage) cat "\(overviewFile.path)"; exit 0 ;;
-        esac
-        exit 1
-        """
-        try Data(script.utf8).write(to: executable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-
-        let defaults = isolatedDefaults()
-        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
-        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
-        let source = ProcessUsageSource()
-        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
-        await container.syncAccounts()
-        await container.dataStore.refreshAll(force: true)
+        let container = try await makeFixtureContainer(prefix: "jackin-unified", overviewJSON: overviewJSON)
         XCTAssertTrue(container.layout.setUnifiesAccounts(true, of: .grok))
 
         let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
@@ -917,5 +777,74 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertEqual((button as AnyObject).accessibilityPerformPress?(), true)
         XCTAssertEqual(container.popover.screen, .accounts)
         XCTAssertEqual(container.popover.customizeProviderID, failedAccount.cardID)
+    }
+
+    private func makeFixtureContainer(
+        prefix: String,
+        overviewJSON: String,
+        detailsJSON: String? = nil
+    ) async throws -> AppContainer {
+        useAccessibilityTree()
+        let dir = FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
+        try Data(overviewJSON.utf8).write(to: overviewFile)
+        let detailsFile = dir.appending(path: "details.json", directoryHint: .notDirectory)
+        try Data((detailsJSON ?? overviewJSON).utf8).write(to: detailsFile)
+
+        let executable = dir.appending(path: prefix, directoryHint: .notDirectory)
+        let script = """
+        #!/bin/sh
+        case "$1" in
+          --version) echo "jackin 0.1.0"; exit 0 ;;
+          usage)
+            if [ "$2" = "details" ]; then cat "\(detailsFile.path)"
+            else cat "\(overviewFile.path)"
+            fi
+            exit 0
+            ;;
+        esac
+        exit 1
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let defaults = isolatedDefaults()
+        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
+        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
+        let source = ProcessUsageSource()
+        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
+        await container.syncAccounts()
+        await container.dataStore.refreshAll(force: true)
+        return container
+    }
+
+    private func detailAccessibilityTexts(
+        in container: AppContainer,
+        for account: Account,
+        matching ready: @escaping ([String]) -> Bool = { _ in true }
+    ) async throws -> [String] {
+        let view = AccountDetailView(
+            providerID: account.cardID,
+            reorderLift: .constant(nil),
+            frameStore: ReorderFrameStore()
+        )
+        .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+        .jackinUsageEnvironment(container)
+        let (window, host) = show(view)
+        defer { window.close() }
+        var captured: [String] = []
+        try await waitUntil {
+            guard container.details.status(for: account.id) == .loaded else { return false }
+            let texts = accessibilityNodes(in: host).compactMap {
+                $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+            }
+            guard ready(texts) else { return false }
+            captured = texts
+            return true
+        }
+        return captured
     }
 }
