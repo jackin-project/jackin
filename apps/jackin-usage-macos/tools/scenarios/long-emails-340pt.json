@@ -1,0 +1,623 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 2
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "connected",
+        "account_count": 2
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "connected",
+        "account_count": 2
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "claude.enterprise.platform.engineering.primary.workspace.alpha@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Enterprise",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 38,
+              "limit": 100,
+              "remaining": 62,
+              "utilization": 0.38,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            },
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "usd",
+              "used": 18.5,
+              "limit": 100,
+              "remaining": 81.5,
+              "utilization": 0.185
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "claude.personal.platform.engineering.secondary.workspace.beta@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797520000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000003-0000-4000-8000-000000000003",
+          "provider": "grok",
+          "email": "grok.heavy.research.engineering.automation.primary.account.one@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "SuperGrok Heavy",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 22,
+              "limit": 100,
+              "remaining": 78,
+              "utilization": 0.22,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000004-0000-4000-8000-000000000004",
+          "provider": "grok",
+          "email": "grok.standard.research.engineering.automation.secondary.account@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 9,
+              "limit": 100,
+              "remaining": 91,
+              "utilization": 0.09,
+              "resets_at": 1797510000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000005-0000-4000-8000-000000000005",
+          "provider": "antigravity",
+          "email": "antigravity.ultra.workspace.automation.engineering.primary.one@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Google AI Ultra",
+          "resources": {
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.85,
+              "resets_at": 1797053087,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.65,
+              "resets_at": 1797441087,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000006-0000-4000-8000-000000000006",
+          "provider": "antigravity",
+          "email": "antigravity.free.workspace.automation.engineering.secondary.two@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.95,
+              "resets_at": 1797055087,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.9,
+              "resets_at": 1797451087,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000007-0000-4000-8000-000000000007",
+          "provider": "codex",
+          "email": "codex.organization.platform.automation.engineering.primary.account@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 50,
+              "limit": 100,
+              "remaining": 50,
+              "utilization": 0.5,
+              "resets_at": 1797401087,
+              "window_seconds": 604800
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": [
+      {
+        "rank": 1,
+        "parallel_count": 1,
+        "account_id": "10000001-0000-4000-8000-000000000001",
+        "route": "running_client",
+        "urgency": "urgent_now",
+        "kind": "quota_window",
+        "provider": "Claude",
+        "account": "claude.enterprise.platform.engineering.primary.workspace.alpha@example.invalid",
+        "spendable": "62% weekly remaining",
+        "deadline": "17 Dec (in 5d)",
+        "deadline_at": 1797500000,
+        "run": "now",
+        "recommendation": "Prioritize enterprise quota window"
+      }
+    ]
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "claude.enterprise.platform.engineering.primary.workspace.alpha@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Enterprise",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 38,
+              "limit": 100,
+              "remaining": 62,
+              "utilization": 0.38,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            },
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "usd",
+              "used": 18.5,
+              "limit": 100,
+              "remaining": 81.5,
+              "utilization": 0.185
+            }
+          }
+        },
+        "details": [
+          "Account · claude.enterprise.platform.engineering.primary.workspace.alpha@example.invalid",
+          "Plan · Enterprise"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "claude.personal.platform.engineering.secondary.workspace.beta@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797520000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · claude.personal.platform.engineering.secondary.workspace.beta@example.invalid",
+          "Plan · None"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000003-0000-4000-8000-000000000003",
+          "provider": "grok",
+          "email": "grok.heavy.research.engineering.automation.primary.account.one@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "SuperGrok Heavy",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 22,
+              "limit": 100,
+              "remaining": 78,
+              "utilization": 0.22,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · grok.heavy.research.engineering.automation.primary.account.one@example.invalid",
+          "Plan · SuperGrok Heavy"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000004-0000-4000-8000-000000000004",
+          "provider": "grok",
+          "email": "grok.standard.research.engineering.automation.secondary.account@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 9,
+              "limit": 100,
+              "remaining": 91,
+              "utilization": 0.09,
+              "resets_at": 1797510000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · grok.standard.research.engineering.automation.secondary.account@example.invalid",
+          "Plan · None"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000005-0000-4000-8000-000000000005",
+          "provider": "antigravity",
+          "email": "antigravity.ultra.workspace.automation.engineering.primary.one@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Google AI Ultra",
+          "resources": {
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.85,
+              "resets_at": 1797053087,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.65,
+              "resets_at": 1797441087,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · antigravity.ultra.workspace.automation.engineering.primary.one@example.invalid",
+          "Plan · Google AI Ultra"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000006-0000-4000-8000-000000000006",
+          "provider": "antigravity",
+          "email": "antigravity.free.workspace.automation.engineering.secondary.two@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": null,
+          "resources": {
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.95,
+              "resets_at": 1797055087,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.9,
+              "resets_at": 1797451087,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · antigravity.free.workspace.automation.engineering.secondary.two@example.invalid",
+          "Plan · None"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000007-0000-4000-8000-000000000007",
+          "provider": "codex",
+          "email": "codex.organization.platform.automation.engineering.primary.account@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 50,
+              "limit": 100,
+              "remaining": 50,
+              "utilization": 0.5,
+              "resets_at": 1797401087,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Account · codex.organization.platform.automation.engineering.primary.account@example.invalid",
+          "Plan · Pro 200"
+        ]
+      }
+    ]
+  }
+}

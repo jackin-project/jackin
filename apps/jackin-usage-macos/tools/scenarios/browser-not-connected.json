@@ -1,0 +1,235 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "connected",
+        "account_count": 1
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "OpenAI Org"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1796951087,
+        "expires_at": 1797037487,
+        "outcome": {
+          "state": "skipped",
+          "reason": "browser_not_connected"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 15000,
+              "exponent": 2,
+              "expires_at": 1799000000
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "google-cloud-billing",
+          "email": null,
+          "label": "GCP Billing"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1796951087,
+        "expires_at": 1797037487,
+        "outcome": {
+          "state": "failed",
+          "kind": "service",
+          "message": "Browser capture did not detect an active billing session.",
+          "recovery": "recapture"
+        },
+        "usage": {
+          "resources": {
+            "cloudCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "currency": "SGD",
+              "available": 24500,
+              "exponent": 2,
+              "expires_at": 1801930122
+            },
+            "freeTrial": {
+              "kind": "offer",
+              "label": "Free trial upgrade",
+              "state": "eligible"
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "OpenAI Org"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1796951087,
+        "expires_at": 1797037487,
+        "outcome": {
+          "state": "skipped",
+          "reason": "browser_not_connected"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 15000,
+              "exponent": 2,
+              "expires_at": 1799000000
+            }
+          }
+        },
+        "details": [
+          "Browser extension is not connected."
+        ]
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "google-cloud-billing",
+          "email": null,
+          "label": "GCP Billing"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1796951087,
+        "expires_at": 1797037487,
+        "outcome": {
+          "state": "failed",
+          "kind": "service",
+          "message": "Browser capture did not detect an active billing session.",
+          "recovery": "recapture"
+        },
+        "usage": {
+          "resources": {
+            "cloudCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "currency": "SGD",
+              "available": 24500,
+              "exponent": 2,
+              "expires_at": 1801930122
+            },
+            "freeTrial": {
+              "kind": "offer",
+              "label": "Free trial upgrade",
+              "state": "eligible"
+            }
+          }
+        },
+        "details": [
+          "Recapture required in browser."
+        ]
+      }
+    ]
+  }
+}

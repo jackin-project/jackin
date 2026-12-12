@@ -1,0 +1,97 @@
+{
+  "exit_code": 4,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": []
+  }
+}

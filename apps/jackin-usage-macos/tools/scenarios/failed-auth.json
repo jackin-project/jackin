@@ -1,0 +1,217 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "auth-cached@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797037487,
+        "expires_at": 1797038087,
+        "outcome": {
+          "state": "failed",
+          "kind": "auth",
+          "message": "Session expired for auth-cached@example.invalid. Reconnect to refresh.",
+          "recovery": "reconnect"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 45,
+              "limit": 100,
+              "remaining": 55,
+              "utilization": 0.45,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "codex",
+          "email": "auth-empty@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "failed",
+          "kind": "auth",
+          "message": "OAuth refresh token revoked. Reconnect required.",
+          "recovery": "reconnect"
+        },
+        "usage": null
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "auth-cached@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797037487,
+        "expires_at": 1797038087,
+        "outcome": {
+          "state": "failed",
+          "kind": "auth",
+          "message": "Session expired for auth-cached@example.invalid. Reconnect to refresh.",
+          "recovery": "reconnect"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 45,
+              "limit": 100,
+              "remaining": 55,
+              "utilization": 0.45,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Session expired for auth-cached@example.invalid. Reconnect to refresh."
+        ]
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "codex",
+          "email": "auth-empty@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "failed",
+          "kind": "auth",
+          "message": "OAuth refresh token revoked. Reconnect required.",
+          "recovery": "reconnect"
+        },
+        "usage": null,
+        "details": [
+          "OAuth refresh token revoked. Reconnect required."
+        ]
+      }
+    ]
+  }
+}
