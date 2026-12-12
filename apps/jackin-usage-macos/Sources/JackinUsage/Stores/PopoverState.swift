@@ -81,6 +81,7 @@ final class PopoverState {
     var popoverShown = false
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
+    let upToDateNotice = TransientNotice(timeout: .seconds(2.5))
     var terminalFailure: String?
     @ObservationIgnored private var terminalAttempt: UInt64 = 0
     @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalRunner()
@@ -128,6 +129,7 @@ final class PopoverState {
         if screen != .dashboard { screen = .dashboard }
         settingsTab = .general
         shareNotice.clear()
+        upToDateNotice.clear()
         clearTerminalFailure()
     }
 

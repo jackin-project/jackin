@@ -5,17 +5,20 @@
 import SwiftUI
 
 struct DashboardContentView: View {
+    @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
     @Environment(WidgetDataStore.self) private var dataStore
     @Binding var reorderLift: ReorderLift?
     @Binding var scrollPosition: ScrollPosition
+    var chooseBinary: @MainActor (@escaping @MainActor (URL?) -> Void) -> Void = JackinBinaryPicker.present
+    @State private var binaryPickerError: String?
 
     static let barGap: CGFloat = 7
 
     var body: some View {
         PopoverScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: DashboardGrid.sectionSpacing) {
                 if let failure = popover.terminalFailure {
                     terminalFailureBanner(failure)
                 }
@@ -27,6 +30,14 @@ struct DashboardContentView: View {
         }
         .scrollPosition($scrollPosition)
         .onChange(of: popover.dashboardTab) { scrollPosition.scrollTo(edge: .top) }
+        .onChange(of: container.connectionState) { _, state in
+            if state != .notInstalled {
+                binaryPickerError = nil
+            }
+            if state == .noUsageYet {
+                popover.isCustomizingMenuBar = false
+            }
+        }
     }
 
     private func terminalFailureBanner(_ failure: String) -> some View {
@@ -50,20 +61,70 @@ struct DashboardContentView: View {
 
     @ViewBuilder
     private var widgetContent: some View {
-        if layout.registry.providers.isEmpty {
-            EmptyDashboardView { popover.showsConnectSheet = true }
-        } else if layout.displayGroups.isEmpty {
-            Text("Every metric is hidden. Turn them back on in Accounts.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 22)
-        } else {
+        let bannerState = bannerDisplayState
+        if let bannerState {
+            bannerCard(for: bannerState)
+        }
+        if layout.displayGroups.isEmpty {
+            if bannerState == nil {
+                if container.connectionState == .locating && layout.registry.providers.isEmpty {
+                    HStack(spacing: 8) {
+                        MotionAwareProgressView(controlSize: .small)
+                        Text("Connecting to jackin…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 26)
+                } else if layout.registry.providers.isEmpty {
+                    EmptyDashboardView { popover.showsConnectSheet = true }
+                } else {
+                    Text("Every metric is hidden. Turn them back on in Accounts.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 22)
+                }
+            }
+        } else if bannerState != .noUsageYet {
             switch popover.dashboardTab {
             case .priority:
                 PriorityDashboardView()
             case .allUsage:
                 WidgetGroupedListView(reorderLift: $reorderLift, editingMenuBar: popover.isCustomizingMenuBar)
+            }
+        }
+    }
+
+    private var bannerDisplayState: JackinConnectionState? {
+        let state = container.connectionState
+        return ConnectionBannerCard.content(for: state) == nil ? nil : state
+    }
+
+    private func bannerCard(for state: JackinConnectionState) -> some View {
+        let texts = JackinSettingsTexts(scrubber: container.dataStore.concealed.scrubber)
+        let scrubbedState: JackinConnectionState = switch state {
+        case .failing(let message): .failing(message: texts.failure(message))
+        default: state
+        }
+        return ConnectionBannerCard(
+            state: scrubbedState,
+            isRefreshing: container.isRefreshingNow,
+            detailError: binaryPickerError.map(texts.failure),
+            onChooseBinary: pickBinary,
+            onOpenSettings: { popover.toggle(.settings) },
+            onRefresh: { Task { await container.refreshNow() } }
+        )
+    }
+
+    private func pickBinary() {
+        chooseBinary { url in
+            guard let url else { return }
+            do throws(JackinConnectionFailure) {
+                try container.jackin.commitBinaryPath(url.path)
+                binaryPickerError = nil
+            } catch {
+                binaryPickerError = error.message
             }
         }
     }

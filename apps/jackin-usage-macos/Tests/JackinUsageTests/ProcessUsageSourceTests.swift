@@ -3,6 +3,7 @@
 
 import Foundation
 import XCTest
+import os
 @testable import JackinUsage
 
 final class ProcessUsageSourceTests: XCTestCase {
@@ -46,6 +47,40 @@ final class ProcessUsageSourceTests: XCTestCase {
             return XCTFail("Expected non-zero exit rejection")
         }
         XCTAssertTrue(cliFailure.message.contains("temporary database busy"))
+
+        let exitOneWithSummary = JackinProcessResult(
+            status: 1,
+            stdout: Data(#"{"schema":3,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#.utf8),
+            stderr: Data()
+        )
+        let mappedExitOne = try ProcessUsageSource.decodeOverviewResult(
+            exitOneWithSummary,
+            fallbackProviderNames: ["mystery-ai": "Mystery AI"]
+        ).get()
+        XCTAssertEqual(mappedExitOne.summary, JackinRefreshSummary(total: 3, refreshed: 1, skipped: 1, failed: 1, hubsFailed: 2))
+        XCTAssertTrue(mappedExitOne.hasUsage)
+        XCTAssertEqual(mappedExitOne.accounts.first?.customProviderName, "Mystery AI")
+
+        let neverReadExitFour = JackinProcessResult(
+            status: 4,
+            stdout: Data(#"{"schema":3,"generated_at":1797041087,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"never_read","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}"#.utf8),
+            stderr: Data()
+        )
+        let mappedNeverRead = try ProcessUsageSource.decodeOverviewResult(neverReadExitFour).get()
+        XCTAssertFalse(mappedNeverRead.accounts.isEmpty)
+        XCTAssertFalse(mappedNeverRead.hasUsage)
+
+        let emptyStderrExitOne = JackinProcessResult(status: 1, stdout: Data(), stderr: Data("database locked\n".utf8))
+        guard case .failure(let stderrFailure) = ProcessUsageSource.decodeOverviewResult(emptyStderrExitOne) else {
+            return XCTFail("Expected empty exit 1 stderr failure")
+        }
+        XCTAssertEqual(stderrFailure.message, "database locked")
+
+        let quietExitOne = JackinProcessResult(status: 1, stdout: Data(), stderr: Data())
+        guard case .failure(let quietFailure) = ProcessUsageSource.decodeOverviewResult(quietExitOne) else {
+            return XCTFail("Expected quiet exit 1 failure")
+        }
+        XCTAssertEqual(quietFailure.message, "jackin exited with code 1.")
     }
 
     func testRejectsOversizedOutput() async throws {
@@ -89,6 +124,39 @@ final class ProcessUsageSourceTests: XCTestCase {
             XCTFail("Expected CancellationError")
         } catch is CancellationError {
             XCTAssertTrue(cancelledTask.isCancelled)
+        }
+
+        let pidFile = dir.appending(path: "sleep.pid")
+        let startedMarker = dir.appending(path: "sleep.started")
+        let recordedSleep = try writeExecutable("""
+        #!/bin/sh
+        echo $$ > "\(pidFile.path)"
+        touch "\(startedMarker.path)"
+        exec sleep 30
+        """, in: dir, name: "sleep-pid")
+        let cancelStart = ContinuousClock.now
+        let pidCancelledTask = Task {
+            try await runner.run(executable: recordedSleep.path, arguments: [], environment: [:], timeout: .seconds(30))
+        }
+        try await waitForMarker(startedMarker)
+        let childPID = Int32(try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        pidCancelledTask.cancel()
+        do {
+            _ = try await pidCancelledTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            XCTAssertLessThan(ContinuousClock.now - cancelStart, .seconds(3))
+        }
+        if let childPID {
+            var exited = false
+            for _ in 0..<50 {
+                if Darwin.kill(childPID, 0) != 0 {
+                    exited = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(exited, "cancelled OS sleep child must terminate")
         }
 
         let inherited = try writeExecutable("""
@@ -172,13 +240,26 @@ final class ProcessUsageSourceTests: XCTestCase {
 
     func testConcurrentForcedRefreshesCoalesceWithoutCancelling() async throws {
         let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let slowExecutable = try writeExecutable("""
         #!/bin/sh
         sleep 0.2
         exit 2
         """, in: dir, name: "jackin")
-        let connection = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: slowExecutable.path)).get()
-        let source = ProcessUsageSource()
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: slowExecutable.path, configDirectory: configDir.path)
+        ).get()
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: [
+                "HOME": dir.path,
+                "PATH": "/usr/bin:/bin",
+                "SHELL": "/nonexistent",
+                "XDG_CONFIG_HOME": configDir.path,
+                "XDG_CACHE_HOME": dir.path,
+            ]
+        )
         let first = Account(kind: .claude, label: "first@example.com")
         let second = Account(kind: .codex, label: "second@example.com")
 
@@ -269,5 +350,368 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(preservedMessage, "temporary failure")
         XCTAssertEqual(preservedRecovery, .reconnect)
         XCTAssertEqual(preservedRetryAt, expectedRetryAt)
+    }
+
+    private func waitForMarker(_ url: URL, timeout: Duration = .seconds(3)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !FileManager.default.fileExists(atPath: url.path) {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for marker \(url.lastPathComponent)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func waitUntilCondition(timeout: Duration = .seconds(2), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func makeIsolatedEnvironment(dir: URL, configDir: URL) -> [String: String] {
+        [
+            "HOME": dir.path,
+            "PATH": "/usr/bin:/bin",
+            "SHELL": "/nonexistent",
+            "XDG_CONFIG_HOME": configDir.path,
+            "XDG_CACHE_HOME": dir.path,
+        ]
+    }
+
+    func test_refreshSingleFlight() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dummyBinary = try writeExecutable("", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
+        ).get()
+
+        let readPayload = #"{"schema":3,"generated_at":1797041080,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":11,"limit":100}}}}],"spend_priority":[]}"#
+        let refreshPayload = #"{"schema":3,"generated_at":1797041087,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041087,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":44,"limit":100}}}}],"spend_priority":[],"summary":{"total":1,"refreshed":1,"skipped":0,"failed":0,"hubs_failed":0}}"#
+
+        final class FlightState: @unchecked Sendable {
+            private let lock = OSAllocatedUnfairLock(initialState: (
+                holdRefresh: true,
+                refreshWaiter: Optional<CheckedContinuation<Void, Never>>.none,
+                holdRead: false,
+                readWaiter: Optional<CheckedContinuation<Void, Never>>.none,
+                refreshCalls: 0,
+                readInFlight: false,
+                overlapped: false
+            ))
+
+            func enterRefresh() async {
+                await withCheckedContinuation { continuation in
+                    let shouldResumeImmediately = lock.withLock { s -> Bool in
+                        if s.readInFlight { s.overlapped = true }
+                        s.refreshCalls += 1
+                        if s.holdRefresh {
+                            s.refreshWaiter = continuation
+                            return false
+                        }
+                        return true
+                    }
+                    if shouldResumeImmediately {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func enterRead() async {
+                await withCheckedContinuation { continuation in
+                    let shouldResumeImmediately = lock.withLock { s -> Bool in
+                        s.readInFlight = true
+                        if s.holdRead {
+                            s.readWaiter = continuation
+                            return false
+                        }
+                        return true
+                    }
+                    if shouldResumeImmediately {
+                        continuation.resume()
+                    }
+                }
+                lock.withLock { $0.readInFlight = false }
+            }
+
+            func isRefreshPaused() -> Bool { lock.withLock { $0.refreshWaiter != nil } }
+            func isReadPaused() -> Bool { lock.withLock { $0.readWaiter != nil } }
+            func refreshCallCount() -> Int { lock.withLock { $0.refreshCalls } }
+            func didOverlap() -> Bool { lock.withLock { $0.overlapped } }
+
+            func releaseRefresh() {
+                let waiter = lock.withLock { s -> CheckedContinuation<Void, Never>? in
+                    s.holdRefresh = false
+                    let w = s.refreshWaiter
+                    s.refreshWaiter = nil
+                    return w
+                }
+                waiter?.resume()
+            }
+
+            func holdNextRead() {
+                lock.withLock { $0.holdRead = true }
+            }
+
+            func releaseRead() {
+                let waiter = lock.withLock { s -> CheckedContinuation<Void, Never>? in
+                    s.holdRead = false
+                    let w = s.readWaiter
+                    s.readWaiter = nil
+                    return w
+                }
+                waiter?.resume()
+            }
+        }
+
+        let flight = FlightState()
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--json"] {
+                await flight.enterRefresh()
+                return JackinProcessResult(status: 0, stdout: Data(refreshPayload.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                await flight.enterRead()
+                return JackinProcessResult(status: 0, stdout: Data(readPayload.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+        let first = Task { await source.beginRefresh(using: connection, force: true) }
+        try await waitUntilCondition { flight.isRefreshPaused() }
+        let second = Task { await source.beginRefresh(using: connection, force: true) }
+        await Task.yield()
+        flight.releaseRefresh()
+
+        let firstResult = await first.value
+        let secondResult = await second.value
+        XCTAssertEqual(firstResult, secondResult)
+        XCTAssertEqual(firstResult?.summary, JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0))
+        XCTAssertEqual(firstResult?.hasAccounts, true)
+        XCTAssertEqual(firstResult?.hasUsage, true)
+        XCTAssertEqual(flight.refreshCallCount(), 1)
+        let snapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(snapshots?["claude@10000001-0000-4000-8000-000000000001"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 44, limit: 100, format: .percent))
+
+        flight.holdNextRead()
+        let secondSource = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+        let readTask = Task { await secondSource.beginRefresh(using: connection, force: false) }
+        try await waitUntilCondition { flight.isReadPaused() }
+        let forcedTask = Task { await secondSource.beginRefresh(using: connection, force: true) }
+        await Task.yield()
+        flight.releaseRead()
+
+        let readOutcome = await readTask.value
+        let forcedOutcome = await forcedTask.value
+        XCTAssertNil(readOutcome?.summary)
+        XCTAssertEqual(forcedOutcome?.summary, JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0))
+        XCTAssertFalse(flight.didOverlap())
+        let secondSnapshots = await secondSource.latestSnapshots(using: connection)
+        XCTAssertEqual(secondSnapshots?["claude@10000001-0000-4000-8000-000000000001"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 44, limit: 100, format: .percent))
+    }
+
+    func testActiveRefreshPreservesProviderNamesAcrossRefresh() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dummyBinary = try writeExecutable("", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
+        ).get()
+
+        let readJSON = #"{"schema":3,"generated_at":1797041080,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}}],"spend_priority":[]}"#
+        let refreshJSON = #"{"schema":3,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#
+
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--json"] {
+                return JackinProcessResult(status: 1, stdout: Data(refreshJSON.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(readJSON.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
+        }
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+
+        let readResult = await source.beginRefresh(using: connection, force: false)
+        XCTAssertNil(readResult?.failure)
+        XCTAssertEqual(readResult?.hasAccounts, true)
+        XCTAssertEqual(readResult?.hasUsage, true)
+
+        let refreshResult = await source.beginRefresh(using: connection, force: true)
+        XCTAssertNil(refreshResult?.failure)
+        XCTAssertEqual(refreshResult?.summary, JackinRefreshSummary(total: 3, refreshed: 1, skipped: 1, failed: 1, hubsFailed: 2))
+        let accounts = await source.accounts(using: connection)
+        XCTAssertEqual(accounts.first?.customProviderName, "Mystery AI")
+        XCTAssertEqual(accounts.first?.provider.displayName, "Mystery AI")
+    }
+
+    func testCancelRefreshPreservesLastSuccessAndLeavesReadFlightRunning() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dummyBinary = try writeExecutable("", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
+        ).get()
+
+        let readInitialJSON = #"{"schema":3,"generated_at":1797041080,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":33,"limit":100}}}}],"spend_priority":[]}"#
+        let readLaterJSON = #"{"schema":3,"generated_at":1797041095,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041095,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":41,"limit":100}}}}],"spend_priority":[]}"#
+
+        final class CancelState: @unchecked Sendable {
+            private let lock = OSAllocatedUnfairLock(initialState: (
+                failReads: false,
+                refreshWaiter: Optional<CheckedContinuation<JackinProcessResult, any Error>>.none,
+                holdRead: false,
+                readWaiter: Optional<CheckedContinuation<Void, Never>>.none
+            ))
+
+            func shouldFailReads() -> Bool { lock.withLock { $0.failReads } }
+            func setFailReads(_ value: Bool) { lock.withLock { $0.failReads = value } }
+            func isRefreshPaused() -> Bool { lock.withLock { $0.refreshWaiter != nil } }
+            func isReadPaused() -> Bool { lock.withLock { $0.readWaiter != nil } }
+
+            func suspendRefresh() async throws -> JackinProcessResult {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        lock.withLock {
+                            if Task.isCancelled {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                $0.refreshWaiter = continuation
+                            }
+                        }
+                    }
+                } onCancel: {
+                    let waiter = lock.withLock { s -> CheckedContinuation<JackinProcessResult, any Error>? in
+                        let w = s.refreshWaiter
+                        s.refreshWaiter = nil
+                        return w
+                    }
+                    waiter?.resume(throwing: CancellationError())
+                }
+            }
+
+            func holdNextRead() { lock.withLock { $0.holdRead = true } }
+
+            func pauseReadIfRequested() async {
+                let shouldPause = lock.withLock { s -> Bool in
+                    guard s.holdRead else { return false }
+                    s.holdRead = false
+                    return true
+                }
+                guard shouldPause else { return }
+                await withCheckedContinuation { continuation in
+                    lock.withLock { $0.readWaiter = continuation }
+                }
+            }
+
+            func releaseRead() {
+                let waiter = lock.withLock { s -> CheckedContinuation<Void, Never>? in
+                    let w = s.readWaiter
+                    s.readWaiter = nil
+                    return w
+                }
+                waiter?.resume()
+            }
+        }
+
+        let cancelState = CancelState()
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--json"] {
+                return try await cancelState.suspendRefresh()
+            }
+            if arguments == ["usage", "--json"] {
+                await cancelState.pauseReadIfRequested()
+                if cancelState.shouldFailReads() {
+                    return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("offline\n".utf8))
+                }
+                return JackinProcessResult(status: 0, stdout: Data(readInitialJSON.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+        let initial = await source.beginRefresh(using: connection, force: false)
+        XCTAssertNil(initial?.failure)
+        let initialAccounts = await source.accounts(using: connection)
+        let savedAccount = try XCTUnwrap(initialAccounts.first)
+        XCTAssertEqual(savedAccount.label, "keep@example.invalid")
+
+        await source.cancelRefresh()
+        let afterIdleCancel = await source.accounts(using: connection)
+        XCTAssertEqual(afterIdleCancel.map(\.cardID), [savedAccount.cardID])
+
+        cancelState.setFailReads(true)
+        let inFlightTask = Task { await source.beginRefresh(using: connection, force: true) }
+        try await waitUntilCondition { cancelState.isRefreshPaused() }
+        await source.cancelRefresh()
+        let cancelledOutcome = await inFlightTask.value
+        XCTAssertNil(cancelledOutcome?.summary)
+        XCTAssertNotNil(cancelledOutcome?.failure)
+
+        let preservedAccounts = await source.accounts(using: connection)
+        XCTAssertEqual(preservedAccounts.map(\.cardID), [savedAccount.cardID])
+        let preservedSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(preservedSnapshots?[savedAccount.cardID]?.line(label: "Weekly"),
+                       .progress(label: "Weekly", used: 33, limit: 100, format: .percent))
+
+        let readRunner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                await cancelState.pauseReadIfRequested()
+                return JackinProcessResult(status: 0, stdout: Data(readLaterJSON.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
+        }
+        let readSource = ProcessUsageSource(
+            runner: readRunner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+        cancelState.holdNextRead()
+        let readTask = Task { await readSource.beginRefresh(using: connection, force: false) }
+        try await waitUntilCondition { cancelState.isReadPaused() }
+        await readSource.cancelRefresh()
+        cancelState.releaseRead()
+        let readResult = await readTask.value
+        XCTAssertNil(readResult?.failure)
     }
 }

@@ -15,19 +15,35 @@ struct JackinConnectionSettings: Equatable, Sendable {
 }
 
 struct JackinConnectionFailure: Error, LocalizedError, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case notInstalled
+        case schemaMismatch(found: UInt32, expected: UInt32)
+        case settingsInvalid
+        case other
+    }
+
+    let kind: Kind
     let message: String
+
+    init(kind: Kind = .other, message: String) {
+        self.kind = kind
+        self.message = message
+    }
 
     var errorDescription: String? { message }
 
     static let binaryNotExecutable = JackinConnectionFailure(
+        kind: .settingsInvalid,
         message: String(localized: "The jackin binary must be an absolute path to an executable file.")
     )
     static func binaryNotTrusted(at path: String) -> JackinConnectionFailure {
         JackinConnectionFailure(
+            kind: .settingsInvalid,
             message: String(localized: "\(path) must be owned by you or root and must not be writable by other users.")
         )
     }
     static let configNotADirectory = JackinConnectionFailure(
+        kind: .settingsInvalid,
         message: String(localized: "The config directory must be an absolute path to an existing folder, without “..”.")
     )
 }
@@ -342,6 +358,6 @@ struct NoJackinConnection: JackinConnectionProviding {
     func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? { nil }
 
     func test(_ connection: ValidatedJackinConnection) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
-        .failure(JackinConnectionFailure(message: String(localized: "jackin is not connected.")))
+        .failure(JackinConnectionFailure(kind: .notInstalled, message: String(localized: "jackin is not connected.")))
     }
 }

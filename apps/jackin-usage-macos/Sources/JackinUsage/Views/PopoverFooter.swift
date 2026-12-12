@@ -20,7 +20,7 @@ struct PopoverFooter: View {
                     footerIdentity
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
-                        if !layout.displayGroups.isEmpty { customizeButton }
+                        if showsDashboardContent { customizeButton }
                     } else if !dataStore.concealed.spendFirst.isEmpty {
                         copyPriorityButton
                     }
@@ -39,14 +39,22 @@ struct PopoverFooter: View {
         .padding(.bottom, PanelMetrics.margin)
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) {
-            if screen == .dashboard, let id = popover.shareNotice.id {
-                shareCopiedPill
-                    .id(id)
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                    .offset(y: -34)
+            if screen == .dashboard {
+                if let id = popover.shareNotice.id {
+                    noticePill(String(localized: "Copied to clipboard"))
+                        .id(id)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .offset(y: -34)
+                } else if let id = popover.upToDateNotice.id {
+                    noticePill(String(localized: "Already up to date"))
+                        .id(id)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .offset(y: -34)
+                }
             }
         }
         .animation(Motion.spring, value: popover.shareNotice.id)
+        .animation(Motion.spring, value: popover.upToDateNotice.id)
     }
 
     private var connectAccountButton: some View {
@@ -136,11 +144,11 @@ struct PopoverFooter: View {
         .accessibilityLabel("Options")
     }
 
-    private var shareCopiedPill: some View {
+    private func noticePill(_ text: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 11, weight: .semibold))
-            Text(String(localized: "Copied to clipboard"))
+            Text(text)
                 .font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(Theme.positive)
@@ -151,10 +159,14 @@ struct PopoverFooter: View {
         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
     }
 
+    private var showsDashboardContent: Bool {
+        !layout.displayGroups.isEmpty && container.connectionState != .noUsageYet
+    }
+
     private var footerIdentity: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Jackin Usage \(AppInfo.version)")
-            if !layout.displayGroups.isEmpty { nextUpdateButton }
+            if showsDashboardContent { nextUpdateButton }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.85)

@@ -930,6 +930,106 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertNil(try mapped.snapshot(for: negCap).get().line(label: "Pay-as-you-go cap"))
     }
 
+    @MainActor
+    func testSameProviderAccountsSharingEightHexUUIDPrefixDoNotCollide() throws {
+        let json = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "claude", "name": "Claude", "status": "connected", "account_count": 2 },
+            { "id": "codex", "name": "OpenAI", "status": "connected", "account_count": 1 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "10000001-0000-4000-8000-000000000001", "provider": "claude", "label": "first@example.invalid" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Ultra",
+                "resources": {
+                  "session": { "kind": "consumption", "unit": "percent", "used": 12, "limit": 100 }
+                }
+              }
+            },
+            {
+              "account": { "id": "10000001-0000-4000-8000-000000000002", "provider": "claude", "label": "second@example.invalid" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Pro",
+                "resources": {
+                  "session": { "kind": "consumption", "unit": "percent", "used": 67, "limit": 100 }
+                }
+              }
+            },
+            {
+              "account": { "id": "10000001-0000-4000-8000-000000000001", "provider": "codex", "label": "codex@example.invalid" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Plus",
+                "resources": {
+                  "session": { "kind": "consumption", "unit": "percent", "used": 89, "limit": 100 }
+                }
+              }
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        let mapped = JackinMapper.mapOverview(overview)
+
+        XCTAssertEqual(mapped.accounts.count, 3)
+        XCTAssertEqual(Set(mapped.accounts.map(\.cardID)).count, 3)
+        XCTAssertEqual(mapped.descriptorsByCardID.count, 3)
+        XCTAssertEqual(mapped.snapshotsByCardID.count, 3)
+        XCTAssertEqual(mapped.healthByCardID.count, 3)
+
+        let first = try XCTUnwrap(mapped.accounts.first { $0.label == "first@example.invalid" })
+        let second = try XCTUnwrap(mapped.accounts.first { $0.label == "second@example.invalid" })
+        let codex = try XCTUnwrap(mapped.accounts.first { $0.label == "codex@example.invalid" })
+        XCTAssertEqual(first.cardID, "claude@10000001-0000-4000-8000-000000000001")
+        XCTAssertEqual(second.cardID, "claude@10000001-0000-4000-8000-000000000002")
+        XCTAssertEqual(codex.cardID, "codex@10000001-0000-4000-8000-000000000001")
+        XCTAssertNotEqual(first.cardID, second.cardID)
+        XCTAssertNotEqual(first.cardID, codex.cardID)
+
+        let firstSnap = try mapped.snapshot(for: first).get()
+        let secondSnap = try mapped.snapshot(for: second).get()
+        let codexSnap = try mapped.snapshot(for: codex).get()
+        XCTAssertEqual(firstSnap.line(label: "Session"), .progress(label: "Session", used: 12, limit: 100, format: .percent))
+        XCTAssertEqual(secondSnap.line(label: "Session"), .progress(label: "Session", used: 67, limit: 100, format: .percent))
+        XCTAssertEqual(codexSnap.line(label: "Session"), .progress(label: "Session", used: 89, limit: 100, format: .percent))
+
+        let source = ProcessUsageSource()
+        let runtimes = mapped.accounts.map { account in
+            SourceRuntime(account: account, descriptors: mapped.descriptors(for: account), source: source) { .success(.automatic) }
+        }
+        let store = WidgetDataStore(registry: WidgetRegistry.from(runtimes), providers: runtimes, defaults: isolatedDefaults())
+        store.snapshots = [
+            first.cardID: firstSnap,
+            second.cardID: secondSnap,
+            codex.cardID: codexSnap,
+        ]
+        XCTAssertEqual(store.snapshots[first.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 12, limit: 100, format: .percent))
+        XCTAssertEqual(store.snapshots[second.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 67, limit: 100, format: .percent))
+        XCTAssertEqual(store.snapshots[codex.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 89, limit: 100, format: .percent))
+    }
+
     func testOpenRouterKeyTypeDetailsMappingAndDeduplication() throws {
         let accountID = try XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001"))
         let now = Date(timeIntervalSince1970: 1_797_041_087)

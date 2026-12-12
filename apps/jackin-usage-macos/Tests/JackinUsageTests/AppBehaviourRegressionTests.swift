@@ -49,12 +49,13 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             let footer = PopoverFooter(screen: .dashboard)
                 .frame(width: PanelMetrics.width)
                 .jackinUsageEnvironment(container)
+                .animationReduction(true)
             let (window, host) = show(footer)
-            defer { window.close() }
             let expectedMinutes = interval.rawValue
             try await waitUntil {
                 self.accessibilityTexts(in: host).contains { $0 == "Next update in \(expectedMinutes)m" }
             }
+            window.close()
 
             clock.advance(by: interval.interval - 1)
             await Task.yield()
@@ -246,13 +247,14 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         var redeemed: [Int] = []
         let data = WidgetData(title: "Rate Limit Resets", kind: .dollars, used: 0, limit: nil, showsResetExpiries: true)
 
-        func makeView() -> RateLimitResetsDetail {
+        func makeView() -> some View {
             RateLimitResetsDetail(
                 data: data,
                 grants: grant,
                 onRedeem: { redeemed.append($0) },
                 now: { clock.now }
             )
+            .animationReduction(true)
         }
 
         let (initialWindow, initialHost) = show(makeView())
@@ -278,6 +280,693 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         XCTAssertTrue(redeemed.isEmpty)
     }
 
+    private func makeLifecycleSource(
+        account: Account,
+        descriptors: [WidgetDescriptor],
+        clock: ManualTimerClock,
+        initialUsed: Double,
+        fixedTimestamp: Date? = nil,
+        summary: JackinRefreshSummary? = nil
+    ) -> (
+        source: StubUsageSource,
+        state: OSAllocatedUnfairLock<(
+            readUsed: Double,
+            activeUsed: Double,
+            failure: JackinConnectionFailure?,
+            summary: JackinRefreshSummary?,
+            noUsageYet: Bool,
+            hasSucceeded: Bool,
+            forceRefreshCount: Int,
+            latest: [String: ProviderSnapshot]
+        )>
+    ) {
+        let state = OSAllocatedUnfairLock(initialState: (
+            readUsed: initialUsed,
+            activeUsed: initialUsed,
+            failure: Optional<JackinConnectionFailure>.none,
+            summary: summary,
+            noUsageYet: false,
+            hasSucceeded: false,
+            forceRefreshCount: 0,
+            latest: [String: ProviderSnapshot]()
+        ))
+        let source = StubUsageSource(
+            accountList: [account],
+            descriptorsByAccount: { _ in
+                state.withLock { $0.noUsageYet ? [] : descriptors }
+            },
+            snapshotForAccount: { _ in
+                state.withLock { s in
+                    if let failure = s.failure {
+                        return .failure(RefreshFailure(message: failure.message, logMessage: failure.message))
+                    }
+                    if let snap = s.latest[account.cardID] {
+                        return .success(snap)
+                    }
+                    return .success(ProviderSnapshot(
+                        provider: account.provider,
+                        plan: "Ultra",
+                        lines: [.percent("Session", s.activeUsed)],
+                        refreshedAt: fixedTimestamp ?? clock.now
+                    ))
+                }
+            },
+            onBeginRefresh: { _, force in
+                state.withLock { s in
+                    if force { s.forceRefreshCount += 1 }
+                    if let failure = s.failure {
+                        return UsageSourceRefresh(
+                            hasAccounts: s.hasSucceeded,
+                            hasUsage: s.hasSucceeded && !s.noUsageYet,
+                            summary: nil,
+                            failure: failure
+                        )
+                    }
+                    s.hasSucceeded = true
+                    let timestamp = fixedTimestamp ?? clock.now
+                    if s.noUsageYet {
+                        s.latest = [account.cardID: ProviderSnapshot(provider: account.provider, plan: nil, lines: [], refreshedAt: timestamp)]
+                        return UsageSourceRefresh(hasAccounts: true, hasUsage: false, summary: force ? s.summary : nil, failure: nil)
+                    }
+                    let used = force ? s.activeUsed : s.readUsed
+                    let snap = ProviderSnapshot(
+                        provider: account.provider,
+                        plan: "Ultra",
+                        lines: [.percent("Session", used)],
+                        refreshedAt: timestamp
+                    )
+                    s.latest = [account.cardID: snap]
+                    return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: force ? s.summary : nil, failure: nil)
+                }
+            },
+            onLatestSnapshots: { _ in
+                state.withLock { $0.hasSucceeded ? $0.latest : nil }
+            },
+            onAccountHealth: { _ in
+                state.withLock { s in
+                    guard s.hasSucceeded else { return nil }
+                    return [
+                        account.cardID: AccountHealth(
+                            providerID: account.cardID,
+                            outcome: .ok,
+                            acquisition: .polledApi
+                        )
+                    ]
+                }
+            }
+        )
+        return (source, state)
+    }
+
+    func testReadUsageRunsEverySixtySecondsWithoutMovingRefreshCountdown() async throws {
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let lifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: clock, initialUsed: 10)
+
+        let container = AppContainer(
+            source: lifecycle.source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 10, limit: 100, format: .percent))
+
+        lifecycle.state.withLock {
+            $0.readUsed = 25
+            $0.activeUsed = 80
+        }
+        clock.advance(by: 59)
+        await Task.yield()
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 10, limit: 100, format: .percent))
+
+        clock.advance(by: 1)
+        try await waitUntil {
+            container.dataStore.snapshots[account.cardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 25, limit: 100, format: .percent)
+        }
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+
+        clock.advance(by: 300)
+        try await waitUntil {
+            container.dataStore.lastRefreshAt == baseNow.addingTimeInterval(360)
+                && container.dataStore.snapshots[account.cardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 80, limit: 100, format: .percent)
+        }
+    }
+
+    func testWakeActiveAndPanelOpenTriggerReadUsageAndWillSleepCancelsActiveRefresh() async throws {
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let workspaceCenter = NotificationCenter()
+        let appCenter = NotificationCenter()
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let lifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: clock, initialUsed: 15)
+
+        let container = AppContainer(
+            source: lifecycle.source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) },
+            workspaceNotifications: workspaceCenter,
+            applicationNotifications: appCenter
+        )
+        container.startRefreshing()
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+
+        let (window, _) = show(DashboardView().jackinUsageEnvironment(container).animationReduction(true))
+
+        lifecycle.state.withLock { $0.readUsed = 22 }
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await waitUntil {
+            container.dataStore.snapshots[account.cardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 22, limit: 100, format: .percent)
+        }
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+
+        lifecycle.state.withLock { $0.readUsed = 33 }
+        appCenter.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await waitUntil {
+            container.dataStore.snapshots[account.cardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 33, limit: 100, format: .percent)
+        }
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+
+        lifecycle.state.withLock { $0.readUsed = 44 }
+        container.popover.popoverShown = true
+        try await waitUntil {
+            container.dataStore.snapshots[account.cardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 44, limit: 100, format: .percent)
+        }
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+
+        lifecycle.state.withLock { $0.readUsed = 48 }
+        container.popover.popoverShown = false
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 44, limit: 100, format: .percent))
+
+        workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        await Task.yield()
+        XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
+        XCTAssertEqual(container.connectionState, .ready)
+        window.close()
+
+        let sleepAccount = Account(kind: .claude, label: "sleep@example.invalid")
+        let sleepDescriptor = sleepAccount.provider.percent("session", "Session")
+        let sleepGate = OSAllocatedUnfairLock(initialState: (
+            pauseForced: false,
+            started: false,
+            waiter: Optional<CheckedContinuation<Bool, Never>>.none
+        ))
+        let sleepWorkspace = NotificationCenter()
+        let sleepApp = NotificationCenter()
+        let sleepSource = StubUsageSource(
+            accountList: [sleepAccount],
+            descriptorsByAccount: { _ in [sleepDescriptor] },
+            snapshotForAccount: { _ in
+                .success(ProviderSnapshot(provider: sleepAccount.provider, plan: "Ultra", lines: [.percent("Session", 55)], refreshedAt: clock.now))
+            },
+            onBeginRefresh: { _, force in
+                if force {
+                    let shouldPause = sleepGate.withLock { $0.pauseForced }
+                    if shouldPause {
+                        let cancelled = await withTaskCancellationHandler {
+                            await withCheckedContinuation { continuation in
+                                sleepGate.withLock {
+                                    if Task.isCancelled {
+                                        continuation.resume(returning: true)
+                                    } else {
+                                        $0.started = true
+                                        $0.waiter = continuation
+                                    }
+                                }
+                            }
+                        } onCancel: {
+                            let waiter = sleepGate.withLock { s -> CheckedContinuation<Bool, Never>? in
+                                let w = s.waiter
+                                s.waiter = nil
+                                return w
+                            }
+                            waiter?.resume(returning: true)
+                        }
+                        if cancelled {
+                            return UsageSourceRefresh(
+                                hasAccounts: true,
+                                hasUsage: true,
+                                summary: nil,
+                                failure: JackinConnectionFailure(message: "Refresh cancelled.")
+                            )
+                        }
+                    }
+                }
+                return UsageSourceRefresh(
+                    hasAccounts: true,
+                    hasUsage: true,
+                    summary: force ? JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0) : nil,
+                    failure: nil
+                )
+            }
+        )
+        let sleepContainer = AppContainer(
+            source: sleepSource,
+            connection: StubConnection(),
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) },
+            workspaceNotifications: sleepWorkspace,
+            applicationNotifications: sleepApp
+        )
+        await sleepContainer.refreshNow()
+        let initialRefreshAt = try XCTUnwrap(sleepContainer.dataStore.lastRefreshAt)
+        XCTAssertEqual(sleepContainer.dataStore.snapshots[sleepAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 55, limit: 100, format: .percent))
+
+        sleepGate.withLock { $0.pauseForced = true }
+        let pendingRefresh = Task { await sleepContainer.refreshNow() }
+        try await waitUntil { sleepGate.withLock { $0.started } && sleepContainer.isRefreshingNow }
+
+        await sleepContainer.readUsageNow()
+        sleepWorkspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertTrue(sleepContainer.isRefreshingNow)
+
+        sleepWorkspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        await pendingRefresh.value
+        XCTAssertFalse(sleepContainer.isRefreshingNow)
+        XCTAssertNil(sleepContainer.popover.upToDateNotice.id)
+        XCTAssertEqual(sleepContainer.dataStore.lastRefreshAt, initialRefreshAt)
+        XCTAssertEqual(sleepContainer.dataStore.snapshots[sleepAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 55, limit: 100, format: .percent))
+    }
+
+    func testConnectionRetriesEveryThirtySecondsOnlyWhenMissingOrFailing() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+
+        for initialFailure in [
+            JackinConnectionFailure(kind: .notInstalled, message: "jackin binary not found."),
+            JackinConnectionFailure(kind: .other, message: "temporary outage"),
+        ] {
+            let clock = ManualTimerClock(baseNow)
+            let connection = StubConnection(.failure(initialFailure))
+            let lifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: clock, initialUsed: 30)
+            lifecycle.state.withLock { $0.failure = initialFailure }
+            lifecycle.source.accountBox.value = []
+
+            let container = AppContainer(
+                source: lifecycle.source,
+                connection: connection,
+                defaults: isolatedDefaults(),
+                now: { clock.now },
+                sleep: { duration in try await clock.sleep(for: duration) }
+            )
+            container.startRefreshing()
+            let expectedState: JackinConnectionState = initialFailure.kind == .notInstalled ? .notInstalled : .failing(message: initialFailure.message)
+            try await waitUntil { container.connectionState == expectedState && clock.waiterCount == 1 }
+
+            connection.result = .success(JackinConnectionInfo(version: "0.1.0", schema: JackinWire.supportedSchema))
+            lifecycle.state.withLock { $0.failure = nil }
+            lifecycle.source.accountList = [account]
+
+            clock.advance(by: 29)
+            await Task.yield()
+            XCTAssertEqual(container.connectionState, expectedState)
+            XCTAssertTrue(container.accounts.isEmpty)
+
+            clock.advance(by: 1)
+            try await waitUntil { container.connectionState == .ready && container.accounts == [account] }
+            XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
+                           .progress(label: "Session", used: 30, limit: 100, format: .percent))
+        }
+
+        let mismatchClock = ManualTimerClock(baseNow)
+        let mismatchFailure = JackinConnectionFailure(kind: .schemaMismatch(found: 2, expected: 3), message: "Update jackin")
+        let mismatchConnection = StubConnection(.failure(mismatchFailure))
+        let mismatchLifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: mismatchClock, initialUsed: 10)
+        mismatchLifecycle.state.withLock { $0.failure = mismatchFailure }
+        let mismatchContainer = AppContainer(
+            source: mismatchLifecycle.source,
+            connection: mismatchConnection,
+            defaults: isolatedDefaults(),
+            now: { mismatchClock.now },
+            sleep: { duration in try await mismatchClock.sleep(for: duration) }
+        )
+        mismatchContainer.startRefreshing()
+        try await waitUntil {
+            mismatchContainer.connectionState == .schemaMismatch(found: 2, expected: 3) && mismatchClock.waiterCount == 1
+        }
+        mismatchConnection.result = .success(JackinConnectionInfo(version: "0.1.0", schema: JackinWire.supportedSchema))
+        mismatchLifecycle.state.withLock { $0.failure = nil }
+        mismatchClock.advance(by: 30)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(mismatchContainer.connectionState, .schemaMismatch(found: 2, expected: 3))
+
+        let noUsageClock = ManualTimerClock(baseNow)
+        let noUsageLifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: noUsageClock, initialUsed: 0)
+        noUsageLifecycle.state.withLock { $0.noUsageYet = true }
+        let noUsageContainer = AppContainer(
+            source: noUsageLifecycle.source,
+            connection: StubConnection(),
+            defaults: isolatedDefaults(),
+            now: { noUsageClock.now },
+            sleep: { duration in try await noUsageClock.sleep(for: duration) }
+        )
+        noUsageContainer.startRefreshing()
+        try await waitUntil { noUsageContainer.connectionState == .noUsageYet && noUsageClock.waiterCount == 1 }
+        noUsageLifecycle.state.withLock { $0.noUsageYet = false }
+        noUsageClock.advance(by: 30)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(noUsageContainer.connectionState, .noUsageYet)
+    }
+
+    func testManualRefreshShowsAlreadyUpToDateNoticeOnlyWhenAllAccountsSkippedWithoutFailures() async throws {
+        useAccessibilityTree()
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let upToDateSummary = JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 0)
+        let lifecycle = makeLifecycleSource(
+            account: account,
+            descriptors: [descriptor],
+            clock: clock,
+            initialUsed: 20,
+            summary: upToDateSummary
+        )
+        let container = AppContainer(
+            source: lifecycle.source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        await container.refreshNow()
+        XCTAssertNotNil(container.popover.upToDateNotice.id)
+
+        let footer = PopoverFooter(screen: .dashboard)
+            .frame(width: PanelMetrics.width)
+            .jackinUsageEnvironment(container)
+            .animationReduction(true)
+        let (window, host) = show(footer)
+        try await waitUntil { self.accessibilityTexts(in: host).contains("Already up to date") }
+        window.close()
+
+        let nonUpToDateCases = [
+            JackinRefreshSummary(total: 2, refreshed: 1, skipped: 1, failed: 0, hubsFailed: 0),
+            JackinRefreshSummary(total: 2, refreshed: 0, skipped: 1, failed: 1, hubsFailed: 0),
+            JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 1),
+            JackinRefreshSummary(total: 0, refreshed: 0, skipped: 0, failed: 0, hubsFailed: 0),
+        ]
+        for summary in nonUpToDateCases {
+            container.popover.upToDateNotice.clear()
+            lifecycle.state.withLock { $0.summary = summary }
+            await container.refreshNow()
+            XCTAssertNil(container.popover.upToDateNotice.id)
+        }
+
+        container.popover.upToDateNotice.clear()
+        lifecycle.state.withLock { $0.summary = upToDateSummary }
+        container.startRefreshing()
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+        XCTAssertNil(container.popover.upToDateNotice.id)
+
+        clock.advance(by: 360)
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow.addingTimeInterval(360) }
+        XCTAssertNil(container.popover.upToDateNotice.id)
+    }
+
+    func testMergeSnapshotsClearsStaleFailureWhenSnapshotUnchangedAndRefreshNowReschedulesRetry() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let lifecycle = makeLifecycleSource(
+            account: account,
+            descriptors: [descriptor],
+            clock: clock,
+            initialUsed: 30,
+            fixedTimestamp: baseNow
+        )
+        let connection = StubConnection()
+        let container = AppContainer(
+            source: lifecycle.source,
+            connection: connection,
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.connectionState == .ready && clock.waiterCount == 1 }
+        let cachedSnap = try XCTUnwrap(container.dataStore.snapshots[account.cardID])
+
+        let transient = JackinConnectionFailure(kind: .other, message: "transient error")
+        connection.result = .failure(transient)
+        lifecycle.state.withLock { $0.failure = transient }
+        await container.refreshNow()
+        try await waitUntil { clock.waiterCount == 1 }
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+        if case .failed(let message, _, _) = container.dataStore.concealed.health(for: account.cardID)?.outcome {
+            XCTAssertEqual(message, "transient error")
+        } else {
+            XCTFail("Expected failed outcome after refreshNow error")
+        }
+
+        clock.advance(by: 6)
+        await container.readUsageNow()
+        try await waitUntil { clock.waiterCount == 1 }
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+        if case .failed(let message, _, _) = container.dataStore.concealed.health(for: account.cardID)?.outcome {
+            XCTAssertEqual(message, "transient error")
+        } else {
+            XCTFail("Expected failed outcome to remain after failing readUsageNow")
+        }
+
+        connection.result = .success(JackinConnectionInfo(version: "0.1.0", schema: JackinWire.supportedSchema))
+        lifecycle.state.withLock { $0.failure = nil }
+        clock.advance(by: 29)
+        await Task.yield()
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+
+        clock.advance(by: 1)
+        try await waitUntil {
+            container.connectionState == .ready
+                && container.dataStore.concealed.health(for: account.cardID)?.outcome == .ok
+        }
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID], cachedSnap)
+        XCTAssertEqual(container.dataStore.concealed.health(for: account.cardID)?.outcome, .ok)
+    }
+
+    func testReadUsageNowDuringInitialSchedulerReadDoesNotCancelInitialRefresh() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let readGate = OSAllocatedUnfairLock(initialState: (
+            shouldPause: true,
+            paused: false,
+            waiter: Optional<CheckedContinuation<Void, Never>>.none,
+            forceCount: 0
+        ))
+        let source = StubUsageSource(
+            accountList: [account],
+            descriptorsByAccount: { _ in [descriptor] },
+            snapshotForAccount: { _ in
+                .success(ProviderSnapshot(provider: account.provider, plan: "Ultra", lines: [.percent("Session", 12)], refreshedAt: clock.now))
+            },
+            onBeginRefresh: { _, force in
+                if force {
+                    readGate.withLock { $0.forceCount += 1 }
+                } else {
+                    let pause = readGate.withLock { s -> Bool in
+                        guard s.shouldPause else { return false }
+                        s.shouldPause = false
+                        return true
+                    }
+                    if pause {
+                        await withCheckedContinuation { continuation in
+                            readGate.withLock {
+                                $0.paused = true
+                                $0.waiter = continuation
+                            }
+                        }
+                    }
+                }
+                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
+            }
+        )
+        let container = AppContainer(
+            source: source,
+            connection: StubConnection(),
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { readGate.withLock { $0.paused } }
+
+        let readTask = Task { await container.readUsageNow() }
+        await Task.yield()
+        let waiter = readGate.withLock { s -> CheckedContinuation<Void, Never>? in
+            let w = s.waiter
+            s.waiter = nil
+            return w
+        }
+        waiter?.resume()
+
+        await readTask.value
+        try await waitUntil {
+            readGate.withLock { $0.forceCount >= 1 }
+                && container.dataStore.lastRefreshAt == baseNow
+                && clock.waiterCount == 1
+        }
+    }
+
+    func testSchedulerReleasesContainerWhileSleeping() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let lifecycle = makeLifecycleSource(account: account, descriptors: [descriptor], clock: clock, initialUsed: 15)
+        weak var weakContainer: AppContainer?
+        do {
+            let container = AppContainer(
+                source: lifecycle.source,
+                connection: StubConnection(),
+                defaults: isolatedDefaults(),
+                now: { clock.now },
+                sleep: { duration in try await clock.sleep(for: duration) }
+            )
+            weakContainer = container
+            container.startRefreshing()
+            try await waitUntil { container.connectionState == .ready && clock.waiterCount == 1 }
+        }
+        try await waitUntil { weakContainer == nil && clock.waiterCount == 0 }
+    }
+
+    func testSupersededConnectionSettingsDiscardInFlightRefreshOutcome() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "jackin-superseded-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempDir) }
+        let dummyBinary = tempDir.appending(path: "dummy-path", directoryHint: .notDirectory)
+        try Data().write(to: dummyBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dummyBinary.path)
+
+        let oldAccount = Account(kind: .claude, label: "old@example.invalid")
+        let newAccount = Account(kind: .claude, label: "new@example.invalid")
+        let oldDescriptor = oldAccount.provider.percent("session", "Session")
+        let newDescriptor = newAccount.provider.percent("session", "Session")
+        let switchState = OSAllocatedUnfairLock(initialState: (
+            switched: false,
+            started: false,
+            waiter: Optional<CheckedContinuation<Bool, Never>>.none
+        ))
+        let source = StubUsageSource(
+            accountList: [oldAccount],
+            descriptorsByAccount: { _ in switchState.withLock { $0.switched } ? [newDescriptor] : [oldDescriptor] },
+            snapshotForAccount: { _ in
+                let used: Double = switchState.withLock { $0.switched } ? 75 : 10
+                let acct = switchState.withLock { $0.switched } ? newAccount : oldAccount
+                return .success(ProviderSnapshot(provider: acct.provider, plan: "Ultra", lines: [.percent("Session", used)], refreshedAt: clock.now))
+            },
+            onBeginRefresh: { _, force in
+                if force, !switchState.withLock({ $0.switched }) {
+                    let cancelled = await withTaskCancellationHandler {
+                        await withCheckedContinuation { continuation in
+                            switchState.withLock {
+                                if Task.isCancelled {
+                                    continuation.resume(returning: true)
+                                } else {
+                                    $0.started = true
+                                    $0.waiter = continuation
+                                }
+                            }
+                        }
+                    } onCancel: {
+                        let waiter = switchState.withLock { s -> CheckedContinuation<Bool, Never>? in
+                            let w = s.waiter
+                            s.waiter = nil
+                            return w
+                        }
+                        waiter?.resume(returning: true)
+                    }
+                    if cancelled {
+                        return UsageSourceRefresh(
+                            hasAccounts: true,
+                            hasUsage: true,
+                            summary: nil,
+                            failure: JackinConnectionFailure(message: "Refresh cancelled.")
+                        )
+                    }
+                    return UsageSourceRefresh(
+                        hasAccounts: true,
+                        hasUsage: true,
+                        summary: nil,
+                        failure: nil
+                    )
+                }
+                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
+            },
+            onLatestSnapshots: { _ in
+                guard switchState.withLock({ $0.switched }) else { return nil }
+                return [
+                    newAccount.cardID: ProviderSnapshot(
+                        provider: newAccount.provider,
+                        plan: "Ultra",
+                        lines: [.percent("Session", 75)],
+                        refreshedAt: clock.now
+                    )
+                ]
+            }
+        )
+        let container = AppContainer(
+            source: source,
+            connection: StubConnection(),
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        let refreshTask = Task { await container.refreshNow() }
+        try await waitUntil { switchState.withLock { $0.started } && container.isRefreshingNow }
+
+        switchState.withLock { $0.switched = true }
+        source.accountList = [newAccount]
+        try container.jackin.commitBinaryPath(dummyBinary.path)
+        try await waitUntil {
+            container.connectionState == .ready
+                && container.accounts.map(\.label) == ["new@example.invalid"]
+        }
+
+        let waiter = switchState.withLock { s -> CheckedContinuation<Bool, Never>? in
+            let w = s.waiter
+            s.waiter = nil
+            return w
+        }
+        waiter?.resume(returning: false)
+        await refreshTask.value
+        XCTAssertEqual(container.connectionState, .ready)
+        XCTAssertEqual(container.accounts.map(\.label), ["new@example.invalid"])
+        XCTAssertEqual(container.dataStore.snapshots[newAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 75, limit: 100, format: .percent))
+    }
+
     private func renderedLines<V: View>(of view: V) throws -> [String] {
         let renderer = ImageRenderer(
             content: view
@@ -296,14 +985,6 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
                   let actions = node.value(forKey: "accessibilityCustomActions") as? [NSAccessibilityCustomAction]
             else { return [NSAccessibilityCustomAction]() }
             return actions
-        }
-    }
-
-    private func accessibilityTexts(in view: NSView) -> [String] {
-        accessibilityNodes(in: view).compactMap { node in
-            node.value(forKey: "accessibilityValue") as? String
-                ?? node.value(forKey: "accessibilityLabel") as? String
-                ?? node.value(forKey: "accessibilityTitle") as? String
         }
     }
 }

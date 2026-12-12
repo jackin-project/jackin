@@ -4,6 +4,15 @@
 import Foundation
 import Observation
 
+enum JackinConnectionState: Equatable, Sendable {
+    case locating
+    case ready
+    case notInstalled
+    case schemaMismatch(found: UInt32, expected: UInt32)
+    case failing(message: String)
+    case noUsageYet
+}
+
 @MainActor
 @Observable
 final class JackinConnectionStatus {

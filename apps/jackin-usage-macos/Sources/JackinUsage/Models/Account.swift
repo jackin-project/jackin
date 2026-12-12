@@ -11,7 +11,7 @@ struct Account: Identifiable, Hashable, Sendable {
     var customProviderName: String?
 
     var cardID: String {
-        "\(kind.rawValue)@\(id.uuidString.lowercased().prefix(8))"
+        "\(kind.rawValue)@\(id.uuidString.lowercased())"
     }
 
     init(id: UUID = UUID(), kind: ProviderKind, label: String, customProviderName: String? = nil) {

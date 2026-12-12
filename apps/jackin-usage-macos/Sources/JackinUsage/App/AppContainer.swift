@@ -9,6 +9,9 @@ import Observation
 @MainActor
 @Observable
 final class AppContainer {
+    static let readUsageInterval: TimeInterval = 60
+    static let connectionRetryInterval: TimeInterval = 30
+
     let layout: LayoutStore
     let dataStore: WidgetDataStore
     let popover = PopoverState()
@@ -19,12 +22,25 @@ final class AppContainer {
     let connection: JackinConnectionStatus
     private(set) var accounts: [Account] = []
     private(set) var isRefreshingNow = false
+    private(set) var connectionState: JackinConnectionState = .locating
     @ObservationIgnored private let source: any UsageSource
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var schedulerTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var readUsageTail: Task<Bool, Never>?
+    @ObservationIgnored private var nextReadAt: Date?
+    @ObservationIgnored private var nextRefreshAt: Date?
+    @ObservationIgnored private var nextRetryAt: Date?
+    @ObservationIgnored private var activeSchedulerTaskID: UUID?
+    @ObservationIgnored private var sleepingSchedulerTaskID: UUID?
+    @ObservationIgnored private var connectionGeneration: UInt64 = 0
+    @ObservationIgnored private var isObservingWakeAndActive = false
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let workspaceNotifications: NotificationCenter
+    @ObservationIgnored private let applicationNotifications: NotificationCenter
+    @ObservationIgnored private let observers = NotificationObservers()
     @ObservationIgnored private let quotaNotifications = QuotaNotificationEvaluator()
     @ObservationIgnored private var runtimesByID: [String: SourceRuntime] = [:]
     @ObservationIgnored private var syncTail: Task<Void, Never>?
@@ -37,12 +53,16 @@ final class AppContainer {
         defaults: UserDefaults = .standard,
         pasteboard: NSPasteboard = .general,
         now: @escaping () -> Date = Date.init,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        applicationNotifications: NotificationCenter = .default
     ) {
         self.source = source
         self.defaults = defaults
         self.now = now
         self.sleep = sleep
+        self.workspaceNotifications = workspaceNotifications
+        self.applicationNotifications = applicationNotifications
         let status = JackinConnectionStatus(provider: connection)
         self.connection = status
         let jackin = JackinSettings(defaults: defaults)
@@ -69,16 +89,29 @@ final class AppContainer {
             guard let self, let cardID = action.providerID, let account = self.account(cardID: cardID) else { return }
             self.details.invalidate(account.id)
         }
-        jackin.didCommit = { [weak self, status] settings in
-            Task {
-                await status.refresh(with: settings)
-                await self?.syncAccounts()
+        jackin.didCommit = { [weak self] settings in
+            guard let self else { return }
+            self.connectionGeneration &+= 1
+            let generation = self.connectionGeneration
+            self.cancelActiveRefresh()
+            Task { @MainActor [weak self] in
+                await self?.connectionSettingsDidChange(settings, generation: generation)
             }
         }
         jackin.didChangeRefreshInterval = { [weak self] _ in
-            guard let self, self.refreshTask != nil else { return }
-            self.startRefreshLoop(waitFirst: true)
+            guard let self, self.schedulerTask != nil else { return }
+            self.startScheduler(waitFirst: true, refreshDeadlineMode: .fromLastRefresh)
         }
+        let sleepToken = workspaceNotifications.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cancelActiveRefresh()
+            }
+        }
+        observers.add(center: workspaceNotifications, token: sleepToken)
     }
 
     func account(cardID: String) -> Account? {
@@ -86,60 +119,352 @@ final class AppContainer {
     }
 
     deinit {
-        refreshTask?.cancel()
+        schedulerTask?.cancel()
+        activeRefreshTask?.cancel()
     }
 
     func refreshNow() async {
-        guard !isRefreshingNow else { return }
-        isRefreshingNow = true
-        defer { isRefreshingNow = false }
-        if case .success(let validated) = jackin.validated {
-            await source.beginRefresh(using: validated, force: true)
+        let completed = await runActiveRefresh(showsUpToDateNotice: true)
+        if completed, schedulerTask != nil {
+            startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
         }
-        await syncAccounts(refreshAdded: false)
-        await dataStore.refreshAll(force: true)
+    }
+
+    func readUsageNow() async {
+        guard !isRefreshingNow else { return }
+        let previous = readUsageTail
+        let pass = Task { @MainActor [self] () -> Bool in
+            _ = await previous?.value
+            guard !isRefreshingNow else { return false }
+            return await readUsagePass()
+        }
+        readUsageTail = pass
+        let didRead = await pass.value
+        guard didRead, !isRefreshingNow, schedulerTask != nil else { return }
+        let current = now()
+        nextReadAt = current.addingTimeInterval(Self.readUsageInterval)
+        nextRetryAt = needsConnectionRetry ? current.addingTimeInterval(Self.connectionRetryInterval) : nil
+        if sleepingSchedulerTaskID != nil, sleepingSchedulerTaskID == activeSchedulerTaskID {
+            startScheduler(waitFirst: true, refreshDeadlineMode: .preserveExisting, resetReadDeadline: true)
+        }
+    }
+
+    func cancelActiveRefresh() {
+        activeRefreshTask?.cancel()
+        Task { [source] in
+            await source.cancelRefresh()
+        }
     }
 
     func startRefreshing() {
-        guard refreshTask == nil else { return }
-        startRefreshLoop(waitFirst: false)
+        guard schedulerTask == nil else { return }
+        registerWakeAndActiveObservers()
+        startScheduler(waitFirst: false)
     }
 
-    private func startRefreshLoop(waitFirst: Bool) {
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self, sleep] in
-            var shouldWaitFirst = waitFirst
-            while !Task.isCancelled {
-                if shouldWaitFirst {
-                    shouldWaitFirst = false
-                    let delay = self?.nextWaitDuration()
-                    guard self != nil, !Task.isCancelled else { return }
-                    if let delay {
-                        try? await sleep(delay)
-                        continue
-                    }
+    private func registerWakeAndActiveObservers() {
+        guard !isObservingWakeAndActive else { return }
+        isObservingWakeAndActive = true
+        let wakeToken = workspaceNotifications.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.readUsageNow()
+            }
+        }
+        observers.add(center: workspaceNotifications, token: wakeToken)
+        let activeToken = applicationNotifications.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.readUsageNow()
+            }
+        }
+        observers.add(center: applicationNotifications, token: activeToken)
+    }
+
+    private enum RefreshDeadlineMode {
+        case fromLastRefresh
+        case fromNow
+        case preserveExisting
+    }
+
+    private func startScheduler(
+        waitFirst: Bool,
+        refreshDeadlineMode: RefreshDeadlineMode = .fromLastRefresh,
+        resetReadDeadline: Bool = false
+    ) {
+        schedulerTask?.cancel()
+        sleepingSchedulerTaskID = nil
+        let taskID = UUID()
+        activeSchedulerTaskID = taskID
+        let current = now()
+        var needsInitialRead = false
+        if waitFirst {
+            let interval = jackin.refreshInterval.interval
+            switch refreshDeadlineMode {
+            case .fromLastRefresh:
+                let base = dataStore.lastRefreshAt ?? current
+                let candidate = base.addingTimeInterval(interval)
+                nextRefreshAt = (needsConnectionRetry || isSchemaMismatch)
+                    ? max(candidate, current.addingTimeInterval(interval))
+                    : candidate
+            case .fromNow:
+                nextRefreshAt = current.addingTimeInterval(interval)
+            case .preserveExisting:
+                if nextRefreshAt == nil {
+                    nextRefreshAt = (dataStore.lastRefreshAt ?? current).addingTimeInterval(interval)
                 }
-                await self?.refreshPass()
-                guard let interval = self?.jackin.refreshInterval.interval, !Task.isCancelled else { return }
-                try? await sleep(.seconds(interval))
+            }
+            if resetReadDeadline || (nextReadAt.map { $0 <= current } ?? true) {
+                nextReadAt = current.addingTimeInterval(Self.readUsageInterval)
+            }
+            if needsConnectionRetry {
+                if resetReadDeadline || (nextRetryAt.map { $0 <= current } ?? true) {
+                    nextRetryAt = current.addingTimeInterval(Self.connectionRetryInterval)
+                }
+            } else {
+                nextRetryAt = nil
+            }
+        } else {
+            nextRefreshAt = current
+            nextReadAt = current
+            nextRetryAt = nil
+            needsInitialRead = true
+        }
+        schedulerTask = Task { @MainActor [weak self, sleep, needsInitialRead, taskID] in
+            var initialReadPending = needsInitialRead
+            while !Task.isCancelled {
+                guard let step = await self?.runSchedulerStep(
+                    taskID: taskID,
+                    initialReadPending: initialReadPending
+                ) else {
+                    return
+                }
+                initialReadPending = step.initialReadPending
+                guard !Task.isCancelled else { return }
+                do {
+                    try await sleep(.seconds(step.delay))
+                } catch {
+                    self?.clearSleepingSchedulerTask(taskID)
+                    return
+                }
+                self?.clearSleepingSchedulerTask(taskID)
             }
         }
     }
 
-    private func nextWaitDuration() -> Duration? {
-        let interval = jackin.refreshInterval.interval
-        guard let lastRefreshAt = dataStore.lastRefreshAt else { return .seconds(interval) }
-        let remaining = lastRefreshAt.addingTimeInterval(interval).timeIntervalSince(now())
-        return remaining > 0 ? .seconds(remaining) : nil
+    private func runSchedulerStep(
+        taskID: UUID,
+        initialReadPending: Bool
+    ) async -> (delay: TimeInterval, initialReadPending: Bool)? {
+        let generation = connectionGeneration
+        var pending = initialReadPending
+        while !Task.isCancelled {
+            if pending {
+                pending = false
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
+                if needsConnectionRetry || isSchemaMismatch {
+                    let after = now()
+                    nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
+                    nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                    nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                    continue
+                }
+            }
+            let tick = now()
+            if let refreshAt = nextRefreshAt, refreshAt <= tick {
+                await refreshPass()
+                guard !Task.isCancelled, generation == connectionGeneration else { return nil }
+                let after = now()
+                nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                continue
+            }
+            if let retryAt = nextRetryAt, retryAt <= tick {
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
+                let after = now()
+                nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                continue
+            }
+            if let readAt = nextReadAt, readAt <= tick {
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
+                let after = now()
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                nextRetryAt = needsConnectionRetry ? (nextRetryAt ?? after.addingTimeInterval(Self.connectionRetryInterval)) : nil
+                continue
+            }
+            let candidates = [nextRefreshAt, nextReadAt, nextRetryAt].compactMap { $0 }
+            guard let earliest = candidates.min() else { return nil }
+            sleepingSchedulerTaskID = taskID
+            return (delay: max(0, earliest.timeIntervalSince(tick)), initialReadPending: pending)
+        }
+        return nil
+    }
+
+    private func clearSleepingSchedulerTask(_ taskID: UUID) {
+        if sleepingSchedulerTaskID == taskID {
+            sleepingSchedulerTaskID = nil
+        }
+    }
+
+    private var needsConnectionRetry: Bool {
+        switch connectionState {
+        case .notInstalled, .failing:
+            return true
+        case .locating, .ready, .schemaMismatch, .noUsageYet:
+            return false
+        }
+    }
+
+    private var isSchemaMismatch: Bool {
+        if case .schemaMismatch = connectionState { return true }
+        return false
     }
 
     private func refreshPass() async {
-        await connection.refresh(with: jackin.connection)
-        if case .success(let validated) = jackin.validated {
-            await source.beginRefresh(using: validated, force: false)
+        _ = await runActiveRefresh(showsUpToDateNotice: false)
+    }
+
+    @discardableResult
+    private func runActiveRefresh(showsUpToDateNotice: Bool) async -> Bool {
+        guard !isRefreshingNow else { return false }
+        isRefreshingNow = true
+        let task = Task { @MainActor [self] in
+            let summary = await performActiveRefresh()
+            if showsUpToDateNotice, !Task.isCancelled, let summary, summary.isAlreadyUpToDate {
+                popover.shareNotice.clear()
+                popover.upToDateNotice.present()
+            }
         }
+        activeRefreshTask = task
+        await task.value
+        let wasCancelled = task.isCancelled
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+        isRefreshingNow = false
+        return !wasCancelled
+    }
+
+    private func performActiveRefresh() async -> JackinRefreshSummary? {
+        let generation = connectionGeneration
+        await connection.refresh(with: jackin.connection)
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
+        var outcome: UsageSourceRefresh?
+        if case .success(let validated) = jackin.validated {
+            outcome = await source.beginRefresh(using: validated, force: true)
+        }
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         await syncAccounts(refreshAdded: false)
-        await dataStore.refreshAll()
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
+        await dataStore.refreshAll(force: true)
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
+        updateConnectionState(from: outcome)
+        await evaluateNotifications()
+        return outcome?.summary
+    }
+
+    @discardableResult
+    private func readUsagePass() async -> Bool {
+        let generation = connectionGeneration
+        await connection.refresh(with: jackin.connection)
+        guard !Task.isCancelled, generation == connectionGeneration else { return false }
+        var outcome: UsageSourceRefresh?
+        if case .success(let validated) = jackin.validated {
+            outcome = await source.beginRefresh(using: validated, force: false)
+            guard !Task.isCancelled, generation == connectionGeneration else { return false }
+            await syncAccounts(refreshAdded: false)
+            guard !Task.isCancelled, generation == connectionGeneration else { return false }
+            if outcome?.failure == nil {
+                let snapshots = await source.latestSnapshots(using: validated)
+                guard !Task.isCancelled, generation == connectionGeneration else { return false }
+                if let snapshots {
+                    dataStore.mergeSnapshots(snapshots)
+                }
+            }
+        }
+        updateConnectionState(from: outcome)
+        return true
+    }
+
+    private func connectionSettingsDidChange(_ settings: JackinConnectionSettings, generation: UInt64) async {
+        guard generation == connectionGeneration else { return }
+        await connection.refresh(with: settings)
+        guard generation == connectionGeneration else { return }
+        var outcome: UsageSourceRefresh?
+        if case .success(let validated) = jackin.validated {
+            outcome = await source.beginRefresh(using: validated, force: false)
+            guard generation == connectionGeneration else { return }
+            await syncAccounts(refreshAdded: false)
+            guard generation == connectionGeneration else { return }
+            if outcome?.failure == nil {
+                let snapshots = await source.latestSnapshots(using: validated)
+                guard generation == connectionGeneration else { return }
+                if let snapshots {
+                    dataStore.mergeSnapshots(snapshots)
+                }
+            }
+        } else {
+            await syncAccounts(refreshAdded: false)
+            guard generation == connectionGeneration else { return }
+        }
+        updateConnectionState(from: outcome)
+        if schedulerTask != nil {
+            startScheduler(waitFirst: true, refreshDeadlineMode: .fromLastRefresh, resetReadDeadline: true)
+        }
+    }
+
+    private func updateConnectionState(from outcome: UsageSourceRefresh?) {
+        if case .failure(let failure) = jackin.validated {
+            connectionState = state(for: failure)
+            return
+        }
+        if let outcome {
+            if let failure = outcome.failure {
+                connectionState = state(for: failure)
+                return
+            }
+            connectionState = (outcome.hasAccounts && !outcome.hasUsage) ? .noUsageYet : .ready
+            return
+        }
+        if !accounts.isEmpty {
+            connectionState = .ready
+            return
+        }
+        switch connection.detection {
+        case .unknown:
+            connectionState = .locating
+        case .found:
+            connectionState = .ready
+        case .notFound:
+            connectionState = .notInstalled
+        case .settingsInvalid(let message):
+            connectionState = .failing(message: message)
+        }
+    }
+
+    private func state(for failure: JackinConnectionFailure) -> JackinConnectionState {
+        switch failure.kind {
+        case .notInstalled:
+            return .notInstalled
+        case .schemaMismatch(let found, let expected):
+            return .schemaMismatch(found: found, expected: expected)
+        case .settingsInvalid, .other:
+            return .failing(message: failure.message)
+        }
+    }
+
+    private func evaluateNotifications() async {
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
             data: dataStore.concealed.data(for:),
@@ -156,7 +481,7 @@ final class AppContainer {
     func syncAccounts(refreshAdded: Bool = true) async {
         let previous = syncTail
         let pass = Task { [self] in
-            await previous?.value
+            _ = await previous?.value
             await applyAccounts(refreshAdded: refreshAdded)
         }
         syncTail = pass
@@ -236,5 +561,19 @@ final class AppContainer {
         dataStore.apply(providers: providers, registry: registry)
         dataStore.spendFirst = spendFirst
         if let health { dataStore.accountHealth = health }
+    }
+}
+
+private final class NotificationObservers: @unchecked Sendable {
+    private var entries: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    func add(center: NotificationCenter, token: NSObjectProtocol) {
+        entries.append((center, token))
+    }
+
+    deinit {
+        for entry in entries {
+            entry.center.removeObserver(entry.token)
+        }
     }
 }
