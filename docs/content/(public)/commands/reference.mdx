@@ -204,6 +204,7 @@ Commands:
   connect      Connect a usage account interactively
   reconnect    Sign in again and keep the account settings
   replace-key  Replace the API key for a usage account
+  set-email    Set the email address of an account without a provider-supplied email
   rename       Set the display name of a usage account
   rm           Remove a local usage connection
   help         Print this message or the help of the given subcommand(s)
@@ -367,6 +368,22 @@ Arguments:
 Options:
       --gateway <GATEWAY>  Gateway name from the jackin config
       --region <REGION>    Provider cluster for a regional account
+  -h, --help               Print help
+```
+
+### jackin account usage set-email
+
+```text
+Set the email address of an account without a provider-supplied email
+
+Usage: jackin account usage set-email [OPTIONS] <ID> <EMAIL>
+
+Arguments:
+  <ID>     Stable usage account ID
+  <EMAIL>  Account email address
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
   -h, --help               Print help
 ```
 
@@ -650,6 +667,7 @@ Commands:
   proxy                   Set the usage proxy interactively, or disable it
   host                    Read usage for execution-account credential sources on this host
   local                   Discover local agent profiles and summarize their read-only usage
+  app                     Install, open, check or remove the Jackin Usage macOS app
   share                   Print a redacted usage report for sharing
   snapshot                Read saved usage without accessing providers or credentials
   plan                    Show a time-ordered spend schedule for each account
@@ -765,6 +783,78 @@ Options:
       --all                  Expand dormant profiles with zero recorded sessions
       --json                 Print JSON
   -h, --help                 Print help
+```
+
+### jackin usage app
+
+```text
+Install, open, check or remove the Jackin Usage macOS app
+
+Usage: jackin usage app [OPTIONS] [COMMAND]
+
+Commands:
+  install    Install the Jackin Usage app bundle and open it
+  open       Open the installed Jackin Usage app
+  status     Show the installed Jackin Usage app and whether it matches this jackin
+  uninstall  Remove the installed Jackin Usage app
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin usage app install
+
+```text
+Install the Jackin Usage app bundle and open it
+
+Usage: jackin usage app install [OPTIONS] --from <PATH>
+
+Options:
+      --from <PATH>        App bundle directory or a zip with exactly one app bundle
+      --gateway <GATEWAY>  Gateway name from the jackin config
+      --dir <DIR>          Directory that receives the app (default ~/Applications)
+      --restart            Stop a running Jackin Usage app before the swap
+  -h, --help               Print help
+```
+
+### jackin usage app open
+
+```text
+Open the installed Jackin Usage app
+
+Usage: jackin usage app open [OPTIONS]
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin usage app status
+
+```text
+Show the installed Jackin Usage app and whether it matches this jackin
+
+Usage: jackin usage app status [OPTIONS]
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+      --json               Print JSON
+  -h, --help               Print help
+```
+
+### jackin usage app uninstall
+
+```text
+Remove the installed Jackin Usage app
+
+Usage: jackin usage app uninstall [OPTIONS]
+
+Options:
+      --dir <DIR>          Directory that holds the app (default ~/Applications)
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
 ```
 
 ### jackin usage share

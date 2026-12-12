@@ -1,0 +1,76 @@
+---
+title: "ADR-012: Release signing, notarization, and distribution for Jackin Usage"
+description: "Proposed design for Developer ID signing, Apple notarization, verified release downloads, and Homebrew cask distribution for Jackin Usage."
+---
+
+**Status**: Proposed. Implementing this design requires the repository owner's Apple Developer Program account, signing certificate, and notarization credentials.
+
+This ADR defines how `Jackin Usage.app` (`com.jackin-project.usage`) will be signed, notarized, published, downloaded via `jackin usage app install --release <tag>`, and optionally distributed via a Homebrew cask once Apple Developer credentials are provisioned.
+
+## Context
+
+Today, `mise run app:bundle` builds `Jackin Usage.app` from `apps/jackin-usage-macos`, embeds `JackinUsageSchema` (`EXPORT_SCHEMA` in `jackin-usage`), and applies an ad-hoc signature (`codesign --force --deep --sign -`). The CI workflow declared in <RepoFile path=".velnor/workflows.toml">.velnor/workflows.toml</RepoFile> runs `mise run app:ci` on `macos-26` and uploads `dist/jackin-usage-app.zip` as a workflow artifact.
+
+Operators currently install local builds or downloaded workflow artifacts with `jackin usage app install --from <PATH>`. That command validates `CFBundleIdentifier`, `CFBundleExecutable`, `JackinUsageSchema`, executable permissions, and `codesign --verify --strict`, then strips `com.apple.quarantine` with `/usr/bin/xattr` before swapping the bundle into `~/Applications`. Public distribution requires Apple Developer ID signing and notarization so macOS Gatekeeper accepts the app without manual quarantine removal.
+
+## Decision
+
+### Signing and notarization
+
+Release builds will sign `Jackin Usage.app` on macOS using a Developer ID Application certificate with the hardened runtime and a secure timestamp:
+
+1. Sign any nested executables, libraries, or helper bundles inside-out first, then sign the outer `Jackin Usage.app` bundle with `codesign --force --options runtime --timestamp --sign <identity>`. Never pass `--deep` when signing release builds.
+2. Verify the signed bundle with `codesign --verify --deep --strict --verbose=2`.
+3. Enforce two release signature checks derived from the pre-rewrite signing design in `crates/tools/jackin-xtask/src/desktop/sign_notarize.rs` (`desktop/sign_notarize.rs`), deleted in commit `f683619b`:
+   - `check_expected_team`: verify in `codesign -dv --verbose=4` output that `TeamIdentifier=` matches the configured Apple Team ID, rejecting empty or unexpected values.
+   - `reject_get_task_allow`: inspect `codesign -d --entitlements :-` output and fail the release if the debugging entitlement `get-task-allow` is present.
+4. Archive the signed bundle into a disposable submission zip with `/usr/bin/ditto -c -k --keepParent`.
+5. Submit the zip to Apple with `xcrun notarytool submit <zip> --wait --output-format json` and require `"Accepted"` status.
+6. Staple the ticket with `xcrun stapler staple <app>` and validate it with `xcrun stapler validate <app>`.
+7. Re-run `codesign --verify --deep --strict --verbose=2` and confirm Gatekeeper acceptance with `spctl --assess --type execute --verbose=4`.
+8. Repackage the stapled bundle into the final release zip with `/usr/bin/ditto -c -k --keepParent` so downloaded archives already carry the stapled ticket.
+
+### Secrets and trusted-events-only CI
+
+- Store the Developer ID Application certificate, certificate passphrase, and App Store Connect API key credentials, including the `.p8` key, key ID, and issuer ID, only in 1Password and retrieve them with `op`. Never store certificates, private keys, or notarization credentials in repository files, workflow logs, labels, or decision trails.
+- Declare the release signing workflow in <RepoFile path=".velnor/workflows.toml">.velnor/workflows.toml</RepoFile> and generate the workflow YAML with `velnor-gen generate`.
+- Expose signing and notarization secrets only on trusted events: `workflow_dispatch`, `schedule`, and tag pushes. Never expose release secrets to `pull_request` jobs.
+
+### Checksums, provenance, and release download
+
+Release jobs will publish a SHA-256 checksum alongside the stapled release zip and attach GitHub build provenance attestation so clients can verify downloaded archives with `gh attestation verify`.
+
+A future `jackin usage app install --release <tag>` flag will download the release zip for `<tag>`, verify its checksum and attestation, validate `JackinUsageSchema` against the running `jackin` binary's `EXPORT_SCHEMA`, and perform the existing atomic swap into the target directory.
+
+Currently, <RepoFile path="crates/xtask/src/checks/layers.rs">layers.rs</RepoFile> restricts the `reqwest` HTTP client crate to `jackin-usage-provider-core`. Implementing `--release` therefore requires choosing between shelling out to `gh release download` plus `gh attestation verify` from `jackin`, or adjusting that layer rule as framed in Q7.
+
+### Homebrew cask distribution
+
+Once signed and notarized releases are published, an optional Homebrew cask in `jackin-project/homebrew-tap` will reference the notarized GitHub release zip URL and its `sha256` checksum so macOS users can install `Jackin Usage.app` via Homebrew.
+
+### No Sparkle and schema lock
+
+`Jackin Usage.app` will not bundle Sparkle or any in-app auto-updater. Updates installed through `jackin usage app install` enforce the `EXPORT_SCHEMA` lock at install time so the bundle matches the user's `jackin` binary. Upgrading through the `jackin-project/homebrew-tap` cask relies on installing matching releases instead, while `Jackin Usage.app` still checks for runtime schema mismatches in `ProcessUsageSource`.
+
+### Gatekeeper quarantine behavior
+
+macOS attaches `com.apple.quarantine` to archives downloaded by browsers or external tools. Because `jackin usage app install --from <PATH>` targets local developer builds and unsigned CI artifacts supplied directly by the operator, it continues to clear `com.apple.quarantine` only for that explicit `--from` path.
+
+By contrast, notarized and stapled release archives downloaded from GitHub Releases or installed via `jackin-project/homebrew-tap` pass Gatekeeper without stripping quarantine. A future `--release` download path must rely on Apple notarization, SHA-256 verification, and `gh attestation verify` rather than removing `com.apple.quarantine` to bypass Gatekeeper on remote downloads.
+
+## Questions for the owner
+
+### Q6: Developer ID timing and download path
+
+When should the project provision an Apple Developer Program account for Developer ID signing and notarization, and prioritize implementing `jackin usage app install --release <tag>`?
+
+### Q7: HTTP policy for `--release`
+
+Should `jackin usage app install --release <tag>` stay free of `reqwest` by shelling out to `gh release download` and `gh attestation verify`, or should <RepoFile path="crates/xtask/src/checks/layers.rs">layers.rs</RepoFile> grant a layer exception or move release downloads behind a dedicated HTTP crate boundary?
+
+## Consequences
+
+- Public distribution of `Jackin Usage.app` remains blocked until an Apple Developer Program account, Developer ID Application certificate, and notary credentials are provisioned in 1Password.
+- Local and CI ad-hoc builds remain usable through `mise run app:install` and `jackin usage app install --from <PATH>` without touching Apple signing infrastructure.
+- Pull request CI stays unprivileged because signing secrets are restricted to `workflow_dispatch`, `schedule`, and tag push triggers.
+- Keeping Sparkle out of the app avoids a separate update channel drifting ahead of the CLI's `EXPORT_SCHEMA`.

@@ -1,0 +1,171 @@
+---
+title: Jackin Usage macOS app
+description: Build, install, open, and troubleshoot the Jackin Usage menu-bar app on macOS.
+---
+
+Jackin Usage is a macOS menu-bar app that shows usage limits, balances, credits, reset timelines, and spend priority for accounts tracked by `jackin`.
+
+The app runs no background daemon, stores no credentials, reads no Keychain items, and makes no network calls. It runs `jackin --version`, `jackin usage --json`, and `jackin usage details --json` through the installed `jackin` CLI and displays the results.
+
+Jackin Usage is derived from OpenUsage by Robin Ebers under the MIT license, and uses KeyboardShortcuts by Sindre Sorhus under the MIT license. It is not the official OpenUsage and is not affiliated with or endorsed by it.
+
+## Requirements
+
+- macOS 15 or newer on Apple silicon.
+- Xcode 26 or newer, with Swift 6.2 or newer.
+- The `jackin` CLI installed on the host, for example with `mise run install:local`. See [Install jackin](/getting-started/installation/).
+- `mise` installed when building from the repository.
+
+## Build, bundle, smoke-check, and install
+
+Run these tasks from the repository root:
+
+1. Build and ad-hoc sign the app bundle at `target/macos/Jackin Usage.app`:
+
+   ```sh
+   mise run app:bundle
+   ```
+
+2. Run the smoke check to build, sign, and launch the bundle for 2 seconds before stopping it with `SIGTERM`:
+
+   ```sh
+   mise run app:smoke
+   ```
+
+3. Install the bundle into `~/Applications/Jackin Usage.app`:
+
+   ```sh
+   mise run app:install
+   ```
+
+   `app:install` builds the release bundle, signs it ad-hoc with `codesign --force --deep --sign -`, copies it atomically with `/usr/bin/ditto` into `~/Applications/Jackin Usage.app`, and verifies the signature with `codesign --verify --strict`.
+
+   You can also build an archive with `mise run app:ci`, which runs `app:test`, `app:bundle`, and `app:smoke` and writes `dist/jackin-usage-app.zip`.
+
+## Install, open, check, and uninstall with the CLI
+
+On macOS, `jackin usage app` manages `Jackin Usage.app` in `~/Applications`. `install` and `uninstall` accept `--dir <DIR>` to use another folder, while `open`, bare `jackin usage app`, and `status` always target `~/Applications/Jackin Usage.app`. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
+
+### Install from a bundle or zip archive
+
+Install from `target/macos/Jackin Usage.app` or `dist/jackin-usage-app.zip` and open the app:
+
+```sh
+jackin usage app install --from "target/macos/Jackin Usage.app" --restart
+jackin usage app install --from dist/jackin-usage-app.zip --restart
+```
+
+`install` unpacks with `/usr/bin/ditto`, verifies `CFBundleIdentifier` as `com.jackin-project.usage`, `CFBundleExecutable` as `JackinUsage`, schema parity against `jackin`, and `codesign --verify --strict`, strips `com.apple.quarantine`, swaps the bundle into `~/Applications/Jackin Usage.app`, and opens it. Pass `--restart` to stop a running instance before replacing it.
+
+### Open the app
+
+Open the installed app from `~/Applications`:
+
+```sh
+jackin usage app
+```
+
+`jackin usage app open` and `open "$HOME/Applications/Jackin Usage.app"` do the same thing. To try a local build without installing it, open the bundle in `target/macos`:
+
+```sh
+open "target/macos/Jackin Usage.app"
+```
+
+### Check status and remove the app
+
+Check the installed path, version, schema parity, and located `jackin` binary:
+
+```sh
+jackin usage app status
+jackin usage app status --json
+```
+
+Remove the installed bundle from `~/Applications`:
+
+```sh
+jackin usage app uninstall
+```
+
+`uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target a folder outside `~/Applications`; `open` and `status` always check `~/Applications/Jackin Usage.app`.
+
+## App version format
+
+Jackin Usage uses the same version rule as `jackin --version`. Both `crates/jackin/build.rs` and `apps/jackin-usage-macos/scripts/bundle-app.ts` read the semantic version from `crates/jackin/Cargo.toml`, which inherits `[workspace.package].version` in `Cargo.toml`, and inspect `HEAD` in git:
+
+| Build state | `JackinUsageDisplayVersion` | Popover footer | `jackin --version` |
+|---|---|---|---|
+| Exact release tag `v<version>` at `HEAD` | `<version> (<short_sha>)` | `Jackin Usage <version> (<short_sha>)` | `jackin <version> (<short_sha>)` |
+| Any other git commit | `<version>-dev (<short_sha>)` | `Jackin Usage <version>-dev (<short_sha>)` | `jackin <version>-dev (<short_sha>)` |
+| No git metadata | `<version>` | `Jackin Usage <version>` | `jackin <version>` |
+
+`<short_sha>` is the first 8 hexadecimal characters of the `HEAD` commit SHA. `bundle-app.ts` writes `<version>` to `CFBundleShortVersionString` and the formatted version string to `JackinUsageDisplayVersion` in `Info.plist`. The popover footer displays `Jackin Usage <JackinUsageDisplayVersion>`, whereas **About Jackin Usage** displays `Jackin Usage` as the panel title and `Version <JackinUsageDisplayVersion>` beneath it.
+
+## Troubleshooting
+
+### `jackin` binary not found or untrusted
+
+In **Automatic** mode, Jackin Usage checks `$HOME/.local/bin`, `$HOME/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, and absolute entries in `PATH`, then falls back to `$SHELL -lc` if needed. The `jackin` binary file itself must be owned by you or `root` and must not be writable by any group or other users, such as mode `0755` with no non-owner write ACL grants. Every directory and symlink along the resolved path from `/`, up to 40 symlink hops, must be owned by you or `root`. Each directory on that path must not be writable by other users or non-admin groups unless the sticky bit is set, and any extended ACL on it may grant write rights only to trusted owners or admin groups.
+
+If `jackin` is in another path or fails detection:
+
+1. Open the menu-bar popover, select the gear icon, and click **Settings**.
+2. In **General** settings under **Jackin**, click **Choose…** next to **Binary** and select the `jackin` executable.
+3. Click **Test Connection** to confirm that the app connects to `jackin`.
+
+Use **Reveal** to show the selected binary in Finder, or click **Automatic** to return to automatic discovery.
+
+### Custom `XDG_CONFIG_HOME` directory
+
+An app launched from Finder or `open` does not always inherit shell environment variables. Whenever `XDG_CONFIG_HOME` is unset with no **Config Directory** override, or `XDG_CACHE_HOME` is unset, automatic discovery probes `$SHELL -lc` upfront before checking binary directories; finding `jackin` in `~/.local/bin` does not skip that probe. `XDG_CONFIG_HOME` stays unset when it is defined only in interactive shell startup such as `~/.zshrc` rather than a login profile such as `~/.zprofile`, or when `$SHELL` is `csh` or `tcsh`, fails, times out after 3 seconds, or fails the path trust check.
+
+If your `jackin` configuration lives outside `~/.config/jackin`:
+
+1. Open **Settings**, choose **General**, and go to **Jackin**.
+2. If **Config Directory** is disabled, open **Advanced** settings and turn off **Privacy Mode**.
+3. Enter the absolute directory path, without `..`, in **Config Directory**.
+
+Jackin Usage passes that directory as `XDG_CONFIG_HOME` on every `jackin` invocation.
+
+### Ad-hoc signing, Gatekeeper, and permission re-prompts
+
+`mise run app:bundle`, `mise run app:install`, and `jackin usage app install` handle signing and quarantine on macOS. `app:bundle` and `app:install` sign `Jackin Usage.app` with an ad-hoc signature using `codesign --force --deep --sign -`. Both `app:install` and `jackin usage app install` copy locally with `/usr/bin/ditto`, and `jackin usage app install` strips `com.apple.quarantine`, so a locally installed bundle avoids Gatekeeper quarantine prompts.
+
+If you copied the bundle by another method and macOS blocks launch or reports a signature failure, verify the signature and clear any quarantine attribute:
+
+```sh
+codesign --verify --strict "$HOME/Applications/Jackin Usage.app"
+xattr -dr com.apple.quarantine "$HOME/Applications/Jackin Usage.app"
+```
+
+Because an ad-hoc signature changes on every rebuild, macOS sees a reinstalled bundle as a new binary for TCC and background permissions. After rebuilding and reinstalling, macOS may prompt again for **Notifications** or **Launch at Login** approval. If notifications remain off, **Alerts** settings display a link to open **System Settings** for Jackin Usage.
+
+### Schema mismatch
+
+Jackin Usage pins the JSON wire schema to `3`, recorded as `JackinUsageSchema` in `Info.plist`.
+
+- If the app reports `Update Jackin Usage (jackin schema <found>, app expects 3)`, rebuild and reinstall the app with `mise run app:install`.
+- If the app reports `Update jackin (found schema <found>, app expects 3)`, rebuild and reinstall the CLI with `mise run install:local`.
+
+You can also check schema parity from the CLI with `jackin usage app status`. `jackin usage app install` refuses a bundle whose `JackinUsageSchema` differs from `jackin` and prints both numbers.
+
+### Add usage accounts
+
+Jackin Usage does not store credentials. Connect provider accounts from the terminal with `jackin`:
+
+```sh
+jackin account usage connect <provider>
+```
+
+Run `jackin usage providers` to list supported provider IDs. See [Accounts](/guides/accounts/#connect-an-account-for-usage) for sign-in flows and account management commands.
+
+### Redeem rate-limit resets
+
+When an account has redeemable rate-limit resets, list the account ID and reset inventory, then redeem a reset from the CLI:
+
+```sh
+jackin account usage ls --wide
+jackin usage details --account <account-uuid>
+jackin usage redeem <account-uuid> <reset-number>
+```
+
+`<reset-number>` starts at `1` and matches the numbered order in the account inventory.
