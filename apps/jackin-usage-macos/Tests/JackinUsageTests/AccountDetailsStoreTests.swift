@@ -834,4 +834,171 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         return captured
     }
+
+    func testOpenRouterActivityReachesAccountDetailsStoreAndAccountDetailViewForManagementKeysOnly() async throws {
+        useAccessibilityTree()
+        defer { HoverPopoverState.dismissAll() }
+
+        let nowTimestamp = 1_797_041_087.0
+        let todayDate = Date(timeIntervalSince1970: nowTimestamp)
+        let todayKey = "2026-12-12"
+        let yesterdayKey = "2026-12-11"
+        let twoDaysAgoKey = "2026-12-10"
+        let accountID = "10000014-0000-4000-8000-000000000014"
+
+        func runOpenRouter(activityJSON: String?, keyType: String) async throws -> (
+            texts: [String], rows: [AccountHistoryRow]
+        ) {
+            let activityField = activityJSON.map { "\"activity\": \($0)," } ?? ""
+            let overviewJSON = """
+            {
+              "schema": 3,
+              "generated_at": \(Int(nowTimestamp)),
+              "providers": [{ "id": "openrouter", "name": "OpenRouter", "status": "connected", "account_count": 1 }],
+              "spend_priority": [],
+              "accounts": [{
+                "account": { "id": "\(accountID)", "provider": "openrouter", "label": "OpenRouter Account" },
+                "acquisition": "polled_api",
+                "freshness": "fresh",
+                "stale": false,
+                "fetched_at": \(Int(nowTimestamp)),
+                "outcome": { "state": "ok" },
+                "usage": {
+                  "plan": "Pay-as-you-go",
+                  "key_type": "\(keyType)",
+                  "resources": { "balance": { "kind": "balance", "unit": "usd", "available": "19.95" } }
+                }
+              }]
+            }
+            """
+            let detailsJSON = """
+            {
+              "schema": 3,
+              "generated_at": \(Int(nowTimestamp)),
+              "accounts": [{
+                "account": { "id": "\(accountID)", "provider": "openrouter", "label": "OpenRouter Account" },
+                "acquisition": "polled_api",
+                "freshness": "fresh",
+                "stale": false,
+                "fetched_at": \(Int(nowTimestamp)),
+                "outcome": { "state": "ok" },
+                "details": ["Plan · Pay-as-you-go", "Activity · \(yesterdayKey) · spend 0.85 · tokens 31000"],
+                "usage": {
+                  "plan": "Pay-as-you-go",
+                  "key_type": "\(keyType)",
+                  "resources": { "balance": { "kind": "balance", "unit": "usd", "available": "19.95" } },
+                  \(activityField)
+                  "period_spend": {
+                    "today": { "spend": "0.45", "byokSpend": "0.05" },
+                    "thisWeek": { "spend": "4.20", "byokSpend": "0.10" },
+                    "thisMonth": { "spend": "18.75", "byokSpend": "0.25" }
+                  }
+                }
+              }]
+            }
+            """
+            let mappedOverview = JackinMapper.mapOverview(
+                try JSONDecoder().decode(JackinWireOverview.self, from: Data(overviewJSON.utf8))
+            )
+            let detailsData = Data(detailsJSON.utf8)
+            let source = StubUsageSource(
+                accountList: mappedOverview.accounts,
+                descriptorsByAccount: { mappedOverview.descriptors(for: $0) },
+                snapshotForAccount: { mappedOverview.snapshot(for: $0) }
+            )
+            let container = AppContainer(
+                source: source,
+                detailsSource: StubDetails { id in
+                    try ProcessUsageSource.decodeDetailsResult(
+                        JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
+                        for: id
+                    )
+                },
+                defaults: isolatedDefaults(),
+                now: { todayDate }
+            )
+            await container.syncAccounts()
+            let openrouter = try XCTUnwrap(container.accounts.first { $0.kind == .openrouter })
+            let view = AccountDetailView(
+                providerID: openrouter.cardID,
+                reorderLift: .constant(nil),
+                frameStore: ReorderFrameStore()
+            )
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+            .animationReduction(true)
+            let (_, host) = show(view)
+            try await waitUntil { container.details.status(for: openrouter.id) == .loaded }
+            func labels() -> [String] {
+                accessibilityNodes(in: host).flatMap { node in
+                    ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { key in
+                        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+                        return (node.value(forKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    }
+                }
+            }
+            try await waitUntil { labels().contains("Plan · Pay-as-you-go") }
+            let renderer = ImageRenderer(
+                content: view
+                    .padding(8)
+                    .background(Color.white)
+                    .environment(\.colorScheme, .light)
+            )
+            renderer.scale = 3
+            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage))
+            return (labels() + ocrLines, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
+        }
+
+        let managementActivity = """
+        {
+          "as_of": "\(todayKey)",
+          "expected_days": 30,
+          "observed_days": 2,
+          "days": {
+            "\(twoDaysAgoKey)": {
+              "totals": { "spend": "1.10", "byokSpend": "0.10", "tokens": 42000 },
+              "by_model": { "anthropic/claude-sonnet-4.5": { "spend": "1.10", "tokens": 42000 } }
+            },
+            "\(yesterdayKey)": {
+              "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 36000 },
+              "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 36000 } }
+            }
+          },
+          "yesterday": {
+            "observedDays": 1,
+            "expectedDays": 1,
+            "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 36000 },
+            "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 36000 } }
+          },
+          "prior30Days": { "spend": "1.95", "byokSpend": "0.15", "tokens": 78000 }
+        }
+        """
+        let management = try await runOpenRouter(activityJSON: managementActivity, keyType: "management")
+        XCTAssertEqual(management.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/yesterday", "history/spendWeek", "history/spendMonth", "history/prior30",
+        ])
+        XCTAssertEqual(management.rows[1].line.data.values.map(\.number), [0.85, 36_000])
+        XCTAssertEqual(management.rows[4].line.data.values.map(\.number), [1.95, 78_000])
+        XCTAssertTrue(management.rows.allSatisfy { $0.breakdown != nil })
+        XCTAssertEqual(management.rows[4].breakdown?.modelFigures, [.cost, .tokens])
+        XCTAssertTrue(management.texts.contains { $0.contains("Yesterday") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("Prior 30 Days") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("36K") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("78K") }, "\(management.texts)")
+
+        let standard = try await runOpenRouter(activityJSON: "null", keyType: "standard")
+        XCTAssertEqual(standard.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/spendWeek", "history/spendMonth",
+        ])
+        XCTAssertFalse(standard.texts.contains { $0.contains("Yesterday") }, "\(standard.texts)")
+        XCTAssertFalse(standard.texts.contains { $0.contains("Prior 30 Days") }, "\(standard.texts)")
+
+        let stale = try await runOpenRouter(activityJSON: managementActivity.replacingOccurrences(of: "\"\(todayKey)\"", with: "\"\(yesterdayKey)\""), keyType: "management")
+        XCTAssertEqual(stale.rows.map(\.line.descriptor.key), [
+            "history/spendToday", "history/spendWeek", "history/spendMonth",
+        ])
+        XCTAssertFalse(stale.texts.contains { $0.contains("Yesterday") }, "\(stale.texts)")
+        XCTAssertFalse(stale.texts.contains { $0.contains("Prior 30 Days") }, "\(stale.texts)")
+        XCTAssertTrue(stale.texts.contains("Plan · Pay-as-you-go"), "\(stale.texts)")
+    }
 }

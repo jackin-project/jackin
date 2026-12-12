@@ -5,13 +5,45 @@ import Foundation
 
 struct HistoryRangeInput: Equatable, Sendable {
     var observedDays: Int?
+    var expectedDays: Int?
     var totals: [String: Double]
     var byModel: [String: [String: Double]]
 
-    init(observedDays: Int? = nil, totals: [String: Double] = [:], byModel: [String: [String: Double]] = [:]) {
+    init(
+        observedDays: Int? = nil,
+        expectedDays: Int? = nil,
+        totals: [String: Double] = [:],
+        byModel: [String: [String: Double]] = [:]
+    ) {
         self.observedDays = observedDays
+        self.expectedDays = expectedDays
         self.totals = totals
         self.byModel = byModel
+    }
+}
+
+struct ActivityInput: Equatable, Sendable {
+    var asOf: Date?
+    var expectedDays: Int?
+    var observedDays: Int?
+    var days: [Date: HistoryRangeInput]
+    var yesterday: HistoryRangeInput?
+    var prior30Days: [String: Double]?
+
+    init(
+        asOf: Date? = nil,
+        expectedDays: Int? = nil,
+        observedDays: Int? = nil,
+        days: [Date: HistoryRangeInput] = [:],
+        yesterday: HistoryRangeInput? = nil,
+        prior30Days: [String: Double]? = nil
+    ) {
+        self.asOf = asOf
+        self.expectedDays = expectedDays
+        self.observedDays = observedDays
+        self.days = days
+        self.yesterday = yesterday
+        self.prior30Days = prior30Days
     }
 }
 
@@ -37,6 +69,7 @@ struct JackinDetailsInput: Equatable, Sendable {
     var lines: [String]
     var resets: [ResetGrantInput]
     var history: HistoryInput?
+    var activity: ActivityInput? = nil
     var periodSpend: PeriodSpendInput?
     var notice: String? = nil
     var extraUsageCap: ExtraUsageCapInput? = nil
@@ -62,7 +95,13 @@ struct JackinDetails: Equatable, Sendable {
             account: input.account,
             lines: input.lines,
             resets: ResetGrantRow.rows(from: input.resets, now: now),
-            history: JackinHistoryMapper.history(ranges: input.history, periodSpend: input.periodSpend, asOf: now, calendar: calendar),
+            history: JackinHistoryMapper.history(
+                ranges: input.history,
+                activity: input.activity,
+                periodSpend: input.periodSpend,
+                asOf: now,
+                calendar: calendar
+            ),
             notice: input.notice?.trimmedNonEmpty,
             extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) }
         )
@@ -80,25 +119,40 @@ struct JackinDetails: Equatable, Sendable {
 enum JackinHistoryMapper {
     private static let excludedFromRanges: Set<UsageMeasure> = [.spend, .byokSpend, .usageValue]
     private static let observedMeasures: [UsageMeasure] = [.tokens, .turns]
+    private static let activityZeroMeasures: [UsageMeasure] = [.spend, .tokens]
 
-    private static let tokenRows: [(key: String, window: UsageWindow)] = [
-        ("history/today", .today), ("history/yesterday", .yesterday), ("history/last30", .lastDays(30)),
-    ]
-    private static let spendRows: [(key: String, window: UsageWindow)] = [
-        ("history/spendToday", .today), ("history/spendWeek", .thisWeek), ("history/spendMonth", .thisMonth),
+    private static let rowSpecs: [(key: String, window: UsageWindow, variants: [(required: [UsageMeasure], row: HistoryRow, kind: MetricKind)])] = [
+        ("history/today", .today, [(observedMeasures, .window(.today, .tokens, then: .turns), .count)]),
+        ("history/spendToday", .today, [([.spend], .window(.today, .spend), .dollars)]),
+        ("history/yesterday", .yesterday, [
+            ([.spend], .window(.yesterday, .spend, then: .tokens), .dollars),
+            (observedMeasures, .window(.yesterday, .tokens, then: .turns), .count),
+        ]),
+        ("history/spendWeek", .thisWeek, [([.spend], .window(.thisWeek, .spend), .dollars)]),
+        ("history/spendMonth", .thisMonth, [([.spend], .window(.thisMonth, .spend), .dollars)]),
+        ("history/last30", .lastDays(30), [(observedMeasures, .window(.lastDays(30), .tokens, then: .turns), .count)]),
+        ("history/prior30", .priorDays(30), [
+            ([.spend], .window(.priorDays(30), .spend, then: .tokens), .dollars),
+            (observedMeasures, .window(.priorDays(30), .tokens, then: .turns), .count),
+        ]),
     ]
 
-    static func history(ranges: HistoryInput?, periodSpend: PeriodSpendInput?, asOf: Date, calendar: Calendar) -> UsageHistory? {
-        var history = UsageHistory(calendar: calendar, asOf: asOf)
+    static func history(
+        ranges: HistoryInput?, activity: ActivityInput? = nil, periodSpend: PeriodSpendInput?, asOf: Date, calendar: Calendar
+    ) -> UsageHistory? {
+        let historyCalendar = activity != nil ? Calendar.utc : calendar
+        let historyAsOf = activity?.asOf ?? asOf
+        var history = UsageHistory(calendar: historyCalendar, asOf: historyAsOf)
         for (window, range) in [
             (UsageWindow.today, ranges?.today), (.yesterday, ranges?.yesterday), (.lastDays(30), ranges?.last30),
         ] {
-            guard let range else { continue }
-            var totals = measures(range.totals)
-            if totals.values.isEmpty, (range.observedDays ?? 0) > 0 { totals = .zero(observedMeasures) }
-            guard !totals.values.isEmpty else { continue }
-            history.reported[window] = totals
-            history.reportedModels[window] = range.byModel.mapValues(measures)
+            guard let range, let day = mappedDay(range, excluding: excludedFromRanges, zeroMeasures: observedMeasures),
+                  !day.totals.values.isEmpty else { continue }
+            history.reported[window] = day.totals
+            history.reportedModels[window] = day.byModel ?? [:]
+        }
+        if let activity {
+            mapActivity(activity, into: &history)
         }
         for (window, amounts) in [
             (UsageWindow.today, periodSpend?.today), (.thisWeek, periodSpend?.thisWeek), (.thisMonth, periodSpend?.thisMonth),
@@ -116,16 +170,12 @@ enum JackinHistoryMapper {
     }
 
     static func descriptors(for provider: Provider, history: UsageHistory) -> [WidgetDescriptor] {
-        func has(_ window: UsageWindow, _ measures: [UsageMeasure]) -> Bool {
-            measures.contains { history.reported[window]?[$0] != nil }
+        rowSpecs.compactMap { spec in
+            guard let match = spec.variants.first(where: { variant in
+                variant.required.contains { history.reported[spec.window]?[$0] != nil }
+            }) else { return nil }
+            return descriptor(provider, key: spec.key, row: match.row, kind: match.kind)
         }
-        let tokens = tokenRows.filter { has($0.window, observedMeasures) }.map {
-            descriptor(provider, key: $0.key, row: .window($0.window, .tokens, then: .turns), kind: .count)
-        }
-        let spend = spendRows.filter { has($0.window, [.spend]) }.map {
-            descriptor(provider, key: $0.key, row: .window($0.window, .spend), kind: .dollars)
-        }
-        return tokens + spend
     }
 
     static func rows(for provider: Provider, history: UsageHistory) -> [AccountHistoryRow] {
@@ -140,9 +190,65 @@ enum JackinHistoryMapper {
         }
     }
 
-    private static func measures(_ values: [String: Double]) -> UsageTotals {
+    private static func mapActivity(_ activity: ActivityInput, into history: inout UsageHistory) {
+        for (dayStart, range) in activity.days {
+            guard let day = mappedDay(range, excluding: []) else { continue }
+            guard !day.totals.values.isEmpty || !(day.byModel ?? [:]).isEmpty else { continue }
+            history.days[dayStart] = day
+        }
+
+        let yesterdayFallback = history.summary(over: .yesterday).usage
+        let priorAggregate = history.summary(over: .priorDays(30)).usage
+
+        if let yesterday = activity.yesterday.flatMap({ mappedDay($0, excluding: [], zeroMeasures: activityZeroMeasures) }),
+           !yesterday.totals.values.isEmpty {
+            history.reported[.yesterday] = yesterday.totals
+            if let models = yesterday.byModel, !models.isEmpty {
+                history.reportedModels[.yesterday] = models
+            }
+        } else if !yesterdayFallback.totals.values.isEmpty {
+            history.reported[.yesterday] = yesterdayFallback.totals
+            if let models = yesterdayFallback.byModel, !models.isEmpty {
+                history.reportedModels[.yesterday] = models
+            }
+        }
+
+        if let priorTotals = activity.prior30Days.map({
+            mappedTotals($0, excluding: [], observedDays: activity.observedDays, zeroMeasures: activityZeroMeasures)
+        }), !priorTotals.values.isEmpty {
+            history.reported[.priorDays(30)] = priorTotals
+        } else if !priorAggregate.totals.values.isEmpty {
+            history.reported[.priorDays(30)] = priorAggregate.totals
+        }
+        if history.reported[.priorDays(30)] != nil,
+           let models = priorAggregate.byModel?.filter({ !$0.value.values.isEmpty }),
+           !models.isEmpty {
+            history.reportedModels[.priorDays(30)] = models
+        }
+    }
+
+    private static func mappedDay(
+        _ range: HistoryRangeInput, excluding excluded: Set<UsageMeasure>, zeroMeasures: [UsageMeasure] = []
+    ) -> UsageDay? {
+        let totals = mappedTotals(range.totals, excluding: excluded, observedDays: range.observedDays, zeroMeasures: zeroMeasures)
+        let models = range.byModel.mapValues { measures($0, excluding: excluded) }.filter { !$0.value.values.isEmpty }
+        guard !totals.values.isEmpty || !models.isEmpty else { return nil }
+        return UsageDay(totals: totals, byModel: models.isEmpty ? nil : models)
+    }
+
+    private static func mappedTotals(
+        _ raw: [String: Double], excluding excluded: Set<UsageMeasure>, observedDays: Int?, zeroMeasures: [UsageMeasure]
+    ) -> UsageTotals {
+        var totals = measures(raw, excluding: excluded)
+        if totals.values.isEmpty, (observedDays ?? 0) > 0, !zeroMeasures.isEmpty {
+            totals = .zero(zeroMeasures)
+        }
+        return totals
+    }
+
+    private static func measures(_ values: [String: Double], excluding excluded: Set<UsageMeasure>) -> UsageTotals {
         UsageTotals(values: Dictionary(uniqueKeysWithValues: values.compactMap { name, number in
-            guard let measure = UsageMeasure(rawValue: name), !excludedFromRanges.contains(measure) else { return nil }
+            guard let measure = UsageMeasure(rawValue: name), !excluded.contains(measure) else { return nil }
             return (measure, number)
         }))
     }
