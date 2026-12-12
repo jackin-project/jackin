@@ -927,4 +927,178 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertFalse(mapped.descriptors(for: negCap).contains { $0.key == "extraUsageCap" })
         XCTAssertNil(try mapped.snapshot(for: negCap).get().line(label: "Pay-as-you-go cap"))
     }
+
+    func testMapsNoticeAccountsWithOkOutcomePreservingPlanWhileKeepingZaiFailures() throws {
+        let json = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 },
+            { "id": "muse", "name": "Muse", "status": "connected", "account_count": 1 },
+            { "id": "opencode", "name": "OpenCode", "status": "connected", "account_count": 1 },
+            { "id": "zai", "name": "Z.AI", "status": "connected", "account_count": 1 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "40000001-0000-4000-8000-000000000001", "provider": "grok", "label": "default" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000002-0000-4000-8000-000000000002", "provider": "muse", "label": "muse@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000003-0000-4000-8000-000000000003", "provider": "opencode", "label": "oc@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No OpenCode Go subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000004-0000-4000-8000-000000000004", "provider": "zai", "label": "default" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "limitation",
+                "message": "no active GLM Coding Plan",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            },
+            {
+              "account": { "id": "40000005-0000-4000-8000-000000000005", "provider": "grok", "label": "blank-notice@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "SuperGrok",
+                "notice": "   ",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "40000006-0000-4000-8000-000000000006", "provider": "grok", "label": "failed-cached@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "stale",
+              "stale": true,
+              "fetched_at": 1797040000,
+              "outcome": {
+                "state": "failed",
+                "kind": "service",
+                "message": "HTTP 500",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        let mapped = JackinMapper.mapOverview(overview)
+
+        let grokTeam = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000001-0000-4000-8000-000000000001" })
+        let grokSnap = try mapped.snapshot(for: grokTeam).get()
+        XCTAssertEqual(grokSnap.plan, "Team")
+        XCTAssertEqual(grokSnap.notice, "Grok team accounts have no personal quota.")
+        let grokHealth = try XCTUnwrap(mapped.healthByCardID[grokTeam.cardID])
+        XCTAssertEqual(grokHealth.outcome, .ok)
+        XCTAssertFalse(grokHealth.dimsReadings)
+
+        let muse = try XCTUnwrap(mapped.accounts.first { $0.kind == .muse })
+        let museSnap = try mapped.snapshot(for: muse).get()
+        XCTAssertNil(museSnap.plan)
+        XCTAssertEqual(museSnap.notice, "No Muse Code subscription on this account.")
+        XCTAssertEqual(mapped.healthByCardID[muse.cardID]?.outcome, .ok)
+
+        let opencode = try XCTUnwrap(mapped.accounts.first { $0.kind == .opencode })
+        let opencodeSnap = try mapped.snapshot(for: opencode).get()
+        XCTAssertEqual(opencodeSnap.notice, "No OpenCode Go subscription on this account.")
+        XCTAssertEqual(mapped.healthByCardID[opencode.cardID]?.outcome, .ok)
+
+        let blankNotice = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000005-0000-4000-8000-000000000005" })
+        let blankSnap = try mapped.snapshot(for: blankNotice).get()
+        XCTAssertEqual(blankSnap.plan, "SuperGrok")
+        XCTAssertNil(blankSnap.notice)
+        let blankHealth = try XCTUnwrap(mapped.healthByCardID[blankNotice.cardID])
+        XCTAssertNil(AccountAttention.make(blankHealth, now: mapped.generatedAt))
+
+        let failedCached = try XCTUnwrap(mapped.accounts.first { $0.id.uuidString.lowercased() == "40000006-0000-4000-8000-000000000006" })
+        let failedCachedHealth = try XCTUnwrap(mapped.healthByCardID[failedCached.cardID])
+        let failedCachedAttention = try XCTUnwrap(AccountAttention.make(failedCachedHealth, now: mapped.generatedAt))
+        XCTAssertEqual(failedCachedAttention.note, .retry)
+        XCTAssertTrue(failedCachedAttention.countsAsAttention)
+        XCTAssertEqual(failedCachedAttention.actionTitle, "Retry")
+
+        let zai = try XCTUnwrap(mapped.accounts.first { $0.kind == .zai })
+        if case .failure(let zaiFailure) = mapped.snapshot(for: zai) {
+            XCTAssertEqual(zaiFailure.message, "no active GLM Coding Plan")
+        } else {
+            XCTFail("Expected Z.AI limitation failure without usage to return RefreshFailure")
+        }
+        let zaiHealth = try XCTUnwrap(mapped.healthByCardID[zai.cardID])
+        let zaiAttention = try XCTUnwrap(AccountAttention.make(zaiHealth, now: mapped.generatedAt))
+        XCTAssertEqual(zaiAttention.note, .retry)
+        XCTAssertTrue(zaiAttention.countsAsAttention)
+        XCTAssertEqual(zaiAttention.actionTitle, "Retry")
+
+        let detailsJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "40000001-0000-4000-8000-000000000001", "provider": "grok", "label": "default" },
+              "details": [
+                "Updated 2026-12-12T10:01:40Z",
+                "Plan · Team",
+                "Grok team accounts have no personal quota."
+              ],
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            }
+          ]
+        }
+        """
+        let detailsDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(detailsJSON.utf8))
+        let mappedDetails = try JackinMapper.mapDetails(detailsDoc, for: XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001")))
+        XCTAssertEqual(mappedDetails.notice, "Grok team accounts have no personal quota.")
+        XCTAssertEqual(mappedDetails.lines, ["Updated 2026-12-12T10:01:40Z", "Plan · Team"])
+    }
 }

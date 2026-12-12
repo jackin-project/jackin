@@ -839,3 +839,135 @@ fn snapshot_account_round_trips_and_omits_extra_usage_cap() -> Result<(), Client
     );
     Ok(())
 }
+
+#[test]
+fn snapshot_account_round_trips_notice_accounts_with_ok_outcome_and_keeps_limitation_failures()
+-> Result<(), ClientError> {
+    use jackin_usage::accounts::RefreshFailure;
+    use jackin_usage::export::export_account;
+
+    let grok = connected(UsageProvider::Grok, "grok-team");
+    let muse = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(31),
+        ..connected(UsageProvider::Muse, "muse-free")
+    };
+    let opencode = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(32),
+        ..connected(UsageProvider::OpenCode, "opencode-free")
+    };
+    let zai = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(33),
+        ..connected(UsageProvider::Zai, "zai-free")
+    };
+
+    let grok_raw = serde_json::json!({
+        "plan": "SuperGrok",
+        "notice": "Grok team accounts have no personal quota.",
+        "resources": {}
+    });
+    let muse_raw = serde_json::json!({
+        "notice": "No Muse Code subscription on this account.",
+        "resources": {}
+    });
+    let opencode_raw = serde_json::json!({
+        "notice": "No OpenCode Go subscription on this account.",
+        "resources": {}
+    });
+    let zai_failure = RefreshFailure {
+        kind: ExportFailureKind::Limitation,
+        message: "no active GLM Coding Plan".into(),
+        retry_at: 5_600,
+        failures: 1,
+        failed_at: Some(2_000),
+    };
+
+    let exported = vec![
+        export_account(
+            &grok,
+            Some(1_800),
+            Some(&grok_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &muse,
+            Some(1_800),
+            Some(&muse_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &opencode,
+            Some(1_800),
+            Some(&opencode_raw),
+            LastOutcome::from_failure(None, None),
+            2_000,
+        ),
+        export_account(
+            &zai,
+            None,
+            None,
+            LastOutcome::from_failure(Some(&zai_failure), None),
+            2_000,
+        ),
+    ];
+    let decoded = decode(&report(exported))?;
+    assert_eq!(decoded.accounts.len(), 4);
+
+    assert_eq!(decoded.accounts[0].outcome, Outcome::Ok);
+    assert!(!decoded.accounts[0].stale);
+    assert_eq!(
+        decoded.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.plan.as_deref()),
+        Some("SuperGrok")
+    );
+    assert_eq!(
+        decoded.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("Grok team accounts have no personal quota.")
+    );
+
+    assert_eq!(decoded.accounts[1].outcome, Outcome::Ok);
+    assert_eq!(
+        decoded.accounts[1]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("No Muse Code subscription on this account.")
+    );
+
+    assert_eq!(decoded.accounts[2].outcome, Outcome::Ok);
+    assert_eq!(
+        decoded.accounts[2]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("No OpenCode Go subscription on this account.")
+    );
+
+    match &decoded.accounts[3].outcome {
+        Outcome::Failed {
+            kind: FailureKind::Limitation,
+            message,
+            retry_at,
+            recovery: Recovery::RetryOrWait,
+        } => {
+            assert_eq!(message, "no active GLM Coding Plan");
+            assert_eq!(
+                retry_at.map(jackin_usage_client::UnixSeconds::get),
+                Some(5_600)
+            );
+        }
+        other => {
+            return Err(ClientError::Internal {
+                detail: format!("unexpected zai outcome: {other:?}"),
+            });
+        }
+    }
+    assert!(decoded.accounts[3].usage.is_none());
+    Ok(())
+}

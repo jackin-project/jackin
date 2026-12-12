@@ -392,3 +392,203 @@ fn public_usage_and_details_export_and_sanitize_extra_usage_cap() {
         );
     }
 }
+
+fn notice_test_account(provider: UsageProvider, label: &str) -> ConnectedAccount {
+    ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider,
+        email: None,
+        email_source: None,
+        label: label.into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    }
+}
+
+#[test]
+fn public_usage_and_details_export_sanitized_notices_with_ok_outcome_unless_refresh_failed() {
+    use jackin_usage::accounts::{FailureKind, RefreshFailure};
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    for (provider, plan, raw_notice, expected_notice) in [
+        (
+            UsageProvider::Grok,
+            Some("Team"),
+            "Grok team accounts have no personal quota.",
+            "Grok team accounts have no personal quota.",
+        ),
+        (
+            UsageProvider::Muse,
+            None,
+            "No Muse Code subscription on this account.",
+            "No Muse Code subscription on this account.",
+        ),
+        (
+            UsageProvider::OpenCode,
+            None,
+            "No OpenCode Go subscription on this account.",
+            "No OpenCode Go subscription on this account.",
+        ),
+        (
+            UsageProvider::Grok,
+            Some("Team"),
+            "  Grok\u{1b}[31m team\nnotice  ",
+            r"Grok\u{1b}[31m team\nnotice",
+        ),
+    ] {
+        let acc = notice_test_account(provider, "default");
+        let mut snapshot = json!({
+            "resources": {},
+            "notice": raw_notice,
+        });
+        if let Some(plan) = plan {
+            snapshot["plan"] = json!(plan);
+        }
+
+        let public = snapshot_account(&acc, Some(500), Some(&snapshot), 620);
+        assert_eq!(public["stale"], false, "{public}");
+        assert_eq!(public["outcome"], json!({"state": "ok"}), "{public}");
+        assert_eq!(public["usage"]["notice"], expected_notice, "{public}");
+        assert_eq!(
+            public["usage"]
+                .get("plan")
+                .and_then(serde_json::Value::as_str),
+            plan,
+            "{public}"
+        );
+
+        let details = serde_json::to_value(details_account(
+            (acc.clone(), Some(500), Some(snapshot.clone())),
+            0,
+            &DashboardSettings::default(),
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert_eq!(details["stale"], false, "{details}");
+        assert_eq!(details["outcome"], json!({"state": "ok"}), "{details}");
+        assert_eq!(details["usage"]["notice"], expected_notice, "{details}");
+
+        let concealed = serde_json::to_value(details_account(
+            (acc.clone(), Some(500), Some(snapshot.clone())),
+            0,
+            &DashboardSettings {
+                conceal_names: true,
+                ..DashboardSettings::default()
+            },
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert_eq!(concealed["account"]["label"], "Account 1", "{concealed}");
+        assert!(concealed["account"]["email"].is_null(), "{concealed}");
+        assert_eq!(concealed["outcome"], json!({"state": "ok"}), "{concealed}");
+
+        let failure = RefreshFailure {
+            kind: FailureKind::Limitation,
+            message: "no active GLM Coding Plan".to_owned(),
+            retry_at: 1_200,
+            failures: 1,
+            failed_at: Some(600),
+        };
+        let with_failure = serde_json::to_value(details_account(
+            (acc, Some(500), Some(snapshot)),
+            0,
+            &DashboardSettings::default(),
+            Some(&failure),
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert_eq!(with_failure["stale"], true, "{with_failure}");
+        assert_eq!(
+            with_failure["outcome"],
+            json!({
+                "state": "failed",
+                "kind": "limitation",
+                "message": "no active GLM Coding Plan",
+                "retry_at": 1_200,
+                "recovery": "retry_or_wait"
+            }),
+            "{with_failure}"
+        );
+        assert_eq!(
+            with_failure["usage"]["notice"], expected_notice,
+            "{with_failure}"
+        );
+    }
+}
+
+#[test]
+fn zai_limitation_failures_stay_failed_and_blank_or_invalid_notices_are_omitted() {
+    use jackin_usage::accounts::{FailureKind, RefreshFailure};
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    let zai = notice_test_account(UsageProvider::Zai, "default");
+    let zai_failure = RefreshFailure {
+        kind: FailureKind::Limitation,
+        message: "no active GLM Coding Plan".to_owned(),
+        retry_at: 1_200,
+        failures: 1,
+        failed_at: Some(600),
+    };
+    let zai_details = serde_json::to_value(details_account(
+        (zai, None, None),
+        0,
+        &DashboardSettings::default(),
+        Some(&zai_failure),
+        jackin_core::Timestamp(620),
+    ))
+    .unwrap_or_default();
+    assert_eq!(
+        zai_details["outcome"],
+        json!({
+            "state": "failed",
+            "kind": "limitation",
+            "message": "no active GLM Coding Plan",
+            "retry_at": 1_200,
+            "recovery": "retry_or_wait"
+        })
+    );
+
+    let grok = notice_test_account(UsageProvider::Grok, "default");
+    for invalid in [
+        json!({ "resources": {} }),
+        json!({ "resources": {}, "notice": "" }),
+        json!({ "resources": {}, "notice": "   \t  " }),
+        json!({ "resources": {}, "notice": null }),
+        json!({ "resources": {}, "notice": 42 }),
+    ] {
+        let public = snapshot_account(&grok, Some(500), Some(&invalid), 620);
+        assert!(
+            public["usage"].get("notice").is_none(),
+            "{invalid}: {public}"
+        );
+        assert_eq!(
+            public["outcome"],
+            json!({"state": "ok"}),
+            "{invalid}: {public}"
+        );
+
+        let details = serde_json::to_value(details_account(
+            (grok.clone(), Some(500), Some(invalid.clone())),
+            0,
+            &DashboardSettings::default(),
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert!(
+            details["usage"].get("notice").is_none(),
+            "{invalid}: {details}"
+        );
+        let lines: Vec<String> =
+            serde_json::from_value(details["details"].clone()).unwrap_or_default();
+        assert!(
+            lines.iter().any(|line| line == "No limits reported."),
+            "{invalid}: {lines:?}"
+        );
+    }
+}

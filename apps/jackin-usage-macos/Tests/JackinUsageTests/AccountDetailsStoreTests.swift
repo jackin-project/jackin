@@ -380,6 +380,461 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertFalse(withoutCap.contains { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }, "\(withoutCap)")
     }
 
+    func testNoticeAccountsSurfaceInformationalNoticeWithoutRetryAcrossDashboardAndAccountDetails() async throws {
+        let grokID = "50000001-0000-4000-8000-000000000001"
+        let museID = "50000002-0000-4000-8000-000000000002"
+        let opencodeID = "50000003-0000-4000-8000-000000000003"
+        let zaiID = "50000004-0000-4000-8000-000000000004"
+
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 },
+            { "id": "muse", "name": "Muse", "status": "connected", "account_count": 1 },
+            { "id": "opencode", "name": "OpenCode", "status": "connected", "account_count": 1 },
+            { "id": "zai", "name": "Z.AI", "status": "connected", "account_count": 1 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "\(grokID)", "provider": "grok", "label": "Grok Team Secret" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota for Grok Team Secret.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(museID)", "provider": "muse", "label": "muse@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(opencodeID)", "provider": "opencode", "label": "oc@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "notice": "No OpenCode Go subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(zaiID)", "provider": "zai", "label": "zai@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "limitation",
+                "message": "no active GLM Coding Plan",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            }
+          ]
+        }
+        """
+        let detailsJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "\(grokID)", "provider": "grok", "label": "Grok Team Secret" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "details": [
+                "Plan · Team",
+                "Grok team accounts have no personal quota for Grok Team Secret."
+              ],
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota for Grok Team Secret.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(museID)", "provider": "muse", "label": "muse@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "details": [
+                "No Muse Code subscription on this account."
+              ],
+              "usage": {
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(opencodeID)", "provider": "opencode", "label": "oc@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "details": [
+                "No OpenCode Go subscription on this account."
+              ],
+              "usage": {
+                "notice": "No OpenCode Go subscription on this account.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(zaiID)", "provider": "zai", "label": "zai@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "limitation",
+                "message": "no active GLM Coding Plan",
+                "retry_at": 1797044500,
+                "recovery": "retry_or_wait"
+              },
+              "details": [
+                "no active GLM Coding Plan"
+              ],
+              "usage": null
+            }
+          ]
+        }
+        """
+
+        let container = try makeFixtureContainer(prefix: "jackin-notice", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
+
+        let grok = try XCTUnwrap(container.accounts.first { $0.kind == .grok })
+        let muse = try XCTUnwrap(container.accounts.first { $0.kind == .muse })
+        let opencode = try XCTUnwrap(container.accounts.first { $0.kind == .opencode })
+        let zai = try XCTUnwrap(container.accounts.first { $0.kind == .zai })
+
+        XCTAssertEqual(Set(container.layout.displayGroups.map(\.id)), Set([grok.cardID, muse.cardID, opencode.cardID, zai.cardID]))
+        XCTAssertEqual(container.dataStore.concealed.plan(for: grok.cardID), "Team")
+
+        let board = container.dataStore.concealed.priorityBoard(in: container.layout.displayGroups, now: Date(timeIntervalSince1970: 1_797_041_087))
+        XCTAssertEqual(board.needsAttention.map(\.provider.id), [zai.cardID])
+        XCTAssertEqual(Set(board.notes.map(\.provider.id)), Set([grok.cardID, muse.cardID, opencode.cardID]))
+        XCTAssertTrue(board.notes.allSatisfy { $0.attention.action == nil && !$0.attention.countsAsAttention })
+
+        let noticesOnlyBoard = container.dataStore.concealed.priorityBoard(
+            in: container.layout.displayGroups.filter { $0.id != zai.cardID },
+            now: Date(timeIntervalSince1970: 1_797_041_087)
+        )
+        XCTAssertEqual(noticesOnlyBoard.summary, .noReportedLimits)
+        XCTAssertTrue(noticesOnlyBoard.needsAttention.isEmpty)
+
+        let grokTexts = try await detailAccessibilityTexts(in: container, for: grok)
+        XCTAssertEqual(
+            container.details.lines(for: grok.id, in: container.dataStore.concealed),
+            ["Plan · Team"]
+        )
+        XCTAssertEqual(
+            container.details.notice(for: grok.id, in: container.dataStore.concealed),
+            "Grok team accounts have no personal quota for Grok Team Secret."
+        )
+        XCTAssertTrue(grokTexts.contains("Team"), "\(grokTexts)")
+        XCTAssertTrue(grokTexts.contains("Plan · Team"), "\(grokTexts)")
+        XCTAssertTrue(grokTexts.contains("Grok team accounts have no personal quota for Grok Team Secret."), "\(grokTexts)")
+        XCTAssertFalse(grokTexts.contains("Retry"), "\(grokTexts)")
+
+        let museTexts = try await detailAccessibilityTexts(in: container, for: muse)
+        XCTAssertTrue(container.details.lines(for: muse.id, in: container.dataStore.concealed).isEmpty)
+        XCTAssertTrue(museTexts.contains("No Muse Code subscription on this account."), "\(museTexts)")
+        XCTAssertFalse(museTexts.contains("Details"), "\(museTexts)")
+        XCTAssertFalse(museTexts.contains("Retry"), "\(museTexts)")
+
+        let opencodeTexts = try await detailAccessibilityTexts(in: container, for: opencode)
+        XCTAssertTrue(container.details.lines(for: opencode.id, in: container.dataStore.concealed).isEmpty)
+        XCTAssertTrue(opencodeTexts.contains("No OpenCode Go subscription on this account."), "\(opencodeTexts)")
+        XCTAssertFalse(opencodeTexts.contains("Details"), "\(opencodeTexts)")
+        XCTAssertFalse(opencodeTexts.contains("Retry"), "\(opencodeTexts)")
+
+        let zaiTexts = try await detailAccessibilityTexts(in: container, for: zai)
+        XCTAssertTrue(zaiTexts.contains("no active GLM Coding Plan"), "\(zaiTexts)")
+        XCTAssertTrue(zaiTexts.contains("Retry"), "\(zaiTexts)")
+
+        let listView = WidgetGroupedListView(reorderLift: .constant(nil))
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+        let (listWindow, listHost) = show(listView)
+        defer { listWindow.close() }
+        try await waitUntil {
+            let texts = accessibilityNodes(in: listHost).compactMap {
+                $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+            }
+            return texts.contains("No Muse Code subscription on this account.")
+                && texts.contains("No OpenCode Go subscription on this account.")
+                && texts.contains("Grok team accounts have no personal quota for Grok Team Secret.")
+        }
+
+        container.hideFromScreenShare.isEnabled = true
+        let maskedNotice = "Grok team accounts have no personal quota for \(AccountConcealment.mask)."
+        let maskedBoard = container.dataStore.concealed.priorityBoard(in: container.layout.displayGroups, now: Date(timeIntervalSince1970: 1_797_041_087))
+        let maskedGrokNote = try XCTUnwrap(maskedBoard.notes.first { $0.provider.id == grok.cardID })
+        XCTAssertEqual(maskedGrokNote.attention.lines(now: Date(timeIntervalSince1970: 1_797_041_087)), [maskedNotice])
+        let maskedTexts = try await detailAccessibilityTexts(in: container, for: grok)
+        XCTAssertTrue(maskedTexts.contains(maskedNotice), "\(maskedTexts)")
+        XCTAssertFalse(maskedTexts.contains { $0.contains("Grok Team Secret") }, "\(maskedTexts)")
+
+        let maskedListView = WidgetGroupedListView(reorderLift: .constant(nil))
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+        let (maskedListWindow, maskedListHost) = show(maskedListView)
+        defer { maskedListWindow.close() }
+        try await waitUntil {
+            let texts = accessibilityNodes(in: maskedListHost).compactMap {
+                $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+            }
+            return texts.contains(maskedNotice)
+                && !texts.contains("Grok team accounts have no personal quota for Grok Team Secret.")
+        }
+    }
+
+    func testAccountDetailViewFallsBackToDetailsNoticeWhenHealthMissingAndShowsCachedNoticeAlongsideFailure() async throws {
+        let fallbackID = UUID(uuidString: "70000001-0000-4000-8000-000000000001")!
+        let failedID = UUID(uuidString: "70000002-0000-4000-8000-000000000002")!
+
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "\(fallbackID)", "provider": "grok", "label": "grokfallback" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": false,
+              "outcome": { "state": "ok" },
+              "usage": null
+            },
+            {
+              "account": { "id": "\(failedID)", "provider": "muse", "label": "museretry" },
+              "acquisition": "polled_api",
+              "freshness": "stale",
+              "stale": true,
+              "fetched_at": 1797040900,
+              "outcome": {
+                "state": "failed",
+                "kind": "network",
+                "message": "Network error",
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            }
+          ]
+        }
+        """
+
+        let detailsJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "\(fallbackID)", "provider": "grok", "label": "grokfallback" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "details": [
+                "Grok team accounts have no personal quota."
+              ],
+              "usage": {
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(failedID)", "provider": "muse", "label": "museretry" },
+              "acquisition": "polled_api",
+              "freshness": "stale",
+              "stale": true,
+              "fetched_at": 1797040900,
+              "outcome": {
+                "state": "failed",
+                "kind": "network",
+                "message": "Network error",
+                "recovery": "retry_or_wait"
+              },
+              "details": [
+                "No Muse Code subscription on this account."
+              ],
+              "usage": {
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+              }
+            }
+          ]
+        }
+        """
+
+        let container = try makeFixtureContainer(prefix: "jackin-branches", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
+
+        let fallbackAccount = try XCTUnwrap(container.accounts.first { $0.id == fallbackID })
+        let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
+        XCTAssertNil(container.dataStore.concealed.health(for: fallbackAccount.cardID).flatMap { AccountAttention.make($0, now: Date()) })
+
+        let fallbackTexts = try await detailAccessibilityTexts(in: container, for: fallbackAccount) {
+            $0.contains("Grok team accounts have no personal quota.")
+        }
+        XCTAssertTrue(fallbackTexts.contains("Grok team accounts have no personal quota."), "\(fallbackTexts)")
+        XCTAssertFalse(fallbackTexts.contains("Details"), "\(fallbackTexts)")
+        XCTAssertFalse(fallbackTexts.contains("Retry"), "\(fallbackTexts)")
+
+        let failedTexts = try await detailAccessibilityTexts(in: container, for: failedAccount) {
+            $0.contains("Network error") && $0.contains("No Muse Code subscription on this account.")
+        }
+        XCTAssertTrue(failedTexts.contains("Network error"), "\(failedTexts)")
+        XCTAssertTrue(failedTexts.contains("Retry"), "\(failedTexts)")
+        XCTAssertTrue(failedTexts.contains("Details"), "\(failedTexts)")
+        XCTAssertTrue(failedTexts.contains("No Muse Code subscription on this account."), "\(failedTexts)")
+    }
+
+    func testUnifiedNoticeMemberDoesNotMaskSubsequentFailedMemberInGroupedList() async throws {
+        let noticeID = UUID(uuidString: "80000001-0000-4000-8000-000000000001")!
+        let failedID = UUID(uuidString: "80000002-0000-4000-8000-000000000002")!
+
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "accounts": [
+            {
+              "account": { "id": "\(noticeID)", "provider": "grok", "label": "teamnotice" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+              }
+            },
+            {
+              "account": { "id": "\(failedID)", "provider": "grok", "label": "brokenwork" },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "outcome": {
+                "state": "failed",
+                "kind": "network",
+                "message": "Network error",
+                "recovery": "retry_or_wait"
+              },
+              "usage": null
+            }
+          ]
+        }
+        """
+
+        let container = try makeFixtureContainer(prefix: "jackin-unified", overviewJSON: overviewJSON)
+        XCTAssertTrue(container.layout.setUnifiesAccounts(true, of: .grok))
+
+        let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
+        let view = WidgetGroupedListView(reorderLift: .constant(nil))
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+        let (window, host) = show(view)
+        defer { window.close() }
+
+        var warningButton: NSObject?
+        try await waitUntil {
+            warningButton = accessibilityNodes(in: host).first { node in
+                (node.value(forKey: "accessibilityRole") as? String) == NSAccessibility.Role.button.rawValue
+                    && (node.value(forKey: "accessibilityLabel") as? String) == "Network error"
+            }
+            return warningButton != nil
+        }
+
+        let button = try XCTUnwrap(warningButton)
+        XCTAssertEqual((button as AnyObject).accessibilityPerformPress?(), true)
+        XCTAssertEqual(container.popover.screen, .accounts)
+        XCTAssertEqual(container.popover.customizeProviderID, failedAccount.cardID)
+    }
+
+    private func makeFixtureContainer(
+        prefix: String,
+        overviewJSON: String,
+        detailsJSON: String? = nil
+    ) throws -> AppContainer {
+        useAccessibilityTree()
+        let mapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(status: 0, stdout: Data(overviewJSON.utf8), stderr: Data())
+        ).get()
+
+        let defaults = isolatedDefaults()
+        defaults.set("/nonexistent/\(prefix)-isolated", forKey: JackinSettings.binaryPathKey)
+        let source = ProcessUsageSource()
+        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
+        container.applyOverview(mapped)
+
+        if let detailsJSON {
+            let detailsData = Data(detailsJSON.utf8)
+            for account in mapped.accounts {
+                let input = try ProcessUsageSource.decodeDetailsResult(
+                    JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
+                    for: account.id
+                )
+                container.details.apply(input)
+            }
+        }
+        return container
+    }
+
+    private func detailAccessibilityTexts(
+        in container: AppContainer,
+        for account: Account,
+        matching ready: @escaping ([String]) -> Bool = { _ in true }
+    ) async throws -> [String] {
+        let view = AccountDetailView(
+            providerID: account.cardID,
+            reorderLift: .constant(nil),
+            frameStore: ReorderFrameStore()
+        )
+        .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+        .jackinUsageEnvironment(container)
+        let (window, host) = show(view)
+        defer { window.close() }
+        var captured: [String] = []
+        try await waitUntil {
+            guard container.details.status(for: account.id) == .loaded else { return false }
+            let texts = accessibilityNodes(in: host).compactMap {
+                $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+            }
+            guard ready(texts) else { return false }
+            captured = texts
+            return true
+        }
+        return captured
+    }
+
     func testOpenRouterActivityReachesAccountDetailsStoreAndAccountDetailViewForManagementKeysOnly() async throws {
         useAccessibilityTree()
         defer { HoverPopoverState.dismissAll() }

@@ -47,18 +47,33 @@ struct WidgetGroupedListView: View {
 
     private func status(for account: DashboardAccount) -> AccountStatus {
         let ids = account.accountIDs
-        func first(_ read: (String) -> String?) -> (id: String, text: String)? {
-            for id in ids {
+        func first(in candidates: [String], _ read: (String) -> String?) -> (id: String, text: String)? {
+            for id in candidates {
                 if let text = read(id) { return (id, text) }
             }
             return nil
         }
         let usage = dataStore.concealed
-        let notice = first(usage.notice(for:))
-        let staleness = first(usage.stalenessHint(for:))
+        let now = Date()
+        let problemMembers = ids.compactMap { id -> (id: String, attention: AccountAttention?)? in
+            guard let health = usage.health(for: id) else { return nil }
+            let attention = AccountAttention.make(health, now: now)
+            let isProblem: Bool = if case .failed = health.outcome { true } else { attention?.countsAsAttention == true }
+            return isProblem ? (id, attention) : nil
+        }
+        let notice: (id: String, text: String)? = if !problemMembers.isEmpty {
+            first(in: problemMembers.map(\.id), usage.notice(for:))
+                ?? problemMembers.lazy.compactMap { member in
+                    member.attention?.lines(now: now).first.map { (member.id, $0) }
+                }.first
+        } else {
+            first(in: ids, usage.notice(for:))
+        }
+        let staleness = first(in: ids, usage.stalenessHint(for:))
         return AccountStatus(
             refreshing: ids.contains(where: dataStore.refreshingProviderIDs.contains),
             notice: notice?.text,
+            isInformational: notice != nil && problemMembers.isEmpty,
             staleness: staleness?.text,
             acquisition: ids.lazy.compactMap { usage.health(for: $0)?.acquisition }.first,
             onFix: { popover.openAccounts(notice?.id ?? staleness?.id ?? ids[0]) }
@@ -92,6 +107,13 @@ struct WidgetGroupedListView: View {
 
             if editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty {
                 Text("No readings yet.").foregroundStyle(.secondary)
+            } else if !editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty,
+                      accountStatus.isInformational, let notice = accountStatus.notice {
+                Text(notice)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
             }
             DashboardLineStack(account: account) { line in
                 if editingMenuBar {
