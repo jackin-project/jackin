@@ -37,6 +37,7 @@ mod shell;
 mod signals;
 mod support;
 mod usage;
+mod usage_app;
 mod usage_bridge;
 mod usage_capture;
 mod usage_client;
