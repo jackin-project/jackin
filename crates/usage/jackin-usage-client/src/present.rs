@@ -1,7 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Balance, Consumption, ExtraUsageCap, Number, ProviderId, Quota, Reading, Status};
+use crate::{
+    Balance, Consumption, ExtraUsageCap, Number, ProviderId, Quota, Reading, Status, UnixSeconds,
+};
+
+const STARTS_ON_FIRST_USE: &[(&str, &str)] = &[
+    ("claude", "session"),
+    ("antigravity", "gemini-5h"),
+    ("antigravity", "3p-5h"),
+    ("muse", "session"),
+    ("opencode", "session"),
+];
 
 const PERCENT: f64 = 100.0;
 const MAX_EXPONENT: usize = 18;
@@ -209,6 +219,51 @@ pub fn title(_provider: &ProviderId, key: &str) -> String {
         .iter()
         .find(|(known, _)| *known == key)
         .map_or_else(|| humanise(key), |(_, title)| (*title).to_owned())
+}
+
+#[must_use]
+pub fn starts_on_first_use(provider: &ProviderId, key: &str) -> bool {
+    STARTS_ON_FIRST_USE.contains(&(provider.as_str(), key))
+}
+
+#[must_use]
+pub fn visible_reset(
+    provider: &ProviderId,
+    key: &str,
+    reading: &Reading,
+    now: UnixSeconds,
+) -> Option<UnixSeconds> {
+    let (resets_at, status) = match reading {
+        Reading::Consumption(measure) => (measure.resets_at, measure.status.as_ref()),
+        Reading::Quota(measure) => (measure.resets_at, measure.status.as_ref()),
+        Reading::Balance(_) | Reading::Amount(_) | Reading::Offer(_) | Reading::Unknown { .. } => {
+            (None, None)
+        }
+    };
+    let resets_at = resets_at.filter(|at| at.get() > 0)?;
+    if matches!(
+        status,
+        Some(Status::Unlimited | Status::NotInPlan | Status::Unreported)
+    ) {
+        return None;
+    }
+    let idle = provider.as_str() == "antigravity"
+        && matches!(key, "gemini-5h" | "3p-5h")
+        && resets_at > now
+        && meter(reading).is_some_and(|m| !m.stale && m.used <= 0.0);
+    (!idle).then_some(resets_at)
+}
+
+#[must_use]
+pub fn is_fresh_session_window(
+    provider: &ProviderId,
+    key: &str,
+    reading: &Reading,
+    now: UnixSeconds,
+) -> bool {
+    starts_on_first_use(provider, key)
+        && meter(reading).is_some_and(|m| !m.stale && m.used <= 0.0)
+        && visible_reset(provider, key, reading, now).is_none()
 }
 
 #[must_use]

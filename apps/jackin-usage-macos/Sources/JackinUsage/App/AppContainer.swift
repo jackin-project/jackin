@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import Foundation
 import Observation
 
@@ -34,6 +35,7 @@ final class AppContainer {
         detailsSource: any AccountDetailsProviding = NoAccountDetails(),
         connection: any JackinConnectionProviding = NoJackinConnection(),
         defaults: UserDefaults = .standard,
+        pasteboard: NSPasteboard = .general,
         now: @escaping () -> Date = Date.init,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -59,7 +61,7 @@ final class AppContainer {
             concealment: { hideFromScreenShare.concealment },
             refreshInterval: { jackin.refreshInterval.interval }
         )
-        let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil })
+        let runner = TerminalActionRunner.live(scripts: scripts, connection: current, accountID: { _ in nil }, pasteboard: pasteboard)
         self.terminalRunner = runner
         popover.terminalRunner = runner
         runner.accountID = { [weak self] cardID in self?.account(cardID: cardID)?.id }

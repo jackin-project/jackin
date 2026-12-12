@@ -1,0 +1,14 @@
+{
+  "CFBundleDevelopmentRegion": "en",
+  "CFBundleDisplayName": "Jackin Usage",
+  "CFBundleExecutable": "JackinUsage",
+  "CFBundleIconFile": "AppIcon",
+  "CFBundleIdentifier": "com.jackin-project.usage",
+  "CFBundleInfoDictionaryVersion": "6.0",
+  "CFBundleName": "Jackin Usage",
+  "CFBundlePackageType": "APPL",
+  "LSMinimumSystemVersion": "15.0",
+  "LSUIElement": true,
+  "NSHighResolutionCapable": true,
+  "NSHumanReadableCopyright": "Copyright © 2026 Alexey Zhokhov. Derived from OpenUsage by Robin Ebers (MIT)."
+}
