@@ -445,7 +445,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             let mappedOverview = JackinMapper.mapOverview(
                 try JSONDecoder().decode(JackinWireOverview.self, from: Data(overviewJSON.utf8))
             )
-            let detailsDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(detailsJSON.utf8))
+            let detailsData = Data(detailsJSON.utf8)
             let source = StubUsageSource(
                 accountList: mappedOverview.accounts,
                 descriptorsByAccount: { mappedOverview.descriptors(for: $0) },
@@ -453,7 +453,12 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             )
             let container = AppContainer(
                 source: source,
-                detailsSource: StubDetails { id in try JackinMapper.mapDetails(detailsDoc, for: id) },
+                detailsSource: StubDetails { id in
+                    try ProcessUsageSource.decodeDetailsResult(
+                        JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
+                        for: id
+                    )
+                },
                 defaults: isolatedDefaults(),
                 now: { todayDate }
             )
