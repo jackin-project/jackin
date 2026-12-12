@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+# SPDX-License-Identifier: Apache-2.0
+
+[[workflow]]
+file = "macos-app"
+name = "macOS app"
+runner = "macos-26"
+hosted = true
+
+[workflow.concurrency]
+group = "${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.head_ref || github.run_id }}"
+cancel_in_progress = true
+
+[workflow.on]
+schedule = ["17 9 * * *"]
+
+[workflow.on.workflow_dispatch]
+
+[workflow.on.push]
+branches = ["main"]
+
+[workflow.on.pull_request]
+types = ["opened", "synchronize", "reopened"]
+branches = ["main"]
+paths = [
+  "apps/jackin-usage-macos/**",
+  "crates/usage/jackin-usage-client/**",
+  "crates/usage/jackin-usage-ffi/**",
+  "Cargo.lock",
+  "mise.toml",
+  "mise.lock",
+  ".velnor/workflows.toml",
+  ".github/workflows/macos-app.yml",
+]
+
+[[workflow.job]]
+id = "app"
+name = "Jackin Usage app"
+timeout_minutes = 60
+permissions = { contents = "read" }
+env = { DEVELOPER_DIR = "/Applications/Xcode_26.1.app/Contents/Developer", MISE_AUTO_INSTALL = "false" }
+
+[[workflow.job.step]]
+uses = "checkout"
+
+[[workflow.job.step]]
+uses = "mise"
+with = { version = "2026.11.10", sha256 = "3f4ba9d21c6f2170048d0870fd98ab287e04730b76a6fc8e83964d59c80eb704", install_args = "bun" }
+
+[[workflow.job.step]]
+name = "Run Jackin Usage app CI"
+run = "mise run app:ci"
+
+[[workflow.job.step]]
+uses = "upload-artifact"
+with = { name = "jackin-usage-app", path = "dist/jackin-usage-app.zip", if-no-files-found = "error" }
