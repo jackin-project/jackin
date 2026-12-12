@@ -302,6 +302,13 @@ pub enum UsageAccountCommand {
         #[arg(long, help = "Provider cluster for a regional account")]
         region: Option<String>,
     },
+    #[command(about = "Set the email address of an account without a provider-supplied email")]
+    SetEmail {
+        #[arg(help = "Stable usage account ID")]
+        id: uuid::Uuid,
+        #[arg(help = "Account email address")]
+        email: String,
+    },
     #[command(about = "Set the display name of a usage account")]
     Rename {
         #[arg(help = "Stable usage account ID")]

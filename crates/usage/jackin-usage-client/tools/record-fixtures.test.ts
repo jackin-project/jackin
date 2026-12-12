@@ -1872,3 +1872,55 @@ test("recording sanitizes details activity, extraUsageCap, key_type and notice a
   expect(secondUsage.activity.as_of).toBe("2026-12-10");
   expect(secondUsage.activity.prior30Days).toEqual({ tokens: 10, spend: "1.50" });
 }, SLOW);
+
+test("accounts.account.email is scrubbed while empty nickname labels and email_source are kept", async () => {
+  const accounts: Doc[] = [
+    {
+      ...documentWith().accounts[0],
+      account: {
+        id: "00000000-0000-4000-8000-000000000042",
+        provider: "codex",
+        email: REAL_EMAIL,
+        email_source: "provider",
+        label: "",
+      },
+    },
+    {
+      ...documentWith().accounts[1],
+      account: {
+        id: "00000000-0000-4000-8000-000000000043",
+        provider: "grok",
+        email: "default",
+        email_source: "user",
+        label: "Personal",
+      },
+    },
+    {
+      ...documentWith().accounts[2],
+      account: {
+        id: "00000000-0000-4000-8000-000000000044",
+        provider: "zai",
+        email: null,
+        label: "",
+      },
+    },
+  ];
+  const { code, stderr, snapshot } = await recordAllowing({
+    schema: 3,
+    generated_at: GENERATED,
+    accounts,
+    spend_priority: [{ ...spendRow("text-1"), account: "no email" }],
+  });
+  expect([code, stderr]).toEqual([0, ""]);
+  expect(snapshot.accounts[0].account.email).toMatch(SHAPE.email);
+  expect(snapshot.accounts[0].account.email_source).toBe("provider");
+  expect(snapshot.accounts[0].account.label).toBe("");
+  expect(snapshot.accounts[1].account.email).toMatch(SHAPE.email);
+  expect(snapshot.accounts[1].account.email_source).toBe("user");
+  expect(snapshot.accounts[1].account.label).toMatch(SHAPE.account);
+  expect(snapshot.accounts[2].account.email).toBeNull();
+  expect(snapshot.accounts[2].account.label).toBe("");
+  expect(snapshot.spend_priority[0].account).toBe("no email");
+  expect(JSON.stringify(snapshot)).not.toContain(REAL_EMAIL);
+  expect(await run(["--check"])).toMatchObject({ code: 0, stderr: "" });
+}, SLOW);

@@ -125,6 +125,11 @@ string_enum!(KeyType {
     Management => "management",
 });
 
+string_enum!(EmailSource {
+    Provider => "provider",
+    User => "user",
+});
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProviderId(String);
 
@@ -268,6 +273,8 @@ pub struct AccountUsage {
 pub struct Account {
     pub id: AccountId,
     pub provider: ProviderId,
+    pub email: Option<String>,
+    pub email_source: Option<EmailSource>,
     pub label: String,
     pub acquisition: Acquisition,
     pub freshness: Freshness,
@@ -276,6 +283,18 @@ pub struct Account {
     pub expires_at: Option<UnixSeconds>,
     pub outcome: Outcome,
     pub usage: Option<AccountUsage>,
+}
+
+impl Account {
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        match (self.email.as_deref(), self.label.trim()) {
+            (Some(email), "") => email.to_owned(),
+            (Some(email), nickname) if nickname.eq_ignore_ascii_case(email) => email.to_owned(),
+            (Some(email), nickname) => format!("{email} · {nickname}"),
+            (None, label) => label.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

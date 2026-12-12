@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::Arc;
+
 use super::support::{Failure, Harness};
 use jackin::ExitClass;
 use jackin_testkit::{
@@ -153,6 +155,7 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
         let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
         let id = db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "Platform",
             "org-ls-test",
         )?;
@@ -215,4 +218,237 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
         Ok(())
     })
     .await
+}
+
+fn seed_initial_set_email_accounts(
+    db_path: &std::path::Path,
+    vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
+    now: i64,
+) -> Result<(Uuid, Uuid), Failure> {
+    use jackin_core::{CriticalWrite, Secret, SecretBytes};
+    use jackin_usage::accounts::{
+        AccountRegistry, CandidateIdentity, Email, EmailSource, UsageProvider,
+    };
+    use jackin_usage::connected::KeyConnection;
+
+    let snapshot = serde_json::json!({"resources":{"weekly":{"kind":"consumption","unit":"percent","used":10,"limit":100}}});
+    let w = CriticalWrite::begin();
+    let mut db = AccountRegistry::with_vault(db_path, vault)?;
+    let zai_id = db.add_with_snapshot(
+        &w,
+        UsageProvider::Zai,
+        None,
+        "default",
+        &CandidateIdentity::api_key(&Secret::new("k1".into())),
+        &KeyConnection::Zai.encode(&Secret::new("k1".into()))?,
+        (now, &snapshot),
+    )?;
+    let claude_email: Email = "claude@example.com".parse()?;
+    let claude_id = db.add_with_snapshot(
+        &w,
+        UsageProvider::Claude,
+        Some((&claude_email, EmailSource::Provider)),
+        "claude@example.com",
+        &CandidateIdentity::OAuth(Some("org-c".into())),
+        &SecretBytes::new(b"{}".to_vec()),
+        (now, &snapshot),
+    )?;
+    Ok((zai_id, claude_id))
+}
+
+#[tokio::test]
+async fn set_email_cli_updates_user_account_rejects_provider_and_never_echoes_invalid_email()
+-> TestResult {
+    use jackin_core::Clock;
+
+    guard(async {
+        let world = World::builder().build()?;
+        let harness = Harness::new(&world);
+        let now = world.clock.now().0;
+        let root = harness
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let db_path = root.join(DATABASE_PATH);
+        let vault = Arc::clone(&harness.usage_vault);
+        let (zai_id, claude_id) =
+            seed_initial_set_email_accounts(&db_path, Arc::clone(&vault), now)?;
+
+        let ls_before = harness.run(&["account", "usage", "ls"]).await?;
+        ls_before.ok()?;
+        assert!(
+            ls_before.stdout.contains("no email"),
+            "{}",
+            ls_before.stdout
+        );
+        assert!(
+            ls_before
+                .stdout
+                .contains("1 account has no email: jackin account usage set-email <id> <email>"),
+            "{}",
+            ls_before.stdout
+        );
+        let ls_wide = harness.run(&["account", "usage", "ls", "--wide"]).await?;
+        ls_wide.ok()?;
+        assert!(
+            ls_wide.stdout.contains(&format!(
+                "! Z.AI has no email:\n  jackin account usage set-email {zai_id} <email>"
+            )),
+            "{}",
+            ls_wide.stdout
+        );
+
+        let zai_arg = zai_id.to_string();
+        let set_zai = harness
+            .run(&[
+                "account",
+                "usage",
+                "set-email",
+                &zai_arg,
+                "ALICE@EXAMPLE.COM",
+            ])
+            .await?;
+        set_zai.ok()?;
+
+        let ls_after = harness.run(&["account", "usage", "ls"]).await?;
+        ls_after.ok()?;
+        assert!(
+            !ls_after.stdout.contains("has no email"),
+            "{}",
+            ls_after.stdout
+        );
+
+        let ls_json = harness.run(&["account", "usage", "ls", "--json"]).await?;
+        ls_json.ok()?;
+        let ls_doc: Value = serde_json::from_str(&ls_json.stdout)?;
+        let zai_ls = ls_doc
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == zai_arg))
+            .ok_or("missing zai in ls json")?;
+        assert_eq!(zai_ls["email"], "alice@example.com");
+        assert_eq!(zai_ls["email_source"], "user");
+        assert_eq!(zai_ls["label"], "");
+
+        let usage_json = harness.run(&["usage", "--json"]).await?;
+        usage_json.ok()?;
+        let usage_doc: Value = serde_json::from_str(&usage_json.stdout)?;
+        let zai_usage = usage_doc["accounts"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["account"]["id"] == zai_arg))
+            .ok_or("missing zai in usage json")?;
+        assert_eq!(zai_usage["account"]["email"], "alice@example.com");
+        assert_eq!(zai_usage["account"]["email_source"], "user");
+
+        verify_set_email_rejections_and_labels(&harness, &db_path, vault, zai_id, claude_id).await
+    })
+    .await
+}
+
+async fn verify_set_email_rejections_and_labels(
+    harness: &Harness,
+    db_path: &std::path::Path,
+    vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
+    zai_id: Uuid,
+    claude_id: Uuid,
+) -> TestResult {
+    use jackin_core::{CriticalWrite, Secret};
+    use jackin_usage::accounts::{AccountRegistry, CandidateIdentity, UsageProvider};
+    use jackin_usage::connected::KeyConnection;
+
+    let w = CriticalWrite::begin();
+    let (zai_custom_id, or_dup_id) = {
+        let mut db = AccountRegistry::with_vault(db_path, vault)?;
+        let zai_custom_id = db.add(
+            &w,
+            UsageProvider::Zai,
+            None,
+            "Custom",
+            &CandidateIdentity::api_key(&Secret::new("k2".into())),
+            &KeyConnection::Zai.encode(&Secret::new("k2".into()))?,
+        )?;
+        let or_dup_id = db.add(
+            &w,
+            UsageProvider::OpenRouter,
+            None,
+            "prod@example.com",
+            &CandidateIdentity::api_key(&Secret::new("k3".into())),
+            &KeyConnection::OpenRouter.encode(&Secret::new("k3".into()))?,
+        )?;
+        (zai_custom_id, or_dup_id)
+    };
+    harness
+        .run(&[
+            "account",
+            "usage",
+            "set-email",
+            &zai_custom_id.to_string(),
+            "work.zai@example.com",
+        ])
+        .await?
+        .ok()?;
+    harness
+        .run(&[
+            "account",
+            "usage",
+            "set-email",
+            &or_dup_id.to_string(),
+            "PROD@EXAMPLE.COM",
+        ])
+        .await?
+        .ok()?;
+
+    let provider_fail = harness
+        .run(&[
+            "account",
+            "usage",
+            "set-email",
+            &claude_id.to_string(),
+            "override@example.com",
+        ])
+        .await?;
+    assert_ne!(provider_fail.exit, ExitClass::Ok);
+
+    let unknown_id = Uuid::new_v4().to_string();
+    let unknown_fail = harness
+        .run(&[
+            "account",
+            "usage",
+            "set-email",
+            &unknown_id,
+            "missing@example.com",
+        ])
+        .await?;
+    assert_ne!(unknown_fail.exit, ExitClass::Ok);
+
+    let zai_arg = zai_id.to_string();
+    let invalid = harness
+        .run(&[
+            "account",
+            "usage",
+            "set-email",
+            &zai_arg,
+            "not-an-email-CANARY",
+        ])
+        .await?;
+    assert_ne!(invalid.exit, ExitClass::Ok);
+    assert!(!invalid.stdout.contains("CANARY"), "{}", invalid.stdout);
+    assert!(!invalid.stderr.contains("CANARY"), "{}", invalid.stderr);
+
+    let final_json = harness.run(&["account", "usage", "ls", "--json"]).await?;
+    final_json.ok()?;
+    let final_doc: Value = serde_json::from_str(&final_json.stdout)?;
+    let rows = final_doc.as_array().ok_or("accounts array")?;
+    let find_row = |id: Uuid| {
+        let s = id.to_string();
+        rows.iter().find(|row| row["id"] == s).ok_or("missing row")
+    };
+    assert_eq!(find_row(claude_id)?["email"], "claude@example.com");
+    assert_eq!(find_row(claude_id)?["email_source"], "provider");
+    assert_eq!(find_row(zai_id)?["email"], "alice@example.com");
+    assert_eq!(find_row(zai_custom_id)?["email"], "work.zai@example.com");
+    assert_eq!(find_row(zai_custom_id)?["label"], "Custom");
+    assert_eq!(find_row(or_dup_id)?["email"], "prod@example.com");
+    assert_eq!(find_row(or_dup_id)?["label"], "");
+    Ok(())
 }

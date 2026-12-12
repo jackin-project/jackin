@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "account usage reconnect",
     "account usage replace-key",
     "account usage rename",
+    "account usage set-email",
     "account usage rm",
     "account usage hub",
     "account usage hub ls",

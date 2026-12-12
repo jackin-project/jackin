@@ -15,8 +15,8 @@ use super::{
     Usage,
 };
 use crate::model::{
-    Acquisition, CatalogStatus, FailureKind, Freshness, KeyType, Recovery, SkipReason, SpendKind,
-    SpendRoute, Status, UrgencyTier,
+    Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, KeyType, Recovery, SkipReason,
+    SpendKind, SpendRoute, Status, UrgencyTier,
 };
 
 fn any_of(alternatives: Vec<Schema>) -> Schema {
@@ -328,6 +328,7 @@ fn schema_names_are_unique_and_cover_every_definition() {
         Reading::schema_name(),
         Acquisition::schema_name(),
         CatalogStatus::schema_name(),
+        EmailSource::schema_name(),
         FailureKind::schema_name(),
         Freshness::schema_name(),
         Recovery::schema_name(),

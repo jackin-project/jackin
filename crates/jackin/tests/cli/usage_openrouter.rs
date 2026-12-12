@@ -39,6 +39,7 @@ async fn a_refreshed_openrouter_account_keeps_every_digit_in_json_and_text() -> 
         let id = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::OpenRouter,
+            None,
             "Router",
             &CandidateIdentity::api_key(&key),
             &KeyConnection::OpenRouter.encode(&key)?,

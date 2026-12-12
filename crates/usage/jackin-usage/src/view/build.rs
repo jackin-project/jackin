@@ -17,7 +17,9 @@ use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
     UsageProvider,
 };
-use crate::dashboard::{DashboardSettings, concealed_label, visible_resource_reset};
+use crate::dashboard::{
+    CONCEALED_FAILURE, DashboardSettings, concealed_label, visible_resource_reset,
+};
 use crate::fx;
 use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
 
@@ -27,8 +29,6 @@ fn float(value: &Value) -> Option<f64> {
         other => other.as_f64(),
     }
 }
-
-const CONCEALED_FAILURE: &str = "Current usage unavailable.";
 
 const TABLE: &[(&str, &str, Role)] = &[
     ("session", "Session", Role::Overall),
@@ -176,6 +176,21 @@ fn quota(
     let meter_trees = build_meter_trees(source.account.provider, meters, now);
     AccountQuota {
         id: source.account.id,
+        email: if settings.conceal_names {
+            None
+        } else {
+            source
+                .account
+                .email
+                .as_ref()
+                .map(|email| email.as_str().to_owned())
+        },
+        email_source: if settings.conceal_names {
+            None
+        } else {
+            source.account.email_source
+        },
+        concealed: settings.conceal_names,
         label: if settings.conceal_names {
             concealed_label(source.index)
         } else {
@@ -192,10 +207,25 @@ fn quota(
             .map(plain)
             .map(|plan| {
                 let compacted = compact_plan_label(&source.account.label, &plan);
-                source
+                let compacted = source
+                    .account
+                    .email
+                    .as_ref()
+                    .map_or(compacted.clone(), |email| {
+                        compact_plan_label(email.as_str(), &compacted)
+                    });
+                let compacted = source
                     .identity
                     .as_deref()
-                    .map_or(compacted.clone(), |id| compact_plan_label(id, &compacted))
+                    .map_or(compacted.clone(), |id| compact_plan_label(id, &compacted));
+                if settings.conceal_names {
+                    compact_plan_segments(&compacted, |segment| {
+                        segment.eq_ignore_ascii_case("individual org")
+                            || strip_individual_org_owner(segment).is_some()
+                    })
+                } else {
+                    compacted
+                }
             })
             .filter(|plan| !plan.is_empty()),
         acquisition: source.account.acquisition,
@@ -297,15 +327,19 @@ fn strip_usage_suffix(segment: &str) -> &str {
     trimmed
 }
 
-pub fn compact_plan_label(label: &str, plan: &str) -> String {
+fn compact_plan_segments(plan: &str, mut drop_segment: impl FnMut(&str) -> bool) -> String {
     let kept: Vec<&str> = plan
         .split(" · ")
         .map(str::trim)
-        .filter(|segment| !segment.is_empty() && !is_individual_org_segment(label, segment))
+        .filter(|segment| !segment.is_empty() && !drop_segment(segment))
         .map(strip_usage_suffix)
         .filter(|segment| !segment.is_empty())
         .collect();
     kept.join(" · ")
+}
+
+pub fn compact_plan_label(label: &str, plan: &str) -> String {
+    compact_plan_segments(plan, |segment| is_individual_org_segment(label, segment))
 }
 
 pub fn compact_balance_label(label: &str) -> String {
@@ -1092,10 +1126,17 @@ fn near_limit(
     critical_at: UsedFraction,
     now: Timestamp,
 ) -> Vec<Attention> {
-    type Key = (UsageProvider, String, String, u8, Option<i64>);
+    type Key = (UsageProvider, Uuid, String, u8, Option<i64>);
     let mut findings: Vec<(Key, Vec<Uuid>)> = Vec::new();
     for group in groups {
         for account in &group.accounts {
+            let cluster_id = account
+                .duplicates
+                .iter()
+                .copied()
+                .chain(std::iter::once(account.id))
+                .min()
+                .unwrap_or(account.id);
             for meter in account.meters() {
                 if meter.rolled_over || !meter.live(now) || !meter.fraction().at_least(critical_at)
                 {
@@ -1103,7 +1144,7 @@ fn near_limit(
                 }
                 let key = (
                     group.provider,
-                    account.label.clone(),
+                    cluster_id,
                     meter.name.clone(),
                     meter.fraction().rounded(),
                     meter.resets_at.map(|at| at.0),

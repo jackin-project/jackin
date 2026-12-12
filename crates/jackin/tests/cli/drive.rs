@@ -121,6 +121,7 @@ fn seed_expiring_claude_account(
     registry.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::Claude,
+        None,
         "Work",
         &CandidateIdentity::OAuth(Some("member".into())),
         &SecretBytes::new(serde_json::to_vec(&json!([

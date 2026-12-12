@@ -324,6 +324,136 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
 }
 
 #[test]
+fn near_limit_coalesces_only_within_duplicate_clusters() -> Result<()> {
+    use std::collections::BTreeMap;
+
+    use jackin_usage::accounts::{
+        AccountPreferences, ConnectedAccount, Email, EmailSource, SnapshotBundle,
+    };
+    use jackin_usage::view::build_from_bundle;
+
+    let zai_a = Uuid::from_u128(0x1001);
+    let zai_b = Uuid::from_u128(0x1002);
+    let claude_a = Uuid::from_u128(0x2001);
+    let claude_b = Uuid::from_u128(0x2002);
+    let dup_a = Uuid::from_u128(0x3001);
+    let dup_b = Uuid::from_u128(0x3002);
+
+    let alice_email = Email::parse("alice@example.com").ok_or("alice email")?;
+    let dup_email = Email::parse("dup@example.com").ok_or("dup email")?;
+
+    let mut identities = BTreeMap::new();
+    identities.insert(zai_a, "key-zai-a".to_owned());
+    identities.insert(zai_b, "key-zai-b".to_owned());
+    identities.insert(claude_a, "org-111".to_owned());
+    identities.insert(claude_b, "org-222".to_owned());
+    identities.insert(dup_a, "org-dup".to_owned());
+    identities.insert(dup_b, "org-dup".to_owned());
+
+    let near_snap = |meter_key: &str| {
+        serde_json::json!({
+            "resources": {
+                meter_key: {
+                    "kind": "consumption",
+                    "unit": "percent",
+                    "used": 98.0,
+                    "limit": 100.0,
+                    "resets_at": NOW.0 + 3600,
+                }
+            }
+        })
+    };
+    let row = |id, provider, email: Option<&Email>, label: &str, position, meter_key: &str| {
+        (
+            (
+                ConnectedAccount {
+                    id,
+                    provider,
+                    email: email.cloned(),
+                    email_source: email.map(|_| EmailSource::Provider),
+                    label: label.to_owned(),
+                    position,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(near_snap(meter_key)),
+            ),
+            None,
+        )
+    };
+
+    let bundle = SnapshotBundle {
+        identities,
+        entries: vec![
+            row(zai_a, UsageProvider::Zai, None, "", 0, "session"),
+            row(zai_b, UsageProvider::Zai, None, "", 1, "session"),
+            row(
+                claude_a,
+                UsageProvider::Claude,
+                Some(&alice_email),
+                "Org A",
+                2,
+                "weekly",
+            ),
+            row(
+                claude_b,
+                UsageProvider::Claude,
+                Some(&alice_email),
+                "Org B",
+                3,
+                "weekly",
+            ),
+            row(
+                dup_a,
+                UsageProvider::Claude,
+                Some(&dup_email),
+                "",
+                4,
+                "weekly",
+            ),
+            row(
+                dup_b,
+                UsageProvider::Claude,
+                Some(&dup_email),
+                "",
+                5,
+                "weekly",
+            ),
+        ],
+        ..SnapshotBundle::default()
+    };
+
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let near_limits: Vec<&[Uuid]> = view
+        .attention
+        .iter()
+        .filter_map(|item| match item {
+            Attention::NearLimit { accounts, .. } => Some(accounts.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        near_limits,
+        vec![
+            &[claude_a][..],
+            &[claude_b][..],
+            &[dup_a, dup_b][..],
+            &[zai_a][..],
+            &[zai_b][..],
+        ]
+    );
+    let zai_notices: Vec<String> = presentation::attention_notices(&view)
+        .into_iter()
+        .filter(|n| n.starts_with("NEAR LIMIT · Z.AI"))
+        .collect();
+    assert_eq!(zai_notices.len(), 2, "{zai_notices:?}");
+    assert!(zai_notices[0].contains(&format!("#{}", jackin_usage::view::short_id(zai_a))));
+    assert!(zai_notices[1].contains(&format!("#{}", jackin_usage::view::short_id(zai_b))));
+    Ok(())
+}
+
+#[test]
 fn a_positive_balance_expiring_within_fourteen_days_needs_attention() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let soon = NOW.0 + 7 * 24 * 3600;
@@ -596,6 +726,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let first = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Work",
         &CandidateIdentity::OAuth(Some("Me@Example.com".to_owned())),
         &secret,
@@ -603,6 +734,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let second = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Home",
         &CandidateIdentity::OAuth(Some("me@example.com".to_owned())),
         &secret,
@@ -610,6 +742,7 @@ fn accounts_with_one_identity_are_duplicates_whatever_their_labels_or_case() -> 
     let other = registry.add(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Work",
         &CandidateIdentity::OAuth(Some("other@example.com".to_owned())),
         &secret,
@@ -1391,6 +1524,7 @@ fn browser_capture_failure_renders_capture_failed_and_capture_command() -> Resul
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "OpenAI acct-a",
         "org-manual-fail",
     )?;
@@ -1523,6 +1657,7 @@ fn fresh_browser_capture_has_no_warning_banner_or_capture_footer() -> Result<()>
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1565,6 +1700,7 @@ fn never_captured_browser_account_shows_capture_banner() -> Result<()> {
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1595,6 +1731,7 @@ fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()>
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "alexey@example.com",
         "org-AAAAAAAAAAAAAAAAAAAA",
     )?;
@@ -1651,6 +1788,7 @@ fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
     )?;
     let id = registry.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Browser",
         "org-stale-banner",
     )?;
@@ -1729,6 +1867,9 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
     let id = Uuid::from_u128(99);
     let mut account = AccountQuota {
         id,
+        email: None,
+        email_source: None,
+        concealed: false,
         label: "alexey".to_owned(),
         identity: Some("org-123".to_owned()),
         plan: None,
@@ -1764,4 +1905,83 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         ),
         Some(format!("jackin usage capture {id}"))
     );
+}
+
+#[test]
+fn quota_compacts_individual_org_using_email_and_conceal_names() -> Result<()> {
+    use std::collections::BTreeMap;
+
+    use jackin_usage::accounts::{
+        AccountPreferences, ConnectedAccount, Email, EmailSource, SnapshotBundle,
+    };
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::view::build_from_bundle;
+
+    let alice_id = Uuid::from_u128(0x4001);
+    let bob_id = Uuid::from_u128(0x4002);
+    let alice_email = Email::parse("alice@example.com").ok_or("alice email")?;
+    let bob_email = Email::parse("bob@example.com").ok_or("bob email")?;
+
+    let mut identities = BTreeMap::new();
+    identities.insert(alice_id, "org-111".to_owned());
+    identities.insert(bob_id, "org-222".to_owned());
+
+    let entry = |id, email: &Email, plan: &str, position| {
+        (
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::OpenAiPlatform,
+                    email: Some(email.clone()),
+                    email_source: Some(EmailSource::User),
+                    label: String::new(),
+                    position,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::BrowserCapture,
+                },
+                Some(NOW.0 - 60),
+                Some(serde_json::json!({ "plan": plan })),
+            ),
+            None,
+        )
+    };
+
+    let make_bundle = |conceal_names| SnapshotBundle {
+        settings: DashboardSettings {
+            conceal_names,
+            ..DashboardSettings::default()
+        },
+        identities: identities.clone(),
+        entries: vec![
+            entry(
+                alice_id,
+                &alice_email,
+                "Prepaid · alice's Individual Org",
+                0,
+            ),
+            entry(bob_id, &bob_email, "Prepaid · Alice's Individual Org", 1),
+        ],
+    };
+
+    let visible = build_from_bundle(
+        &make_bundle(false),
+        &ViewFilter::default(),
+        NOW,
+        super::OFFSET,
+    );
+    assert_eq!(find(&visible, alice_id)?.plan.as_deref(), Some("Prepaid"));
+    assert_eq!(
+        find(&visible, bob_id)?.plan.as_deref(),
+        Some("Prepaid · Alice's Individual Org")
+    );
+
+    let concealed = build_from_bundle(
+        &make_bundle(true),
+        &ViewFilter::default(),
+        NOW,
+        super::OFFSET,
+    );
+    assert_eq!(find(&concealed, alice_id)?.plan.as_deref(), Some("Prepaid"));
+    assert_eq!(find(&concealed, bob_id)?.plan.as_deref(), Some("Prepaid"));
+    Ok(())
 }

@@ -8,7 +8,9 @@ use jackin_core::{
     CriticalWrite, EnvSnapshot, FileMode, FileSystem, HostPath, SecretBytes, Timestamp,
 };
 use jackin_testkit::{MemFs, MemoryVault};
-use jackin_usage::accounts::{AccountRegistry, CandidateIdentity, DATABASE_PATH, UsageProvider};
+use jackin_usage::accounts::{
+    AccountRegistry, CandidateIdentity, DATABASE_PATH, Email, EmailSource, UsageProvider,
+};
 use jackin_usage::local::{
     DiscoveryOrigin, LinkMatchKind, LocalAuthKind, LocalTool, scan_local_profiles,
 };
@@ -285,6 +287,7 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
     let claude_acct_id = reg.add(
         &write,
         UsageProvider::Claude,
+        None,
         "work-claude",
         &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
         &secret,
@@ -292,6 +295,7 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
     let _kimi_acct_id = reg.add(
         &write,
         UsageProvider::Kimi,
+        None,
         "kimi-team",
         &CandidateIdentity::OAuth(Some("kimi-1".to_owned())),
         &secret,
@@ -345,7 +349,7 @@ async fn links_profiles_to_registry_accounts_and_renders_reports_without_leaking
     let linked_claude = claude.linked.as_ref().ok_or("expected claude link")?;
     assert_eq!(linked_claude.account_id, claude_acct_id);
     assert_eq!(linked_claude.match_kind, LinkMatchKind::Email);
-    assert_eq!(linked_claude.label, "work-claude");
+    assert_eq!(linked_claude.label, "no email · work-claude");
 
     let kimi = inv
         .profiles
@@ -418,6 +422,7 @@ async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom
     let claude_id = reg.add(
         &write,
         UsageProvider::Claude,
+        None,
         "claude-main",
         &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
         &secret,
@@ -425,6 +430,7 @@ async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom
     let _chatgpt_id = reg.add(
         &write,
         UsageProvider::ChatGpt,
+        None,
         "codex-main",
         &CandidateIdentity::OAuth(Some("alice@example.com".to_owned())),
         &secret,
@@ -432,6 +438,7 @@ async fn rejects_cross_provider_email_collision_and_clears_oauth_hints_on_custom
     let _kimi_id = reg.add(
         &write,
         UsageProvider::Kimi,
+        None,
         "kimi-main",
         &CandidateIdentity::OAuth(Some("kimi-user".to_owned())),
         &secret,
@@ -620,6 +627,7 @@ async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_wi
     let claude_acct_id = reg.add(
         &write,
         UsageProvider::Claude,
+        None,
         "Claude Account",
         &CandidateIdentity::OAuth(Some("acct-uuid-1/org-uuid-1".to_owned())),
         &secret,
@@ -627,6 +635,7 @@ async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_wi
     let codex_acct_id = reg.add(
         &write,
         UsageProvider::ChatGpt,
+        None,
         "ChatGPT Account",
         &CandidateIdentity::OAuth(Some("chatgpt-acct-9/dev@example.com".to_owned())),
         &secret,
@@ -634,6 +643,7 @@ async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_wi
     let kimi_acct_id = reg.add(
         &write,
         UsageProvider::Kimi,
+        None,
         "Kimi Code",
         &CandidateIdentity::api_key(&kimi_key),
         &secret,
@@ -641,6 +651,7 @@ async fn strict_linking_matches_composite_identities_and_api_key_fingerprints_wi
     let zai_acct_id = reg.add(
         &write,
         UsageProvider::Zai,
+        None,
         "Z.AI Account",
         &CandidateIdentity::api_key(&jackin_core::Secret::new("zai-secret-other".to_owned())),
         &secret,
@@ -738,9 +749,11 @@ async fn linking_preserves_email_match_when_account_label_matches_own_email() ->
     let write = CriticalWrite::begin();
     let secret = SecretBytes::new(b"{}".to_vec());
 
+    let email = Email::parse("dev@example.com").ok_or("valid email")?;
     let codex_id = reg.add(
         &write,
         UsageProvider::ChatGpt,
+        Some((&email, EmailSource::Provider)),
         "dev@example.com",
         &CandidateIdentity::OAuth(Some("chatgpt-acct-9/dev@example.com".to_owned())),
         &secret,

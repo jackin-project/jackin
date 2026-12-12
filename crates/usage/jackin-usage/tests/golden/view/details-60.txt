@@ -113,7 +113,7 @@ Muse                                               1 account
     fetched Tue 24 Nov 08:39 · stale
 
 Grok                                               1 account
-  default                                      reset 13h 57m
+  no email                                     reset 13h 57m
     SuperGrok Heavy
     Weekly           ╌╌╌╌╌╌╌╌    -       reset 1h 49m ago
                      was 55% at fetch
@@ -123,7 +123,7 @@ Grok                                               1 account
     fetched Tue 24 Nov 08:39 · stale
 
 Kimi                                               1 account
-  default                                      reset 13h 57m
+  no email                                     reset 13h 57m
     Weekly           █░░░░░░░  <1% used  5d 22h
                      >99% left
                      7d window from Mon 23 Nov 21:33
@@ -137,7 +137,7 @@ Kimi                                               1 account
     region Global · auth API key
 
 Z.AI                                               1 account
-  default                                      stale 13h 57m
+  no email                                     stale 13h 57m
     GLM Coding Max
     Weekly           ░░░░░░░░   0% used   5d 0h
                      100% left
@@ -159,7 +159,7 @@ Z.AI                                               1 account
     redeem a reset: jackin usage redeem <id> <n>
 
 MiniMax                                            1 account
-  default                                      reset 13h 57m
+  no email                                     reset 13h 57m
     General weekly   ███░░░░░  34% used  8h 27m
                      66% left
                      7d window from Wed 18 Nov 07:04
@@ -172,7 +172,7 @@ MiniMax                                            1 account
     region Global · auth API key
 
 MiMo                                               1 account
-  default                                      stale 13h 57m
+  no email                                     stale 13h 57m
     max
     Token Plan       ███░░░░░  38% used  17d 8h
                      31.5B of 82B credits used · 50.5B left
@@ -249,7 +249,7 @@ OpenCode                                           1 account
     fetched Tue 24 Nov 08:39 · stale
 
 OpenRouter                                         1 account
-  default                                      stale 13h 57m
+  no email                                     stale 13h 57m
     Pay-as-you-go
     Free requests    ░░░░░░░░   0% used  8h 23m
                      0 of 1,000 requests used · 1,000 left

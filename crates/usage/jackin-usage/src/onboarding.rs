@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::ProviderEndpoints;
 use crate::accounts::{
     AccountRegistry, CandidateIdentity, ConnectedAccount, ConnectionError, CredentialVersion,
-    FailureKind, UsageProvider,
+    Email, EmailSource, FailureKind, UsageProvider,
 };
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
 use crate::browser_bridge::BridgeFailureCode;
@@ -196,6 +196,11 @@ pub(super) async fn text_field(
         .expose()
         .trim()
         .to_owned())
+}
+
+async fn prompt_required_email(prompts: &mpsc::Sender<LoginPrompt>) -> Result<Email, LoginError> {
+    let value = text_field(prompts, "Account email", false).await?;
+    Email::parse(&value).ok_or_else(|| ConnectionError::InvalidEmail.into())
 }
 
 fn prepaid_capture_is_stale(
@@ -529,6 +534,15 @@ impl OwnedLogin {
         {
             return Err(ConnectionError::HubManaged.into());
         }
+        let user_email = if replace.is_none() && !provider.is_provider_email_sourced() {
+            Some(tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(LoginError::Cancelled),
+                email = prompt_required_email(&prompts) => email?,
+            })
+        } else {
+            None
+        };
         if provider.default_acquisition() == AcquisitionMode::BrowserCapture {
             if replace.is_some() {
                 return Err(ProviderError::Unsupported(
@@ -541,18 +555,28 @@ impl OwnedLogin {
                 _ => "Google billing account ID",
             };
             let identity = text_field(&prompts, identity_label, false).await?;
-            let label = text_field(&prompts, "Account label", false).await?;
+            let label = text_field(&prompts, "Account nickname", true).await?;
             return self
                 .with_registry(move |mut db| {
-                    db.add_browser_snapshot_account(provider, &label, &identity)
+                    db.add_browser_snapshot_account(
+                        provider,
+                        user_email.as_ref().map(|email| (email, EmailSource::User)),
+                        &label,
+                        &identity,
+                    )
                 })
                 .await;
         }
-        let candidate = tokio::select! {
+        let mut candidate = tokio::select! {
             biased;
             ()=cancel.cancelled()=>return Err(LoginError::Cancelled),
             validated=self.candidate(provider,auth,region,replace,prompts,cancel)=>validated?,
         };
+        if candidate.email.is_none()
+            && let Some(email) = user_email
+        {
+            candidate.email = Some((email, EmailSource::User));
+        }
         let fetched = self.clock.now().0;
         let write = CriticalWrite::begin();
         tokio::task::spawn_blocking(move || {
@@ -604,10 +628,8 @@ impl OwnedLogin {
             )
             .await?;
         Ok(Candidate {
-            label: snapshot["label"]
-                .as_str()
-                .unwrap_or_else(|| method.default_label())
-                .into(),
+            email: None,
+            label: String::new(),
             identity: CandidateIdentity::api_key(&key),
             material: method.encode(&key)?,
             snapshot: Ok(snapshot),
@@ -750,6 +772,7 @@ impl OwnedLogin {
         signed: SignedIn,
     ) -> Result<Candidate, LoginError> {
         let SignedIn {
+            email,
             label,
             identity,
             organization,
@@ -775,11 +798,18 @@ impl OwnedLogin {
             None,
         )
         .await;
+        let mut snapshot_email = None;
         if let Ok(Some(obj)) = snapshot.as_mut().map(Value::as_object_mut) {
-            obj.remove("accountEmail");
+            snapshot_email = obj
+                .remove("accountEmail")
+                .and_then(|value| value.as_str().and_then(Email::parse));
         }
+        let email = email
+            .or(snapshot_email)
+            .map(|value| (value, EmailSource::Provider));
         let snapshot = snapshot.map_err(LoginError::from);
         Ok(Candidate {
+            email,
             label,
             identity: CandidateIdentity::OAuth(identity),
             material: pack(&tokens, organization.as_deref())?,
@@ -1133,7 +1163,8 @@ impl OwnedLogin {
         let manual = trigger != RefreshTrigger::Scheduled;
         let id = account.id;
         if let Some(link) = db.hub_link(id)? {
-            let payload = self.mirror_usage(db, account, link, trigger).await?;
+            let mut payload = self.mirror_usage(db, account, link, trigger).await?;
+            persist_discovered_identity(db, id, account.provider, &mut payload, None, None, None)?;
             return Ok(db.put_snapshot(id, *version, self.clock.now().0, &payload)?);
         }
         let (read_version, bytes) = self.read_credential(id).await?;
@@ -1141,8 +1172,9 @@ impl OwnedLogin {
             return Err(ConnectionError::Changed.into());
         }
         use UsageProvider as U;
-        let mut discovered_label: Option<String> = None;
+        let mut discovered_email: Option<Email> = None;
         let mut discovered_identity: Option<String> = None;
+        let mut discovered_nickname: Option<String> = None;
         let mut payload = if account.provider == U::Antigravity {
             let http = self.http(account.provider).await?;
             let mut credential = antigravity_direct::Credential::decode(&bytes)?;
@@ -1151,7 +1183,7 @@ impl OwnedLogin {
             if let Some(material) = credential.renew_if_due(&http, now).await? {
                 *version = self.rotate(id, *version, material, lease).await?;
             }
-            match credential.read(&http, previous.as_ref(), now).await {
+            let read_result = match credential.read(&http, previous.as_ref(), now).await {
                 Ok(snapshot) => snapshot,
                 Err(antigravity_direct::ReadError::Failed(error)) => return Err(error),
                 Err(antigravity_direct::ReadError::Refused) => {
@@ -1165,7 +1197,18 @@ impl OwnedLogin {
                         Err(antigravity_direct::ReadError::Failed(error)) => return Err(error),
                     }
                 }
+            };
+            if account.email.is_none() {
+                discovered_email = db
+                    .identities()?
+                    .get(&id)
+                    .and_then(|value| Email::parse(value));
+                if discovered_email.is_none() {
+                    discovered_email =
+                        antigravity_direct::identify_email(&http, credential.access_token()).await;
+                }
             }
+            read_result
         } else if account.provider == U::MiniMax
             && let Some(mut credential) = minimax_connection::Credential::decode(&bytes)
         {
@@ -1182,7 +1225,7 @@ impl OwnedLogin {
                 *version = self.rotate(id, *version, rotated, lease).await?;
             }
             let (snap, nickname) = credential.snapshot_with_nickname(&http).await?;
-            discovered_label = nickname;
+            discovered_nickname = nickname;
             snap
         } else if matches!(
             account.provider,
@@ -1200,127 +1243,175 @@ impl OwnedLogin {
                 )
                 .await?
         } else {
-            let http = self
-                .account_http_budget(account, self.http(account.provider).await?)
+            let (payload, oauth_email, oauth_identity) = self
+                .refresh_oauth_payload(db, account, version, &bytes, trigger, lease)
                 .await?;
-            let (mut tokens, org) = unpack(&bytes)?;
-            let now = self.clock.now();
-            let mut renewed = false;
-            if tokens.refresh.is_some()
-                && tokens
-                    .expires_at
-                    .is_some_and(|at| at.0 <= now.0.saturating_add(300))
-            {
-                match renew_tokens(&http, account.provider, &tokens, now).await {
-                    Ok(new) => {
-                        *version = self
-                            .rotate(id, *version, pack(&new, org.as_deref())?, lease)
-                            .await?;
-                        tokens = new;
-                        renewed = true;
-                    }
-                    Err(LoginError::Grant(GrantError::Provider(_)))
-                        if tokens.expires_at.is_some_and(|at| at.0 > now.0) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            let prev = trigger.previous(db, id)?;
-            let result = crate::quota::read_with_policy(
-                account.provider,
-                &http,
-                &tokens.access,
-                org.as_deref(),
-                now,
-                prev.as_ref(),
-                manual,
-            )
-            .await;
-            if account.provider == U::Grok {
-                (discovered_label, discovered_identity) = grok_claims_identity(&tokens.access);
-            }
-            if matches!(result, Err(ProviderError::Unauthorized))
-                && !renewed
-                && tokens.refresh.is_some()
-                && matches!(
-                    account.provider,
-                    U::Claude | U::ChatGpt | U::Grok | U::OpenCode
-                )
-            {
-                let fresh = renew_tokens(&http, account.provider, &tokens, now).await?;
-                *version = self
-                    .rotate(id, *version, pack(&fresh, org.as_deref())?, lease)
-                    .await?;
-                if account.provider == U::Grok {
-                    (discovered_label, discovered_identity) = grok_claims_identity(&fresh.access);
-                }
-                crate::quota::read_with_policy(
-                    account.provider,
-                    &http,
-                    &fresh.access,
-                    org.as_deref(),
-                    now,
-                    prev.as_ref(),
-                    manual,
-                )
-                .await?
-            } else {
-                result?
-            }
+            discovered_email = oauth_email;
+            discovered_identity = oauth_identity;
+            payload
         };
         persist_discovered_identity(
             db,
             id,
             account.provider,
             &mut payload,
-            discovered_label,
+            discovered_email,
             discovered_identity,
+            discovered_nickname,
         )?;
         db.put_snapshot(id, *version, self.clock.now().0, &payload)?;
         Ok(())
     }
+
+    async fn refresh_oauth_payload(
+        &self,
+        db: &mut AccountRegistry,
+        account: &ConnectedAccount,
+        version: &mut CredentialVersion,
+        bytes: &SecretBytes,
+        trigger: RefreshTrigger,
+        lease: &std::fs::File,
+    ) -> Result<(Value, Option<Email>, Option<String>), LoginError> {
+        use UsageProvider as U;
+        let id = account.id;
+        let manual = trigger != RefreshTrigger::Scheduled;
+        let mut discovered_email: Option<Email> = None;
+        let mut discovered_identity: Option<String> = None;
+        let http = self
+            .account_http_budget(account, self.http(account.provider).await?)
+            .await?;
+        let (mut tokens, org) = unpack(bytes)?;
+        let now = self.clock.now();
+        let mut renewed = false;
+        if tokens.refresh.is_some()
+            && tokens
+                .expires_at
+                .is_some_and(|at| at.0 <= now.0.saturating_add(300))
+        {
+            match renew_tokens(&http, account.provider, &tokens, now).await {
+                Ok(new) => {
+                    discovered_email = new.email.clone();
+                    *version = self
+                        .rotate(id, *version, pack(&new, org.as_deref())?, lease)
+                        .await?;
+                    tokens = new;
+                    renewed = true;
+                }
+                Err(LoginError::Grant(GrantError::Provider(_)))
+                    if tokens.expires_at.is_some_and(|at| at.0 > now.0) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut prev = trigger.previous(db, id)?;
+        if account.email.is_none()
+            && matches!(account.provider, U::Claude | U::OpenCode)
+            && let Some(obj) = prev.as_mut().and_then(Value::as_object_mut)
+        {
+            obj.remove("planReadAt");
+        }
+        let result = crate::quota::read_with_policy(
+            account.provider,
+            &http,
+            &tokens.access,
+            org.as_deref(),
+            now,
+            prev.as_ref(),
+            manual,
+        )
+        .await;
+        if account.provider == U::Grok {
+            (discovered_email, discovered_identity) = grok_claims_identity(&tokens.access);
+        } else if account.provider == U::ChatGpt
+            && discovered_email.is_none()
+            && account.email.is_none()
+        {
+            discovered_email = db
+                .identities()?
+                .get(&id)
+                .and_then(|value| value.split_once('/'))
+                .and_then(|(_, right)| Email::parse(right));
+        }
+        let payload = if matches!(result, Err(ProviderError::Unauthorized))
+            && !renewed
+            && tokens.refresh.is_some()
+            && matches!(
+                account.provider,
+                U::Claude | U::ChatGpt | U::Grok | U::OpenCode
+            ) {
+            let fresh = renew_tokens(&http, account.provider, &tokens, now).await?;
+            if let Some(email) = fresh.email.as_ref() {
+                discovered_email = Some(email.clone());
+            }
+            *version = self
+                .rotate(id, *version, pack(&fresh, org.as_deref())?, lease)
+                .await?;
+            if account.provider == U::Grok {
+                (discovered_email, discovered_identity) = grok_claims_identity(&fresh.access);
+            }
+            crate::quota::read_with_policy(
+                account.provider,
+                &http,
+                &fresh.access,
+                org.as_deref(),
+                now,
+                prev.as_ref(),
+                manual,
+            )
+            .await?
+        } else {
+            result?
+        };
+        Ok((payload, discovered_email, discovered_identity))
+    }
 }
 
-fn grok_claims_identity(access: &Secret) -> (Option<String>, Option<String>) {
+fn grok_claims_identity(access: &Secret) -> (Option<Email>, Option<String>) {
     let Some(claims) = grants::claims(access.expose()) else {
         return (None, None);
     };
     let email = grants::field(&claims, "/email");
     let sub = grants::field(&claims, "/sub");
-    (email.clone(), sub.or(email))
+    (email.as_deref().and_then(Email::parse), sub.or(email))
 }
 
 fn persist_discovered_identity(
-    db: &AccountRegistry,
+    db: &mut AccountRegistry,
     id: Uuid,
     provider: UsageProvider,
     payload: &mut Value,
-    mut discovered_label: Option<String>,
+    mut discovered_email: Option<Email>,
     mut discovered_identity: Option<String>,
+    mut discovered_nickname: Option<String>,
 ) -> Result<(), ConnectionError> {
-    if let Some(obj) = payload.as_object_mut()
-        && let Some(email) = obj
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(raw_email) = obj
             .remove("accountEmail")
             .and_then(|v| v.as_str().map(str::to_owned))
-    {
-        let trimmed = email.trim().to_owned();
-        if !trimmed.is_empty() {
-            if provider == UsageProvider::Muse {
-                discovered_identity = Some(format!("muse:{trimmed}"));
+        {
+            let trimmed = raw_email.trim();
+            if !trimmed.is_empty() {
+                if provider == UsageProvider::Muse {
+                    discovered_identity = Some(format!("muse:{trimmed}"));
+                }
+                if let Some(parsed) = Email::parse(trimmed) {
+                    discovered_email = Some(parsed);
+                }
             }
-            discovered_label = Some(trimmed);
+        }
+        if let Some(label) = obj
+            .remove("label")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            discovered_nickname.get_or_insert(label);
         }
     }
-    if discovered_label.is_none()
-        && let Some(label) = payload
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+    if provider.is_provider_email_sourced()
+        && let Some(email) = discovered_email.as_ref()
     {
-        discovered_label = Some(label.to_owned());
+        db.record_provider_email(id, email)?;
     }
-    if let Some(label) = discovered_label.as_deref() {
-        db.update_stale_label(id, label)?;
+    if let Some(nickname) = discovered_nickname.as_deref() {
+        db.record_discovered_nickname(id, nickname)?;
     }
     if let Some(identity) = discovered_identity.as_deref() {
         db.update_missing_oauth_identity(id, identity)?;
@@ -1363,6 +1454,10 @@ fn persist_candidate(
 ) -> Result<Uuid, LoginError> {
     use crate::accounts::{InitialRead, KeptGrant};
     let read = candidate.snapshot;
+    let candidate_email = candidate
+        .email
+        .as_ref()
+        .map(|(email, source)| (email, *source));
     if let Some((id, version)) = existing {
         return match read {
             Ok(payload) => {
@@ -1371,6 +1466,7 @@ fn persist_candidate(
                     id,
                     version,
                     &candidate.identity,
+                    candidate_email,
                     &candidate.material,
                     Some((fetched, &payload)),
                 )?;
@@ -1387,6 +1483,7 @@ fn persist_candidate(
                     version,
                     KeptGrant {
                         identity: &candidate.identity,
+                        email: candidate_email,
                         secret: &candidate.material,
                         now: fetched,
                         kind,
@@ -1416,6 +1513,7 @@ fn persist_candidate(
     let id = db.add_candidate(
         write,
         provider,
+        candidate_email,
         &candidate.label,
         &candidate.identity,
         &candidate.material,
@@ -1429,6 +1527,7 @@ fn persist_candidate(
 }
 
 struct Candidate {
+    email: Option<(Email, EmailSource)>,
     label: String,
     identity: CandidateIdentity,
     material: SecretBytes,
@@ -1467,6 +1566,7 @@ fn unpack(bytes: &SecretBytes) -> Result<(Tokens, Option<String>), LoginError> {
             access: Secret::new(access),
             refresh: refresh.map(Secret::new),
             expires_at: expiry.map(Timestamp),
+            email: None,
         },
         org,
     ))

@@ -4,7 +4,7 @@
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::view::text;
 use jackin_usage::view::{
-    AccountQuota, Attention, Ctx, Line, Span, Tone, UsageView, ViewFilter, build,
+    AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, ViewFilter, build,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::{Value, json};
@@ -50,6 +50,11 @@ pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError
                     (value.as_object_mut(), view.account(row.id))
                 {
                     object.insert("provider_name".into(), json!(group.name));
+                    if quota.concealed {
+                        object.insert("email".into(), Value::Null);
+                        object.remove("email_source");
+                        object.insert("label".into(), json!(quota.label));
+                    }
                     object.insert("plan".into(), json!(quota.plan));
                     object.insert(
                         "fetched_at".into(),
@@ -111,10 +116,15 @@ fn status_cell(quota: &AccountQuota, now: jackin_core::Timestamp) -> Vec<Span> {
     cell
 }
 
-fn cells(provider: &str, quota: &AccountQuota, view: &UsageView, wide: bool) -> Vec<Vec<Span>> {
+fn cells(
+    group: &ProviderGroup,
+    quota: &AccountQuota,
+    view: &UsageView,
+    wide: bool,
+) -> Vec<Vec<Span>> {
     let mut row = vec![
-        vec![Span::plain(provider)],
-        vec![Span::strong(quota.label.as_str())],
+        vec![Span::plain(group.name)],
+        text::account_identity_spans(group, quota),
         vec![Span::plain(quota.plan.as_deref().unwrap_or(NONE))],
         status_cell(quota, view.now),
         flags(quota),
@@ -268,7 +278,11 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
             format!("{} times", accounts.len())
         };
         lines.extend(flagged(
-            &format!("! {}: {} is connected {times}.", group.name, quota.label),
+            &format!(
+                "! {}: {} is connected {times}.",
+                group.name,
+                quota.display_name()
+            ),
             &[],
             Tone::Warn,
             ctx,
@@ -300,7 +314,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         for quota in &signing_in {
             let command = text::reconnect_command(quota.id, text::IdForm::Hyphenated);
             lines.extend(flagged(
-                &format!("! {} needs sign-in: {command}", quota.label),
+                &format!("! {} needs sign-in: {command}", quota.display_name()),
                 &[command],
                 Tone::Warn,
                 ctx,
@@ -326,7 +340,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         for quota in &recapturing {
             let command = text::capture_command(quota.id, text::IdForm::Hyphenated);
             lines.extend(flagged(
-                &format!("! {} needs capture: {command}", quota.label),
+                &format!("! {} needs capture: {command}", quota.display_name()),
                 &[command],
                 Tone::Warn,
                 ctx,
@@ -381,7 +395,43 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
             ctx,
         ));
     }
+    missing_email_footnotes(view, wide, ctx, &mut lines);
     lines
+}
+
+fn missing_email_footnotes(view: &UsageView, wide: bool, ctx: Ctx, lines: &mut Vec<Line>) {
+    let missing_email: Vec<(&ProviderGroup, &AccountQuota)> = view
+        .accounts()
+        .filter(|(_, quota)| quota.has_missing_email())
+        .collect();
+    if wide {
+        for (group, quota) in &missing_email {
+            let command = text::set_email_command(quota.id, text::IdForm::Hyphenated);
+            let subject = text::missing_email_subject(group.provider, group.name, quota);
+            lines.extend(flagged(
+                &format!("! {subject} has no email: {command}"),
+                &[quota.id.hyphenated().to_string()],
+                Tone::Warn,
+                ctx,
+            ));
+        }
+    } else if !missing_email.is_empty() {
+        let hint = "jackin account usage set-email <id> <email>";
+        let subject = if missing_email.len() == 1 {
+            "1 account has no email".to_owned()
+        } else {
+            format!("{} accounts have no email", missing_email.len())
+        };
+        lines.extend(flagged(
+            &format!("! {subject}: {hint} (IDs: {LS_WIDE})"),
+            &[
+                "jackin account usage set-email".to_owned(),
+                LS_WIDE.to_owned(),
+            ],
+            Tone::Warn,
+            ctx,
+        ));
+    }
 }
 
 pub(super) fn table(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
@@ -395,7 +445,7 @@ pub(super) fn table(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
         .collect();
     let body = view
         .accounts()
-        .map(|(group, quota)| cells(group.name, quota, view, wide))
+        .map(|(group, quota)| cells(group, quota, view, wide))
         .collect();
     let mut lines = grid(header, body);
     lines.push(Line::blank());

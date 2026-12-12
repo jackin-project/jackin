@@ -18,16 +18,16 @@
  │     Muse ·               Weekly    99% used · 5d 8h                                                                │ 
  │     work@example.com                                                                                               │ 
  │     Grok                                                                                                           │ 
- │     Grok Account         Weekly    reset 1h 49m ago · was 55%                                                      │ 
+ │     Grok · no email      Weekly    reset 1h 49m ago · was 55%                                                      │ 
  │     Kimi                                                                                                           │ 
- │     Kimi Code            Weekly    <1% used · 5d 22h                                                               │ 
+ │     Kimi · no email      Weekly    <1% used · 5d 22h                                                               │ 
  │     Z.AI                                                                                                           │ 
- │     Z.ai Account         Weekly    0% used · 5d 0h                                                                 │ 
+ │     Z.AI · no email      Weekly    0% used · 5d 0h                                                                 │ 
  │     MiniMax                                                                                                        │ 
- │     MiniMax Token Plan   General   34% used · 8h 27m                                                               │ 
+ │     MiniMax · no email   General   34% used · 8h 27m                                                               │ 
  │                          weekly                                                                                    │ 
  │     MiMo                                                                                                           │ 
- │     MiMo Token Plan      Token     38% used · 17d 8h                                                               │ 
+ │     MiMo · no email      Token     38% used · 17d 8h                                                               │ 
  │                          Plan                                                                                      │ 
  │     Antigravity                                                                                                    │ 
  │     #a0000013 ·          Claude    >99% used · 1d 7h                                                               │ 

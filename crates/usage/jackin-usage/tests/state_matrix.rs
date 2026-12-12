@@ -50,8 +50,12 @@ fn account_kind_projects_to_acquisition_mode_and_rejects_unknown_kinds() -> Resu
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.sqlite3");
     let mut db = AccountRegistry::with_vault(&path, MemoryVault::shared())?;
-    let id =
-        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Platform", "org-bogus")?;
+    let id = db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "Platform",
+        "org-bogus",
+    )?;
     assert_eq!(
         db.list()?
             .into_iter()

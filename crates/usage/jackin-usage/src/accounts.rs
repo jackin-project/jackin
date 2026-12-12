@@ -30,8 +30,8 @@ use uuid::Uuid;
 pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
 pub use types::{
-    AccountPreferences, CandidateIdentity, ConnectedAccount, CredentialVersion, KeyFingerprint,
-    UsageProvider,
+    AccountPreferences, CandidateIdentity, ConnectedAccount, CredentialVersion, Email, EmailSource,
+    KeyFingerprint, UsageProvider, format_account_display,
 };
 pub use vault::{CredentialVault, system_vault};
 
@@ -39,9 +39,10 @@ pub const DATABASE_PATH: &str = "usage/accounts.sqlite3";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS accounts (
-    id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
+    id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
     preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT,
+    email TEXT NULL, email_source TEXT NULL CHECK(email_source IN ('provider','user')),
     UNIQUE(provider, kind, identity)
 );
 CREATE TABLE IF NOT EXISTS antigravity_enrollments (
@@ -85,7 +86,7 @@ CREATE TABLE IF NOT EXISTS mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login T
 CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE FROM mirrors WHERE id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
-const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, accounts.kind";
+const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, accounts.kind, accounts.email, accounts.email_source";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -131,8 +132,10 @@ pub enum ConnectionError {
     DifferentIdentity,
     #[error("the usage account changed or was removed; reopen it and retry")]
     Changed,
-    #[error("the account label is empty")]
-    EmptyLabel,
+    #[error("enter a valid email address")]
+    InvalidEmail,
+    #[error("this account uses a provider-verified email that cannot be changed manually")]
+    ProviderEmailImmutable,
     #[error("the credential is missing; sign in again")]
     MissingCredential,
 }
@@ -151,6 +154,7 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 #[derive(Debug)]
 pub struct KeptGrant<'a> {
     pub identity: &'a CandidateIdentity,
+    pub email: Option<(&'a Email, EmailSource)>,
     pub secret: &'a SecretBytes,
     pub now: i64,
     pub kind: FailureKind,
@@ -197,17 +201,25 @@ impl AccountRegistry {
         let Some(existing) = existing else {
             return Ok(None);
         };
-        let outdated: bool = existing.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures')) AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at')",
-            [],
-            |row| row.get(0),
-        )?;
+        let outdated = existing.needs_schema_migration()?;
         if !outdated {
             return Ok(Some(existing));
         }
         drop(existing);
         drop(Self::open_metadata(path, Arc::clone(&vault))?);
         Self::open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY, vault)
+    }
+
+    pub(crate) fn needs_schema_migration(&self) -> Result<bool, ConnectionError> {
+        Ok(self.db.query_row(
+            "SELECT (EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures'))
+                AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at'))
+             OR (EXISTS(SELECT 1 FROM pragma_table_info('accounts'))
+                AND (NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')
+                     OR NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')))",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn open_existing(
@@ -257,7 +269,7 @@ impl AccountRegistry {
         private::directory(&directory)?;
         let _private_file = private::file(path)?;
         let directory = directory.canonicalize()?;
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             directory.join(path.file_name().ok_or(ConnectionError::Private)?),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
@@ -279,6 +291,7 @@ impl AccountRegistry {
                 [],
             )?;
         }
+        migrate_account_emails(&mut db)?;
         let registry = Self {
             db,
             directory,
@@ -371,6 +384,7 @@ impl AccountRegistry {
         &mut self,
         write: &CriticalWrite,
         provider: UsageProvider,
+        email: Option<(&Email, EmailSource)>,
         label: &str,
         identity: &CandidateIdentity,
         secret: &SecretBytes,
@@ -378,6 +392,7 @@ impl AccountRegistry {
         self.add_candidate(
             write,
             provider,
+            email,
             label,
             identity,
             secret,
@@ -385,10 +400,15 @@ impl AccountRegistry {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit account registration metadata fields"
+    )]
     pub fn add_with_snapshot(
         &mut self,
         write: &CriticalWrite,
         provider: UsageProvider,
+        email: Option<(&Email, EmailSource)>,
         label: &str,
         identity: &CandidateIdentity,
         secret: &SecretBytes,
@@ -397,6 +417,7 @@ impl AccountRegistry {
         self.add_candidate(
             write,
             provider,
+            email,
             label,
             identity,
             secret,
@@ -404,27 +425,36 @@ impl AccountRegistry {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit account registration metadata fields"
+    )]
     pub fn add_candidate(
         &mut self,
         write: &CriticalWrite,
         provider: UsageProvider,
+        email: Option<(&Email, EmailSource)>,
         label: &str,
         identity: &CandidateIdentity,
         secret: &SecretBytes,
         initial: InitialRead<'_>,
     ) -> Result<Uuid, ConnectionError> {
-        let label = nonempty(label)?;
+        let label = sanitize_label(provider, label, email.map(|(value, _)| value));
         let (kind, identity) = identity.parts(provider)?;
+        let email_value = email.map(|(value, _)| value.as_str());
+        let email_source = email.map(|(_, source)| source.as_str());
         let id = Uuid::new_v4();
         self.install(write, secret, |tx, slot| {
             reject_duplicate(tx, provider, kind, identity, id)?;
             reject_cross_kind(tx, provider, kind, identity, id)?;
             tx.execute(
-                "INSERT INTO accounts(id, provider, label, kind, identity, slot, position)
-                SELECT ?1,?2,?3,?4,?5,?6,COALESCE(MAX(position),-1)+1 FROM accounts",
+                "INSERT INTO accounts(id, provider, email, email_source, label, kind, identity, slot, position)
+                SELECT ?1,?2,?3,?4,?5,?6,?7,?8,COALESCE(MAX(position),-1)+1 FROM accounts",
                 params![
                     id.to_string(),
                     provider.as_str(),
+                    email_value,
+                    email_source,
                     label,
                     kind,
                     identity,
@@ -459,13 +489,16 @@ impl AccountRegistry {
     pub fn add_browser_snapshot_account(
         &mut self,
         provider: UsageProvider,
+        email: Option<(&Email, EmailSource)>,
         label: &str,
         identity: &str,
     ) -> Result<Uuid, ConnectionError> {
-        let label = nonempty(label)?;
+        let label = sanitize_label(provider, label, email.map(|(value, _)| value));
         let candidate = CandidateIdentity::BrowserSnapshot(identity.to_owned());
         let (kind, identity) = candidate.parts(provider)?;
         let identity = identity.ok_or(ConnectionError::CredentialKind)?.to_owned();
+        let email_value = email.map(|(value, _)| value.as_str());
+        let email_source = email.map(|(_, source)| source.as_str());
         let id = Uuid::new_v4();
         let slot = Uuid::new_v4();
         let tx = self
@@ -473,11 +506,13 @@ impl AccountRegistry {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         reject_duplicate(&tx, provider, kind, Some(&identity), id)?;
         tx.execute(
-            "INSERT INTO accounts(id, provider, label, kind, identity, slot, position)
-            SELECT ?1,?2,?3,?4,?5,?6,COALESCE(MAX(position),-1)+1 FROM accounts",
+            "INSERT INTO accounts(id, provider, email, email_source, label, kind, identity, slot, position)
+            SELECT ?1,?2,?3,?4,?5,?6,?7,?8,COALESCE(MAX(position),-1)+1 FROM accounts",
             params![
                 id.to_string(),
                 provider.as_str(),
+                email_value,
+                email_source,
                 label,
                 kind,
                 identity,
@@ -494,29 +529,40 @@ impl AccountRegistry {
         id: Uuid,
         expected: CredentialVersion,
         identity: &CandidateIdentity,
+        email: Option<(&Email, EmailSource)>,
         secret: &SecretBytes,
     ) -> Result<(), ConnectionError> {
-        self.replace_candidate(write, id, expected, identity, secret, None)
+        self.replace_candidate(write, id, expected, identity, email, secret, None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit account registration metadata fields"
+    )]
     pub fn replace_with_snapshot(
         &mut self,
         write: &CriticalWrite,
         id: Uuid,
         expected: CredentialVersion,
         identity: &CandidateIdentity,
+        email: Option<(&Email, EmailSource)>,
         secret: &SecretBytes,
         reading: (i64, &Value),
     ) -> Result<(), ConnectionError> {
-        self.replace_candidate(write, id, expected, identity, secret, Some(reading))
+        self.replace_candidate(write, id, expected, identity, email, secret, Some(reading))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit account registration metadata fields"
+    )]
     pub fn replace_candidate(
         &mut self,
         write: &CriticalWrite,
         id: Uuid,
         expected: CredentialVersion,
         identity: &CandidateIdentity,
+        email: Option<(&Email, EmailSource)>,
         secret: &SecretBytes,
         snapshot: Option<(i64, &Value)>,
     ) -> Result<(), ConnectionError> {
@@ -533,6 +579,9 @@ impl AccountRegistry {
             let (kind, candidate) = identity.parts(provider)?;
             if converts_statusline(provider, &old_kind, kind) {
                 convert_statusline(tx, id, expected, slot, known.as_deref(), candidate)?;
+                if let Some((email, source)) = email {
+                    apply_candidate_email(tx, id, provider, email, source)?;
+                }
                 if let Some((at, payload)) = snapshot {
                     write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
                 }
@@ -549,6 +598,9 @@ impl AccountRegistry {
                 "UPDATE accounts SET identity=?1, fetched_at=NULL, snapshot=NULL WHERE id=?2",
                 params![candidate, id.to_string()],
             )?;
+            if let Some((email, source)) = email {
+                apply_candidate_email(tx, id, provider, email, source)?;
+            }
             replace_slot(tx, id, expected, slot)?;
             if let Some((at, payload)) = snapshot {
                 write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
@@ -591,6 +643,9 @@ impl AccountRegistry {
                     params![candidate, id.to_string()],
                 )?;
                 replace_slot(tx, id, expected, slot)?;
+            }
+            if let Some((email, source)) = grant.email {
+                apply_candidate_email(tx, id, provider, email, source)?;
             }
             refresh::write_failure(
                 tx,
@@ -656,40 +711,114 @@ impl AccountRegistry {
     }
 
     pub fn rename(&self, id: Uuid, label: &str) -> Result<(), ConnectionError> {
+        let row: Option<(String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT provider, email FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (provider_str, email_raw) = row.ok_or(ConnectionError::Changed)?;
+        let provider: UsageProvider = provider_str.parse()?;
+        let email = email_raw.as_deref().and_then(Email::parse);
+        let next_label = sanitize_label(provider, label, email.as_ref());
         changed(self.db.execute(
             "UPDATE accounts SET label=?1 WHERE id=?2",
-            params![nonempty(label)?, id.to_string()],
+            params![next_label, id.to_string()],
         )?)
     }
 
-    pub fn update_stale_label(&self, id: Uuid, discovered: &str) -> Result<(), ConnectionError> {
-        let trimmed = discovered.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let current: Option<(String, String)> = self
+    pub fn set_user_email(&mut self, id: Uuid, email: &Email) -> Result<(), ConnectionError> {
+        let tx = self
             .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, String)> = tx
+            .query_row(
+                "SELECT provider, email_source, label FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (provider_str, source, label) = row.ok_or(ConnectionError::Changed)?;
+        let provider: UsageProvider = provider_str.parse()?;
+        if source.as_deref() == Some(EmailSource::Provider.as_str()) {
+            return Err(ConnectionError::ProviderEmailImmutable);
+        }
+        let next_label = sanitize_label(provider, &label, Some(email));
+        changed(tx.execute(
+            "UPDATE accounts SET email=?1, email_source=?2, label=?3 WHERE id=?4",
+            params![
+                email.as_str(),
+                EmailSource::User.as_str(),
+                next_label,
+                id.to_string()
+            ],
+        )?)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_provider_email(
+        &mut self,
+        id: Uuid,
+        email: &Email,
+    ) -> Result<(), ConnectionError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, String)> = tx
             .query_row(
                 "SELECT provider, label FROM accounts WHERE id=?1",
                 [id.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((provider_str, current_label)) = current else {
-            return Ok(());
-        };
-        let Ok(provider) = provider_str.parse::<UsageProvider>() else {
-            return Ok(());
-        };
-        if provider.is_generic_placeholder_label(&current_label)
-            && !provider.is_generic_placeholder_label(trimmed)
-            && current_label != trimmed
-        {
-            self.db.execute(
-                "UPDATE accounts SET label=?1 WHERE id=?2 AND label=?3",
-                params![trimmed, id.to_string(), current_label],
+        let (provider_str, label) = row.ok_or(ConnectionError::Changed)?;
+        let provider = provider_str.parse()?;
+        apply_candidate_email(&tx, id, provider, email, EmailSource::Provider)?;
+        let next_label = sanitize_label(provider, &label, Some(email));
+        if next_label != label {
+            tx.execute(
+                "UPDATE accounts SET label=?1 WHERE id=?2",
+                params![next_label, id.to_string()],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_discovered_nickname(
+        &mut self,
+        id: Uuid,
+        nickname: &str,
+    ) -> Result<(), ConnectionError> {
+        let trimmed = nickname.trim();
+        if trimmed.is_empty() || Email::parse(trimmed).is_some() {
+            return Ok(());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT provider, label FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (provider_str, label) = row.ok_or(ConnectionError::Changed)?;
+        let provider: UsageProvider = provider_str.parse()?;
+        if provider.is_generic_placeholder_label(trimmed) {
+            return Ok(());
+        }
+        if label.trim().is_empty() || provider.is_generic_placeholder_label(&label) {
+            tx.execute(
+                "UPDATE accounts SET label=?1 WHERE id=?2",
+                params![trimmed, id.to_string()],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -867,11 +996,11 @@ impl AccountRegistry {
         ))?;
         Ok(stmt
             .query_map([], |r| {
-                let raw: Option<String> = r.get(7)?;
+                let raw: Option<String> = r.get(9)?;
                 let snapshot = raw
-                    .map(|s| serde_json::from_str(&s).map_err(|e| bad(7, e)))
+                    .map(|s| serde_json::from_str(&s).map_err(|e| bad(9, e)))
                     .transpose()?;
-                Ok((account(r)?, r.get(6)?, snapshot))
+                Ok((account(r)?, r.get(8)?, snapshot))
             })?
             .collect::<Result<_, _>>()?)
     }
@@ -1024,12 +1153,134 @@ fn reject_cross_kind(
     }
 }
 
-fn nonempty(label: &str) -> Result<&str, ConnectionError> {
-    let label = label.trim();
-    if label.is_empty() {
-        return Err(ConnectionError::EmptyLabel);
+fn sanitize_label<'a>(provider: UsageProvider, label: &'a str, email: Option<&Email>) -> &'a str {
+    let trimmed = label.trim();
+    if trimmed.eq_ignore_ascii_case("no email")
+        || provider.is_generic_placeholder_label(trimmed)
+        || email.is_some_and(|email| trimmed.eq_ignore_ascii_case(email.as_str()))
+    {
+        ""
+    } else {
+        trimmed
     }
-    Ok(label)
+}
+
+fn apply_candidate_email(
+    tx: &Connection,
+    id: Uuid,
+    provider: UsageProvider,
+    email: &Email,
+    source: EmailSource,
+) -> Result<(), ConnectionError> {
+    let current: Option<(Option<String>, String)> = tx
+        .query_row(
+            "SELECT email_source, label FROM accounts WHERE id=?1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((existing_source, label)) = current else {
+        return Err(ConnectionError::Changed);
+    };
+    if source == EmailSource::User
+        && existing_source.as_deref() == Some(EmailSource::Provider.as_str())
+    {
+        return Ok(());
+    }
+    let next_label = sanitize_label(provider, &label, Some(email));
+    changed(tx.execute(
+        "UPDATE accounts SET email=?1, email_source=?2, label=?3 WHERE id=?4",
+        params![email.as_str(), source.as_str(), next_label, id.to_string()],
+    )?)
+}
+
+fn backfilled_provider_email(
+    provider: UsageProvider,
+    identity: Option<&str>,
+    label: &str,
+) -> Option<Email> {
+    let from_identity = match provider {
+        UsageProvider::Antigravity => identity.and_then(Email::parse),
+        UsageProvider::ChatGpt => identity
+            .and_then(|value| value.split_once('/'))
+            .and_then(|(_, right)| Email::parse(right)),
+        UsageProvider::Muse => identity
+            .and_then(|value| value.strip_prefix("muse:"))
+            .and_then(Email::parse),
+        UsageProvider::Grok => identity.and_then(Email::parse),
+        _ => None,
+    };
+    from_identity.or_else(|| Email::parse(label))
+}
+
+fn migrate_account_emails(db: &mut Connection) -> Result<(), ConnectionError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_email: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_source: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')",
+        [],
+        |row| row.get(0),
+    )?;
+    let mut migrated = false;
+    if !has_email {
+        tx.execute("ALTER TABLE accounts ADD COLUMN email TEXT NULL", [])?;
+        migrated = true;
+    }
+    if !has_source {
+        tx.execute(
+            "ALTER TABLE accounts ADD COLUMN email_source TEXT NULL CHECK(email_source IN ('provider','user'))",
+            [],
+        )?;
+        migrated = true;
+    }
+    if migrated {
+        let mut stmt =
+            tx.prepare("SELECT id, provider, label, identity FROM accounts WHERE email IS NULL")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (id, provider_str, label, identity) in rows {
+            let Ok(provider) = provider_str.parse::<UsageProvider>() else {
+                continue;
+            };
+            let backfilled = if provider.is_provider_email_sourced() {
+                backfilled_provider_email(provider, identity.as_deref(), &label)
+            } else {
+                None
+            };
+            let next_label = sanitize_label(provider, &label, backfilled.as_ref());
+            if let Some(email) = backfilled {
+                tx.execute(
+                    "UPDATE accounts SET email=?1, email_source=?2, label=?3 WHERE id=?4",
+                    params![
+                        email.as_str(),
+                        EmailSource::Provider.as_str(),
+                        next_label,
+                        id
+                    ],
+                )?;
+            } else if next_label != label {
+                tx.execute(
+                    "UPDATE accounts SET label=?1 WHERE id=?2",
+                    params![next_label, id],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn changed(n: usize) -> Result<(), ConnectionError> {
@@ -1048,9 +1299,23 @@ fn uuid(row: &Row<'_>, column: usize) -> rusqlite::Result<Uuid> {
 }
 
 fn account(row: &Row<'_>) -> rusqlite::Result<ConnectedAccount> {
+    let email_raw: Option<String> = row.get(6)?;
+    let source_raw: Option<String> = row.get(7)?;
+    let email = email_raw
+        .as_deref()
+        .map(|s| Email::parse(s).ok_or(ConnectionError::Invalid))
+        .transpose()
+        .map_err(|e| bad(6, e))?;
+    let email_source = source_raw
+        .as_deref()
+        .map(str::parse::<EmailSource>)
+        .transpose()
+        .map_err(|e| bad(7, e))?;
     Ok(ConnectedAccount {
         id: uuid(row, 0)?,
         provider: row.get::<_, String>(1)?.parse().map_err(|e| bad(1, e))?,
+        email,
+        email_source,
         label: row.get(2)?,
         position: row.get(3)?,
         preferences: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|e| bad(4, e))?,

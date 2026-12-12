@@ -825,6 +825,7 @@ mod tui_refresh {
             .add_with_snapshot(
                 &jackin_core::CriticalWrite::begin(),
                 UsageProvider::Antigravity,
+                None,
                 "Personal",
                 &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
                 &SecretBytes::new(

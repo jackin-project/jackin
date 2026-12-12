@@ -5,7 +5,8 @@ use jackin_core::Timestamp;
 
 use super::card::{self, reset_phrase};
 use super::model::{
-    AccountQuota, Attention, Currency, Note, OfferState, SHORT_ID, UsageView, short_id,
+    AccountQuota, Attention, Currency, Note, OfferState, ProviderGroup, SHORT_ID, UsageView,
+    short_id,
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
@@ -68,6 +69,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         for section in [
             accounts::accounts_lines(view, ctx),
             balances::balances_lines(view, ctx),
+            missing_email_lines(view, *ctx),
         ] {
             if !section.is_empty() {
                 lines.push(Line::blank());
@@ -82,6 +84,11 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         if !bal_lines.is_empty() {
             lines.push(Line::blank());
             lines.extend(bal_lines);
+        }
+        let email_lines = missing_email_lines(view, *ctx);
+        if !email_lines.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(email_lines);
         }
         return lines;
     }
@@ -316,6 +323,7 @@ struct CliAttentionRow {
     tone: Tone,
     provider: &'static str,
     account: Vec<Span>,
+    is_duplicate: bool,
     detail: String,
     command: Option<String>,
     deadline_at: Option<Timestamp>,
@@ -349,6 +357,7 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     tone: Tone::Crit,
                     provider: group.name,
                     account: text::account_identity_spans(group, account),
+                    is_duplicate: account.is_duplicate(),
                     detail,
                     command,
                     deadline_at: retry_at.map(Timestamp),
@@ -407,6 +416,7 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     tone: Tone::Warn,
                     provider: group.name,
                     account: text::account_identity_spans(group, account),
+                    is_duplicate: account.is_duplicate(),
                     detail: detail_text,
                     command: None,
                     deadline_at: expires_at,
@@ -434,6 +444,7 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     tone: Tone::Warn,
                     provider: group.name,
                     account: text::account_identity_spans(group, remove_account),
+                    is_duplicate: remove_account.is_duplicate(),
                     detail,
                     command: Some(text::remove_command(*remove, text::IdForm::Hyphenated)),
                     deadline_at: None,
@@ -452,6 +463,7 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                 tone: Tone::Warn,
                 provider: group.name,
                 account: text::account_identity_spans(group, account),
+                is_duplicate: account.is_duplicate(),
                 detail: "Browser capture needed".to_owned(),
                 command: Some(text::capture_command(account.id, text::IdForm::Hyphenated)),
                 deadline_at: None,
@@ -479,17 +491,23 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         if index > 0 {
             lines.push(Line::blank());
         }
-        let mut head = vec![
+        let prefix = vec![
             Span::new(text::pad(entry.tag, TAG_WIDTH), entry.tone),
             Span::plain("  "),
             Span::plain(entry.provider),
             Span::plain(" · "),
         ];
-        head.extend(entry.account.clone());
-        let line_spans = if entry.account.len() == 2 {
-            Cell::from_spans(head).shrink_at(4).truncate(ctx.columns())
+        let prefix_width: usize = prefix.iter().map(Span::width).sum();
+        let line_spans = if ctx.columns() > prefix_width {
+            let mut head = prefix;
+            head.extend(render::truncate_account_spans(
+                entry.account.clone(),
+                entry.is_duplicate,
+                ctx.columns() - prefix_width,
+            ));
+            head
         } else {
-            render::truncate_spans(head, ctx.columns())
+            render::truncate_spans(prefix, ctx.columns())
         };
         lines.push(Line::of(line_spans));
         let mut detail_parts = vec![Part::new(&entry.detail, Tone::Plain)];
@@ -548,16 +566,20 @@ fn attention_table_rows(
     view: &UsageView,
     entries: &[CliAttentionRow],
     has_deadlines: bool,
+    account_width: Option<usize>,
 ) -> Vec<RowKind> {
     let mut rows = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             rows.push(RowKind::Divider);
         }
-        let mut account_cell = Cell::from_spans(entry.account.clone());
-        if entry.account.len() == 2 {
-            account_cell = account_cell.shrink_at(0);
-        }
+        let account_spans = match account_width {
+            Some(width) => {
+                render::truncate_account_spans(entry.account.clone(), entry.is_duplicate, width)
+            }
+            None => entry.account.clone(),
+        };
+        let account_cell = Cell::from_spans(account_spans);
         let mut data = vec![
             Segment {
                 span: 1,
@@ -647,7 +669,7 @@ fn attention_table_lines(
 ) -> Option<Vec<Line>> {
     let has_deadlines = entries.iter().any(|entry| entry.deadline_at.is_some());
     let columns = columns.min(MAX_ATTENTION_WIDTH);
-    let rows = attention_table_rows(view, entries, has_deadlines);
+    let mut rows = attention_table_rows(view, entries, has_deadlines, None);
     let max_cmd_width = entries
         .iter()
         .filter_map(|entry| entry.command.as_deref())
@@ -655,7 +677,7 @@ fn attention_table_lines(
         .max()
         .unwrap_or(0);
     let detail_floor = 24.max(max_cmd_width);
-    let account_floor = if entries.iter().any(|entry| entry.account.len() > 1) {
+    let account_floor = if entries.iter().any(|entry| entry.is_duplicate) {
         SHORT_ID + 7
     } else {
         text::width("Account").max(12)
@@ -671,6 +693,7 @@ fn attention_table_lines(
             Align::Left,
         ];
         let mut widths = render::column_widths(headers, &rows);
+        let initial_account_width = widths[2];
         let locked = usize::MAX;
         let mins = headers.map(text::width);
         let acct_min = mins[2].max(account_floor);
@@ -690,6 +713,9 @@ fn attention_table_lines(
         if render::table_width(&widths) > columns || widths[3] < detail_floor {
             return None;
         }
+        if widths[2] < initial_account_width {
+            rows = attention_table_rows(view, entries, has_deadlines, Some(widths[2]));
+        }
         Some(render::table_rich(headers, aligns, &rows, |target| {
             *target = widths;
         }))
@@ -697,6 +723,7 @@ fn attention_table_lines(
         let headers = ["Status", "Provider", "Account", "Detail"];
         let aligns = [Align::Left, Align::Left, Align::Left, Align::Left];
         let mut widths = render::column_widths(headers, &rows);
+        let initial_account_width = widths[2];
         let locked = usize::MAX;
         let mins = headers.map(text::width);
         let acct_min = mins[2].max(account_floor);
@@ -709,20 +736,55 @@ fn attention_table_lines(
         if render::table_width(&widths) > columns || widths[3] < detail_floor {
             return None;
         }
+        if widths[2] < initial_account_width {
+            rows = attention_table_rows(view, entries, has_deadlines, Some(widths[2]));
+        }
         Some(render::table_rich(headers, aligns, &rows, |target| {
             *target = widths;
         }))
     }
 }
 
-fn subject(
-    provider: crate::accounts::UsageProvider,
-    provider_name: &str,
-    account: &AccountQuota,
-    shorts: &[String],
-) -> String {
-    let label = text::compact_account_label(provider, provider_name, &account.label);
-    let mut subject = format!("{provider_name} · {label}");
+fn missing_email_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (group, quota) in view.accounts() {
+        if !quota.has_missing_email() {
+            continue;
+        }
+        let command = text::set_email_command(quota.id, text::IdForm::Hyphenated);
+        let subject = text::missing_email_subject(group.provider, group.name, quota);
+        lines.extend(text::wrap(
+            Vec::new(),
+            TITLE_INDENT,
+            &[
+                Part::new(format!("! {subject} has no email · {command}"), Tone::Warn)
+                    .atom(quota.id.hyphenated().to_string()),
+            ],
+            ctx.columns(),
+        ));
+    }
+    lines
+}
+
+fn subject(group: &ProviderGroup, account: &AccountQuota, shorts: &[String]) -> String {
+    if shorts.is_empty() && !account.is_duplicate() {
+        return format!(
+            "{} · {}",
+            group.name,
+            text::account_identity_text(group, account)
+        );
+    }
+    let base = if account.concealed {
+        account.label.clone()
+    } else {
+        let compact = text::compact_account_label(group.provider, group.name, &account.label);
+        let trimmed = compact.trim();
+        let nickname = (!trimmed.is_empty()
+            && !group.provider.is_generic_placeholder_label(trimmed))
+        .then_some(trimmed);
+        crate::accounts::format_account_display(account.email.as_deref(), nickname.unwrap_or(""))
+    };
+    let mut subject = format!("{} · {base}", group.name);
     for short in shorts {
         subject.push_str(" #");
         subject.push_str(short);
@@ -767,7 +829,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "FAILING",
                 tone: Tone::Crit,
-                subject: subject(group.provider, group.name, account, &shorts),
+                subject: subject(group, account, &shorts),
                 detail,
                 command,
             })
@@ -775,7 +837,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
         Attention::NearLimit { accounts, meter } => {
             let (group, first) = view.account(*accounts.first()?)?;
             let found = first.meters().find(|candidate| &candidate.name == meter)?;
-            let shorts: Vec<String> = if first.is_duplicate() {
+            let shorts: Vec<String> = if first.is_duplicate() || accounts.len() > 1 {
                 accounts.iter().copied().map(short_id).collect()
             } else {
                 Vec::new()
@@ -783,7 +845,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "NEAR LIMIT",
                 tone: Tone::Crit,
-                subject: subject(group.provider, group.name, first, &shorts),
+                subject: subject(group, first, &shorts),
                 detail: format!(
                     "{} {} used · {}",
                     found.name,
@@ -821,7 +883,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
-                subject: subject(group.provider, group.name, account, &shorts),
+                subject: subject(group, account, &shorts),
                 detail: format!(
                     "{label} {} · expires {} ({relative})",
                     text::amount(amount, unit),
@@ -838,7 +900,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             Some(AttentionText {
                 tag: "DUPLICATE",
                 tone: Tone::Warn,
-                subject: subject(group.provider, group.name, first, &shorts),
+                subject: subject(group, first, &shorts),
                 detail: command.clone(),
                 command: Some(command),
             })
@@ -894,7 +956,7 @@ fn claimable_text(view: &UsageView, accounts: &[uuid::Uuid], meter: &str) -> Opt
     Some(AttentionText {
         tag: "CLAIMABLE",
         tone: Tone::Warn,
-        subject: subject(group.provider, group.name, account, &shorts),
+        subject: subject(group, account, &shorts),
         detail: detail_text,
         command: None,
     })

@@ -451,25 +451,43 @@ fn account_region(account: &AccountQuota) -> Option<&str> {
     })
 }
 
-pub(super) fn account_identity_spans(group: &ProviderGroup, account: &AccountQuota) -> Vec<Span> {
+pub fn account_identity_spans(group: &ProviderGroup, account: &AccountQuota) -> Vec<Span> {
+    if account.concealed {
+        let mut spans = vec![Span::strong(&account.label)];
+        if account.is_duplicate() {
+            spans.push(Span::dim(format!(" #{}", account.short())));
+        }
+        return spans;
+    }
     let compact = compact_account_label(group.provider, group.name, &account.label);
-    if group.provider.is_generic_placeholder_label(&compact) {
-        if group.accounts.len() > 1 {
-            if let Some(region) = account_region(account) {
-                let unique_regions = group
+    let trimmed = compact.trim();
+    let nickname = (!trimmed.is_empty()
+        && !group.provider.is_generic_placeholder_label(trimmed)
+        && !account
+            .email
+            .as_deref()
+            .is_some_and(|email| trimmed.eq_ignore_ascii_case(email)))
+    .then(|| trimmed.to_owned());
+    let mut spans = match (account.email.as_deref(), nickname) {
+        (Some(email), Some(nickname)) => {
+            vec![Span::strong(email), Span::dim(format!(" · {nickname}"))]
+        }
+        (Some(email), None) => vec![Span::strong(email)],
+        (None, Some(nickname)) => vec![Span::dim(format!("no email · {nickname}"))],
+        (None, None) if group.accounts.len() > 1 => {
+            let unique_region = account_region(account).filter(|region| {
+                group
                     .accounts
                     .iter()
                     .filter(|other| other.id != account.id)
-                    .all(|other| account_region(other) != Some(region));
-                if unique_regions {
-                    return vec![Span::dim(region)];
-                }
-            }
-            return vec![Span::dim(format!("#{}", account.short()))];
+                    .all(|other| account_region(other) != Some(*region))
+            });
+            let suffix =
+                unique_region.map_or_else(|| format!("#{}", account.short()), str::to_owned);
+            vec![Span::dim(format!("no email · {suffix}"))]
         }
-        return vec![Span::dim("default")];
-    }
-    let mut spans = vec![Span::strong(compact)];
+        (None, None) => vec![Span::dim("no email")],
+    };
     if account.is_duplicate() {
         spans.push(Span::dim(format!(" #{}", account.short())));
     }
@@ -678,6 +696,38 @@ pub fn failure_recovery_command(account: &AccountQuota, form: IdForm) -> Option<
 
 pub fn remove_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin account usage rm {}", id_text(id, form))
+}
+
+pub fn set_email_command(id: uuid::Uuid, form: IdForm) -> String {
+    format!(
+        "jackin account usage set-email {} <email>",
+        id_text(id, form)
+    )
+}
+
+pub fn missing_email_subject(
+    provider: UsageProvider,
+    provider_name: &str,
+    account: &AccountQuota,
+) -> String {
+    let compact = compact_account_label(provider, provider_name, &account.label);
+    let nickname = compact.trim();
+    if nickname.is_empty() || provider.is_generic_placeholder_label(nickname) {
+        provider_name.to_owned()
+    } else {
+        format!("{provider_name} ({nickname})")
+    }
+}
+
+pub fn missing_email_notice(
+    provider: UsageProvider,
+    provider_name: &str,
+    account: &AccountQuota,
+    form: IdForm,
+) -> String {
+    let subject = missing_email_subject(provider, provider_name, account);
+    let command = set_email_command(account.id, form);
+    format!("{subject} has no email · {command}")
 }
 
 pub fn status_line_note(at: Timestamp, now: Timestamp) -> String {

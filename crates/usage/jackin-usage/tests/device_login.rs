@@ -157,7 +157,14 @@ async fn grok_uses_subject_and_rotates_refresh_token() -> Result<()> {
         .finish(&http, &FakeClock::new(), &cancel)
         .await?;
     assert_eq!(signed.identity.as_deref(), Some("subject"));
-    assert_eq!(signed.label, "grok@example.invalid");
+    assert_eq!(
+        signed
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("grok@example.invalid")
+    );
+    assert_eq!(signed.label, "");
     s.serve(
         p,
         Method::Post,

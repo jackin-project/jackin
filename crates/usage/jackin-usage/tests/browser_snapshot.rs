@@ -37,7 +37,9 @@ async fn register_browser_snapshot(
     let label = label.to_owned();
     let identity = identity.to_owned();
     Ok(service
-        .with_registry(move |mut db| db.add_browser_snapshot_account(provider, &label, &identity))
+        .with_registry(move |mut db| {
+            db.add_browser_snapshot_account(provider, None, &label, &identity)
+        })
         .await?)
 }
 
@@ -70,6 +72,7 @@ fn seed_claude(path: &Path) -> Result<uuid::Uuid> {
     Ok(db.add_with_snapshot(
         &write,
         UsageProvider::Claude,
+        None,
         "Claude",
         &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
         &secret,
@@ -211,7 +214,7 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
             "org-fixture"
         };
         let snapshot = CandidateIdentity::BrowserSnapshot(identity.into());
-        let added = db.add(&write, provider, "x", &snapshot, &secret);
+        let added = db.add(&write, provider, None, "x", &snapshot, &secret);
         if matches!(
             provider,
             UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
@@ -233,7 +236,7 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
             UsageProvider::GoogleCloudBilling,
         ] {
             assert!(matches!(
-                db.add(&write, provider, "x", &kind, &secret),
+                db.add(&write, provider, None, "x", &kind, &secret),
                 Err(ConnectionError::CredentialKind)
             ));
         }
@@ -247,6 +250,7 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
                 db.add(
                     &write,
                     provider,
+                    None,
                     "x",
                     &CandidateIdentity::BrowserSnapshot(identity.into()),
                     &secret
@@ -256,7 +260,7 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
         }
     }
     assert!(matches!(
-        db.add_browser_snapshot_account(UsageProvider::Claude, "x", "org-fixture"),
+        db.add_browser_snapshot_account(UsageProvider::Claude, None, "x", "org-fixture"),
         Err(ConnectionError::CredentialKind)
     ));
     Ok(())
@@ -269,11 +273,13 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
     let mut db = registry(&path)?;
     let openai = db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Platform billing",
         "org-fixture",
     )?;
     let google = db.add_browser_snapshot_account(
         UsageProvider::GoogleCloudBilling,
+        None,
         "Cloud billing",
         "012345-ABCDEF-678901",
     )?;
@@ -290,7 +296,12 @@ fn metadata_only_accounts_store_no_credential_and_render_waiting() -> Result<()>
         ));
     }
     assert!(matches!(
-        db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "again", "org-fixture"),
+        db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "again",
+            "org-fixture",
+        ),
         Err(ConnectionError::Duplicate)
     ));
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
@@ -902,6 +913,7 @@ async fn claude_capture_for_primary_org_updates_bare_balance() -> Result<()> {
     let id = db.add_with_snapshot(
         &write,
         UsageProvider::Claude,
+        None,
         "Claude",
         &CandidateIdentity::OAuth(Some(format!("11111111-1111-4111-8111-111111111111/{org}"))),
         &secret,
@@ -988,6 +1000,7 @@ async fn claude_capture_imports_when_snapshot_fetched_at_is_newer_than_capture()
     let id = db.add_with_snapshot(
         &write,
         UsageProvider::Claude,
+        None,
         "Claude",
         &CandidateIdentity::OAuth(Some("11111111-1111-4111-8111-111111111111".into())),
         &secret,
@@ -1065,6 +1078,7 @@ fn metadata_only_removal_succeeds_with_an_empty_vault() -> Result<()> {
     let mut db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
     let id = db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "Platform billing",
         "org-fixture",
     )?;

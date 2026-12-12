@@ -19,10 +19,19 @@ pub fn receive_antigravity_statusline(
     let Some(reading) = antigravity_statusline(input, now)? else {
         return Ok(false);
     };
-    let Some(mut db) =
-        AccountRegistry::open_existing(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE, vault)?
+    let Some(existing) = AccountRegistry::open_existing(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        Arc::clone(&vault),
+    )?
     else {
         return Ok(false);
+    };
+    let mut db = if existing.needs_schema_migration()? {
+        drop(existing);
+        AccountRegistry::open_statusline(path, vault)?
+    } else {
+        existing
     };
     Ok(db.receive_statusline(&reading.email, &reading.snapshot.to_string(), now)?)
 }

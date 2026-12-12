@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::accounts::Email;
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider, CHATGPT_CLIENT};
 use crate::grants::{
     GrantError, SignedIn, Tokens, claims, device_tokens, error_code, exchange_chatgpt, field,
@@ -273,7 +274,7 @@ impl DeviceLogin {
         let org = field(&reply.body, "/org_id");
         let mut tokens = device_tokens(reply, now)?;
         let token = tokens.access.expose();
-        let (label, identity, organization) = match self.provider {
+        let (email, identity, organization) = match self.provider {
             DeviceProvider::Muse => {
                 let profile = http
                     .post(
@@ -288,21 +289,13 @@ impl DeviceLogin {
                 let identity = email.as_ref().map(|e| format!("muse:{e}"));
                 tokens.refresh = None;
                 tokens.expires_at = None;
-                (
-                    email.unwrap_or_else(|| "Muse Code Account".into()),
-                    identity,
-                    None,
-                )
+                (email.as_deref().and_then(Email::parse), identity, None)
             }
             DeviceProvider::Grok => {
                 let claims = claims(token).unwrap_or(Value::Null);
                 let email = field(&claims, "/email");
                 let identity = field(&claims, "/sub").or_else(|| email.clone());
-                (
-                    email.unwrap_or_else(|| "Grok Account".into()),
-                    identity,
-                    None,
-                )
+                (email.as_deref().and_then(Email::parse), identity, None)
             }
             DeviceProvider::OpenCode => {
                 let org = org.ok_or(invalid.clone())?;
@@ -315,12 +308,17 @@ impl DeviceLogin {
                     .await?;
                 let id = field(&profile, "/id").ok_or(invalid.clone())?;
                 let email = field(&profile, "/email").ok_or(invalid)?;
-                (email, Some(format!("opencode:{id}:{org}")), Some(org))
+                (
+                    Email::parse(&email),
+                    Some(format!("opencode:{id}:{org}")),
+                    Some(org),
+                )
             }
             DeviceProvider::ChatGpt => return Err(invalid.into()),
         };
         Ok(SignedIn {
-            label,
+            email,
+            label: String::new(),
             identity,
             organization,
             tokens,

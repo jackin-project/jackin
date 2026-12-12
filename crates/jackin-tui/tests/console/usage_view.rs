@@ -179,23 +179,23 @@ async fn the_mapped_board_rows_carry_normalized_quantities_and_no_remaining_word
             assert!(!text.contains("remaining"), "{}: {text}", row.title);
         }
     }
-    let row = |title: &str| {
+    let row = |provider: &str, title: &str| {
         all.rows
             .iter()
-            .find(|row| row.title.contains(title))
-            .ok_or_else(|| format!("missing row {title}"))
+            .find(|row| row.group == provider && row.title.contains(title))
+            .ok_or_else(|| format!("missing row {provider}: {title}"))
     };
     assert!(
-        row("MiMo Token Plan · Token Plan")?
+        row("MiMo", "no email · Token Plan")?
             .exact_value
             .contains("82B credits")
     );
     assert_eq!(
-        row("MiniMax Token Plan · General weekly")?.exact_value,
+        row("MiniMax", "no email · General weekly")?.exact_value,
         "34% used"
     );
     assert_eq!(
-        row("Grok Account · Weekly")?.value,
+        row("Grok", "no email · Weekly")?.value,
         "reset 1h 49m ago · was 55%"
     );
     assert!(!all.providers.is_empty());
@@ -239,7 +239,11 @@ async fn priority_keeps_its_sections_and_speaks_in_used_percentages() -> TestRes
 
 const DUPLICATE: usize = 13;
 
-async fn open_rename(lab: &mut Lab, target_short: Option<&str>) -> TestResult {
+async fn open_rename(
+    lab: &mut Lab,
+    target_short: Option<&str>,
+    target_needle: Option<&str>,
+) -> TestResult {
     lab.console.console().app().go(Go::AllUsage);
     lab.console.settle().await?;
     focus_row(lab)?;
@@ -255,19 +259,31 @@ async fn open_rename(lab: &mut Lab, target_short: Option<&str>) -> TestResult {
         }
         return Err(format!("missing duplicate account {short}").into());
     }
+    if let Some(needle) = target_needle {
+        for _ in 0..20 {
+            lab.step("m").await?;
+            if lab.console.screen().contains(needle) {
+                return activate(lab, ACCOUNT, "rename").await;
+            }
+            lab.step("esc").await?;
+            lab.step("down").await?;
+        }
+        return Err(format!("missing account {needle}").into());
+    }
     lab.step("m").await?;
     activate(lab, ACCOUNT, "rename").await
 }
 
-async fn rename_and_read(
+async fn rename_and_read_target(
     duplicate: bool,
+    target_needle: Option<&str>,
     typed: Option<&str>,
     index: usize,
 ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
     let (mut lab, accounts) = seeded().await?;
     let target = accounts.get(index).ok_or("account")?.id;
     let short: String = target.hyphenated().to_string().chars().take(8).collect();
-    open_rename(&mut lab, duplicate.then_some(short.as_str())).await?;
+    open_rename(&mut lab, duplicate.then_some(short.as_str()), target_needle).await?;
     let screen = lab.console.screen();
     if let Some(text) = typed {
         for _ in 0..80 {
@@ -295,8 +311,17 @@ async fn rename_and_read(
     Ok((screen, renamed.label, short))
 }
 
+async fn rename_and_read(
+    duplicate: bool,
+    typed: Option<&str>,
+    index: usize,
+) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+    rename_and_read_target(duplicate, None, typed, index).await
+}
+
 const DUPLICATE_ROW: bool = true;
 const CLAUDE: usize = 1;
+const ZAI: usize = 8;
 const FIRST_ROW: bool = false;
 
 fn input_line(screen: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -326,14 +351,23 @@ async fn the_rename_dialog_is_prefilled_with_the_display_label() -> TestResult {
 #[tokio::test]
 async fn an_unchanged_rename_keeps_the_stored_label() -> TestResult {
     let (_, label, _) = rename_and_read(FIRST_ROW, None, CLAUDE).await?;
-    assert_eq!(label, "work@example.com");
+    assert_eq!(label, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchanged_rename_on_an_unemailed_account_keeps_empty_label() -> TestResult {
+    let (screen, label, _) =
+        rename_and_read_target(FIRST_ROW, Some("Z.AI · no email"), None, ZAI).await?;
+    assert_eq!(input_line(&screen)?, "Z.AI · no email");
+    assert_eq!(label, "");
     Ok(())
 }
 
 #[tokio::test]
 async fn renaming_a_flagged_duplicate_keeps_the_stored_label_and_accepts_a_new_one() -> TestResult {
     let (_, label, _) = rename_and_read(DUPLICATE_ROW, None, DUPLICATE).await?;
-    assert_eq!(label, "personal@example.com");
+    assert_eq!(label, "");
     let (_, label, _) =
         rename_and_read(DUPLICATE_ROW, Some("Google AI #{short} · x"), DUPLICATE).await?;
     assert_eq!(label, "x");

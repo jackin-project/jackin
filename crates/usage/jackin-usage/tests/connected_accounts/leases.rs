@@ -26,6 +26,7 @@ async fn cancelling_refresh_during_key_prompt_preserves_last_snapshot_and_new_ke
     let id = registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Zai,
+        None,
         "work",
         &CandidateIdentity::api_key(&old),
         &KeyConnection::Zai.encode(&old)?,

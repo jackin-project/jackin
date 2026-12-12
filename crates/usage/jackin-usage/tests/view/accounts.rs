@@ -131,7 +131,14 @@ fn accounts_groups_meters_and_spans_at_120_and_140_columns() -> Result<()> {
         let primary_text = primary.text();
         let primary_cells = cells(&primary_text)?;
         assert_eq!(primary_cells[0], "Claude");
-        assert!(primary_cells[1].starts_with("primary"), "{shown}");
+        if width == 120 {
+            assert!(primary_cells[1].starts_with("no email · pr"), "{shown}");
+        } else {
+            assert!(
+                primary_cells[1].starts_with("no email · primary"),
+                "{shown}"
+            );
+        }
         assert_eq!(primary_cells[2..5], ["Weekly", "███████░  88%", "4h 0m"]);
         assert_eq!(primary_cells[6], "1m ago");
         assert!(primary.0.contains(&Span::new("███████", Tone::Warn)));

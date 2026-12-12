@@ -45,10 +45,12 @@ async fn seed_profiles(home: &std::path::Path) -> TestResult {
 
 fn seed_accounts(path: &std::path::Path) -> TestResult {
     let mut db = AccountRegistry::with_vault(path, MemoryVault::shared())?;
+    let email = jackin_usage::accounts::Email::parse("work@example.com").ok_or("email")?;
     let _claude_id = db.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::Claude,
-        "work@example.com",
+        Some((&email, jackin_usage::accounts::EmailSource::Provider)),
+        "",
         &CandidateIdentity::OAuth(Some("work@example.com".to_owned())),
         &SecretBytes::new(vec![1]),
         (
@@ -68,6 +70,7 @@ fn seed_accounts(path: &std::path::Path) -> TestResult {
     let _openai_id = db.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::OpenAiPlatform,
+        None,
         "acct-a",
         &CandidateIdentity::BrowserSnapshot("org-acct-a".to_owned()),
         &SecretBytes::new(vec![1]),
@@ -90,6 +93,7 @@ fn seed_accounts(path: &std::path::Path) -> TestResult {
     let _gcp_id = db.add_with_snapshot(
         &CriticalWrite::begin(),
         UsageProvider::GoogleCloudBilling,
+        None,
         "gcp-main",
         &CandidateIdentity::BrowserSnapshot("012345-ABCDEF-678901".to_owned()),
         &SecretBytes::new(vec![1]),
