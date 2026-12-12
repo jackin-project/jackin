@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 
 use jackin_usage_client::{
     Amount, Balance, ClientError, Consumption, ExtraUsageCap, ExtraUsageCapText, Meter, MoneyText,
-    Number, Offer, ProviderId, Quota, Reading, Snapshot, Status, balance_text, decode_details,
-    decode_snapshot, extra_usage_cap_text, meter, resource_order, title,
+    Number, Offer, ProviderId, Quota, Reading, Snapshot, Status, UnixSeconds, balance_text,
+    decode_details, decode_snapshot, extra_usage_cap_text, is_fresh_session_window, meter,
+    resource_order, starts_on_first_use, title, visible_reset,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -1084,4 +1085,240 @@ fn extra_usage_cap_text_formats_valid_caps_and_rejects_invalid_limits() {
     for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(extra_usage_cap_text(&cap(invalid, "usd")), None);
     }
+}
+
+#[test]
+fn starts_on_first_use_matches_the_five_session_descriptors_only() -> Result<(), ClientError> {
+    let positive = [
+        ("claude", "session"),
+        ("antigravity", "gemini-5h"),
+        ("antigravity", "3p-5h"),
+        ("muse", "session"),
+        ("opencode", "session"),
+    ];
+    for (id, key) in positive {
+        assert!(starts_on_first_use(&provider(id)?, key), "{id}:{key}");
+    }
+    let negative = [
+        ("claude", "weekly"),
+        ("codex", "session"),
+        ("antigravity", "gemini-weekly"),
+        ("antigravity", "3p-weekly"),
+        ("antigravity", "gemini-argon-wtu-weekly"),
+        ("zai", "session"),
+        ("kimi", "session"),
+        ("opencode", "weekly"),
+        ("muse", "weekly"),
+        ("claude", "gemini-5h"),
+        ("codex", "3p-5h"),
+        ("antigravity", "session"),
+    ];
+    for (id, key) in negative {
+        assert!(!starts_on_first_use(&provider(id)?, key), "{id}:{key}");
+    }
+    Ok(())
+}
+
+fn quota_reading(fraction: f64, resets_at: Option<UnixSeconds>) -> Reading {
+    Reading::Quota(Quota {
+        remaining_fraction: Some(fraction),
+        resets_at,
+        ..Quota::default()
+    })
+}
+
+fn idle_consumption_reading(resets_at: Option<UnixSeconds>) -> Reading {
+    consumption(Consumption {
+        used: Some(num(0.0)),
+        limit: Some(num(100.0)),
+        resets_at,
+        ..Consumption::default()
+    })
+}
+
+#[test]
+fn visible_reset_and_fresh_session_window_suppress_idle_antigravity_resets()
+-> Result<(), ClientError> {
+    let now = UnixSeconds::new(1_800_000_000);
+    let future = UnixSeconds::new(1_800_003_600);
+    let epoch_zero = UnixSeconds::new(0);
+
+    for (id, key, reading) in [
+        ("antigravity", "gemini-5h", quota_reading(1.0, Some(future))),
+        ("antigravity", "3p-5h", quota_reading(1.0, Some(future))),
+        ("antigravity", "gemini-5h", quota_reading(1.2, Some(future))),
+        (
+            "antigravity",
+            "gemini-5h",
+            idle_consumption_reading(Some(future)),
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            quota_reading(1.0, Some(epoch_zero)),
+        ),
+        ("antigravity", "gemini-5h", quota_reading(1.0, None)),
+        ("claude", "session", idle_consumption_reading(None)),
+        (
+            "muse",
+            "session",
+            idle_consumption_reading(Some(epoch_zero)),
+        ),
+        ("opencode", "session", idle_consumption_reading(None)),
+    ] {
+        let p = provider(id)?;
+        assert_eq!(visible_reset(&p, key, &reading, now), None, "{id}:{key}");
+        assert!(
+            is_fresh_session_window(&p, key, &reading, now),
+            "{id}:{key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn visible_reset_preserves_active_past_non_antigravity_and_rolled_over_resets()
+-> Result<(), ClientError> {
+    let now = UnixSeconds::new(1_800_000_000);
+    let future = UnixSeconds::new(1_800_003_600);
+    let past = UnixSeconds::new(1_799_999_999);
+    let epoch_zero = UnixSeconds::new(0);
+
+    for (id, key, reading, expected_reset) in [
+        (
+            "antigravity",
+            "gemini-5h",
+            quota_reading(0.99965, Some(future)),
+            Some(future),
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            quota_reading(0.9, Some(epoch_zero)),
+            None,
+        ),
+        (
+            "antigravity",
+            "3p-5h",
+            quota_reading(1.0, Some(past)),
+            Some(past),
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            quota_reading(1.0, Some(now)),
+            Some(now),
+        ),
+        (
+            "antigravity",
+            "gemini-weekly",
+            quota_reading(1.0, Some(future)),
+            Some(future),
+        ),
+        (
+            "claude",
+            "gemini-5h",
+            quota_reading(1.0, Some(future)),
+            Some(future),
+        ),
+        (
+            "claude",
+            "session",
+            idle_consumption_reading(Some(future)),
+            Some(future),
+        ),
+        (
+            "muse",
+            "session",
+            idle_consumption_reading(Some(future)),
+            Some(future),
+        ),
+        (
+            "opencode",
+            "session",
+            idle_consumption_reading(Some(future)),
+            Some(future),
+        ),
+        (
+            "muse",
+            "session",
+            consumption(Consumption {
+                used: Some(num(12.0)),
+                limit: Some(num(100.0)),
+                rolled_over: true,
+                ..Consumption::default()
+            }),
+            None,
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            Reading::Quota(Quota {
+                remaining_fraction: Some(1.0),
+                rolled_over: true,
+                resets_at: Some(future),
+                ..Quota::default()
+            }),
+            Some(future),
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            Reading::Quota(Quota {
+                status: Some(Status::Exhausted),
+                resets_at: Some(future),
+                ..Quota::default()
+            }),
+            Some(future),
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            Reading::Quota(Quota {
+                status: Some(Status::Unreported),
+                resets_at: Some(future),
+                ..Quota::default()
+            }),
+            None,
+        ),
+        (
+            "claude",
+            "session",
+            consumption(Consumption {
+                used: Some(num(0.0)),
+                limit: Some(num(100.0)),
+                status: Some(Status::Unlimited),
+                ..Consumption::default()
+            }),
+            None,
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            Reading::Balance(Balance {
+                resets_at: Some(future),
+                ..Balance::default()
+            }),
+            None,
+        ),
+        (
+            "antigravity",
+            "gemini-5h",
+            Reading::Offer(Offer::default()),
+            None,
+        ),
+    ] {
+        let p = provider(id)?;
+        assert_eq!(
+            visible_reset(&p, key, &reading, now),
+            expected_reset,
+            "{id}:{key}"
+        );
+        assert!(
+            !is_fresh_session_window(&p, key, &reading, now),
+            "{id}:{key}"
+        );
+    }
+
+    Ok(())
 }
