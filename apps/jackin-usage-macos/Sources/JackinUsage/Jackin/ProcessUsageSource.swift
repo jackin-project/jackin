@@ -118,6 +118,10 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             environment: located.environment,
             timeout: .seconds(20)
         )
+        return try Self.decodeDetailsResult(result, for: account)
+    }
+
+    static func decodeDetailsResult(_ result: JackinProcessResult, for account: UUID) throws -> JackinDetailsInput {
         guard result.status == 0 || result.status == 4 else {
             throw JackinProcessError.nonZeroExit(
                 status: result.status,

@@ -1,0 +1,175 @@
+{
+  "exit_code": 4,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "never-read-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": null
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "codex",
+          "email": "never-read-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "skipped",
+          "reason": "within_poll_cooldown"
+        },
+        "usage": null
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "never-read-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": null,
+        "details": []
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "codex",
+          "email": "never-read-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "never_read",
+        "stale": true,
+        "fetched_at": null,
+        "expires_at": null,
+        "outcome": {
+          "state": "skipped",
+          "reason": "within_poll_cooldown"
+        },
+        "usage": null,
+        "details": []
+      }
+    ]
+  }
+}

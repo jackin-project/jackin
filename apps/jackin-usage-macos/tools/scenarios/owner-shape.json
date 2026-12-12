@@ -1,0 +1,2468 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 4
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "connected",
+        "account_count": 3
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "connected",
+        "account_count": 3
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "connected",
+        "account_count": 1
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "email": "codex-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 10168,
+              "usd": 406.72
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797113965,
+                1798264252
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797110000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "claude-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "sgd",
+              "used": 0,
+              "limit": 50,
+              "remaining": 50,
+              "utilization": 0
+            },
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "available": 48583,
+              "exponent": 2,
+              "expires_at": 1825977600
+            },
+            "prepaidCredits/10000003-0000-4000-8000-000000000003": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799082000
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 3,
+              "expires_at": [
+                1797110000,
+                1804579140,
+                1804579140
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 66,
+              "limit": 100,
+              "remaining": 34,
+              "utilization": 0.66,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000004-0000-4000-8000-000000000004",
+          "provider": "claude",
+          "email": "claude-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797250000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "available": 28986,
+              "exponent": 2
+            },
+            "prepaidCredits/10000005-0000-4000-8000-000000000005": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799168400
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797110000,
+                1804579140
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 99,
+              "limit": 100,
+              "remaining": 1,
+              "utilization": 0.99,
+              "resets_at": 1797250000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000006-0000-4000-8000-000000000006",
+          "provider": "codex",
+          "email": "codex-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 31821,
+              "usd": 1272.84
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 1,
+              "expires_at": [
+                1798265781
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797112000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000007-0000-4000-8000-000000000007",
+          "provider": "muse",
+          "email": "muse-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Muse Code Max",
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 13,
+              "limit": 100,
+              "remaining": 87,
+              "utilization": 0.13,
+              "resets_at": 1797206400,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000008-0000-4000-8000-000000000008",
+          "provider": "opencode",
+          "email": "opencode-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Go Plus",
+          "resources": {
+            "monthly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 6,
+              "limit": 100,
+              "remaining": 94,
+              "utilization": 0.06,
+              "resets_at": 1799392536,
+              "window_seconds": 2592000
+            },
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797051000,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 12,
+              "limit": 100,
+              "remaining": 88,
+              "utilization": 0.12,
+              "resets_at": 1797206400,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000009-0000-4000-8000-000000000009",
+          "provider": "grok",
+          "email": null,
+          "label": "grok-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "SuperGrok Heavy",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 1,
+              "limit": 100,
+              "remaining": 99,
+              "utilization": 0.01,
+              "resets_at": 1797342424,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000010-0000-4000-8000-000000000010",
+          "provider": "kimi",
+          "email": null,
+          "label": "kimi-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797054000,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0.45,
+              "limit": 100,
+              "remaining": 99.55,
+              "utilization": 0.0045,
+              "resets_at": 1797258804,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000011-0000-4000-8000-000000000011",
+          "provider": "zai",
+          "email": null,
+          "label": "zai-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "GLM Coding Max",
+          "resources": {
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 3,
+              "expires_at": [
+                1797955199,
+                1797955199,
+                1798387199
+              ]
+            },
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 1,
+              "limit": 100,
+              "remaining": 99,
+              "utilization": 0.01,
+              "resets_at": 1797050000,
+              "window_seconds": 18000
+            },
+            "webSearches": {
+              "kind": "consumption",
+              "unit": "searches",
+              "used": 25,
+              "limit": 4000,
+              "remaining": 3975,
+              "utilization": 0.00625,
+              "resets_at": 1798823289,
+              "window_seconds": 2592000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 17,
+              "limit": 100,
+              "remaining": 83,
+              "utilization": 0.17,
+              "resets_at": 1797176991,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000012-0000-4000-8000-000000000012",
+          "provider": "minimax",
+          "email": null,
+          "label": "minimax-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "general/interval": {
+              "kind": "consumption",
+              "unit": "count",
+              "limit": 0,
+              "remaining_percent": 99,
+              "base_remaining_percent": 99,
+              "remaining_ms": 10367253,
+              "starts_at": 1797033487,
+              "resets_at": 1797051487,
+              "status": "limited"
+            },
+            "general/weekly": {
+              "kind": "consumption",
+              "unit": "count",
+              "limit": 0,
+              "remaining_percent": 99,
+              "base_remaining_percent": 99,
+              "remaining_ms": 579159230,
+              "starts_at": 1797015487,
+              "resets_at": 1797620287,
+              "status": "limited"
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000013-0000-4000-8000-000000000013",
+          "provider": "mimo",
+          "email": null,
+          "label": "mimo-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "max",
+          "resources": {
+            "tokenPlan": {
+              "kind": "consumption",
+              "unit": "credits",
+              "used": 44487072404,
+              "limit": 82000000000,
+              "remaining": 37512927596,
+              "utilization": 0.54252527322,
+              "starts_at": 1794407234,
+              "resets_at": 1797233599
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000014-0000-4000-8000-000000000014",
+          "provider": "openrouter",
+          "email": null,
+          "label": "openrouter-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pay-as-you-go",
+          "resources": {
+            "freeRequests": {
+              "kind": "consumption",
+              "unit": "requests",
+              "used": 0,
+              "limit": 1000,
+              "remaining": 1000,
+              "utilization": 0,
+              "resets_at": 1797120000,
+              "window_seconds": 86400
+            },
+            "balance": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": "19.95"
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000015-0000-4000-8000-000000000015",
+          "provider": "antigravity",
+          "email": "antigravity-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "past_reset",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "oldest_reset_at": 1797042287,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Google AI Ultra",
+          "resources": {
+            "3p-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 1,
+              "window_seconds": 18000
+            },
+            "3p-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.7430134,
+              "resets_at": 1797454423,
+              "window_seconds": 604800
+            },
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.94072556,
+              "resets_at": 1797042287,
+              "rolled_over": true,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.78803486,
+              "resets_at": 1797192631,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000016-0000-4000-8000-000000000016",
+          "provider": "claude",
+          "email": "claude-3@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797426000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits/10000017-0000-4000-8000-000000000017": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797267600
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 0
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797425999,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000018-0000-4000-8000-000000000018",
+          "provider": "codex",
+          "email": "codex-3@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 37488,
+              "usd": 1499.52
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797115427,
+                1798265915
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797115000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000019-0000-4000-8000-000000000019",
+          "provider": "claude",
+          "email": "claude-4@example.invalid",
+          "email_source": "provider",
+          "label": "Work Enterprise"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Enterprise",
+          "resources": {
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "usd",
+              "used": 25.5,
+              "limit": 100,
+              "remaining": 74.5,
+              "utilization": 0.255
+            },
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits/10000020-0000-4000-8000-000000000020": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797267600
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 0
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 53,
+              "limit": 100,
+              "remaining": 47,
+              "utilization": 0.53,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000021-0000-4000-8000-000000000021",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-1"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797027087,
+        "expires_at": 1797113487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797489688
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000022-0000-4000-8000-000000000022",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-2"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797023087,
+        "expires_at": 1797109487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799075035
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000023-0000-4000-8000-000000000023",
+          "provider": "google-cloud-billing",
+          "email": null,
+          "label": "gcp-billing-main"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": true,
+        "fetched_at": 1797021087,
+        "expires_at": 1797107487,
+        "outcome": {
+          "state": "failed",
+          "kind": "limitation",
+          "message": "Billing export exceeded quota window.",
+          "retry_at": 1797044687,
+          "recovery": "retry_or_wait"
+        },
+        "usage": {
+          "resources": {
+            "cloudCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "currency": "SGD",
+              "available": 38483,
+              "exponent": 2,
+              "expires_at": 1801930122
+            },
+            "freeTrial": {
+              "kind": "offer",
+              "label": "Free trial upgrade",
+              "state": "eligible"
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000024-0000-4000-8000-000000000024",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-3"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797016087,
+        "expires_at": 1797102487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 13609,
+              "exponent": 2,
+              "expires_at": 1799386149
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": [
+      {
+        "rank": 1,
+        "parallel_count": 1,
+        "account_id": "10000019-0000-4000-8000-000000000019",
+        "route": "running_client",
+        "urgency": "urgent_now",
+        "kind": "quota_window",
+        "provider": "Claude",
+        "account": "claude-4@example.invalid",
+        "spendable": "47% weekly remaining",
+        "deadline": "13 Dec (in 20h)",
+        "deadline_at": 1797200000,
+        "run": "now",
+        "recommendation": "Spend weekly quota before reset",
+        "required_pct_per_hour": 3.37,
+        "pace_ratio": 5.66,
+        "steps": [
+          {
+            "kind": "quota_window",
+            "spendable": "47% weekly remaining",
+            "deadline": "13 Dec (in 20h)",
+            "deadline_at": 1797200000,
+            "recommendation": "Spend weekly quota before reset"
+          },
+          {
+            "kind": "expiring_balance",
+            "spendable": "$200.00 org credits",
+            "deadline": "14 Dec (in 2d)",
+            "deadline_at": 1797267600,
+            "recommendation": "Draw down expiring organization credits"
+          }
+        ]
+      },
+      {
+        "rank": 2,
+        "parallel_count": 2,
+        "account_id": "10000004-0000-4000-8000-000000000004",
+        "route": "running_client",
+        "urgency": "low",
+        "kind": "reset_credit",
+        "provider": "Claude",
+        "account": "claude-2@example.invalid",
+        "spendable": "2 ready resets",
+        "deadline": "12 Dec (in 19h)",
+        "deadline_at": 1797110000,
+        "run": "now",
+        "recommendation": "Claim ready reset credit first",
+        "required_pct_per_hour": 0.05,
+        "pace_ratio": 0.09,
+        "steps": [
+          {
+            "kind": "quota_window",
+            "spendable": "1% weekly remaining",
+            "deadline": "14 Dec (in 2d)",
+            "deadline_at": 1797250000,
+            "recommendation": "Finish remaining weekly quota"
+          },
+          {
+            "kind": "reset_credit",
+            "spendable": "1 weekly reset",
+            "deadline": "12 Dec (in 19h)",
+            "deadline_at": 1797110000,
+            "recommendation": "Redeem reset before expiry"
+          },
+          {
+            "kind": "expiring_balance",
+            "spendable": "$200.00 org credits",
+            "deadline": "5 Jan (in 24d)",
+            "deadline_at": 1799168400,
+            "recommendation": "Spend expiring prepaid balance"
+          }
+        ]
+      },
+      {
+        "rank": 3,
+        "parallel_count": 1,
+        "account_id": "10000001-0000-4000-8000-000000000001",
+        "route": "running_client",
+        "urgency": "active_soon",
+        "kind": "reset_credit",
+        "provider": "OpenAI",
+        "account": "codex-1@example.invalid",
+        "spendable": "2 full resets",
+        "deadline": "13 Dec (in 20h)",
+        "deadline_at": 1797113965,
+        "run": "next",
+        "recommendation": "Claim full reset on exhausted weekly quota"
+      }
+    ]
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "email": "codex-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 10168,
+              "usd": 406.72
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797113965,
+                1798264252
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797110000,
+              "window_seconds": 604800
+            }
+          },
+          "history": {
+            "counts": {
+              "days": {
+                "2026-12-10": {
+                  "by_model": {
+                    "gpt-5.6-sol": {
+                      "turns": 12
+                    },
+                    "gpt-6.1-sol": {
+                      "turns": 8
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 147438976,
+                    "inputTokens": 14264351,
+                    "outputTokens": 1472086,
+                    "tokens": 163175413,
+                    "turns": 20
+                  }
+                },
+                "2026-12-11": {
+                  "by_model": {
+                    "gpt-5.6-sol": {
+                      "turns": 22
+                    },
+                    "gpt-6.2-sol": {
+                      "turns": 13
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 2044179328,
+                    "inputTokens": 25237223,
+                    "outputTokens": 3164420,
+                    "tokens": 2072580971,
+                    "turns": 35
+                  }
+                },
+                "2026-12-12": {
+                  "by_model": {
+                    "gpt-6.2-sol": {
+                      "turns": 4
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 12000000,
+                    "inputTokens": 450000,
+                    "outputTokens": 32000,
+                    "tokens": 12482000,
+                    "turns": 4
+                  }
+                }
+              }
+            },
+            "ranges": {
+              "today": {
+                "observedDays": 1,
+                "expectedDays": 1,
+                "totals": {
+                  "cacheReadTokens": 12000000,
+                  "inputTokens": 450000,
+                  "outputTokens": 32000,
+                  "tokens": 12482000,
+                  "turns": 4
+                },
+                "by_model": {
+                  "gpt-6.2-sol": {
+                    "turns": 4
+                  }
+                }
+              },
+              "yesterday": {
+                "observedDays": 1,
+                "expectedDays": 1,
+                "totals": {
+                  "cacheReadTokens": 2044179328,
+                  "inputTokens": 25237223,
+                  "outputTokens": 3164420,
+                  "tokens": 2072580971,
+                  "turns": 35
+                },
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 22
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 13
+                  }
+                }
+              },
+              "last30": {
+                "observedDays": 30,
+                "expectedDays": 30,
+                "totals": {
+                  "cacheReadTokens": 38588384128,
+                  "inputTokens": 772216333,
+                  "outputTokens": 95760989,
+                  "tokens": 39456361450,
+                  "turns": 3512
+                },
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 1111
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 949
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 788
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 294
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 168
+                  },
+                  "gpt-6-luna": {
+                    "turns": 144
+                  },
+                  "gpt-5.6-luna": {
+                    "turns": 47
+                  },
+                  "gpt-6-astra": {
+                    "turns": 11
+                  }
+                }
+              }
+            }
+          },
+          "resets": [
+            {
+              "kind": "full",
+              "expiresAt": 1797113965,
+              "usable": true,
+              "remaining": 1
+            },
+            {
+              "kind": "full",
+              "expiresAt": 1798264252,
+              "usable": true,
+              "remaining": 1
+            }
+          ]
+        },
+        "details": [
+          "Plan · Pro 200",
+          "Weekly · 100% used",
+          "Reset 1 · full · Ready",
+          "Reset 2 · full · Ready"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "claude-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "sgd",
+              "used": 0,
+              "limit": 50,
+              "remaining": 50,
+              "utilization": 0
+            },
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "available": 48583,
+              "exponent": 2,
+              "expires_at": 1825977600
+            },
+            "prepaidCredits/10000003-0000-4000-8000-000000000003": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799082000
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 3,
+              "expires_at": [
+                1797110000,
+                1804579140,
+                1804579140
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 66,
+              "limit": 100,
+              "remaining": 34,
+              "utilization": 0.66,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            }
+          },
+          "resets": [
+            {
+              "kind": "weekly",
+              "expiresAt": 1797110000,
+              "usable": true,
+              "remaining": 1,
+              "clears": [
+                "seven_day",
+                "seven_day_overage_included"
+              ],
+              "givesBackWeekly": false
+            },
+            {
+              "kind": "fable",
+              "expiresAt": 1804579140,
+              "usable": true,
+              "remaining": 1,
+              "clears": [
+                "seven_day_overage_included"
+              ],
+              "givesBackWeekly": true
+            }
+          ]
+        },
+        "details": [
+          "Plan · Ultra",
+          "Reset 1 · weekly · Ready",
+          "Reset 2 · fable · Ready"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000004-0000-4000-8000-000000000004",
+          "provider": "claude",
+          "email": "claude-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797250000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "available": 28986,
+              "exponent": 2
+            },
+            "prepaidCredits/10000005-0000-4000-8000-000000000005": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799168400
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797110000,
+                1804579140
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 99,
+              "limit": 100,
+              "remaining": 1,
+              "utilization": 0.99,
+              "resets_at": 1797250000,
+              "window_seconds": 604800
+            }
+          },
+          "resets": [
+            {
+              "kind": "weekly",
+              "expiresAt": 1797110000,
+              "usable": true,
+              "remaining": 1,
+              "clears": [
+                "seven_day",
+                "seven_day_overage_included"
+              ],
+              "givesBackWeekly": false
+            },
+            {
+              "kind": "fable",
+              "expiresAt": 1804579140,
+              "usable": true,
+              "remaining": 1,
+              "clears": [
+                "seven_day_overage_included"
+              ],
+              "givesBackWeekly": true
+            }
+          ]
+        },
+        "details": [
+          "Plan · Ultra",
+          "Reset 1 · weekly · Ready",
+          "Reset 2 · fable · Ready"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000006-0000-4000-8000-000000000006",
+          "provider": "codex",
+          "email": "codex-2@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 31821,
+              "usd": 1272.84
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 1,
+              "expires_at": [
+                1798265781
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797112000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · codex",
+          "Label · codex-2@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000007-0000-4000-8000-000000000007",
+          "provider": "muse",
+          "email": "muse-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Muse Code Max",
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 13,
+              "limit": 100,
+              "remaining": 87,
+              "utilization": 0.13,
+              "resets_at": 1797206400,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · muse",
+          "Label · muse-1@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000008-0000-4000-8000-000000000008",
+          "provider": "opencode",
+          "email": "opencode-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Go Plus",
+          "resources": {
+            "monthly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 6,
+              "limit": 100,
+              "remaining": 94,
+              "utilization": 0.06,
+              "resets_at": 1799392536,
+              "window_seconds": 2592000
+            },
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797051000,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 12,
+              "limit": 100,
+              "remaining": 88,
+              "utilization": 0.12,
+              "resets_at": 1797206400,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · opencode",
+          "Label · opencode-1@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000009-0000-4000-8000-000000000009",
+          "provider": "grok",
+          "email": null,
+          "label": "grok-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "SuperGrok Heavy",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 1,
+              "limit": 100,
+              "remaining": 99,
+              "utilization": 0.01,
+              "resets_at": 1797342424,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · grok",
+          "Label · grok-primary"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000010-0000-4000-8000-000000000010",
+          "provider": "kimi",
+          "email": null,
+          "label": "kimi-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797054000,
+              "window_seconds": 18000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0.45,
+              "limit": 100,
+              "remaining": 99.55,
+              "utilization": 0.0045,
+              "resets_at": 1797258804,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · kimi",
+          "Label · kimi-primary"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000011-0000-4000-8000-000000000011",
+          "provider": "zai",
+          "email": null,
+          "label": "zai-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "GLM Coding Max",
+          "resources": {
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 3,
+              "expires_at": [
+                1797955199,
+                1797955199,
+                1798387199
+              ]
+            },
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 1,
+              "limit": 100,
+              "remaining": 99,
+              "utilization": 0.01,
+              "resets_at": 1797050000,
+              "window_seconds": 18000
+            },
+            "webSearches": {
+              "kind": "consumption",
+              "unit": "searches",
+              "used": 25,
+              "limit": 4000,
+              "remaining": 3975,
+              "utilization": 0.00625,
+              "resets_at": 1798823289,
+              "window_seconds": 2592000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 17,
+              "limit": 100,
+              "remaining": 83,
+              "utilization": 0.17,
+              "resets_at": 1797176991,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · zai",
+          "Label · zai-primary"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000012-0000-4000-8000-000000000012",
+          "provider": "minimax",
+          "email": null,
+          "label": "minimax-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "general/interval": {
+              "kind": "consumption",
+              "unit": "count",
+              "limit": 0,
+              "remaining_percent": 99,
+              "base_remaining_percent": 99,
+              "remaining_ms": 10367253,
+              "starts_at": 1797033487,
+              "resets_at": 1797051487,
+              "status": "limited"
+            },
+            "general/weekly": {
+              "kind": "consumption",
+              "unit": "count",
+              "limit": 0,
+              "remaining_percent": 99,
+              "base_remaining_percent": 99,
+              "remaining_ms": 579159230,
+              "starts_at": 1797015487,
+              "resets_at": 1797620287,
+              "status": "limited"
+            }
+          }
+        },
+        "details": [
+          "Provider · minimax",
+          "Label · minimax-primary"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000013-0000-4000-8000-000000000013",
+          "provider": "mimo",
+          "email": null,
+          "label": "mimo-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "max",
+          "resources": {
+            "tokenPlan": {
+              "kind": "consumption",
+              "unit": "credits",
+              "used": 44487072404,
+              "limit": 82000000000,
+              "remaining": 37512927596,
+              "utilization": 0.54252527322,
+              "starts_at": 1794407234,
+              "resets_at": 1797233599
+            }
+          }
+        },
+        "details": [
+          "Provider · mimo",
+          "Label · mimo-primary"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000014-0000-4000-8000-000000000014",
+          "provider": "openrouter",
+          "email": null,
+          "label": "openrouter-primary"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pay-as-you-go",
+          "resources": {
+            "freeRequests": {
+              "kind": "consumption",
+              "unit": "requests",
+              "used": 0,
+              "limit": 1000,
+              "remaining": 1000,
+              "utilization": 0,
+              "resets_at": 1797120000,
+              "window_seconds": 86400
+            },
+            "balance": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": "19.95"
+            }
+          },
+          "key_type": "management",
+          "period_spend": {
+            "today": {
+              "spend": "0.45",
+              "byokSpend": "0.05"
+            },
+            "thisWeek": {
+              "spend": "4.20",
+              "byokSpend": "0.10"
+            },
+            "thisMonth": {
+              "spend": "18.75",
+              "byokSpend": "0.25"
+            }
+          },
+          "activity": {
+            "as_of": "2026-12-12",
+            "expected_days": 30,
+            "observed_days": 2,
+            "days": {
+              "2026-12-10": {
+                "totals": {
+                  "spend": "1.10",
+                  "tokens": 42000
+                },
+                "by_model": {
+                  "anthropic/claude-sonnet-4.5": {
+                    "spend": "1.10",
+                    "tokens": 42000
+                  }
+                }
+              },
+              "2026-12-11": {
+                "totals": {
+                  "spend": "0.85",
+                  "tokens": 31000
+                },
+                "by_model": {
+                  "openai/gpt-5.4": {
+                    "spend": "0.85",
+                    "tokens": 31000
+                  }
+                }
+              }
+            },
+            "yesterday": {
+              "observedDays": 1,
+              "totals": {
+                "spend": "0.85",
+                "tokens": 31000
+              },
+              "by_model": {
+                "openai/gpt-5.4": {
+                  "spend": "0.85",
+                  "tokens": 31000
+                }
+              }
+            },
+            "prior30Days": {
+              "spend": "1.95",
+              "tokens": 73000
+            }
+          }
+        },
+        "details": [
+          "Plan · Pay-as-you-go",
+          "Balance · $19.95",
+          "Activity · 2026-12-11 · spend 0.85 · tokens 31000"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000015-0000-4000-8000-000000000015",
+          "provider": "antigravity",
+          "email": "antigravity-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "past_reset",
+        "stale": true,
+        "fetched_at": 1797039587,
+        "expires_at": 1797040187,
+        "oldest_reset_at": 1797042287,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Google AI Ultra",
+          "resources": {
+            "3p-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 1,
+              "window_seconds": 18000
+            },
+            "3p-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.7430134,
+              "resets_at": 1797454423,
+              "window_seconds": 604800
+            },
+            "gemini-5h": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.94072556,
+              "resets_at": 1797042287,
+              "rolled_over": true,
+              "window_seconds": 18000
+            },
+            "gemini-weekly": {
+              "kind": "quota",
+              "unit": "percent",
+              "remaining_fraction": 0.78803486,
+              "resets_at": 1797192631,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · antigravity",
+          "Label · antigravity-1@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000016-0000-4000-8000-000000000016",
+          "provider": "claude",
+          "email": "claude-3@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797426000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits/10000017-0000-4000-8000-000000000017": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797267600
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 0
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 14,
+              "limit": 100,
+              "remaining": 86,
+              "utilization": 0.14,
+              "resets_at": 1797425999,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · claude",
+          "Label · claude-3@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000018-0000-4000-8000-000000000018",
+          "provider": "codex",
+          "email": "codex-3@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Pro 200",
+          "resources": {
+            "credits": {
+              "kind": "balance",
+              "unit": "credits",
+              "available": 37488,
+              "usd": 1499.52
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 2,
+              "expires_at": [
+                1797115427,
+                1798265915
+              ]
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 100,
+              "limit": 100,
+              "remaining": 0,
+              "utilization": 1,
+              "resets_at": 1797115000,
+              "window_seconds": 604800
+            }
+          },
+          "history": {
+            "counts": {
+              "days": {
+                "2026-12-10": {
+                  "by_model": {
+                    "gpt-5.6-sol": {
+                      "turns": 12
+                    },
+                    "gpt-6.1-sol": {
+                      "turns": 8
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 147438976,
+                    "inputTokens": 14264351,
+                    "outputTokens": 1472086,
+                    "tokens": 163175413,
+                    "turns": 20
+                  }
+                },
+                "2026-12-11": {
+                  "by_model": {
+                    "gpt-5.6-sol": {
+                      "turns": 22
+                    },
+                    "gpt-6.2-sol": {
+                      "turns": 13
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 2044179328,
+                    "inputTokens": 25237223,
+                    "outputTokens": 3164420,
+                    "tokens": 2072580971,
+                    "turns": 35
+                  }
+                },
+                "2026-12-12": {
+                  "by_model": {
+                    "gpt-6.2-sol": {
+                      "turns": 4
+                    }
+                  },
+                  "totals": {
+                    "cacheReadTokens": 12000000,
+                    "inputTokens": 450000,
+                    "outputTokens": 32000,
+                    "tokens": 12482000,
+                    "turns": 4
+                  }
+                }
+              }
+            },
+            "ranges": {
+              "today": {
+                "observedDays": 1,
+                "expectedDays": 1,
+                "totals": {
+                  "cacheReadTokens": 12000000,
+                  "inputTokens": 450000,
+                  "outputTokens": 32000,
+                  "tokens": 12482000,
+                  "turns": 4
+                },
+                "by_model": {
+                  "gpt-6.2-sol": {
+                    "turns": 4
+                  }
+                }
+              },
+              "yesterday": {
+                "observedDays": 1,
+                "expectedDays": 1,
+                "totals": {
+                  "cacheReadTokens": 2044179328,
+                  "inputTokens": 25237223,
+                  "outputTokens": 3164420,
+                  "tokens": 2072580971,
+                  "turns": 35
+                },
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 22
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 13
+                  }
+                }
+              },
+              "last30": {
+                "observedDays": 30,
+                "expectedDays": 30,
+                "totals": {
+                  "cacheReadTokens": 38588384128,
+                  "inputTokens": 772216333,
+                  "outputTokens": 95760989,
+                  "tokens": 39456361450,
+                  "turns": 3512
+                },
+                "by_model": {
+                  "gpt-5.6-sol": {
+                    "turns": 1111
+                  },
+                  "gpt-6.1-sol": {
+                    "turns": 949
+                  },
+                  "gpt-6.2-sol": {
+                    "turns": 788
+                  },
+                  "gpt-6-chat-pro": {
+                    "turns": 294
+                  },
+                  "gpt-6.1-terra": {
+                    "turns": 168
+                  },
+                  "gpt-6-luna": {
+                    "turns": 144
+                  },
+                  "gpt-5.6-luna": {
+                    "turns": 47
+                  },
+                  "gpt-6-astra": {
+                    "turns": 11
+                  }
+                }
+              }
+            }
+          },
+          "resets": [
+            {
+              "kind": "full",
+              "expiresAt": 1797113965,
+              "usable": true,
+              "remaining": 1
+            },
+            {
+              "kind": "full",
+              "expiresAt": 1798264252,
+              "usable": true,
+              "remaining": 1
+            }
+          ]
+        },
+        "details": [
+          "Plan · Pro 200",
+          "Weekly · 100% used",
+          "Reset 1 · full · Ready",
+          "Reset 2 · full · Ready"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000019-0000-4000-8000-000000000019",
+          "provider": "claude",
+          "email": "claude-4@example.invalid",
+          "email_source": "provider",
+          "label": "Work Enterprise"
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797040967,
+        "expires_at": 1797041567,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Enterprise",
+          "resources": {
+            "extraUsage": {
+              "kind": "consumption",
+              "unit": "usd",
+              "used": 25.5,
+              "limit": 100,
+              "remaining": 74.5,
+              "utilization": 0.255
+            },
+            "fable": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 0,
+              "limit": 100,
+              "remaining": 100,
+              "utilization": 0,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            },
+            "prepaidCredits/10000020-0000-4000-8000-000000000020": {
+              "kind": "balance",
+              "unit": "usd",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797267600
+            },
+            "rateLimitResets": {
+              "kind": "balance",
+              "unit": "resets",
+              "available": 0
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 53,
+              "limit": 100,
+              "remaining": 47,
+              "utilization": 0.53,
+              "resets_at": 1797200000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · claude",
+          "Label · claude-4@example.invalid"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000021-0000-4000-8000-000000000021",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-1"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797027087,
+        "expires_at": 1797113487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1797489688
+            }
+          }
+        },
+        "details": [
+          "Provider · openai-platform",
+          "Label · platform-org-1"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000022-0000-4000-8000-000000000022",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-2"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797023087,
+        "expires_at": 1797109487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 20000,
+              "exponent": 2,
+              "expires_at": 1799075035
+            }
+          }
+        },
+        "details": [
+          "Provider · openai-platform",
+          "Label · platform-org-2"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000023-0000-4000-8000-000000000023",
+          "provider": "google-cloud-billing",
+          "email": null,
+          "label": "gcp-billing-main"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": true,
+        "fetched_at": 1797021087,
+        "expires_at": 1797107487,
+        "outcome": {
+          "state": "failed",
+          "kind": "limitation",
+          "message": "Billing export exceeded quota window.",
+          "retry_at": 1797044687,
+          "recovery": "retry_or_wait"
+        },
+        "usage": {
+          "resources": {
+            "cloudCredits": {
+              "kind": "balance",
+              "unit": "sgd",
+              "currency": "SGD",
+              "available": 38483,
+              "exponent": 2,
+              "expires_at": 1801930122
+            },
+            "freeTrial": {
+              "kind": "offer",
+              "label": "Free trial upgrade",
+              "state": "eligible"
+            }
+          }
+        },
+        "details": [
+          "Provider · google-cloud-billing",
+          "Label · gcp-billing-main"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000024-0000-4000-8000-000000000024",
+          "provider": "openai-platform",
+          "email": null,
+          "label": "platform-org-3"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797016087,
+        "expires_at": 1797102487,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "kind": "balance",
+              "unit": "usd",
+              "currency": "USD",
+              "available": 13609,
+              "exponent": 2,
+              "expires_at": 1799386149
+            }
+          }
+        },
+        "details": [
+          "Provider · openai-platform",
+          "Label · platform-org-3"
+        ]
+      }
+    ]
+  }
+}
