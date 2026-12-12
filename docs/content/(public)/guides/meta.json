@@ -3,6 +3,7 @@
   "pages": [
     "gateway",
     "accounts",
+    "usage-app",
     "workspaces",
     "docker-capability",
     "sandboxes",
