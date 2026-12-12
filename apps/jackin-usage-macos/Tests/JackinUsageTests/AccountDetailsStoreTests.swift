@@ -944,8 +944,8 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
                     .background(Color.white)
                     .environment(\.colorScheme, .light)
             )
-            renderer.scale = 3
-            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage))
+            renderer.scale = 4
+            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage), usesLanguageCorrection: false)
             return (labels() + ocrLines, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
         }
 
