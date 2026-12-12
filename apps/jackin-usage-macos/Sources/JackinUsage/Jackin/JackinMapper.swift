@@ -395,6 +395,10 @@ enum JackinMapper {
 
         if rolledOver {
             let base = measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+            if base == nil,
+               resource.available != nil || resource.used != nil || resource.remaining != nil || resource.value != nil {
+                return nil
+            }
             return MappedMeter(
                 used: 0,
                 limit: base?.limit ?? 100,

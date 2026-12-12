@@ -401,6 +401,7 @@ final class JackinAdapterTests: XCTestCase {
               "usage": {
                 "resources": {
                   "session": { "kind": "consumption", "unit": "percent", "used": 80, "limit": 100, "rolled_over": true, "starts_at": 1797040000, "resets_at": 1797058000 },
+                  "gemini-weekly": { "kind": "quota", "unit": "count", "remaining": 42, "rolled_over": true },
                   "booster": { "kind": "balance", "unit": "millionths_of_cent", "available": 125000000, "limit": 500000000 },
                   "monthlyChargeUsed": { "kind": "amount", "unit": "minor_currency", "exponent": 2, "currency": "usd", "amount": 1250 }
                 }
@@ -480,6 +481,13 @@ final class JackinAdapterTests: XCTestCase {
             XCTAssertTrue(rolledOver)
         } else {
             XCTFail("Expected rolled-over Session progress with derived periodMs")
+        }
+        if case .values(_, let rolledQuotaValues, _)? = kimiSnap.line(label: "Gemini Weekly") {
+            XCTAssertEqual(rolledQuotaValues.first?.kind, .count)
+            XCTAssertEqual(rolledQuotaValues.first?.label, "count")
+            XCTAssertEqual(rolledQuotaValues.first?.number ?? 0, 42, accuracy: 0.001)
+        } else {
+            XCTFail("Expected rolled-over count-only quota to preserve scalar count value")
         }
 
         let claude = try XCTUnwrap(mapped.accounts.first { $0.kind == .claude })

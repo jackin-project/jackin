@@ -9,10 +9,26 @@ import XCTest
 
 @MainActor
 final class PopoverFooterTests: QuietWindowTestCase {
+    private func makeContainer(defaults: UserDefaults) -> AppContainer {
+        let source = ProcessUsageSource()
+        let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
+        let account = Account(kind: .claude, label: "Personal")
+        let descriptor = WidgetDescriptor(
+            provider: account.provider,
+            key: "session",
+            metricLabel: "Session",
+            sample: WidgetData(title: "Session", kind: .percent, used: 0, limit: 100)
+        )
+        let runtime = SourceRuntime(account: account, descriptors: [descriptor], source: source) { .success(.automatic) }
+        let registry = WidgetRegistry.from([runtime])
+        container.layout.apply(registry: registry)
+        container.dataStore.apply(providers: [runtime], registry: registry)
+        return container
+    }
+
     func testTheVersionSitsOverTheNextUpdate() async throws {
         useAccessibilityTree()
-        let defaults = isolatedDefaults()
-        let container = await containerWith(accounts: [Account(kind: .claude, label: "Personal")], defaults: defaults)
+        let container = makeContainer(defaults: isolatedDefaults())
         let footer = PopoverFooter(screen: .dashboard)
             .frame(width: PanelMetrics.width)
             .jackinUsageEnvironment(container)
@@ -36,8 +52,7 @@ final class PopoverFooterTests: QuietWindowTestCase {
 
     func testAllUsageFooterFitsDevVersionWithCommitHashBesideCustomize() async throws {
         useAccessibilityTree()
-        let defaults = isolatedDefaults()
-        let container = await containerWith(accounts: [Account(kind: .claude, label: "Personal")], defaults: defaults)
+        let container = makeContainer(defaults: isolatedDefaults())
         container.popover.dashboardTab = .allUsage
         let footer = PopoverFooter(screen: .dashboard)
             .frame(width: PanelMetrics.width)
