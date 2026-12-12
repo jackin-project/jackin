@@ -81,7 +81,8 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
-        let lines = accountUUID.map { details.lines(for: $0, in: usage) } ?? []
+        let capLine = accountUUID.flatMap { details.extraUsageCap(for: $0) }.map { "Pay-as-you-go cap: \($0)" }
+        let lines = (accountUUID.map { details.lines(for: $0, in: usage) } ?? []) + (capLine.map { [$0] } ?? [])
         switch accountUUID.flatMap({ details.status(for: $0) }) {
         case .loaded? where !lines.isEmpty:
             VStack(alignment: .leading, spacing: 0) {

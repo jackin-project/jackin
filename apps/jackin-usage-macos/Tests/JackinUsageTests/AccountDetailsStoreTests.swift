@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import JackinUsage
 
@@ -22,8 +24,21 @@ private actor Gate {
     }
 }
 
-private func input(_ account: UUID, lines: [String] = [], history: HistoryInput? = nil, spend: PeriodSpendInput? = nil) -> JackinDetailsInput {
-    JackinDetailsInput(account: account, lines: lines, resets: [], history: history, periodSpend: spend)
+private func input(
+    _ account: UUID,
+    lines: [String] = [],
+    history: HistoryInput? = nil,
+    spend: PeriodSpendInput? = nil,
+    extraUsageCap: ExtraUsageCapInput? = nil
+) -> JackinDetailsInput {
+    JackinDetailsInput(
+        account: account,
+        lines: lines,
+        resets: [],
+        history: history,
+        periodSpend: spend,
+        extraUsageCap: extraUsageCap
+    )
 }
 
 private struct StubDetails: AccountDetailsProviding {
@@ -35,7 +50,7 @@ private struct StubDetails: AccountDetailsProviding {
 }
 
 @MainActor
-final class AccountDetailsStoreTests: XCTestCase {
+final class AccountDetailsStoreTests: QuietWindowTestCase {
     private let asOf = Date(timeIntervalSince1970: 1_796_866_262)
     private let account = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
 
@@ -207,5 +222,58 @@ final class AccountDetailsStoreTests: XCTestCase {
         container.terminalRunner.didOpen(.redeem(providerID: first.cardID, reset: 1))
         await container.details.reloadStale()
         XCTAssertEqual(calls.value, [first.id])
+    }
+
+    func testExtraUsageCapReachesAccountDetailsStoreAndAccountDetailViewOnlyWhenPresent() async throws {
+        useAccessibilityTree()
+
+        func renderTexts(lines: [String], cap: ExtraUsageCapInput?) async throws -> [String] {
+            let grok = Account(kind: .grok, label: "Personal")
+            let container = AppContainer(
+                source: StubUsageSource.percentLimits(accounts: [grok]),
+                detailsSource: StubDetails { id in input(id, lines: lines, extraUsageCap: cap) },
+                defaults: isolatedDefaults()
+            )
+            await container.syncAccounts()
+            XCTAssertNil(container.details.extraUsageCap(for: grok.id))
+            let view = AccountDetailView(
+                providerID: grok.cardID,
+                reorderLift: .constant(nil),
+                frameStore: ReorderFrameStore()
+            )
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+            let (window, host) = show(view)
+            defer { window.close() }
+            try await waitUntil { container.details.status(for: grok.id) == .loaded }
+            if cap != nil {
+                XCTAssertEqual(container.details.extraUsageCap(for: grok.id), "$50")
+            } else {
+                XCTAssertNil(container.details.extraUsageCap(for: grok.id))
+            }
+            let expectedAnchor = cap != nil ? "Pay-as-you-go cap: $50" : (lines.first ?? "Weekly")
+            try await waitUntil {
+                accessibilityNodes(in: host).contains { node in
+                    let text = node.value(forKey: "accessibilityValue") as? String
+                        ?? node.value(forKey: "accessibilityLabel") as? String
+                    return text == expectedAnchor
+                }
+            }
+            return accessibilityNodes(in: host).compactMap { node in
+                node.value(forKey: "accessibilityValue") as? String
+                    ?? node.value(forKey: "accessibilityLabel") as? String
+            }
+        }
+
+        let emptyLinesWithCap = try await renderTexts(lines: [], cap: ExtraUsageCapInput(limit: 50, unit: "usd"))
+        XCTAssertTrue(emptyLinesWithCap.contains("Pay-as-you-go cap: $50"), "\(emptyLinesWithCap)")
+
+        let mixedWithCap = try await renderTexts(lines: ["Tier: Pro"], cap: ExtraUsageCapInput(limit: 50, unit: "usd"))
+        XCTAssertTrue(mixedWithCap.contains("Tier: Pro"), "\(mixedWithCap)")
+        XCTAssertTrue(mixedWithCap.contains("Pay-as-you-go cap: $50"), "\(mixedWithCap)")
+
+        let withoutCap = try await renderTexts(lines: ["Tier: Pro"], cap: nil)
+        XCTAssertTrue(withoutCap.contains("Tier: Pro"), "\(withoutCap)")
+        XCTAssertFalse(withoutCap.contains { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }, "\(withoutCap)")
     }
 }

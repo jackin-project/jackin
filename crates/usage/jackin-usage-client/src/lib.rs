@@ -21,7 +21,10 @@ pub use locate::{
     locate, locate_in, locate_in_at,
 };
 pub use model::*;
-pub use present::{Meter, MoneyText, balance_text, meter, resource_order, title};
+pub use present::{
+    ExtraUsageCapText, Meter, MoneyText, balance_text, extra_usage_cap_text, meter, resource_order,
+    title,
+};
 #[doc(hidden)]
 pub use run::ALLOWED_VARIABLES;
 pub use run::{RefreshScope, read_details, read_overview, refresh};

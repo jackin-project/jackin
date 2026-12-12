@@ -290,3 +290,91 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         })
     );
 }
+
+#[test]
+fn public_usage_and_details_export_and_sanitize_extra_usage_cap() {
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    let grok = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::Grok,
+        email: None,
+        email_source: None,
+        label: "default".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+
+    let with_cap = json!({
+        "plan": "SuperGrok Heavy",
+        "resources": {},
+        "extraUsageCap": { "limit": 25.5, "unit": "usd" }
+    });
+    let public_with_cap = snapshot_account(&grok, Some(20), Some(&with_cap), 620);
+    assert_eq!(
+        public_with_cap["usage"]["extraUsageCap"],
+        json!({"limit": 25.5, "unit": "usd"})
+    );
+
+    let upper_unit = json!({
+        "resources": {},
+        "extraUsageCap": { "limit": 50.0, "unit": "USD" }
+    });
+    assert_eq!(
+        snapshot_account(&grok, Some(20), Some(&upper_unit), 620)["usage"]["extraUsageCap"],
+        json!({"limit": 50.0, "unit": "usd"})
+    );
+
+    let missing_unit = json!({
+        "resources": {},
+        "extraUsageCap": { "limit": 10.0 }
+    });
+    assert_eq!(
+        snapshot_account(&grok, Some(20), Some(&missing_unit), 620)["usage"]["extraUsageCap"],
+        json!({"limit": 10.0, "unit": "usd"})
+    );
+
+    let eur_cap = json!({
+        "resources": {},
+        "extraUsageCap": { "limit": 25.5, "unit": "eur" }
+    });
+    let details_eur = serde_json::to_value(details_account(
+        (grok.clone(), Some(20), Some(eur_cap)),
+        0,
+        &DashboardSettings::default(),
+        None,
+        jackin_core::Timestamp(620),
+    ))
+    .unwrap_or_default();
+    assert_eq!(
+        details_eur["usage"]["extraUsageCap"],
+        json!({"limit": 25.5, "unit": "eur"})
+    );
+
+    for invalid in [
+        json!({ "resources": {} }),
+        json!({ "resources": {}, "extraUsageCap": { "limit": -5.0, "unit": "usd" } }),
+        json!({ "resources": {}, "extraUsageCap": { "limit": "25", "unit": "usd" } }),
+        json!({ "resources": {}, "extraUsageCap": { "limit": 25.0, "unit": "secret@example.com" } }),
+    ] {
+        let public = snapshot_account(&grok, Some(20), Some(&invalid), 620);
+        assert!(
+            public["usage"].get("extraUsageCap").is_none(),
+            "{invalid}: {public}"
+        );
+        let details = serde_json::to_value(details_account(
+            (grok.clone(), Some(20), Some(invalid.clone())),
+            0,
+            &DashboardSettings::default(),
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert!(
+            details["usage"].get("extraUsageCap").is_none(),
+            "{invalid}: {details}"
+        );
+    }
+}
