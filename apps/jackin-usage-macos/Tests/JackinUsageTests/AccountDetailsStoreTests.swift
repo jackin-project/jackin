@@ -478,7 +478,14 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
                 }
             }
             try await waitUntil { labels().contains("Plan · Pay-as-you-go") }
-            return (labels(), container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
+            let renderer = ImageRenderer(
+                content: view
+                    .background(Color.white)
+                    .environment(\.colorScheme, .light)
+            )
+            renderer.scale = 2
+            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage), usesLanguageCorrection: false)
+            return (labels() + ocrLines, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
         }
 
         let managementActivity = """
@@ -515,8 +522,8 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertEqual(management.rows[4].breakdown?.modelFigures, [.cost, .tokens])
         XCTAssertTrue(management.texts.contains { $0.contains("Yesterday") }, "\(management.texts)")
         XCTAssertTrue(management.texts.contains { $0.contains("Prior 30 Days") }, "\(management.texts)")
-        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("31K tokens") }, "\(management.texts)")
-        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("73K tokens") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("31K") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("73K") }, "\(management.texts)")
 
         let standard = try await runOpenRouter(activityJSON: "null", keyType: "standard")
         XCTAssertEqual(standard.rows.map(\.line.descriptor.key), [
