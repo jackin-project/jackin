@@ -24,21 +24,8 @@ private actor Gate {
     }
 }
 
-private func input(
-    _ account: UUID,
-    lines: [String] = [],
-    history: HistoryInput? = nil,
-    spend: PeriodSpendInput? = nil,
-    extraUsageCap: ExtraUsageCapInput? = nil
-) -> JackinDetailsInput {
-    JackinDetailsInput(
-        account: account,
-        lines: lines,
-        resets: [],
-        history: history,
-        periodSpend: spend,
-        extraUsageCap: extraUsageCap
-    )
+private func input(_ account: UUID, lines: [String] = [], history: HistoryInput? = nil, spend: PeriodSpendInput? = nil) -> JackinDetailsInput {
+    JackinDetailsInput(account: account, lines: lines, resets: [], history: history, periodSpend: spend)
 }
 
 private struct StubDetails: AccountDetailsProviding {
@@ -227,14 +214,104 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
     func testExtraUsageCapReachesAccountDetailsStoreAndAccountDetailViewOnlyWhenPresent() async throws {
         useAccessibilityTree()
 
-        func renderTexts(lines: [String], cap: ExtraUsageCapInput?) async throws -> [String] {
-            let grok = Account(kind: .grok, label: "Personal")
+        let dir = FileManager.default.temporaryDirectory.appending(path: "jackin-details-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        func renderTexts(lines: [String], includeCap: Bool) async throws -> [String] {
+            let accountID = "30000001-0000-4000-8000-000000000001"
+            let capField = includeCap ? "\"extraUsageCap\": { \"limit\": 50, \"unit\": \"usd\" }," : ""
+            let detailsLines = (try? String(data: JSONSerialization.data(withJSONObject: lines), encoding: .utf8)) ?? "[]"
+            let overviewJSON = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "providers": [
+                { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 }
+              ],
+              "spend_priority": [],
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID)", "provider": "grok", "label": "Personal" },
+                  "acquisition": "polled_api",
+                  "freshness": "fresh",
+                  "stale": false,
+                  "fetched_at": 1797040900,
+                  "outcome": { "state": "ok" },
+                  "usage": {
+                    "plan": "SuperGrok",
+                    \(capField)
+                    "resources": {
+                      "weekly": { "kind": "consumption", "unit": "percent", "used": 10, "limit": 100 }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let detailsJSON = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID)", "provider": "grok", "label": "Personal" },
+                  "acquisition": "polled_api",
+                  "freshness": "fresh",
+                  "stale": false,
+                  "fetched_at": 1797040900,
+                  "outcome": { "state": "ok" },
+                  "details": \(detailsLines),
+                  "usage": {
+                    "plan": "SuperGrok",
+                    \(capField)
+                    "resources": {
+                      "weekly": { "kind": "consumption", "unit": "percent", "used": 10, "limit": 100 }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let overviewFile = dir.appending(path: "overview-\(UUID().uuidString).json", directoryHint: .notDirectory)
+            let detailsFile = dir.appending(path: "details-\(UUID().uuidString).json", directoryHint: .notDirectory)
+            try Data(overviewJSON.utf8).write(to: overviewFile)
+            try Data(detailsJSON.utf8).write(to: detailsFile)
+
+            let executable = dir.appending(path: "jackin-\(UUID().uuidString)", directoryHint: .notDirectory)
+            let script = """
+            #!/bin/sh
+            case "$1" in
+              --version)
+                echo "jackin 0.1.0"
+                exit 0
+                ;;
+              usage)
+                if [ "$2" = "details" ]; then
+                  cat "\(detailsFile.path)"
+                else
+                  cat "\(overviewFile.path)"
+                fi
+                exit 0
+                ;;
+            esac
+            exit 1
+            """
+            try Data(script.utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+            let defaults = isolatedDefaults()
+            defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
+            defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
+            let source = ProcessUsageSource()
             let container = AppContainer(
-                source: StubUsageSource.percentLimits(accounts: [grok]),
-                detailsSource: StubDetails { id in input(id, lines: lines, extraUsageCap: cap) },
-                defaults: isolatedDefaults()
+                source: source,
+                detailsSource: source,
+                connection: source,
+                defaults: defaults
             )
             await container.syncAccounts()
+            let grok = try XCTUnwrap(container.accounts.first { $0.kind == .grok })
             XCTAssertNil(container.details.extraUsageCap(for: grok.id))
             let view = AccountDetailView(
                 providerID: grok.cardID,
@@ -246,12 +323,12 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             let (window, host) = show(view)
             defer { window.close() }
             try await waitUntil { container.details.status(for: grok.id) == .loaded }
-            if cap != nil {
+            if includeCap {
                 XCTAssertEqual(container.details.extraUsageCap(for: grok.id), "$50")
             } else {
                 XCTAssertNil(container.details.extraUsageCap(for: grok.id))
             }
-            let expectedAnchor = cap != nil ? "Pay-as-you-go cap: $50" : (lines.first ?? "Weekly")
+            let expectedAnchor = includeCap ? "Pay-as-you-go cap: $50" : (lines.first ?? "Weekly")
             try await waitUntil {
                 accessibilityNodes(in: host).contains { node in
                     let text = node.value(forKey: "accessibilityValue") as? String
@@ -259,20 +336,28 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
                     return text == expectedAnchor
                 }
             }
+            if includeCap && lines.contains("Tier: Pro") {
+                XCTAssertEqual(container.details.lines(for: grok.id, in: container.dataStore.concealed), ["Tier: Pro"])
+            }
             return accessibilityNodes(in: host).compactMap { node in
                 node.value(forKey: "accessibilityValue") as? String
                     ?? node.value(forKey: "accessibilityLabel") as? String
             }
         }
 
-        let emptyLinesWithCap = try await renderTexts(lines: [], cap: ExtraUsageCapInput(limit: 50, unit: "usd"))
+        let emptyLinesWithCap = try await renderTexts(lines: [], includeCap: true)
         XCTAssertTrue(emptyLinesWithCap.contains("Pay-as-you-go cap: $50"), "\(emptyLinesWithCap)")
 
-        let mixedWithCap = try await renderTexts(lines: ["Tier: Pro"], cap: ExtraUsageCapInput(limit: 50, unit: "usd"))
+        let mixedWithCap = try await renderTexts(lines: ["Extra usage cap · 50 USD", "Tier: Pro"], includeCap: true)
         XCTAssertTrue(mixedWithCap.contains("Tier: Pro"), "\(mixedWithCap)")
-        XCTAssertTrue(mixedWithCap.contains("Pay-as-you-go cap: $50"), "\(mixedWithCap)")
+        XCTAssertEqual(
+            mixedWithCap.filter { $0 == "Pay-as-you-go cap: $50" }.count,
+            mixedWithCap.filter { $0 == "Tier: Pro" }.count,
+            "\(mixedWithCap)"
+        )
+        XCTAssertFalse(mixedWithCap.contains { $0.localizedCaseInsensitiveContains("Extra usage cap") }, "\(mixedWithCap)")
 
-        let withoutCap = try await renderTexts(lines: ["Tier: Pro"], cap: nil)
+        let withoutCap = try await renderTexts(lines: ["Tier: Pro"], includeCap: false)
         XCTAssertTrue(withoutCap.contains("Tier: Pro"), "\(withoutCap)")
         XCTAssertFalse(withoutCap.contains { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }, "\(withoutCap)")
     }
