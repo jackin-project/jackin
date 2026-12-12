@@ -53,7 +53,7 @@ struct DashboardMetricRow: View {
                         .lineLimit(1)
                         .contentTransition(.numericText())
                         .fixedSize()
-                        .accessibilityValue(Self.expiryAccessibilityValue(severity) ?? "")
+                        .accessibilityValue(Self.expiryAccessibilityValue(severity) ?? Self.valueAccessibilityText(text, detail: detail))
                     ))
                 }
             }
@@ -101,6 +101,10 @@ struct DashboardMetricRow: View {
         case .warning: String(localized: "a reset expires within 7 days")
         case .critical: String(localized: "a reset expires within 48 hours")
         }
+    }
+
+    static func valueAccessibilityText(_ text: String, detail: String?) -> String {
+        detail.map { "\(text) · \($0)" } ?? text
     }
 
     @ViewBuilder

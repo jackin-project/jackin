@@ -847,7 +847,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         let accountID = "10000014-0000-4000-8000-000000000014"
 
         func runOpenRouter(activityJSON: String?, keyType: String) async throws -> (
-            texts: [String], rows: [AccountHistoryRow]
+            texts: [String], accessibilityTexts: [String], rows: [AccountHistoryRow]
         ) {
             let activityField = activityJSON.map { "\"activity\": \($0)," } ?? ""
             let overviewJSON = """
@@ -938,6 +938,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
                 }
             }
             try await waitUntil { labels().contains("Plan · Pay-as-you-go") }
+            let accessibilityTexts = labels()
             let renderer = ImageRenderer(
                 content: view
                     .padding(8)
@@ -946,7 +947,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             )
             renderer.scale = 4
             let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage), usesLanguageCorrection: false)
-            return (labels() + ocrLines, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
+            return (accessibilityTexts + ocrLines, accessibilityTexts, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
         }
 
         let managementActivity = """
@@ -983,6 +984,8 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertEqual(management.rows[4].breakdown?.modelFigures, [.cost, .tokens])
         XCTAssertTrue(management.texts.contains { $0.contains("Yesterday") }, "\(management.texts)")
         XCTAssertTrue(management.texts.contains { $0.contains("Prior 30 Days") }, "\(management.texts)")
+        XCTAssertTrue(management.accessibilityTexts.contains { $0.contains("$0.85") && $0.contains("36K") }, "\(management.accessibilityTexts)")
+        XCTAssertTrue(management.accessibilityTexts.contains { $0.contains("$1.95") && $0.contains("78K") }, "\(management.accessibilityTexts)")
         XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("36K") }, "\(management.texts)")
         XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("78K") }, "\(management.texts)")
 
