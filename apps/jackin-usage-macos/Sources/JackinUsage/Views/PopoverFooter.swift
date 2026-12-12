@@ -16,7 +16,7 @@ struct PopoverFooter: View {
     var body: some View {
         Group {
             if screen == .dashboard {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
                     footerIdentity
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
@@ -26,7 +26,6 @@ struct PopoverFooter: View {
                     }
                     optionsMenu
                 }
-                .padding(.horizontal, 4)
             } else if screen == .accounts, popover.accountsPage == .list {
                 connectAccountButton
                     .transition(.asymmetric(insertion: .opacity.animation(Motion.navigation), removal: .identity))
@@ -87,7 +86,7 @@ struct PopoverFooter: View {
                     .opacity(editing ? 1 : 0)
             }
             .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .frame(height: 26)
             .background(editing ? Color.accentColor : Theme.controlFill, in: Capsule())
             .contentShape(Capsule())
@@ -158,6 +157,7 @@ struct PopoverFooter: View {
             if !layout.displayGroups.isEmpty { nextUpdateButton }
         }
         .lineLimit(1)
+        .minimumScaleFactor(0.85)
         .font(.caption2)
         .foregroundStyle(.secondary)
     }
