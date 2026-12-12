@@ -157,11 +157,18 @@ enum JackinMapper {
                 thisMonth: stringMap(spend.thisMonth)
             )
         }
+        let history = entry.usage?.history?.ranges.map { ranges in
+            HistoryInput(
+                today: historyRange(ranges.today),
+                yesterday: historyRange(ranges.yesterday),
+                last30: historyRange(ranges.last30)
+            )
+        }
         return JackinDetailsInput(
             account: targetID,
             lines: entry.details ?? [],
             resets: resets,
-            history: nil,
+            history: history,
             periodSpend: periodSpend
         )
     }
@@ -318,21 +325,27 @@ enum JackinMapper {
                     limit: meter.limit,
                     format: meter.format,
                     resetsAt: meter.resetsAt,
-                    periodDurationMs: meter.periodMs
+                    periodDurationMs: meter.periodMs,
+                    isRolledOver: meter.rolledOver
                 )
                 return (descriptor, line)
             }
-            if let available = resource.available?.value ?? resource.used?.value {
-                let word = resource.unit ?? "count"
-                let val = MetricValue(number: available, kind: .count, englishLabel: word)
-                let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
-                let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
-                return (descriptor, .values(label: title, values: [val]))
+            if let rawValue = resource.available?.value ?? resource.used?.value ?? resource.remaining?.value ?? resource.value?.value {
+                return mapScalarValue(key: key, title: title, rawValue: rawValue, resource: resource, provider: provider)
             }
             return nil
 
         case "balance":
             return mapBalance(key: key, title: title, resource: resource, provider: provider)
+
+        case "amount":
+            let expiries = (resource.expiresAt ?? []).filter { $0 > 0 }.map { Date(timeIntervalSince1970: $0) }
+            if let rawAmount = resource.amount?.value ?? resource.value?.value ?? resource.remaining?.value {
+                return mapScalarValue(key: key, title: title, rawValue: rawAmount, resource: resource, provider: provider, expiries: expiries)
+            }
+            let text = resource.label ?? resource.detail ?? resource.state ?? "Amount"
+            let sample = WidgetData(title: title, kind: .count, used: 0)
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
 
         case "offer":
             let text = resource.label ?? resource.state ?? "Offer"
@@ -340,7 +353,7 @@ enum JackinMapper {
             return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
 
         default:
-            let text = resource.label ?? resource.state ?? resource.status ?? resource.kind
+            let text = resource.label ?? resource.detail ?? resource.state ?? resource.status ?? resource.kind
             let sample = WidgetData(title: title, kind: .count, used: 0)
             return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
         }
@@ -357,7 +370,14 @@ enum JackinMapper {
 
     private static func meterReading(for resource: WireResource, unit: String?) -> MappedMeter? {
         let resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
-        let periodMs: Int? = resource.windowSeconds.flatMap { $0 > 0 ? Int(($0 * 1000).rounded()) : nil }
+        let startsAt: Date? = resource.startsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        let periodMs: Int? = if let windowSeconds = resource.windowSeconds, windowSeconds > 0 {
+            Int((windowSeconds * 1000).rounded())
+        } else if let startsAt, let resetsAt, resetsAt > startsAt {
+            Int((resetsAt.timeIntervalSince(startsAt) * 1000).rounded())
+        } else {
+            nil
+        }
         let rolledOver = resource.rolledOver == true
 
         let format: ProgressFormat = if let code = unit.flatMap(currencyCode) {
@@ -368,25 +388,80 @@ enum JackinMapper {
             .count(suffix: unit ?? "count")
         }
 
+        if rolledOver {
+            let base = measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+            return MappedMeter(
+                used: 0,
+                limit: base?.limit ?? 100,
+                format: base?.format ?? .percent,
+                resetsAt: resetsAt,
+                periodMs: periodMs,
+                rolledOver: true
+            )
+        }
+        if resource.status == "exhausted" {
+            let base = measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+            return MappedMeter(
+                used: base?.limit ?? 100,
+                limit: base?.limit ?? 100,
+                format: base?.format ?? .percent,
+                resetsAt: resetsAt,
+                periodMs: periodMs,
+                rolledOver: false
+            )
+        }
+        return measuredMeter(for: resource, format: format, resetsAt: resetsAt, periodMs: periodMs)
+    }
+
+    private static func measuredMeter(
+        for resource: WireResource,
+        format: ProgressFormat,
+        resetsAt: Date?,
+        periodMs: Int?
+    ) -> MappedMeter? {
         if let boost = resource.boostPermille, boost != 1000, let remaining = resource.remainingPercent {
-            let used = rolledOver ? 0 : max(0, 100 - remaining)
-            return MappedMeter(used: used, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
+            return MappedMeter(used: max(0, 100 - remaining), limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         if let used = resource.used?.value, let limit = resource.limit?.value, used.isFinite, limit.isFinite, limit > 0 {
-            let clamped = resource.status == "exhausted" ? limit : (rolledOver ? 0 : used)
-            return MappedMeter(used: clamped, limit: limit, format: format, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
+            return MappedMeter(used: used, limit: limit, format: format, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         let pctUsed: Double? = resource.utilization.map { $0 * 100 }
             ?? resource.remainingPercent.map { 100 - $0 }
             ?? resource.remainingFraction.map { (1 - $0) * 100 }
         if let pctUsed, pctUsed.isFinite {
-            let clamped = resource.status == "exhausted" ? 100 : (rolledOver ? 0 : pctUsed)
-            return MappedMeter(used: clamped, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
-        }
-        if resource.status == "exhausted" {
-            return MappedMeter(used: 100, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
+            return MappedMeter(used: pctUsed, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         return nil
+    }
+
+    private static func mapScalarValue(
+        key: String,
+        title: String,
+        rawValue: Double,
+        resource: WireResource,
+        provider: Provider,
+        expiries: [Date] = []
+    ) -> (descriptor: WidgetDescriptor, line: MetricLine?) {
+        let exponent = max(0, resource.exponent ?? 0)
+        let divisor = pow(10.0, Double(exponent))
+        let scaled = divisor > 0 ? rawValue / divisor : rawValue
+        if let code = currencyCode(resource.currency ?? resource.unit ?? "") {
+            let sample = WidgetData(title: title, kind: .dollars, currencyCode: code, used: 0)
+            let descriptor = WidgetDescriptor(
+                provider: provider,
+                key: key,
+                metricLabel: title,
+                sample: sample,
+                limitResource: LimitResourceDescriptor(key, kind: .balance, unit: code.lowercased(), source: .value(kind: .dollars))
+            )
+            let value = MetricValue(number: scaled, kind: .dollars, englishLabel: nil, currencyCode: code)
+            return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+        }
+        let word = resource.unit ?? "count"
+        let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
+        let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
+        let value = MetricValue(number: scaled, kind: .count, englishLabel: word)
+        return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
     }
 
     private static func mapBalance(
@@ -427,26 +502,7 @@ enum JackinMapper {
         }
 
         if let available = resource.available?.value {
-            let exponent = max(0, resource.exponent ?? 0)
-            let divisor = pow(10.0, Double(exponent))
-            let scaled = divisor > 0 ? available / divisor : available
-            if let code = currencyCode(resource.currency ?? resource.unit ?? "") {
-                let sample = WidgetData(title: title, kind: .dollars, currencyCode: code, used: 0)
-                let descriptor = WidgetDescriptor(
-                    provider: provider,
-                    key: key,
-                    metricLabel: title,
-                    sample: sample,
-                    limitResource: LimitResourceDescriptor(key, kind: .balance, unit: code.lowercased(), source: .value(kind: .dollars))
-                )
-                let value = MetricValue(number: scaled, kind: .dollars, englishLabel: nil, currencyCode: code)
-                return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
-            }
-            let word = resource.unit ?? "credits"
-            let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
-            let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
-            let value = MetricValue(number: scaled, kind: .count, englishLabel: word)
-            return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+            return mapScalarValue(key: key, title: title, rawValue: available, resource: resource, provider: provider, expiries: expiries)
         }
         return nil
     }
@@ -546,6 +602,13 @@ enum JackinMapper {
         case "browser_capture": .browserCapture
         default: .unknown
         }
+    }
+
+    private static func historyRange(_ entry: WireHistory.RangeEntry?) -> HistoryRangeInput? {
+        guard let entry else { return nil }
+        let totals = (entry.totals ?? [:]).mapValues(\.value)
+        let byModel = (entry.byModel ?? [:]).mapValues { $0.mapValues(\.value) }
+        return HistoryRangeInput(observedDays: entry.observedDays, totals: totals, byModel: byModel)
     }
 
     private static func stringMap(_ map: [String: WireNumber]?) -> [String: String]? {

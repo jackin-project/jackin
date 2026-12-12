@@ -299,7 +299,7 @@ final class WidgetDataStore {
 
     private func resolve(_ line: MetricLine, descriptor: WidgetDescriptor) -> WidgetData {
         switch line {
-        case .progress(_, let used, let limit, let format, let resetsAt, let periodDurationMs):
+        case .progress(_, let used, let limit, let format, let resetsAt, let periodDurationMs, let isRolledOver):
             let normalizedUsed = format == .percent ? NumberParse.clampPercent(used) : used
             var result = WidgetData(
                 title: descriptor.sample.title,
@@ -311,6 +311,7 @@ final class WidgetDataStore {
                 periodDurationMs: periodDurationMs
             )
             result.startsOnFirstUse = descriptor.sample.startsOnFirstUse
+            result.isRolledOver = isRolledOver
             return result
         case .values(_, let values, let expiriesAt):
             return descriptor.sample.reading(values: values, expiriesAt: expiriesAt)

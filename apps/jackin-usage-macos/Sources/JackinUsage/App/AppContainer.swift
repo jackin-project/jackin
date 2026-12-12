@@ -179,7 +179,7 @@ final class AppContainer {
         let previous = dataStore.providersByID
         let unchanged = next.count == previous.count && next.allSatisfy { previous[$0.provider.id] === $0 }
         guard !unchanged || current != accounts else {
-            if let spendFirst { dataStore.spendFirst = spendFirst }
+            dataStore.spendFirst = spendFirst ?? .empty
             if let health { dataStore.accountHealth = health }
             return
         }
@@ -193,7 +193,7 @@ final class AppContainer {
             popover.customizeProviderID = nil
         }
         dataStore.apply(providers: next, registry: registry)
-        if let spendFirst { dataStore.spendFirst = spendFirst }
+        dataStore.spendFirst = spendFirst ?? .empty
         if let health { dataStore.accountHealth = health }
         for runtime in next where previous[runtime.provider.id] !== runtime {
             Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }

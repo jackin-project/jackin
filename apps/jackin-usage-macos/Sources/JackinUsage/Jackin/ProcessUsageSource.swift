@@ -12,7 +12,8 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     private var cachedConnection: ValidatedJackinConnection?
     private var cachedAt: ContinuousClock.Instant?
     private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
-    private var inFlight: (connection: ValidatedJackinConnection, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
+    private var nextFlightID: UInt64 = 0
+    private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
 
     init(
         trust: FileTrust = .current,
@@ -100,8 +101,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 stderr: String(decoding: result.stderr, as: UTF8.self)
             )
         }
+        let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
+        try validateSchema(probe.schema)
         let decoded = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: result.stdout)
-        try validateSchema(decoded.schema)
         return try JackinMapper.mapDetails(decoded, for: account)
     }
 
@@ -115,17 +117,30 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         using connection: ValidatedJackinConnection,
         force: Bool
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
-        if !force,
-           cachedConnection == connection,
-           let cachedOutcome,
-           let cachedAt,
-           clock.now - cachedAt < batchCacheWindow {
-            return cachedOutcome
-        }
-        if !force, let inFlight, inFlight.connection == connection {
-            return await inFlight.task.value
+        if force {
+            if let existing = inFlight, existing.connection == connection {
+                existing.task.cancel()
+                inFlight = nil
+            }
+            if cachedConnection == connection {
+                cachedConnection = nil
+                cachedAt = nil
+                cachedOutcome = nil
+            }
+        } else {
+            if let existing = inFlight, existing.connection == connection {
+                return await existing.task.value
+            }
+            if cachedConnection == connection,
+               let cachedOutcome,
+               let cachedAt,
+               clock.now - cachedAt < batchCacheWindow {
+                return cachedOutcome
+            }
         }
 
+        nextFlightID += 1
+        let flightID = nextFlightID
         let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
             switch await locator.locate(using: connection) {
             case .success(let located):
@@ -134,13 +149,14 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 return .failure(failure)
             }
         }
-        inFlight = (connection, task)
+        inFlight = (flightID, connection, task)
         let result = await task.value
+        guard inFlight?.id == flightID else {
+            return result
+        }
+        inFlight = nil
         if case .failure(let failure) = result {
             AppLog.error(.refresh, "jackin usage fetch failed: \(failure.message)")
-        }
-        if inFlight?.connection == connection {
-            inFlight = nil
         }
         cachedConnection = connection
         cachedAt = clock.now
@@ -163,8 +179,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 let msg = err.isEmpty ? String(localized: "jackin exited with code \(result.status).") : err
                 return .failure(JackinConnectionFailure(message: msg))
             }
+            let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
+            try validateSchema(probe.schema)
             let overview = try JSONDecoder().decode(JackinWireOverview.self, from: result.stdout)
-            try validateSchema(overview.schema)
             return .success(JackinMapper.mapOverview(overview))
         } catch let failure as JackinConnectionFailure {
             return .failure(failure)

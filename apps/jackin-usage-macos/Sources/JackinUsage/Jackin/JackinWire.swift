@@ -56,14 +56,9 @@ struct WireNumber: Decodable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let doubleValue = try? container.decode(Double.self) {
+        if let doubleValue = try? container.decode(Double.self), doubleValue.isFinite {
             value = doubleValue
             exact = nil
-            return
-        }
-        if let intValue = try? container.decode(Int64.self) {
-            value = Double(intValue)
-            exact = String(intValue)
             return
         }
         let text = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,6 +68,10 @@ struct WireNumber: Decodable, Equatable, Sendable {
         value = parsed
         exact = text
     }
+}
+
+struct WireSchemaProbe: Decodable, Sendable {
+    let schema: UInt32
 }
 
 struct WireTimestampList: Decodable, Sendable {
@@ -228,6 +227,24 @@ struct WireHistory: Decodable, Sendable {
         let days: [String: DayEntry]?
     }
 
+    struct RangeEntry: Decodable, Sendable {
+        let observedDays: Int?
+        let totals: [String: WireNumber]?
+        let byModel: [String: [String: WireNumber]]?
+
+        enum CodingKeys: String, CodingKey {
+            case observedDays
+            case totals
+            case byModel = "by_model"
+        }
+    }
+
+    struct Ranges: Decodable, Sendable {
+        let today: RangeEntry?
+        let yesterday: RangeEntry?
+        let last30: RangeEntry?
+    }
+
     struct DayEntry: Decodable, Sendable {
         let totals: [String: WireNumber]?
         let byModel: [String: [String: WireNumber]]?
@@ -239,6 +256,7 @@ struct WireHistory: Decodable, Sendable {
     }
 
     let counts: WindowCounts?
+    let ranges: Ranges?
 }
 
 struct WireActivity: Decodable, Sendable {
@@ -293,15 +311,20 @@ struct WireResource: Decodable, Sendable {
     let boostPermille: Int?
     let status: String?
     let rolledOver: Bool?
+    let startsAt: Double?
     let resetsAt: Double?
     let windowSeconds: Double?
     let available: WireNumber?
+    let amount: WireNumber?
+    let remaining: WireNumber?
+    let value: WireNumber?
     let usd: WireNumber?
     let exponent: Int?
     let currency: String?
     let expiresAt: [Double]?
     let label: String?
     let state: String?
+    let detail: String?
 
     enum CodingKeys: String, CodingKey {
         case kind
@@ -314,15 +337,20 @@ struct WireResource: Decodable, Sendable {
         case boostPermille = "boost_permille"
         case status
         case rolledOver = "rolled_over"
+        case startsAt = "starts_at"
         case resetsAt = "resets_at"
         case windowSeconds = "window_seconds"
         case available
+        case amount
+        case remaining
+        case value
         case usd
         case exponent
         case currency
         case expiresAt = "expires_at"
         case label
         case state
+        case detail
     }
 
     init(from decoder: Decoder) throws {
@@ -337,15 +365,20 @@ struct WireResource: Decodable, Sendable {
         boostPermille = try c.decodeIfPresent(Int.self, forKey: .boostPermille)
         status = try c.decodeIfPresent(String.self, forKey: .status)
         rolledOver = try c.decodeIfPresent(Bool.self, forKey: .rolledOver)
+        startsAt = try c.decodeIfPresent(Double.self, forKey: .startsAt)
         resetsAt = try c.decodeIfPresent(Double.self, forKey: .resetsAt)
         windowSeconds = try c.decodeIfPresent(Double.self, forKey: .windowSeconds)
         available = try c.decodeIfPresent(WireNumber.self, forKey: .available)
+        amount = try c.decodeIfPresent(WireNumber.self, forKey: .amount)
+        remaining = try c.decodeIfPresent(WireNumber.self, forKey: .remaining)
+        value = try c.decodeIfPresent(WireNumber.self, forKey: .value)
         usd = try c.decodeIfPresent(WireNumber.self, forKey: .usd)
         exponent = try c.decodeIfPresent(Int.self, forKey: .exponent)
         currency = try c.decodeIfPresent(String.self, forKey: .currency)
         expiresAt = try c.decodeIfPresent(WireTimestampList.self, forKey: .expiresAt)?.values
         label = try c.decodeIfPresent(String.self, forKey: .label)
         state = try c.decodeIfPresent(String.self, forKey: .state)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
     }
 }
 

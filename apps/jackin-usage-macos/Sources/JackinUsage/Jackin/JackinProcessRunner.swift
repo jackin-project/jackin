@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import os
 
@@ -64,129 +65,57 @@ struct JackinProcessRunner: Sendable {
         process.standardError = stderrPipe
         process.standardInput = FileHandle.nullDevice
 
-        final class CollectorState: @unchecked Sendable {
-            private let lock = OSAllocatedUnfairLock()
-            private var stdout = Data()
-            private var stderr = Data()
-            private var overflowed = false
-            private var finished = false
-            private var exitStatus: Int32 = 0
-            private var continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>?
-
-            func appendStdout(_ chunk: Data, cap: Int, onOverflow: () -> Void) {
-                let exceeded: Bool = lock.withLock {
-                    guard !overflowed else { return false }
-                    if stdout.count + chunk.count > cap {
-                        overflowed = true
-                        return true
-                    }
-                    stdout.append(chunk)
-                    return false
-                }
-                if exceeded { onOverflow() }
-            }
-
-            func appendStderr(_ chunk: Data, cap: Int) {
-                lock.withLock {
-                    guard stderr.count < cap else { return }
-                    let remaining = cap - stderr.count
-                    stderr.append(chunk.prefix(remaining))
-                }
-            }
-
-            func wait(_ continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>) {
-                let immediate: Result<JackinProcessResult, Error>? = lock.withLock {
-                    if finished {
-                        return overflowed
-                            ? .failure(JackinProcessError.outputLimitExceeded)
-                            : .success(JackinProcessResult(status: exitStatus, stdout: stdout, stderr: stderr))
-                    }
-                    self.continuation = continuation
-                    return nil
-                }
-                if let immediate { continuation.resume(returning: immediate) }
-            }
-
-            func finish(status: Int32) {
-                let (continuation, result): (CheckedContinuation<Result<JackinProcessResult, Error>, Never>?, Result<JackinProcessResult, Error>) = lock.withLock {
-                    guard !finished else {
-                        return (nil, .failure(JackinProcessError.outputLimitExceeded))
-                    }
-                    finished = true
-                    exitStatus = status
-                    let target = self.continuation
-                    self.continuation = nil
-                    if overflowed {
-                        return (target, .failure(JackinProcessError.outputLimitExceeded))
-                    }
-                    return (target, .success(JackinProcessResult(status: status, stdout: stdout, stderr: stderr)))
-                }
-                continuation?.resume(returning: result)
-            }
-
-            func fail(_ error: Error) {
-                let continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>? = lock.withLock {
-                    guard !finished else { return nil }
-                    finished = true
-                    let target = self.continuation
-                    self.continuation = nil
-                    return target
-                }
-                continuation?.resume(returning: .failure(error))
-            }
-        }
-
         let state = CollectorState()
         let maxOut = maxOutputBytes
         let maxErr = maxStderrBytes
+        let ioGroup = DispatchGroup()
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
-            state.appendStdout(chunk, cap: maxOut) {
-                process.terminate()
-            }
-        }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
-            state.appendStderr(chunk, cap: maxErr)
-        }
+        let readOutHandle = stdoutPipe.fileHandleForReading
+        let readErrHandle = stderrPipe.fileHandleForReading
+        let outFD = readOutHandle.fileDescriptor
+        let errFD = readErrHandle.fileDescriptor
 
         process.terminationHandler = { terminated in
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
-            let tailOut = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
-            if !tailOut.isEmpty {
-                state.appendStdout(tailOut, cap: maxOut) {}
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = ioGroup.wait(timeout: .now() + .milliseconds(250))
+                state.finish(status: terminated.terminationStatus)
             }
-            let tailErr = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-            if !tailErr.isEmpty {
-                state.appendStderr(tailErr, cap: maxErr)
-            }
-            state.finish(status: terminated.terminationStatus)
         }
 
         do {
             try process.run()
         } catch {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
             throw JackinProcessError.launchFailed(error.localizedDescription)
+        }
+
+        ioGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            withExtendedLifetime(readOutHandle) {
+                Self.drainPipe(fd: outFD) { chunk in
+                    state.appendStdout(chunk, cap: maxOut) {
+                        Self.terminateAndEscalate(process)
+                    }
+                }
+            }
+            ioGroup.leave()
+        }
+
+        ioGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            withExtendedLifetime(readErrHandle) {
+                Self.drainPipe(fd: errFD) { chunk in
+                    state.appendStderr(chunk, cap: maxErr)
+                }
+            }
+            ioGroup.leave()
         }
 
         let timeoutTask = Task {
             try await Task.sleep(for: timeout)
-            if process.isRunning {
-                process.terminate()
-                state.fail(JackinProcessError.timedOut)
-            }
+            guard !Task.isCancelled else { return }
+            state.fail(JackinProcessError.timedOut)
+            Self.terminateAndEscalate(process)
         }
 
         let outcome = await withTaskCancellationHandler {
@@ -194,12 +123,116 @@ struct JackinProcessRunner: Sendable {
                 state.wait(continuation)
             }
         } onCancel: {
-            if process.isRunning {
-                process.terminate()
-            }
             state.fail(CancellationError())
+            Self.terminateAndEscalate(process)
         }
         timeoutTask.cancel()
         return try outcome.get()
+    }
+
+    private static func drainPipe(fd: Int32, onChunk: (Data) -> Bool) {
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                let keepReading = onChunk(Data(buffer[0..<count]))
+                if !keepReading { break }
+            } else if count == 0 {
+                break
+            } else if errno != EINTR {
+                break
+            }
+        }
+    }
+
+    private static func terminateAndEscalate(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        guard pid > 0 else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(250)) {
+            if process.isRunning {
+                Darwin.kill(pid, SIGKILL)
+            }
+        }
+    }
+}
+
+private final class CollectorState: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private var stdout = Data()
+    private var stderr = Data()
+    private var overflowed = false
+    private var finished = false
+    private var failure: Error?
+    private var exitStatus: Int32 = 0
+    private var continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>?
+
+    func appendStdout(_ chunk: Data, cap: Int, onOverflow: () -> Void) -> Bool {
+        let result: (exceeded: Bool, keepReading: Bool) = lock.withLock {
+            guard !overflowed, !finished else { return (false, false) }
+            if stdout.count + chunk.count > cap {
+                overflowed = true
+                return (true, false)
+            }
+            stdout.append(chunk)
+            return (false, true)
+        }
+        if result.exceeded { onOverflow() }
+        return result.keepReading
+    }
+
+    func appendStderr(_ chunk: Data, cap: Int) -> Bool {
+        lock.withLock {
+            guard !finished, stderr.count < cap else { return false }
+            let remaining = cap - stderr.count
+            stderr.append(chunk.prefix(remaining))
+            return true
+        }
+    }
+
+    func wait(_ continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>) {
+        let immediate: Result<JackinProcessResult, Error>? = lock.withLock {
+            if finished {
+                return terminalResultLocked()
+            }
+            self.continuation = continuation
+            return nil
+        }
+        if let immediate { continuation.resume(returning: immediate) }
+    }
+
+    func finish(status: Int32) {
+        let pair: (CheckedContinuation<Result<JackinProcessResult, Error>, Never>?, Result<JackinProcessResult, Error>)? = lock.withLock {
+            guard !finished else { return nil }
+            finished = true
+            exitStatus = status
+            let target = self.continuation
+            self.continuation = nil
+            return (target, terminalResultLocked())
+        }
+        pair?.0?.resume(returning: pair!.1)
+    }
+
+    func fail(_ error: Error) {
+        let continuation: CheckedContinuation<Result<JackinProcessResult, Error>, Never>? = lock.withLock {
+            guard !finished else { return nil }
+            finished = true
+            failure = error
+            let target = self.continuation
+            self.continuation = nil
+            return target
+        }
+        continuation?.resume(returning: .failure(error))
+    }
+
+    private func terminalResultLocked() -> Result<JackinProcessResult, Error> {
+        if let failure {
+            return .failure(failure)
+        }
+        if overflowed {
+            return .failure(JackinProcessError.outputLimitExceeded)
+        }
+        return .success(JackinProcessResult(status: exitStatus, stdout: stdout, stderr: stderr))
     }
 }

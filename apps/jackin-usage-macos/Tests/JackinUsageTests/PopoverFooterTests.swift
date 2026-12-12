@@ -33,4 +33,37 @@ final class PopoverFooterTests: QuietWindowTestCase {
         XCTAssertGreaterThanOrEqual(version.minY, nextUpdate.maxY - 1, "the version is the first line, above the countdown")
         XCTAssertEqual(version.minX, nextUpdate.minX, accuracy: 1, "both lines start at the same edge")
     }
+
+    func testAllUsageFooterFitsDevVersionWithCommitHashBesideCustomize() async throws {
+        useAccessibilityTree()
+        let defaults = isolatedDefaults()
+        let container = await containerWith(accounts: [Account(kind: .claude, label: "Personal")], defaults: defaults)
+        container.popover.dashboardTab = .allUsage
+        let footer = PopoverFooter(screen: .dashboard)
+            .frame(width: PanelMetrics.width)
+            .jackinUsageEnvironment(container)
+        let (window, host) = show(footer)
+        defer { window.close() }
+        let targetText = "Jackin Usage 0.1.0-dev (50a6115a)"
+        let label = NSAttributedString(string: targetText, attributes: [.font: NSFont.systemFont(ofSize: 10)])
+        func frame(_ match: (NSObject) -> Bool) -> NSRect? {
+            accessibilityNodes(in: host).first(where: match)
+                .flatMap { ($0.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue }
+        }
+        try await waitUntil {
+            frame {
+                let text = $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+                return text == "Jackin Usage \(AppInfo.version)"
+            } != nil && frame { ($0.value(forKey: "accessibilityLabel") as? String) == "Customize Menu Bar" } != nil
+        }
+        let versionFrame = try XCTUnwrap(frame {
+            let text = $0.value(forKey: "accessibilityValue") as? String ?? $0.value(forKey: "accessibilityLabel") as? String
+            return text == "Jackin Usage \(AppInfo.version)"
+        })
+        let customizeFrame = try XCTUnwrap(frame {
+            ($0.value(forKey: "accessibilityLabel") as? String) == "Customize Menu Bar"
+        })
+        let availableWidth = customizeFrame.minX - versionFrame.minX - 6
+        XCTAssertGreaterThanOrEqual(availableWidth, floor(label.size().width * 0.85))
+    }
 }

@@ -325,7 +325,7 @@ final class JackinAdapterTests: XCTestCase {
         }
         XCTAssertTrue(creditValues.contains { $0.kind == .dollars && $0.number == 190.4 })
         let weeklyLine = try XCTUnwrap(codexSnap.line(label: "Weekly"))
-        guard case .progress(_, let used, let limit, _, let resetsAt, let periodMs) = weeklyLine else {
+        guard case .progress(_, let used, let limit, _, let resetsAt, let periodMs, _) = weeklyLine else {
             return XCTFail("Expected Weekly progress")
         }
         XCTAssertEqual(used, 18)
@@ -338,7 +338,7 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertTrue(agDescriptors.contains { $0.key == "gemini-5h" && $0.title == "Gemini 5h" && $0.sample.startsOnFirstUse })
         XCTAssertTrue(agDescriptors.contains { $0.key == "3p-5h" && $0.title == "Other 5h" && $0.sample.startsOnFirstUse })
         let agSnap = try XCTUnwrap(mapped.snapshot(for: antigravity).get())
-        if case .progress(_, let gUsed, _, _, let gReset, _)? = agSnap.line(label: "Gemini 5h") {
+        if case .progress(_, let gUsed, _, _, let gReset, _, _)? = agSnap.line(label: "Gemini 5h") {
             XCTAssertEqual(gUsed, 10, accuracy: 0.001)
             XCTAssertNil(gReset)
         } else {
@@ -374,4 +374,146 @@ final class JackinAdapterTests: XCTestCase {
             XCTFail("Expected unknown resource kind to degrade safely to badge")
         }
     }
+
+    func testMapsAmountHistoryRangesRolledOverStartsAtUnboundedCurrencyAndDistinctOtherFamilies() async throws {
+        let json = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "kimi", "name": "Kimi", "status": "connected", "account_count": 1 },
+            { "id": "claude", "name": "Claude", "status": "connected", "account_count": 1 },
+            { "id": "mystery-ai", "name": "Mystery AI", "status": "connected", "account_count": 1 },
+            { "id": "beta-ai", "name": "Beta AI", "status": "connected", "account_count": 1 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "20000001-0000-4000-8000-000000000001", "provider": "kimi", "label": "default" },
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797041000,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "resources": {
+                  "session": { "kind": "consumption", "unit": "percent", "used": 80, "limit": 100, "rolled_over": true, "starts_at": 1797040000, "resets_at": 1797058000 },
+                  "monthlyChargeUsed": { "kind": "amount", "unit": "minor_currency", "exponent": 2, "currency": "usd", "amount": 1250 }
+                }
+              }
+            },
+            {
+              "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "claude", "label": "unbounded@example.com" },
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797041000,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "resources": {
+                  "extraUsage": { "kind": "consumption", "unit": "usd", "used": 12.5 }
+                }
+              }
+            },
+            {
+              "account": { "id": "20000003-0000-4000-8000-000000000003", "provider": "mystery-ai", "label": "One" },
+              "outcome": { "state": "ok" },
+              "usage": { "resources": {} }
+            },
+            {
+              "account": { "id": "20000004-0000-4000-8000-000000000004", "provider": "beta-ai", "label": "Two" },
+              "outcome": { "state": "ok" },
+              "usage": { "resources": {} }
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        let mapped = JackinMapper.mapOverview(overview)
+
+        let kimi = try XCTUnwrap(mapped.accounts.first { $0.kind == .kimi })
+        let kimiSnap = try XCTUnwrap(mapped.snapshot(for: kimi).get())
+        if case .values(_, let amountValues, _)? = kimiSnap.line(label: "Monthly charge used") {
+            XCTAssertEqual(amountValues.first?.kind, .dollars)
+            XCTAssertEqual(amountValues.first?.currencyCode, "USD")
+            XCTAssertEqual(amountValues.first?.number ?? 0, 12.5, accuracy: 0.001)
+        } else {
+            XCTFail("Expected amount resource to map as dollars")
+        }
+        if case .progress(_, let used, _, _, _, let periodMs, let rolledOver)? = kimiSnap.line(label: "Session") {
+            XCTAssertEqual(used, 0)
+            XCTAssertEqual(periodMs, 18_000_000)
+            XCTAssertTrue(rolledOver)
+        } else {
+            XCTFail("Expected rolled-over Session progress with derived periodMs")
+        }
+
+        let kimiDescriptors = mapped.descriptors(for: kimi)
+        let runtime = await MainActor.run {
+            SourceRuntime(account: kimi, descriptors: kimiDescriptors, source: StaticSnapshotUsageSource(snapshot: kimiSnap)) { .success(.automatic) }
+        }
+        let registry = await MainActor.run { WidgetRegistry.from([runtime]) }
+        let defaults = UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!
+        let providerID = kimi.provider.id
+        let store = await MainActor.run {
+            WidgetDataStore(registry: registry, providers: [runtime], defaults: defaults)
+        }
+        await store.refresh(providerID: providerID, force: true)
+        let sessionDescriptor = try XCTUnwrap(kimiDescriptors.first { $0.key == "session" })
+        let storedData = await MainActor.run { store.concealed.data(for: sessionDescriptor) }
+        XCTAssertTrue(storedData.isRolledOver)
+
+        let claude = try XCTUnwrap(mapped.accounts.first { $0.kind == .claude })
+        let claudeSnap = try XCTUnwrap(mapped.snapshot(for: claude).get())
+        if case .values(_, let extraValues, _)? = claudeSnap.line(label: "Extra usage spent") {
+            XCTAssertEqual(extraValues.first?.kind, .dollars)
+            XCTAssertEqual(extraValues.first?.currencyCode, "USD")
+            XCTAssertEqual(extraValues.first?.number ?? 0, 12.5, accuracy: 0.001)
+        } else {
+            XCTFail("Expected unbounded currency consumption to map as dollars")
+        }
+
+        let mystery = try XCTUnwrap(mapped.accounts.first { $0.label == "One" })
+        let beta = try XCTUnwrap(mapped.accounts.first { $0.label == "Two" })
+        let families = DashboardFamily.make(
+            groups: [
+                ProviderMetrics(provider: mystery.provider, metrics: mapped.descriptors(for: mystery)),
+                ProviderMetrics(provider: beta.provider, metrics: mapped.descriptors(for: beta)),
+            ],
+            line: { DashboardLine(descriptor: $0, data: $0.sample) }
+        )
+        XCTAssertEqual(families.count, 2)
+        XCTAssertEqual(families.map(\.provider.displayName), ["Mystery AI", "Beta AI"])
+
+        let detailsJSON = """
+        {
+          "schema": 3,
+          "accounts": [
+            {
+              "account": { "id": "20000001-0000-4000-8000-000000000001", "provider": "kimi", "label": "default" },
+              "usage": {
+                "history": {
+                  "ranges": {
+                    "today": { "observedDays": 1, "totals": { "tokens": 1200, "turns": 3 }, "by_model": { "kimi-k2": { "tokens": 1200, "turns": 3 } } },
+                    "yesterday": { "observedDays": 1, "totals": { "tokens": 800, "turns": 2 } },
+                    "last30": { "observedDays": 14, "totals": { "tokens": 50000 } }
+                  }
+                }
+              }
+            }
+          ]
+        }
+        """
+        let detailsDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(detailsJSON.utf8))
+        let detailsInput = try JackinMapper.mapDetails(detailsDoc, for: kimi.id)
+        XCTAssertEqual(detailsInput.history?.today?.observedDays, 1)
+        XCTAssertEqual(detailsInput.history?.today?.totals["tokens"], 1200)
+        XCTAssertEqual(detailsInput.history?.today?.byModel["kimi-k2"]?["turns"], 3)
+        XCTAssertEqual(detailsInput.history?.last30?.totals["tokens"], 50_000)
+    }
+}
+
+private struct StaticSnapshotUsageSource: UsageSource {
+    let snapshot: ProviderSnapshot
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { [] }
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> { .success(snapshot) }
 }

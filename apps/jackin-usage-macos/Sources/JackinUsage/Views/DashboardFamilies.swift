@@ -78,7 +78,7 @@ extension DashboardFamily {
                     missing.hasData = false
                     return DashboardLine(descriptor: reading.descriptor, data: missing)
                 })
-            let familyID = group.provider.kind.rawValue
+            let familyID = group.provider.kind == .other ? "other:\(group.provider.displayName)" : group.provider.kind.rawValue
             if group.unifiesAccounts { unifiedOrders[familyID] = group.unifiedOrder }
             if let index = families.firstIndex(where: { $0.id == familyID }) {
                 families[index].accounts.append(account)

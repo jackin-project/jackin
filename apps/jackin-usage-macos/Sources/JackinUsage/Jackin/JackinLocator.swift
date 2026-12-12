@@ -9,19 +9,64 @@ struct LocatedJackin: Equatable, Sendable {
     let environment: [String: String]
 }
 
-struct JackinLocator: Sendable {
+struct LoginShellProbe: Equatable, Sendable {
+    let binaryPath: String?
+    let xdgConfigHome: String?
+    let xdgCacheHome: String?
+}
+
+actor JackinLocator {
+    private static let unsupportedShells: Set<String> = ["csh", "tcsh"]
+    private static let endMarker = "jackin_probe=end"
+
     let trust: FileTrust
     let runner: JackinProcessRunner
+    private var cachedProbe: [String: LoginShellProbe] = [:]
 
     init(trust: FileTrust = .current, runner: JackinProcessRunner = JackinProcessRunner()) {
         self.trust = trust
         self.runner = runner
     }
 
+    static func parseLoginProbe(_ stdout: String) -> LoginShellProbe? {
+        var binaryPath: String?
+        var xdgConfig: String?
+        var xdgCache: String?
+        var complete = false
+
+        for rawLine in stdout.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            if line == endMarker {
+                complete = true
+            } else if let value = line.stripPrefix("xdg_config=") {
+                if let valid = absolutePath(value) { xdgConfig = valid }
+            } else if let value = line.stripPrefix("xdg_cache=") {
+                if let valid = absolutePath(value) { xdgCache = valid }
+            } else if let value = line.stripPrefix("jackin_path=") {
+                if binaryPath == nil, let valid = absolutePath(value),
+                   URL(fileURLWithPath: valid).lastPathComponent == "jackin" {
+                    binaryPath = valid
+                }
+            }
+        }
+        guard complete else { return nil }
+        return LoginShellProbe(binaryPath: binaryPath, xdgConfigHome: xdgConfig, xdgCacheHome: xdgCache)
+    }
+
     func locate(using connection: ValidatedJackinConnection) async -> Result<LocatedJackin, JackinConnectionFailure> {
         var env = ProcessInfo.processInfo.environment
         if let configDir = connection.configDirectory {
             env["XDG_CONFIG_HOME"] = configDir
+        }
+
+        let needsXDGConfig = connection.configDirectory == nil && isUnset(env["XDG_CONFIG_HOME"])
+        let needsXDGCache = isUnset(env["XDG_CACHE_HOME"])
+        var probeResult: LoginShellProbe?
+        if needsXDGConfig || needsXDGCache {
+            probeResult = await probeLoginShell(in: env)
+            if let probeResult {
+                env = Self.merging(probe: probeResult, into: env, connection: connection)
+            }
         }
 
         if let overridePath = connection.binaryPath {
@@ -44,16 +89,29 @@ struct JackinLocator: Sendable {
             }
         }
 
-        if let shellResult = await probeLoginShell(in: env) {
-            env = Self.merging(shellEnv: shellResult.env, into: env, connection: connection)
-            if let path = shellResult.path,
-               let trusted = try? ValidatedJackinConnection.binaryPath(path, trust: trust),
-               let version = try? await probeVersion(at: trusted, environment: env) {
-                return .success(LocatedJackin(executablePath: trusted, version: version, environment: env))
+        if probeResult == nil {
+            probeResult = await probeLoginShell(in: env)
+            if let probeResult {
+                env = Self.merging(probe: probeResult, into: env, connection: connection)
             }
+        }
+        if let path = probeResult?.binaryPath,
+           let trusted = try? ValidatedJackinConnection.binaryPath(path, trust: trust),
+           let version = try? await probeVersion(at: trusted, environment: env) {
+            return .success(LocatedJackin(executablePath: trusted, version: version, environment: env))
         }
 
         return .failure(JackinConnectionFailure(message: String(localized: "jackin binary not found.")))
+    }
+
+    private static func absolutePath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return nil }
+        return trimmed
+    }
+
+    private func isUnset(_ value: String?) -> Bool {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
     }
 
     private static func searchDirectories(in env: [String: String]) -> [String] {
@@ -72,15 +130,18 @@ struct JackinLocator: Sendable {
     }
 
     private static func merging(
-        shellEnv: (xdgConfig: String?, xdgCache: String?),
+        probe: LoginShellProbe,
         into base: [String: String],
         connection: ValidatedJackinConnection
     ) -> [String: String] {
         var updated = base
-        if connection.configDirectory == nil, let cfg = shellEnv.xdgConfig, !cfg.isEmpty {
+        if connection.configDirectory == nil,
+           updated["XDG_CONFIG_HOME"]?.isEmpty ?? true,
+           let cfg = probe.xdgConfigHome {
             updated["XDG_CONFIG_HOME"] = cfg
         }
-        if updated["XDG_CACHE_HOME"] == nil, let cache = shellEnv.xdgCache, !cache.isEmpty {
+        if updated["XDG_CACHE_HOME"]?.isEmpty ?? true,
+           let cache = probe.xdgCacheHome {
             updated["XDG_CACHE_HOME"] = cache
         }
         return updated
@@ -106,14 +167,19 @@ struct JackinLocator: Sendable {
         }
     }
 
-    private func probeLoginShell(
-        in env: [String: String]
-    ) async -> (path: String?, env: (xdgConfig: String?, xdgCache: String?))? {
+    private func probeLoginShell(in env: [String: String]) async -> LoginShellProbe? {
         guard let shell = env["SHELL"], shell.hasPrefix("/"),
               FileManager.default.isExecutableFile(atPath: shell) else {
             return nil
         }
-        let script = "command -v jackin || true; printf '\\n%s\\n%s\\n' \"${XDG_CONFIG_HOME:-}\" \"${XDG_CACHE_HOME:-}\""
+        let shellName = URL(fileURLWithPath: shell).lastPathComponent
+        guard !Self.unsupportedShells.contains(shellName) else {
+            return nil
+        }
+        if let cached = cachedProbe[shell] {
+            return cached
+        }
+        let script = #"echo "jackin_path=$(command -v jackin 2>/dev/null || true)"; echo "xdg_config=${XDG_CONFIG_HOME:-}"; echo "xdg_cache=${XDG_CACHE_HOME:-}"; echo jackin_probe=end"#
         guard let output = try? await runner.run(
             executable: shell,
             arguments: ["-lc", script],
@@ -123,12 +189,15 @@ struct JackinLocator: Sendable {
             return nil
         }
         let text = String(decoding: output.stdout, as: UTF8.self)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map {
-            String($0).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let binaryPath = lines.first.flatMap { $0.hasPrefix("/") ? $0 : nil }
-        let xdgConfig = lines.count > 1 && !lines[1].isEmpty ? lines[1] : nil
-        let xdgCache = lines.count > 2 && !lines[2].isEmpty ? lines[2] : nil
-        return (binaryPath, (xdgConfig, xdgCache))
+        guard let parsed = Self.parseLoginProbe(text) else { return nil }
+        cachedProbe[shell] = parsed
+        return parsed
+    }
+}
+
+private extension String {
+    func stripPrefix(_ prefix: String) -> String? {
+        guard hasPrefix(prefix) else { return nil }
+        return String(dropFirst(prefix.count))
     }
 }

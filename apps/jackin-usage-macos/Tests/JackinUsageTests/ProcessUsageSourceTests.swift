@@ -89,7 +89,7 @@ final class ProcessUsageSourceTests: XCTestCase {
           echo "jackin 0.2.0"
           exit 0
         fi
-        echo '{"schema":99,"generated_at":1797041087,"providers":[],"accounts":[],"spend_priority":[]}'
+        echo '{"schema":99,"accounts":{"unexpected":"shape"}}'
         exit 0
         """, in: dir, name: "jackin-schema")
 
@@ -113,5 +113,56 @@ final class ProcessUsageSourceTests: XCTestCase {
         } catch {
             XCTAssertFalse(error.localizedDescription.isEmpty)
         }
+    }
+
+    func testTimeoutCancelInheritedFDAndLoginProbe() async throws {
+        let dir = try makeScriptDirectory()
+        let sleeper = try writeExecutable("""
+        #!/bin/sh
+        sleep 10
+        """, in: dir, name: "jackin-sleep")
+        let runner = JackinProcessRunner()
+
+        do {
+            _ = try await runner.run(executable: sleeper.path, arguments: [], environment: [:], timeout: .milliseconds(80))
+            XCTFail("Expected timeout error")
+        } catch let error as JackinProcessError {
+            guard case .timedOut = error else { return XCTFail("Expected timedOut, got \(error)") }
+        }
+
+        let cancelledTask = Task {
+            try await runner.run(executable: sleeper.path, arguments: [], environment: [:], timeout: .seconds(5))
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        }
+
+        let inherited = try writeExecutable("""
+        #!/bin/sh
+        (sleep 2) &
+        echo "done"
+        exit 0
+        """, in: dir, name: "jackin-fd")
+        let started = ContinuousClock.now
+        let fdResult = try await runner.run(executable: inherited.path, arguments: [], environment: [:], timeout: .seconds(5))
+        XCTAssertEqual(fdResult.status, 0)
+        XCTAssertEqual(String(decoding: fdResult.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "done")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+
+        let noisyProbe = """
+        welcome banner line
+        jackin_path=/usr/local/bin/jackin
+        xdg_config=/Users/example/.config
+        xdg_cache=relative/cache
+        jackin_probe=end
+        """
+        let parsed = JackinLocator.parseLoginProbe(noisyProbe)
+        XCTAssertEqual(parsed?.binaryPath, "/usr/local/bin/jackin")
+        XCTAssertEqual(parsed?.xdgConfigHome, "/Users/example/.config")
+        XCTAssertNil(parsed?.xdgCacheHome)
+        XCTAssertNil(JackinLocator.parseLoginProbe("jackin_path=/usr/local/bin/jackin\n"))
     }
 }
