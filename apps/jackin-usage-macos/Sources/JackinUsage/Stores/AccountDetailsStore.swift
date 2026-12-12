@@ -60,6 +60,10 @@ final class AccountDetailsStore {
         details(for: account)?.lines.map(usage.scrub) ?? []
     }
 
+    func notice(for account: UUID, in usage: ConcealedUsage) -> String? {
+        details(for: account)?.notice.map(usage.scrub)
+    }
+
     func extraUsageCap(for account: UUID, in usage: ConcealedUsage) -> String? {
         details(for: account)?.extraUsageCap.map(usage.scrub)
     }

@@ -187,14 +187,7 @@ fn enrich(usage: &mut Value, data: &Value) {
     };
     root.extend(fields(
         data,
-        &[
-            "project",
-            "region",
-            "authMethod",
-            "key_type",
-            "notice",
-            "label",
-        ],
+        &["project", "region", "authMethod", "key_type", "label"],
         Value::is_string,
     ));
     root.extend(fields(
@@ -301,9 +294,8 @@ pub fn details_account(
     failure: Option<&RefreshFailure>,
     now: Timestamp,
 ) -> AccountExport {
-    let outcome = LastOutcome::from_stored(
+    let outcome = LastOutcome::from_failure(
         failure,
-        row.2.as_ref(),
         settings
             .conceal_names
             .then_some(crate::dashboard::CONCEALED_FAILURE),

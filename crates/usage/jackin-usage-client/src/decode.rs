@@ -113,9 +113,14 @@ fn account(wire: wire::Account) -> Decoded<Account> {
     } else {
         display_label(&wire.account.label)
     };
-    let usage = wire
-        .usage
-        .map(|usage| usage_of(usage.plan, usage.extra_usage_cap, usage.resources));
+    let usage = wire.usage.map(|usage| {
+        usage_of(
+            usage.plan,
+            usage.notice,
+            usage.extra_usage_cap,
+            usage.resources,
+        )
+    });
     Ok(Account {
         id: AccountId::new(wire.account.id),
         provider: ProviderId::parse(&wire.account.provider)?,
@@ -160,13 +165,22 @@ fn extra_usage_cap_of(cap: wire::ExtraUsageCap) -> ExtraUsageCap {
     }
 }
 
+fn trimmed_non_empty(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
 fn usage_of(
     plan: Option<String>,
+    notice: Option<String>,
     extra_usage_cap: Option<wire::ExtraUsageCap>,
     resources: BTreeMap<String, wire::Reading>,
 ) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
         plan,
+        notice: trimmed_non_empty(notice),
         extra_usage_cap: extra_usage_cap.map(extra_usage_cap_of),
         resources: resources
             .into_iter()
@@ -387,7 +401,7 @@ fn details(wire: wire::Account) -> Decoded<AccountDetails> {
             .collect::<Decoded<_>>()?,
         history: history_of.map(history).transpose()?,
         period_spend: period.map(period_spend).transpose()?,
-        notice,
+        notice: trimmed_non_empty(notice),
         extra_usage_cap: cap.map(extra_usage_cap_of),
         activity: act.map(activity).transpose()?,
         key_type: key_type.as_deref().map(KeyType::from_wire),

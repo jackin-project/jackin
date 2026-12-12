@@ -56,9 +56,16 @@ struct WidgetGroupedListView: View {
         let usage = dataStore.concealed
         let notice = first(usage.notice(for:))
         let staleness = first(usage.stalenessHint(for:))
+        let now = Date()
+        let isProblem = ids.contains { id in
+            guard let health = usage.health(for: id) else { return false }
+            if case .failed = health.outcome { return true }
+            return AccountAttention.make(health, now: now)?.countsAsAttention == true
+        }
         return AccountStatus(
             refreshing: ids.contains(where: dataStore.refreshingProviderIDs.contains),
             notice: notice?.text,
+            isInformational: notice != nil && !isProblem,
             staleness: staleness?.text,
             acquisition: ids.lazy.compactMap { usage.health(for: $0)?.acquisition }.first,
             onFix: { popover.openAccounts(notice?.id ?? staleness?.id ?? ids[0]) }
@@ -92,6 +99,13 @@ struct WidgetGroupedListView: View {
 
             if editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty {
                 Text("No readings yet.").foregroundStyle(.secondary)
+            } else if !editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty,
+                      accountStatus.isInformational, let notice = accountStatus.notice {
+                Text(notice)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
             }
             DashboardLineStack(account: account) { line in
                 if editingMenuBar {

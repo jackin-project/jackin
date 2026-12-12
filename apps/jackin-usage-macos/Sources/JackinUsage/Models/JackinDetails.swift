@@ -38,6 +38,7 @@ struct JackinDetailsInput: Equatable, Sendable {
     var resets: [ResetGrantInput]
     var history: HistoryInput?
     var periodSpend: PeriodSpendInput?
+    var notice: String? = nil
     var extraUsageCap: ExtraUsageCapInput? = nil
 }
 
@@ -53,6 +54,7 @@ struct JackinDetails: Equatable, Sendable {
     let lines: [String]
     let resets: [ResetGrantRow]
     let history: UsageHistory?
+    let notice: String?
     let extraUsageCap: String?
 
     static func make(_ input: JackinDetailsInput, now: Date, calendar: Calendar = .current) -> JackinDetails {
@@ -61,6 +63,7 @@ struct JackinDetails: Equatable, Sendable {
             lines: input.lines,
             resets: ResetGrantRow.rows(from: input.resets, now: now),
             history: JackinHistoryMapper.history(ranges: input.history, periodSpend: input.periodSpend, asOf: now, calendar: calendar),
+            notice: input.notice?.trimmedNonEmpty,
             extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) }
         )
     }
