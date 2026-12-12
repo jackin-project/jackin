@@ -3,8 +3,17 @@
 
 import Foundation
 
+struct UsageSourceRefresh: Equatable, Sendable {
+    let hasAccounts: Bool
+    let hasUsage: Bool
+    let summary: JackinRefreshSummary?
+    let failure: JackinConnectionFailure?
+}
+
 protocol UsageSource: Sendable {
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh?
+    func cancelRefresh() async
+    func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]?
     func accounts(using connection: ValidatedJackinConnection) async -> [Account]
     func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor]
     func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure>
@@ -14,10 +23,13 @@ protocol UsageSource: Sendable {
 }
 
 extension UsageSource {
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
         _ = connection
         _ = force
+        return nil
     }
+    func cancelRefresh() async {}
+    func latestSnapshots(using _: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? { nil }
     func snapshot(for account: Account, using connection: ValidatedJackinConnection, force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
         _ = force
         return await snapshot(for: account, using: connection)

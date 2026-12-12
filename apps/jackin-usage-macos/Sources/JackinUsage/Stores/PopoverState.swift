@@ -79,6 +79,7 @@ final class PopoverState {
     var popoverShown = false
 
     let shareNotice = TransientNotice(timeout: .seconds(2.5))
+    let upToDateNotice = TransientNotice(timeout: .seconds(2.5))
     @ObservationIgnored var terminalRunner: any TerminalActionRunning = UnavailableTerminalRunner()
 
     @discardableResult
@@ -124,5 +125,6 @@ final class PopoverState {
         if screen != .dashboard { screen = .dashboard }
         settingsTab = .general
         shareNotice.clear()
+        upToDateNotice.clear()
     }
 }

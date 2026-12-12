@@ -3,13 +3,28 @@
 
 import Foundation
 
+struct JackinRefreshSummary: Equatable, Sendable {
+    let total: Int
+    let refreshed: Int
+    let skipped: Int
+    let failed: Int
+    let hubsFailed: Int
+
+    var isAlreadyUpToDate: Bool {
+        total > 0 && refreshed == 0 && failed == 0 && hubsFailed == 0
+    }
+}
+
 struct JackinMappedOverview: Sendable {
     let generatedAt: Date
+    let hasUsage: Bool
     let accounts: [Account]
     let descriptorsByCardID: [String: [WidgetDescriptor]]
     let snapshotsByCardID: [String: Result<ProviderSnapshot, RefreshFailure>]
     let healthByCardID: [String: AccountHealth]
     let spendFirst: SpendFirst
+    let summary: JackinRefreshSummary?
+    let providerNames: [String: String]
 
     func descriptors(for account: Account) -> [WidgetDescriptor] {
         descriptorsByCardID[account.cardID] ?? []
@@ -61,12 +76,16 @@ enum JackinMapper {
         "opencode:session",
     ]
 
-    static func mapOverview(_ overview: JackinWireOverview) -> JackinMappedOverview {
-        let providerNames = Dictionary(
-            overview.providers.map { ($0.id, $0.name) },
-            uniquingKeysWith: { first, _ in first }
-        )
+    static func mapOverview(
+        _ overview: JackinWireOverview,
+        fallbackProviderNames: [String: String] = [:]
+    ) -> JackinMappedOverview {
+        var providerNames = fallbackProviderNames
+        for provider in overview.providers {
+            providerNames[provider.id] = provider.name
+        }
         let generatedAt = overview.generatedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
+        let hasUsage = overview.hasUsage ?? overview.accounts.contains { $0.usage != nil }
 
         var accounts: [Account] = []
         var descriptorsByCardID: [String: [WidgetDescriptor]] = [:]
@@ -121,13 +140,26 @@ enum JackinMapper {
             )
         }
 
+        let summary = overview.summary.map {
+            JackinRefreshSummary(
+                total: $0.total,
+                refreshed: $0.refreshed,
+                skipped: $0.skipped,
+                failed: $0.failed,
+                hubsFailed: $0.hubsFailed
+            )
+        }
+
         return JackinMappedOverview(
             generatedAt: generatedAt,
+            hasUsage: hasUsage,
             accounts: accounts,
             descriptorsByCardID: descriptorsByCardID,
             snapshotsByCardID: snapshotsByCardID,
             healthByCardID: healthByCardID,
-            spendFirst: SpendFirst(spendRows)
+            spendFirst: SpendFirst(spendRows),
+            summary: summary,
+            providerNames: providerNames
         )
     }
 

@@ -270,4 +270,270 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(preservedRecovery, .reconnect)
         XCTAssertEqual(preservedRetryAt, expectedRetryAt)
     }
+
+    private func waitForMarker(_ url: URL, timeout: Duration = .seconds(3)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !FileManager.default.fileExists(atPath: url.path) {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for marker \(url.lastPathComponent)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func test_refreshSingleFlight() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let refreshCalls = dir.appending(path: "refresh_calls")
+        let refreshHold = dir.appending(path: "refresh_hold")
+        let refreshStarted = dir.appending(path: "refresh_started")
+        let refreshRelease = dir.appending(path: "refresh_release")
+        let readHold = dir.appending(path: "read_hold")
+        let readStarted = dir.appending(path: "read_started")
+        let readRelease = dir.appending(path: "read_release")
+        let readLock = dir.appending(path: "read_lock")
+        let overlapMarker = dir.appending(path: "overlap")
+
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
+          if [ -f "\(readLock.path)" ]; then
+            echo overlap > "\(overlapMarker.path)"
+          fi
+          echo refresh >> "\(refreshCalls.path)"
+          touch "\(refreshStarted.path)"
+          if [ -f "\(refreshHold.path)" ]; then
+            i=0
+            while [ ! -f "\(refreshRelease.path)" ] && [ "$i" -lt 200 ]; do
+              sleep 0.01
+              i=$((i + 1))
+            done
+          fi
+          printf '%s\n' '{"schema":3,"generated_at":1797041087,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041087,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":44,"limit":100}}}}],"spend_priority":[],"summary":{"total":1,"refreshed":1,"skipped":0,"failed":0,"hubs_failed":0}}'
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          touch "\(readLock.path)"
+          touch "\(readStarted.path)"
+          if [ -f "\(readHold.path)" ]; then
+            i=0
+            while [ ! -f "\(readRelease.path)" ] && [ "$i" -lt 200 ]; do
+              sleep 0.01
+              i=$((i + 1))
+            done
+          fi
+          rm -f "\(readLock.path)"
+          printf '%s\n' '{"schema":3,"generated_at":1797041080,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":11,"limit":100}}}}],"spend_priority":[]}'
+          exit 0
+        fi
+        exit 2
+        """
+        let executable = try writeExecutable(script, in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+
+        FileManager.default.createFile(atPath: refreshHold.path, contents: nil)
+        let source = ProcessUsageSource()
+        let first = Task { await source.beginRefresh(using: connection, force: true) }
+        try await waitForMarker(refreshStarted)
+        let second = Task { await source.beginRefresh(using: connection, force: true) }
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(30))
+        FileManager.default.createFile(atPath: refreshRelease.path, contents: nil)
+
+        let firstResult = await first.value
+        let secondResult = await second.value
+        XCTAssertEqual(firstResult, secondResult)
+        XCTAssertEqual(firstResult?.summary, JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0))
+        XCTAssertEqual(firstResult?.hasAccounts, true)
+        XCTAssertEqual(firstResult?.hasUsage, true)
+        let callLog = try String(contentsOf: refreshCalls, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+        XCTAssertEqual(callLog.count, 1)
+        let snapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(snapshots?["claude@10000001-0000-4000-8000-000000000001"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 44, limit: 100, format: .percent))
+
+        try? FileManager.default.removeItem(at: refreshHold)
+        try? FileManager.default.removeItem(at: refreshStarted)
+        try? FileManager.default.removeItem(at: refreshRelease)
+        FileManager.default.createFile(atPath: readHold.path, contents: nil)
+
+        let secondSource = ProcessUsageSource()
+        let readTask = Task { await secondSource.beginRefresh(using: connection, force: false) }
+        try await waitForMarker(readStarted)
+        let forcedTask = Task { await secondSource.beginRefresh(using: connection, force: true) }
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(30))
+        FileManager.default.createFile(atPath: readRelease.path, contents: nil)
+
+        let readOutcome = await readTask.value
+        let forcedOutcome = await forcedTask.value
+        XCTAssertNil(readOutcome?.summary)
+        XCTAssertEqual(forcedOutcome?.summary, JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: overlapMarker.path))
+        let secondSnapshots = await secondSource.latestSnapshots(using: connection)
+        XCTAssertEqual(secondSnapshots?["claude@10000001-0000-4000-8000-000000000001"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 44, limit: 100, format: .percent))
+    }
+
+    func testActiveRefreshDecodingAndProviderNameFallback() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let modeFile = dir.appending(path: "mode")
+
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        mode=$(cat "\(modeFile.path)" 2>/dev/null || echo normal)
+        if [ "$mode" = "empty-exit1-stderr" ]; then
+          echo "database locked" >&2
+          exit 1
+        fi
+        if [ "$mode" = "empty-exit1-quiet" ]; then
+          exit 1
+        fi
+        if [ "$mode" = "schema-2" ]; then
+          echo '{"schema":2,"generated_at":1797041087,"accounts":[]}'
+          exit 0
+        fi
+        if [ "$mode" = "schema-4" ]; then
+          echo '{"schema":4,"generated_at":1797041087,"accounts":[]}'
+          exit 0
+        fi
+        if [ "$mode" = "never-read" ]; then
+          echo '{"schema":3,"generated_at":1797041087,"has_usage":false,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"never_read","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}'
+          exit 4
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
+          echo '{"schema":3,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}'
+          exit 1
+        fi
+        echo '{"schema":3,"generated_at":1797041080,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}}],"spend_priority":[]}'
+        exit 0
+        """
+        let executable = try writeExecutable(script, in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+        let source = ProcessUsageSource()
+
+        let readResult = await source.beginRefresh(using: connection, force: false)
+        XCTAssertNil(readResult?.failure)
+        XCTAssertEqual(readResult?.hasAccounts, true)
+        XCTAssertEqual(readResult?.hasUsage, true)
+
+        let refreshResult = await source.beginRefresh(using: connection, force: true)
+        XCTAssertNil(refreshResult?.failure)
+        XCTAssertEqual(refreshResult?.summary, JackinRefreshSummary(total: 3, refreshed: 1, skipped: 1, failed: 1, hubsFailed: 2))
+        let accounts = await source.accounts(using: connection)
+        XCTAssertEqual(accounts.first?.customProviderName, "Mystery AI")
+        XCTAssertEqual(accounts.first?.provider.displayName, "Mystery AI")
+
+        try "never-read".write(to: modeFile, atomically: true, encoding: .utf8)
+        let neverReadSource = ProcessUsageSource()
+        let neverRead = await neverReadSource.beginRefresh(using: connection, force: false)
+        XCTAssertNil(neverRead?.failure)
+        XCTAssertEqual(neverRead?.hasAccounts, true)
+        XCTAssertEqual(neverRead?.hasUsage, false)
+
+        try "empty-exit1-stderr".write(to: modeFile, atomically: true, encoding: .utf8)
+        let stderrFailure = await ProcessUsageSource().beginRefresh(using: connection, force: true)
+        XCTAssertEqual(stderrFailure?.failure?.message, "database locked")
+
+        try "empty-exit1-quiet".write(to: modeFile, atomically: true, encoding: .utf8)
+        let quietFailure = await ProcessUsageSource().beginRefresh(using: connection, force: true)
+        XCTAssertEqual(quietFailure?.failure?.message, "jackin exited with code 1.")
+
+        try "schema-2".write(to: modeFile, atomically: true, encoding: .utf8)
+        let schema2 = await ProcessUsageSource().beginRefresh(using: connection, force: false)
+        XCTAssertEqual(schema2?.failure?.kind, .schemaMismatch(found: 2, expected: 3))
+
+        try "schema-4".write(to: modeFile, atomically: true, encoding: .utf8)
+        let schema4 = await ProcessUsageSource().beginRefresh(using: connection, force: false)
+        XCTAssertEqual(schema4?.failure?.kind, .schemaMismatch(found: 4, expected: 3))
+    }
+
+    func testCancelRefreshTerminatesInFlightChildAndPreservesLastSuccess() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let started = dir.appending(path: "started")
+        let pidFile = dir.appending(path: "child.pid")
+        let failReads = dir.appending(path: "fail_reads")
+
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
+          echo $$ > "\(pidFile.path)"
+          touch "\(started.path)"
+          exec sleep 30
+        fi
+        if [ -f "\(failReads.path)" ]; then
+          echo "offline" >&2
+          exit 2
+        fi
+        echo '{"schema":3,"generated_at":1797041080,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":33,"limit":100}}}}],"spend_priority":[]}'
+        exit 0
+        """
+        let executable = try writeExecutable(script, in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+
+        let source = ProcessUsageSource()
+        let initial = await source.beginRefresh(using: connection, force: false)
+        XCTAssertNil(initial?.failure)
+        let initialAccounts = await source.accounts(using: connection)
+        let savedAccount = try XCTUnwrap(initialAccounts.first)
+        XCTAssertEqual(savedAccount.label, "keep@example.invalid")
+
+        await source.cancelRefresh()
+        let afterIdleCancel = await source.accounts(using: connection)
+        XCTAssertEqual(afterIdleCancel.map(\.cardID), [savedAccount.cardID])
+
+        FileManager.default.createFile(atPath: failReads.path, contents: nil)
+        let refreshStart = ContinuousClock.now
+        let inFlightTask = Task { await source.beginRefresh(using: connection, force: true) }
+        try await waitForMarker(started)
+        let childPID = Int32(try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        await source.cancelRefresh()
+        let cancelledOutcome = await inFlightTask.value
+        XCTAssertLessThan(ContinuousClock.now - refreshStart, .seconds(3))
+        XCTAssertNil(cancelledOutcome?.summary)
+        XCTAssertNotNil(cancelledOutcome?.failure)
+
+        if let childPID {
+            var exited = false
+            for _ in 0..<50 {
+                if Darwin.kill(childPID, 0) != 0 {
+                    exited = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(exited, "cancelled child process must terminate")
+        }
+
+        let preservedAccounts = await source.accounts(using: connection)
+        XCTAssertEqual(preservedAccounts.map(\.cardID), [savedAccount.cardID])
+        let preservedSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(preservedSnapshots?[savedAccount.cardID]?.line(label: "Weekly"),
+                       .progress(label: "Weekly", used: 33, limit: 100, format: .percent))
+    }
 }

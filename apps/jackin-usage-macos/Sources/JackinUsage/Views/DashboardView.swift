@@ -55,6 +55,7 @@ struct DashboardView: View {
             )
             .onChange(of: popover.popoverShown) { _, shown in
                 if shown {
+                    Task { await container.readUsageNow() }
                     Task { await container.details.reloadStale() }
                     if let target = heightTarget(for: popover.screen) { setHeightTarget(target, immediately: true) }
                     isOpening = true

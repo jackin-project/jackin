@@ -80,28 +80,59 @@ struct WireTimestampList: Decodable, Sendable {
     }
 }
 
+struct WireRefreshSummary: Decodable, Equatable, Sendable {
+    let total: Int
+    let refreshed: Int
+    let skipped: Int
+    let failed: Int
+    let hubsFailed: Int
+
+    enum CodingKeys: String, CodingKey {
+        case total
+        case refreshed
+        case skipped
+        case failed
+        case hubsFailed = "hubs_failed"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decode(Int.self, forKey: .total)
+        refreshed = try c.decode(Int.self, forKey: .refreshed)
+        skipped = try c.decode(Int.self, forKey: .skipped)
+        failed = try c.decode(Int.self, forKey: .failed)
+        hubsFailed = try c.decodeIfPresent(Int.self, forKey: .hubsFailed) ?? 0
+    }
+}
+
 struct JackinWireOverview: Decodable, Sendable {
     let schema: UInt32
     let generatedAt: Double?
+    let hasUsage: Bool?
     let accounts: [WireAccountEntry]
     let spendPriority: [WireSpendPriority]
     let providers: [WireProvider]
+    let summary: WireRefreshSummary?
 
     enum CodingKeys: String, CodingKey {
         case schema
         case generatedAt = "generated_at"
+        case hasUsage = "has_usage"
         case accounts
         case spendPriority = "spend_priority"
         case providers
+        case summary
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decode(UInt32.self, forKey: .schema)
         generatedAt = try c.decodeIfPresent(Double.self, forKey: .generatedAt)
+        hasUsage = try c.decodeIfPresent(Bool.self, forKey: .hasUsage)
         accounts = try c.decodeIfPresent([WireAccountEntry].self, forKey: .accounts) ?? []
         spendPriority = try c.decodeIfPresent([WireSpendPriority].self, forKey: .spendPriority) ?? []
         providers = try c.decodeIfPresent([WireProvider].self, forKey: .providers) ?? []
+        summary = try c.decodeIfPresent(WireRefreshSummary.self, forKey: .summary)
     }
 }
 

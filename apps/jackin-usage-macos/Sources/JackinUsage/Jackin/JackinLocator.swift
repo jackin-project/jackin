@@ -111,7 +111,7 @@ actor JackinLocator {
             return .success(LocatedJackin(executablePath: trusted, version: version, environment: env))
         }
 
-        return .failure(JackinConnectionFailure(message: String(localized: "jackin binary not found.")))
+        return .failure(JackinConnectionFailure(kind: .notInstalled, message: String(localized: "jackin binary not found.")))
     }
 
     private static func absolutePath(_ raw: String) -> String? {

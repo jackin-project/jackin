@@ -119,6 +119,20 @@ final class WidgetDataStore {
         accountHealth = accountHealth.filter { ids.contains($0.key) }
     }
 
+    func mergeSnapshots(_ incoming: [String: ProviderSnapshot]) {
+        var changed = false
+        for (id, snapshot) in incoming where providersByID[id] != nil {
+            if snapshots[id] != snapshot {
+                snapshots[id] = snapshot
+                failures[id] = nil
+                changed = true
+            }
+        }
+        if changed {
+            cache.save(snapshots)
+        }
+    }
+
     func refreshAll(force: Bool = false) async {
         await refreshPass(registry.providers.map(\.id), force: force)
     }

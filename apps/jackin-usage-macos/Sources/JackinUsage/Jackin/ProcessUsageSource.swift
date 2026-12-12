@@ -14,7 +14,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
     private var lastSuccess: (connection: ValidatedJackinConnection, overview: JackinMappedOverview)?
     private var nextFlightID: UInt64 = 0
-    private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
+    private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, isForced: Bool, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
 
     init(
         trust: FileTrust = .current,
@@ -24,8 +24,33 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         self.locator = JackinLocator(trust: trust, runner: runner)
     }
 
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
-        _ = await fetchOverview(using: connection, force: force)
+    @discardableResult
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
+        switch await fetchOverview(using: connection, force: force) {
+        case .success(let mapped):
+            return UsageSourceRefresh(
+                hasAccounts: !mapped.accounts.isEmpty,
+                hasUsage: mapped.hasUsage,
+                summary: mapped.summary,
+                failure: nil
+            )
+        case .failure(let failure):
+            return UsageSourceRefresh(
+                hasAccounts: lastSuccess?.connection == connection && !(lastSuccess?.overview.accounts.isEmpty ?? true),
+                hasUsage: lastSuccess?.connection == connection && (lastSuccess?.overview.hasUsage ?? false),
+                summary: nil,
+                failure: failure
+            )
+        }
+    }
+
+    func cancelRefresh() async {
+        inFlight?.task.cancel()
+    }
+
+    func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
+        guard lastSuccess?.connection == connection else { return nil }
+        return lastSuccess?.overview.snapshotsByCardID.compactMapValues { try? $0.get() }
     }
 
     func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
@@ -94,7 +119,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         case .failure(let failure):
             return .failure(failure)
         }
-        switch await invokeOverview(located: located) {
+        switch await invokeOverview(located: located, force: false) {
         case .success:
             return .success(JackinConnectionInfo(version: located.version, schema: JackinWire.supportedSchema))
         case .failure(let failure):
@@ -143,8 +168,15 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         using connection: ValidatedJackinConnection,
         force: Bool
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
-        if let existing = inFlight, existing.connection == connection {
-            return await existing.task.value
+        while let existing = inFlight, existing.connection == connection {
+            if !force || existing.isForced {
+                return await existing.task.value
+            }
+            _ = await existing.task.value
+        }
+        if let existing = inFlight, existing.connection != connection {
+            existing.task.cancel()
+            inFlight = nil
         }
         if force {
             if cachedConnection == connection {
@@ -159,22 +191,38 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             return cachedOutcome
         }
 
+        let fallbackNames = lastSuccess?.connection == connection ? lastSuccess?.overview.providerNames ?? [:] : [:]
         nextFlightID += 1
         let flightID = nextFlightID
         let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
+            let result: Result<JackinMappedOverview, JackinConnectionFailure>
             switch await locator.locate(using: connection) {
             case .success(let located):
-                return await invokeOverview(located: located)
+                result = await invokeOverview(located: located, force: force, fallbackProviderNames: fallbackNames)
             case .failure(let failure):
-                return .failure(failure)
+                result = .failure(failure)
             }
-        }
-        inFlight = (flightID, connection, task)
-        let result = await task.value
-        guard inFlight?.id == flightID else {
+            finishFlight(
+                id: flightID,
+                connection: connection,
+                result: result,
+                wasCancelled: Task.isCancelled
+            )
             return result
         }
+        inFlight = (flightID, connection, force, task)
+        return await task.value
+    }
+
+    private func finishFlight(
+        id flightID: UInt64,
+        connection: ValidatedJackinConnection,
+        result: Result<JackinMappedOverview, JackinConnectionFailure>,
+        wasCancelled: Bool
+    ) {
+        guard inFlight?.id == flightID else { return }
         inFlight = nil
+        if wasCancelled { return }
         switch result {
         case .success(let mapped):
             lastSuccess = (connection, mapped)
@@ -184,54 +232,79 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         cachedConnection = connection
         cachedAt = clock.now
         cachedOutcome = result
-        return result
     }
 
     private func invokeOverview(
-        located: LocatedJackin
+        located: LocatedJackin,
+        force: Bool,
+        fallbackProviderNames: [String: String] = [:]
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
         do {
             let trustedExecutable = try ValidatedJackinConnection.binaryPath(located.executablePath, trust: locator.trust)
+            let arguments = force ? ["usage", "refresh", "--json"] : ["usage", "--json"]
+            let timeout: Duration = force ? .seconds(180) : .seconds(15)
             let result = try await runner.run(
                 executable: trustedExecutable,
-                arguments: ["usage", "--json"],
+                arguments: arguments,
                 environment: located.environment,
-                timeout: .seconds(15)
+                timeout: timeout
             )
-            return Self.decodeOverviewResult(result)
+            return Self.decodeOverviewResult(result, fallbackProviderNames: fallbackProviderNames)
         } catch let failure as JackinConnectionFailure {
             return .failure(failure)
+        } catch is CancellationError {
+            return .failure(JackinConnectionFailure(message: String(localized: "Refresh cancelled.")))
         } catch {
             return .failure(JackinConnectionFailure(message: error.localizedDescription))
         }
     }
 
-    static func decodeOverviewResult(_ result: JackinProcessResult) -> Result<JackinMappedOverview, JackinConnectionFailure> {
-        guard result.status == 0 || result.status == 4 else {
-            let err = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let msg = err.isEmpty ? String(localized: "jackin exited with code \(result.status).") : err
+    static func decodeOverviewResult(
+        _ result: JackinProcessResult,
+        fallbackProviderNames: [String: String] = [:]
+    ) -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        let stderr = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.status == 0 || result.status == 1 || result.status == 4 else {
+            if let probe = try? JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout) {
+                do throws(JackinConnectionFailure) {
+                    try validateSchema(probe.schema)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            let msg = stderr.isEmpty ? String(localized: "jackin exited with code \(result.status).") : stderr
+            return .failure(JackinConnectionFailure(message: msg))
+        }
+        if result.stdout.isEmpty, result.status != 0 {
+            let msg = stderr.isEmpty ? String(localized: "jackin exited with code \(result.status).") : stderr
             return .failure(JackinConnectionFailure(message: msg))
         }
         do {
             let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
             try validateSchema(probe.schema)
             let overview = try JSONDecoder().decode(JackinWireOverview.self, from: result.stdout)
-            return .success(JackinMapper.mapOverview(overview))
+            return .success(JackinMapper.mapOverview(overview, fallbackProviderNames: fallbackProviderNames))
         } catch let failure as JackinConnectionFailure {
             return .failure(failure)
         } catch {
+            if result.status == 1, !stderr.isEmpty {
+                return .failure(JackinConnectionFailure(message: stderr))
+            }
             return .failure(JackinConnectionFailure(message: error.localizedDescription))
         }
     }
 
     private static func validateSchema(_ found: UInt32) throws(JackinConnectionFailure) {
         guard found != JackinWire.supportedSchema else { return }
+        let kind: JackinConnectionFailure.Kind = .schemaMismatch(found: found, expected: JackinWire.supportedSchema)
         if found > JackinWire.supportedSchema {
             throw JackinConnectionFailure(
+                kind: kind,
                 message: String(localized: "Update Jackin Usage (jackin schema \(found), app expects \(JackinWire.supportedSchema)).")
             )
         }
         throw JackinConnectionFailure(
+            kind: kind,
             message: String(localized: "Update jackin (found schema \(found), app expects \(JackinWire.supportedSchema)).")
         )
     }
