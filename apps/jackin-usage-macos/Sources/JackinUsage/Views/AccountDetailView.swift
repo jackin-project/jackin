@@ -81,8 +81,11 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
+        let keyTypeLine = accountUUID.flatMap { details.keyType(for: $0, in: usage) }.map { usage.scrub("Key type: \($0)") }
         let capLine = accountUUID.flatMap { details.extraUsageCap(for: $0, in: usage) }.map { usage.scrub("Pay-as-you-go cap: \($0)") }
-        let lines = (accountUUID.map { details.lines(for: $0, in: usage) } ?? []) + (capLine.map { [$0] } ?? [])
+        let lines = (accountUUID.map { details.lines(for: $0, in: usage) } ?? [])
+            + (keyTypeLine.map { [$0] } ?? [])
+            + (capLine.map { [$0] } ?? [])
         switch accountUUID.flatMap({ details.status(for: $0) }) {
         case .loaded? where !lines.isEmpty:
             VStack(alignment: .leading, spacing: 0) {

@@ -839,3 +839,87 @@ fn snapshot_account_round_trips_and_omits_extra_usage_cap() -> Result<(), Client
     );
     Ok(())
 }
+
+#[test]
+fn snapshot_account_round_trips_and_omits_key_type() -> Result<(), ClientError> {
+    use jackin_usage::export::export_account;
+
+    let management = connected(UsageProvider::OpenRouter, "router-management");
+    let standard = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(31),
+        ..connected(UsageProvider::OpenRouter, "router-standard")
+    };
+    let absent = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(32),
+        ..connected(UsageProvider::OpenRouter, "router-absent")
+    };
+    let unlisted = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(33),
+        ..connected(UsageProvider::OpenRouter, "router-unlisted")
+    };
+
+    let management_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "management",
+        "resources": {}
+    });
+    let standard_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "standard",
+        "resources": {}
+    });
+    let absent_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "resources": {}
+    });
+    let unlisted_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "enterprise",
+        "resources": {}
+    });
+
+    let exported = vec![
+        export_account(
+            &management,
+            Some(1_000),
+            Some(&management_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &standard,
+            Some(1_000),
+            Some(&standard_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &absent,
+            Some(1_000),
+            Some(&absent_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &unlisted,
+            Some(1_000),
+            Some(&unlisted_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+    ];
+    let decoded = decode(&report(exported))?;
+    assert_eq!(decoded.accounts.len(), 4);
+
+    let key_type_of = |index: usize| {
+        decoded.accounts[index]
+            .usage
+            .as_ref()
+            .and_then(|u| u.key_type.clone())
+    };
+    assert_eq!(key_type_of(0), Some(KeyType::Management));
+    assert_eq!(key_type_of(1), Some(KeyType::Standard));
+    assert_eq!(key_type_of(2), None);
+    assert_eq!(key_type_of(3), None);
+    Ok(())
+}

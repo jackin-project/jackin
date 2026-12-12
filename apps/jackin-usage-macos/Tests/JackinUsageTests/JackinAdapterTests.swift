@@ -734,6 +734,7 @@ final class JackinAdapterTests: XCTestCase {
         )
         XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro", "Activity · 2026-12-11 · spend 1.25 · tokens 600"])
         XCTAssertEqual(openrouterDetails.extraUsageCap, ExtraUsageCapInput(limit: 50, unit: "usd"))
+        XCTAssertEqual(openrouterDetails.keyType, .management)
         XCTAssertNil(openrouterDetails.history)
         let activity = try XCTUnwrap(openrouterDetails.activity)
         XCTAssertEqual(activity.expectedDays, 30)
@@ -754,6 +755,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let mappedOpenRouter = JackinDetails.make(openrouterDetails, now: Date(timeIntervalSince1970: 1797041087))
         XCTAssertEqual(mappedOpenRouter.extraUsageCap, "$50")
+        XCTAssertEqual(mappedOpenRouter.keyType, .management)
         let openRouterHistory = try XCTUnwrap(mappedOpenRouter.history)
         XCTAssertEqual(openRouterHistory.days.count, 5)
         XCTAssertEqual(openRouterHistory.reported[.yesterday]?[.spend], 1.25)
@@ -926,5 +928,79 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertNil(try mapped.snapshot(for: noCap).get().line(label: "Pay-as-you-go cap"))
         XCTAssertFalse(mapped.descriptors(for: negCap).contains { $0.key == "extraUsageCap" })
         XCTAssertNil(try mapped.snapshot(for: negCap).get().line(label: "Pay-as-you-go cap"))
+    }
+
+    func testOpenRouterKeyTypeDetailsMappingAndDeduplication() throws {
+        let accountID = try XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001"))
+        let now = Date(timeIntervalSince1970: 1_797_041_087)
+
+        func decodeDetails(keyTypeJSON: String?, details: [String]) throws -> JackinDetailsInput {
+            let keyTypeField = keyTypeJSON.map { "\"key_type\": \($0)," } ?? ""
+            let detailsJSON = String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self)
+            let json = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "accounts": [
+                {
+                  "account": { "id": "\(accountID.uuidString.lowercased())", "provider": "openrouter", "label": "default" },
+                  "details": \(detailsJSON),
+                  "usage": {
+                    "plan": "Pay-as-you-go",
+                    \(keyTypeField)
+                    "resources": {}
+                  }
+                }
+              ]
+            }
+            """
+            return try ProcessUsageSource.decodeDetailsResult(
+                JackinProcessResult(status: 0, stdout: Data(json.utf8), stderr: Data()),
+                for: accountID
+            )
+        }
+
+        XCTAssertEqual(KeyType.management.label, "Management")
+        XCTAssertEqual(KeyType.standard.label, "Standard")
+
+        let managementInput = try decodeDetails(
+            keyTypeJSON: "\"management\"",
+            details: [
+                "Key type · management",
+                "Key type: Management",
+                "Tier: Pro",
+                "Workspace balance and activity history require a management key.",
+            ]
+        )
+        XCTAssertEqual(managementInput.keyType, .management)
+        XCTAssertEqual(managementInput.lines, [
+            "Tier: Pro",
+            "Workspace balance and activity history require a management key.",
+        ])
+        XCTAssertEqual(JackinDetails.make(managementInput, now: now).keyType, .management)
+
+        let standardInput = try decodeDetails(
+            keyTypeJSON: "\"standard\"",
+            details: [
+                "Key type · standard",
+                "  Key Type: Standard  ",
+                "Workspace balance and activity history require a management key.",
+                "Tier: Pro",
+            ]
+        )
+        XCTAssertEqual(standardInput.keyType, .standard)
+        XCTAssertEqual(standardInput.lines, [
+            "Workspace balance and activity history require a management key.",
+            "Tier: Pro",
+        ])
+        XCTAssertEqual(JackinDetails.make(standardInput, now: now).keyType, .standard)
+
+        let rawLines = ["Key type · management", "Key type: Standard", "Tier: Pro"]
+        for invalidKeyType in ["\"enterprise\"", "\"\"", "null", nil] as [String?] {
+            let input = try decodeDetails(keyTypeJSON: invalidKeyType, details: rawLines)
+            XCTAssertNil(input.keyType)
+            XCTAssertEqual(input.lines, rawLines)
+            XCTAssertNil(JackinDetails.make(input, now: now).keyType)
+        }
     }
 }

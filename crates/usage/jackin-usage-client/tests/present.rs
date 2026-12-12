@@ -4,10 +4,11 @@
 use std::collections::BTreeSet;
 
 use jackin_usage_client::{
-    Amount, Balance, ClientError, Consumption, ExtraUsageCap, ExtraUsageCapText, Meter, MoneyText,
-    Number, Offer, ProviderId, Quota, Reading, Snapshot, Status, UnixSeconds, balance_text,
-    decode_details, decode_snapshot, extra_usage_cap_text, is_fresh_session_window, meter,
-    resource_order, starts_on_first_use, title, visible_reset,
+    Amount, Balance, ClientError, Consumption, ExtraUsageCap, ExtraUsageCapText, KeyType,
+    KeyTypeText, Meter, MoneyText, Number, Offer, ProviderId, Quota, Reading, Snapshot, Status,
+    UnixSeconds, balance_text, decode_details, decode_snapshot, extra_usage_cap_text,
+    is_fresh_session_window, key_type_text, meter, resource_order, starts_on_first_use, title,
+    visible_reset,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -1085,6 +1086,28 @@ fn extra_usage_cap_text_formats_valid_caps_and_rejects_invalid_limits() {
     for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(extra_usage_cap_text(&cap(invalid, "usd")), None);
     }
+}
+
+#[test]
+fn key_type_text_formats_known_variants_and_rejects_unknown() {
+    assert_eq!(
+        key_type_text(&KeyType::Management),
+        Some(KeyTypeText {
+            label: "Key type",
+            value: "Management",
+        })
+    );
+    assert_eq!(
+        key_type_text(&KeyType::Standard),
+        Some(KeyTypeText {
+            label: "Key type",
+            value: "Standard",
+        })
+    );
+    assert_eq!(
+        key_type_text(&KeyType::Unknown("enterprise".to_owned())),
+        None
+    );
 }
 
 #[test]

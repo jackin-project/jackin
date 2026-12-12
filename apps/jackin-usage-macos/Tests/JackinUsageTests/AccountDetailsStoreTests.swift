@@ -546,4 +546,166 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         XCTAssertFalse(stale.texts.contains { $0.contains("Prior 30 Days") }, "\(stale.texts)")
         XCTAssertTrue(stale.texts.contains("Plan · Pay-as-you-go"), "\(stale.texts)")
     }
+
+    func testOpenRouterKeyTypeReachesAccountDetailsStoreAndAccountDetailView() async throws {
+        useAccessibilityTree()
+
+        let nowDate = Date(timeIntervalSince1970: 1_797_041_087)
+        let accountID = "10000014-0000-4000-8000-000000000014"
+
+        func runKeyType(
+            keyTypeJSON: String?,
+            details: [String],
+            accountLabel: String = "OpenRouter Account",
+            hideForScreenShare: Bool = false
+        ) async throws -> (
+            texts: [String],
+            concealedKeyType: String?,
+            revealedKeyType: String?
+        ) {
+            let keyTypeField = keyTypeJSON.map { "\"key_type\": \($0)," } ?? ""
+            let detailsJSON = String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self)
+            let overviewJSON = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "providers": [{ "id": "openrouter", "name": "OpenRouter", "status": "connected", "account_count": 1 }],
+              "spend_priority": [],
+              "accounts": [{
+                "account": { "id": "\(accountID)", "provider": "openrouter", "label": "\(accountLabel)" },
+                "acquisition": "polled_api",
+                "freshness": "fresh",
+                "stale": false,
+                "fetched_at": 1797041087,
+                "outcome": { "state": "ok" },
+                "usage": {
+                  "plan": "Pay-as-you-go",
+                  \(keyTypeField)
+                  "resources": { "balance": { "kind": "balance", "unit": "usd", "available": "19.95" } }
+                }
+              }]
+            }
+            """
+            let detailsDocumentJSON = """
+            {
+              "schema": 3,
+              "generated_at": 1797041087,
+              "accounts": [{
+                "account": { "id": "\(accountID)", "provider": "openrouter", "label": "\(accountLabel)" },
+                "acquisition": "polled_api",
+                "freshness": "fresh",
+                "stale": false,
+                "fetched_at": 1797041087,
+                "outcome": { "state": "ok" },
+                "details": \(detailsJSON),
+                "usage": {
+                  "plan": "Pay-as-you-go",
+                  \(keyTypeField)
+                  "resources": { "balance": { "kind": "balance", "unit": "usd", "available": "19.95" } }
+                }
+              }]
+            }
+            """
+            let mappedOverview = JackinMapper.mapOverview(
+                try JSONDecoder().decode(JackinWireOverview.self, from: Data(overviewJSON.utf8))
+            )
+            let detailsData = Data(detailsDocumentJSON.utf8)
+            let source = StubUsageSource(
+                accountList: mappedOverview.accounts,
+                descriptorsByAccount: { mappedOverview.descriptors(for: $0) },
+                snapshotForAccount: { mappedOverview.snapshot(for: $0) }
+            )
+            let defaults = isolatedDefaults()
+            if hideForScreenShare {
+                defaults.set(true, forKey: HideFromScreenShareSetting.key)
+            }
+            let container = AppContainer(
+                source: source,
+                detailsSource: StubDetails { id in
+                    try ProcessUsageSource.decodeDetailsResult(
+                        JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
+                        for: id
+                    )
+                },
+                defaults: defaults,
+                now: { nowDate }
+            )
+            await container.syncAccounts()
+            let openrouter = try XCTUnwrap(container.accounts.first { $0.kind == .openrouter })
+            XCTAssertNil(container.details.keyType(for: openrouter.id, in: container.dataStore.concealed))
+
+            let view = AccountDetailView(
+                providerID: openrouter.cardID,
+                reorderLift: .constant(nil),
+                frameStore: ReorderFrameStore()
+            )
+            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
+            .jackinUsageEnvironment(container)
+            .animationReduction(true)
+            let (window, host) = show(view)
+            defer { window.close() }
+            try await waitUntil { container.details.status(for: openrouter.id) == .loaded }
+
+            func renderedTexts() -> [String] {
+                accessibilityNodes(in: host).compactMap { node in
+                    node.value(forKey: "accessibilityValue") as? String
+                        ?? node.value(forKey: "accessibilityLabel") as? String
+                }
+            }
+
+            try await waitUntil { renderedTexts().contains("Tier: Pro") }
+            return (
+                renderedTexts(),
+                container.details.keyType(for: openrouter.id, in: container.dataStore.concealed),
+                container.details.keyType(for: openrouter.id, in: container.dataStore.concealed(under: .off))
+            )
+        }
+
+        let management = try await runKeyType(
+            keyTypeJSON: "\"management\"",
+            details: ["Key type · management", "Tier: Pro"]
+        )
+        XCTAssertEqual(management.concealedKeyType, "Management")
+        XCTAssertTrue(management.texts.contains("Key type: Management"), "\(management.texts)")
+        XCTAssertEqual(
+            management.texts.filter { $0 == "Key type: Management" }.count,
+            management.texts.filter { $0 == "Tier: Pro" }.count,
+            "\(management.texts)"
+        )
+        XCTAssertFalse(management.texts.contains("Key type · management"), "\(management.texts)")
+
+        let standard = try await runKeyType(
+            keyTypeJSON: "\"standard\"",
+            details: [
+                "Key type · standard",
+                "Workspace balance and activity history require a management key.",
+                "Tier: Pro",
+            ]
+        )
+        XCTAssertEqual(standard.concealedKeyType, "Standard")
+        XCTAssertTrue(standard.texts.contains("Key type: Standard"), "\(standard.texts)")
+        XCTAssertTrue(
+            standard.texts.contains("Workspace balance and activity history require a management key."),
+            "\(standard.texts)"
+        )
+        XCTAssertFalse(standard.texts.contains("Key type · standard"), "\(standard.texts)")
+
+        for invalidKeyType in [nil, "\"enterprise\""] as [String?] {
+            let omitted = try await runKeyType(keyTypeJSON: invalidKeyType, details: ["Tier: Pro"])
+            XCTAssertNil(omitted.concealedKeyType)
+            XCTAssertTrue(omitted.texts.contains("Tier: Pro"), "\(omitted.texts)")
+            XCTAssertFalse(omitted.texts.contains { $0.contains("Key type:") }, "\(omitted.texts)")
+        }
+
+        let concealed = try await runKeyType(
+            keyTypeJSON: "\"standard\"",
+            details: ["Key type · standard", "Tier: Pro"],
+            accountLabel: "Standard",
+            hideForScreenShare: true
+        )
+        XCTAssertEqual(concealed.concealedKeyType, AccountConcealment.mask)
+        XCTAssertEqual(concealed.revealedKeyType, "Standard")
+        XCTAssertTrue(concealed.texts.contains("Key type: \(AccountConcealment.mask)"), "\(concealed.texts)")
+        XCTAssertFalse(concealed.texts.contains { $0.contains("Standard") }, "\(concealed.texts)")
+    }
 }

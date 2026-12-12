@@ -173,11 +173,18 @@ enum JackinMapper {
             guard cap.limit.value.isFinite, cap.limit.value >= 0 else { return nil }
             return ExtraUsageCapInput(limit: cap.limit.value, unit: cap.unit)
         }
+        let keyType = entry.usage?.keyType.flatMap(KeyType.init(rawValue:))
         var detailsLines = entry.details ?? []
         if capInput != nil {
             detailsLines.removeAll {
                 $0.localizedCaseInsensitiveContains("extra usage cap")
                     || $0.localizedCaseInsensitiveContains("pay-as-you-go cap")
+            }
+        }
+        if keyType != nil {
+            detailsLines.removeAll { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return trimmed.hasPrefix("key type ·") || trimmed.hasPrefix("key type:")
             }
         }
         return JackinDetailsInput(
@@ -187,7 +194,8 @@ enum JackinMapper {
             history: history,
             activity: activity,
             periodSpend: periodSpend,
-            extraUsageCap: capInput
+            extraUsageCap: capInput,
+            keyType: keyType
         )
     }
 

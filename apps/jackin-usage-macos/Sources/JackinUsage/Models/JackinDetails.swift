@@ -64,6 +64,18 @@ struct ExtraUsageCapInput: Equatable, Sendable {
     var unit: String?
 }
 
+enum KeyType: String, Equatable, Sendable {
+    case management
+    case standard
+
+    var label: String {
+        switch self {
+        case .management: "Management"
+        case .standard: "Standard"
+        }
+    }
+}
+
 struct JackinDetailsInput: Equatable, Sendable {
     var account: UUID
     var lines: [String]
@@ -72,6 +84,7 @@ struct JackinDetailsInput: Equatable, Sendable {
     var activity: ActivityInput? = nil
     var periodSpend: PeriodSpendInput?
     var extraUsageCap: ExtraUsageCapInput? = nil
+    var keyType: KeyType? = nil
 }
 
 struct AccountHistoryRow: Identifiable {
@@ -87,6 +100,7 @@ struct JackinDetails: Equatable, Sendable {
     let resets: [ResetGrantRow]
     let history: UsageHistory?
     let extraUsageCap: String?
+    let keyType: KeyType?
 
     static func make(_ input: JackinDetailsInput, now: Date, calendar: Calendar = .current) -> JackinDetails {
         JackinDetails(
@@ -100,7 +114,8 @@ struct JackinDetails: Equatable, Sendable {
                 asOf: now,
                 calendar: calendar
             ),
-            extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) }
+            extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) },
+            keyType: input.keyType
         )
     }
 

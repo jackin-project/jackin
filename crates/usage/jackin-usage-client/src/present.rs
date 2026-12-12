@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    Balance, Consumption, ExtraUsageCap, Number, ProviderId, Quota, Reading, Status, UnixSeconds,
+    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Status,
+    UnixSeconds,
 };
 
 const STARTS_ON_FIRST_USE: &[(&str, &str)] = &[
@@ -67,6 +68,12 @@ pub struct MoneyText {
 pub struct ExtraUsageCapText {
     pub label: &'static str,
     pub value: MoneyText,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyTypeText {
+    pub label: &'static str,
+    pub value: &'static str,
 }
 
 struct Shape<'a> {
@@ -380,5 +387,18 @@ pub fn extra_usage_cap_text(cap: &ExtraUsageCap) -> Option<ExtraUsageCapText> {
     Some(ExtraUsageCapText {
         label: "Pay-as-you-go cap",
         value: MoneyText { amount, currency },
+    })
+}
+
+#[must_use]
+pub fn key_type_text(key_type: &KeyType) -> Option<KeyTypeText> {
+    let value = match key_type {
+        KeyType::Management => "Management",
+        KeyType::Standard => "Standard",
+        KeyType::Unknown(_) => return None,
+    };
+    Some(KeyTypeText {
+        label: "Key type",
+        value,
     })
 }

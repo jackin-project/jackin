@@ -187,14 +187,7 @@ fn enrich(usage: &mut Value, data: &Value) {
     };
     root.extend(fields(
         data,
-        &[
-            "project",
-            "region",
-            "authMethod",
-            "key_type",
-            "notice",
-            "label",
-        ],
+        &["project", "region", "authMethod", "notice", "label"],
         Value::is_string,
     ));
     root.extend(fields(
