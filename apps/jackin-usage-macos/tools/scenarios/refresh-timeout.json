@@ -1,0 +1,166 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 21000,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "timeout-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 30,
+              "limit": 100,
+              "remaining": 70,
+              "utilization": 0.3,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "claude",
+          "email": "timeout-1@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1797041027,
+        "expires_at": 1797041627,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 30,
+              "limit": 100,
+              "remaining": 70,
+              "utilization": 0.3,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Plan · Ultra"
+        ]
+      }
+    ]
+  }
+}
