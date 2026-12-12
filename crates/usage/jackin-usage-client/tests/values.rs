@@ -915,3 +915,68 @@ fn snapshot_key_type_decodes_when_present_and_omits_when_absent() -> Result<(), 
     assert_eq!(key_type_of(4), None);
     Ok(())
 }
+
+#[test]
+fn snapshot_notice_decodes_when_present_and_omits_absent_null_or_blank() -> Result<(), ClientError>
+{
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [
+            {
+                "account": {"id": ID, "provider": "grok", "label": "team"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "plan": "SuperGrok",
+                    "notice": "  Grok team accounts have no personal quota.  ",
+                    "resources": {}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000002", "provider": "muse", "label": "absent"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000003", "provider": "opencode", "label": "null"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"notice": null, "resources": {}}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000004", "provider": "grok", "label": "blank"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"notice": "   \t ", "resources": {}}
+            }
+        ]
+    });
+    let snapshot =
+        decode_snapshot(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    assert_eq!(snapshot.accounts.len(), 4);
+    assert_eq!(
+        snapshot.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.notice.as_deref()),
+        Some("Grok team accounts have no personal quota.")
+    );
+    assert_eq!(
+        snapshot.accounts[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.plan.as_deref()),
+        Some("SuperGrok")
+    );
+    for (offset, account) in snapshot.accounts.iter().skip(1).enumerate() {
+        assert_eq!(
+            account.usage.as_ref().and_then(|u| u.notice.as_deref()),
+            None,
+            "expected None notice for index {}",
+            offset + 1
+        );
+    }
+    Ok(())
+}

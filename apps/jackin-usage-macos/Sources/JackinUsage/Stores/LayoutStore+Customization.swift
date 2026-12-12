@@ -17,8 +17,10 @@ extension LayoutStore {
 
     var displayGroups: [ProviderMetrics] {
         orderedProviders().compactMap { provider in
-            let metrics = orderedSupportedMetrics(for: provider.id).filter { isMetricShown($0.id) }
-            return metrics.isEmpty ? nil : ProviderMetrics(
+            let supported = orderedSupportedMetrics(for: provider.id)
+            let metrics = supported.filter { isMetricShown($0.id) }
+            if !supported.isEmpty, metrics.isEmpty { return nil }
+            return ProviderMetrics(
                 provider: provider, metrics: metrics, unifiesAccounts: unifiesAccounts(of: provider.kind),
                 unifiedOrder: state.metricOrderByProvider[DashboardAccount.unifiedID(for: provider.kind)] ?? []
             )

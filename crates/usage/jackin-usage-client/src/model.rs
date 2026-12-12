@@ -266,6 +266,7 @@ pub struct Resource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsage {
     pub plan: Option<String>,
+    pub notice: Option<String>,
     pub extra_usage_cap: Option<ExtraUsageCap>,
     pub key_type: Option<KeyType>,
     pub resources: Vec<Resource>,

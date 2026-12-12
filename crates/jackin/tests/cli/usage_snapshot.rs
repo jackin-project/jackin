@@ -502,3 +502,284 @@ async fn conceal_names_hides_emails_sources_and_missing_email_hints_across_all_o
     })
     .await
 }
+
+struct SeededNoticeCliIds {
+    grok: Uuid,
+    muse: Uuid,
+    opencode: Uuid,
+    blank: Uuid,
+    zai: Uuid,
+}
+
+fn seed_notice_cli_accounts(
+    db: &mut AccountRegistry,
+    now: i64,
+) -> Result<SeededNoticeCliIds, Box<dyn std::error::Error>> {
+    let secret = SecretBytes::new(vec![]);
+    let grok = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Grok,
+        None,
+        "Team Grok",
+        &CandidateIdentity::OAuth(None),
+        &secret,
+        (
+            now,
+            &json!({
+                "plan": "Team",
+                "notice": "Grok team accounts have no personal quota.",
+                "resources": {}
+            }),
+        ),
+    )?;
+    let muse = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Muse,
+        None,
+        "No Sub Muse",
+        &CandidateIdentity::OAuth(None),
+        &secret,
+        (
+            now,
+            &json!({
+                "notice": "No Muse Code subscription on this account.",
+                "resources": {}
+            }),
+        ),
+    )?;
+    let opencode = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::OpenCode,
+        None,
+        "No Go OpenCode",
+        &CandidateIdentity::OAuth(None),
+        &secret,
+        (
+            now,
+            &json!({
+                "notice": "No OpenCode Go subscription on this account.",
+                "resources": {}
+            }),
+        ),
+    )?;
+    let blank = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Grok,
+        None,
+        "Blank Notice",
+        &CandidateIdentity::OAuth(None),
+        &secret,
+        (
+            now,
+            &json!({
+                "notice": "   ",
+                "resources": {}
+            }),
+        ),
+    )?;
+    let zai = db.add(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::Zai,
+        None,
+        "Z.AI",
+        &CandidateIdentity::api_key(&jackin_core::Secret::new("zai-secret".into())),
+        &secret,
+    )?;
+    let zai_ver = db.version(zai)?;
+    db.record_failure(
+        zai,
+        zai_ver,
+        now,
+        FailureKind::Limitation,
+        None,
+        "no active GLM Coding Plan",
+    )?;
+    Ok(SeededNoticeCliIds {
+        grok,
+        muse,
+        opencode,
+        blank,
+        zai,
+    })
+}
+
+fn find_exported_account(report: &Value, id: Uuid) -> Result<Value, String> {
+    let accounts = report["accounts"]
+        .as_array()
+        .ok_or_else(|| "accounts".to_owned())?;
+    accounts
+        .iter()
+        .find(|entry| entry["account"]["id"] == id.to_string())
+        .cloned()
+        .ok_or_else(|| format!("missing {id}"))
+}
+
+#[tokio::test]
+async fn notice_snapshots_export_ok_json_while_refresh_failures_stay_failed() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let root = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let mut db =
+            AccountRegistry::with_vault(&root.join("usage/accounts.sqlite3"), Arc::new(WriteOnly))?;
+        let ids = seed_notice_cli_accounts(&mut db, world.clock.now().0)?;
+        drop(db);
+
+        for args in [
+            &["usage", "--json"][..],
+            &["usage", "snapshot", "--json"][..],
+            &["usage", "details", "--json"][..],
+        ] {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            let report: Value = serde_json::from_str(&ran.stdout)?;
+
+            let grok = find_exported_account(&report, ids.grok)?;
+            assert_eq!(grok["stale"], false, "{args:?}: {grok}");
+            assert_eq!(grok["outcome"], json!({"state": "ok"}), "{args:?}: {grok}");
+            assert_eq!(grok["usage"]["plan"], "Team", "{args:?}: {grok}");
+            assert_eq!(
+                grok["usage"]["notice"], "Grok team accounts have no personal quota.",
+                "{args:?}: {grok}"
+            );
+
+            let muse = find_exported_account(&report, ids.muse)?;
+            assert_eq!(muse["stale"], false, "{args:?}: {muse}");
+            assert_eq!(muse["outcome"], json!({"state": "ok"}), "{args:?}: {muse}");
+            assert_eq!(
+                muse["usage"]["notice"], "No Muse Code subscription on this account.",
+                "{args:?}: {muse}"
+            );
+
+            let opencode = find_exported_account(&report, ids.opencode)?;
+            assert_eq!(opencode["stale"], false, "{args:?}: {opencode}");
+            assert_eq!(
+                opencode["outcome"],
+                json!({"state": "ok"}),
+                "{args:?}: {opencode}"
+            );
+            assert_eq!(
+                opencode["usage"]["notice"], "No OpenCode Go subscription on this account.",
+                "{args:?}: {opencode}"
+            );
+
+            let blank = find_exported_account(&report, ids.blank)?;
+            assert_eq!(blank["stale"], false, "{args:?}: {blank}");
+            assert_eq!(
+                blank["outcome"],
+                json!({"state": "ok"}),
+                "{args:?}: {blank}"
+            );
+            assert!(blank["usage"].get("notice").is_none(), "{args:?}: {blank}");
+
+            let zai = find_exported_account(&report, ids.zai)?;
+            assert_eq!(zai["outcome"]["state"], "failed", "{args:?}: {zai}");
+            assert_eq!(zai["outcome"]["kind"], "limitation", "{args:?}: {zai}");
+            assert_eq!(
+                zai["outcome"]["message"], "no active GLM Coding Plan",
+                "{args:?}: {zai}"
+            );
+            assert_eq!(
+                zai["outcome"]["recovery"], "retry_or_wait",
+                "{args:?}: {zai}"
+            );
+        }
+
+        let text = cli.run(&["usage"]).await?;
+        text.ok()?;
+        for expected in [
+            "Grok team accounts have no personal quota.",
+            "No Muse Code subscription on this account.",
+            "No OpenCode Go subscription on this account.",
+            "no active GLM Coding Plan",
+            "FAILING     Z.AI",
+        ] {
+            assert!(text.stdout.contains(expected), "{}", text.stdout);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn notice_snapshots_honor_conceal_names_and_failure_precedence() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let cli = Harness::new(&world);
+        let root = cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let db_path = root.join("usage/accounts.sqlite3");
+        let mut db = AccountRegistry::with_vault(&db_path, Arc::new(WriteOnly))?;
+        let now = world.clock.now().0;
+        let ids = seed_notice_cli_accounts(&mut db, now)?;
+        let grok_ver = db.version(ids.grok)?;
+        db.record_failure(
+            ids.grok,
+            grok_ver,
+            now,
+            FailureKind::Network,
+            None,
+            "connection timed out",
+        )?;
+        let mut settings = db.dashboard_settings()?;
+        settings.conceal_names = true;
+        db.set_dashboard_settings(&settings)?;
+        drop(db);
+
+        for args in [
+            &["usage", "--json"][..],
+            &["usage", "snapshot", "--json"][..],
+            &["usage", "details", "--json"][..],
+        ] {
+            let ran = cli.run(args).await?;
+            ran.ok()?;
+            assert!(
+                !ran.stdout.contains("Team Grok") && !ran.stdout.contains("No Sub Muse"),
+                "{args:?}: {}",
+                ran.stdout
+            );
+            let report: Value = serde_json::from_str(&ran.stdout)?;
+            let grok = find_exported_account(&report, ids.grok)?;
+            assert_eq!(grok["stale"], true, "{args:?}: {grok}");
+            assert_eq!(grok["outcome"]["state"], "failed", "{args:?}: {grok}");
+            assert_eq!(
+                grok["outcome"]["recovery"], "retry_or_wait",
+                "{args:?}: {grok}"
+            );
+            assert_eq!(
+                grok["usage"]["notice"], "Grok team accounts have no personal quota.",
+                "{args:?}: {grok}"
+            );
+
+            let muse = find_exported_account(&report, ids.muse)?;
+            assert_eq!(muse["stale"], false, "{args:?}: {muse}");
+            assert_eq!(muse["outcome"], json!({"state": "ok"}), "{args:?}: {muse}");
+            assert_eq!(
+                muse["usage"]["notice"], "No Muse Code subscription on this account.",
+                "{args:?}: {muse}"
+            );
+        }
+
+        let text = cli.run(&["usage"]).await?;
+        text.ok()?;
+        assert!(
+            !text.stdout.contains("Team Grok") && !text.stdout.contains("No Sub Muse"),
+            "{}",
+            text.stdout
+        );
+        assert!(
+            text.stdout.contains("Current usage unavailable."),
+            "{}",
+            text.stdout
+        );
+        Ok(())
+    })
+    .await
+}

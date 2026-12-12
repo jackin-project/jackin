@@ -174,6 +174,7 @@ enum JackinMapper {
             return ExtraUsageCapInput(limit: cap.limit.value, unit: cap.unit)
         }
         let keyType = entry.usage?.keyType.flatMap(KeyType.init(rawValue:))
+        let notice = entry.usage?.notice?.trimmedNonEmpty
         var detailsLines = entry.details ?? []
         if capInput != nil {
             detailsLines.removeAll {
@@ -187,6 +188,11 @@ enum JackinMapper {
                 return trimmed.hasPrefix("key type ·") || trimmed.hasPrefix("key type:")
             }
         }
+        if let notice {
+            detailsLines.removeAll {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == notice
+            }
+        }
         return JackinDetailsInput(
             account: targetID,
             lines: detailsLines,
@@ -194,6 +200,7 @@ enum JackinMapper {
             history: history,
             activity: activity,
             periodSpend: periodSpend,
+            notice: notice,
             extraUsageCap: capInput,
             keyType: keyType
         )
@@ -282,11 +289,13 @@ enum JackinMapper {
 
         let fetchedAt = entry.fetchedAt.map { Date(timeIntervalSince1970: $0) } ?? fallbackTimestamp
         let outcome = mapOutcome(entry.outcome)
+        let notice = entry.usage?.notice?.trimmedNonEmpty
         let health = AccountHealth(
             providerID: provider.id,
             outcome: outcome,
             isStale: entry.stale ?? false,
-            acquisition: mapAcquisition(entry.acquisition)
+            acquisition: mapAcquisition(entry.acquisition),
+            notice: notice
         )
 
         if case .failed(let message, _, _) = outcome, entry.usage == nil {
@@ -297,7 +306,7 @@ enum JackinMapper {
             provider: provider,
             plan: plan,
             lines: lines,
-            notice: entry.usage?.notice,
+            notice: notice,
             refreshedAt: fetchedAt
         )
         if !lineTitles.isEmpty {

@@ -79,6 +79,17 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertFalse(store.undo())
     }
 
+    func testHidingAllSupportedMetricsStillRemovesAccountFromDisplayGroups() {
+        let defaults = isolatedDefaults()
+        let account = Account(kind: .claude, label: "Work")
+        let metric = account.provider.percent("weekly", "Weekly")
+        let registry = WidgetRegistry(providers: [account.provider], descriptors: [metric])
+        let layout = LayoutStore(registry: registry, defaults: defaults)
+        XCTAssertEqual(layout.displayGroups.map(\.id), [account.cardID])
+        XCTAssertTrue(layout.setMetric(metric.id, shown: false))
+        XCTAssertTrue(layout.displayGroups.isEmpty)
+    }
+
     private func makeStore(_ defaults: UserDefaults? = nil, registry: WidgetRegistry = .mock) -> LayoutStore {
         LayoutStore(registry: registry, defaults: defaults ?? isolatedDefaults())
     }

@@ -18,11 +18,26 @@ struct AccountDetailView: View {
     private var accountUUID: UUID? { container.account(cardID: providerID)?.id }
     private var usage: ConcealedUsage { dataStore.concealed }
 
+    private var detailAttention: AccountAttention? {
+        if let attention = usage.health(for: providerID).flatMap({ AccountAttention.make($0, now: Date()) }) {
+            return attention
+        }
+        guard let detailsNotice = accountUUID.flatMap({ details.notice(for: $0, in: usage) }) else {
+            return nil
+        }
+        return AccountAttention(
+            providerID: providerID,
+            note: .notice,
+            message: detailsNotice,
+            countsAsAttention: false
+        )
+    }
+
     var body: some View {
         if layout.provider(id: providerID) != nil {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
                 caption
-                if let attention = usage.health(for: providerID).flatMap({ AccountAttention.make($0, now: Date()) }) {
+                if let attention = detailAttention {
                     ProblemCard(
                         attention: attention,
                         runner: container.terminalRunner,
@@ -83,7 +98,11 @@ struct AccountDetailView: View {
     private var detailsSection: some View {
         let keyTypeLine = accountUUID.flatMap { details.keyType(for: $0, in: usage) }.map { usage.scrub("Key type: \($0)") }
         let capLine = accountUUID.flatMap { details.extraUsageCap(for: $0, in: usage) }.map { usage.scrub("Pay-as-you-go cap: \($0)") }
+        let noticeLine = detailAttention?.note == .notice
+            ? nil
+            : accountUUID.flatMap { details.notice(for: $0, in: usage) }
         let lines = (accountUUID.map { details.lines(for: $0, in: usage) } ?? [])
+            + (noticeLine.map { [$0] } ?? [])
             + (keyTypeLine.map { [$0] } ?? [])
             + (capLine.map { [$0] } ?? [])
         switch accountUUID.flatMap({ details.status(for: $0) }) {

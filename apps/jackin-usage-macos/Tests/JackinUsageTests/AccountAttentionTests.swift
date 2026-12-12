@@ -131,4 +131,50 @@ final class AccountAttentionTests: XCTestCase {
         let off = failed(.reconnect, message: "Sign in as robin@example.com.")
         XCTAssertEqual(off.scrubbing(.off), off)
     }
+
+    func testNoticeAccountsSurfaceInformationalNoteWithoutAttentionOrRetry() throws {
+        let notice = "Grok team accounts have no personal quota."
+        let okAttention = try XCTUnwrap(make(AccountHealth(providerID: id, outcome: .ok, notice: notice)))
+        XCTAssertEqual(okAttention.note, .notice)
+        XCTAssertFalse(okAttention.countsAsAttention)
+        XCTAssertNil(okAttention.action)
+        XCTAssertNil(okAttention.actionTitle)
+        XCTAssertEqual(okAttention.lines(now: now), [notice])
+
+        let cooldown = try XCTUnwrap(make(AccountHealth(providerID: id, outcome: .skipped(.withinPollCooldown, retryAt: nil), notice: notice)))
+        XCTAssertEqual(cooldown.note, .notice)
+        XCTAssertFalse(cooldown.countsAsAttention)
+        XCTAssertNil(cooldown.action)
+        XCTAssertEqual(cooldown.lines(now: now), [notice])
+
+        XCTAssertNil(make(AccountHealth(providerID: id, outcome: .ok, notice: nil)))
+        XCTAssertNil(make(AccountHealth(providerID: id, outcome: .ok, notice: "   \n  ")))
+
+        let expiredHold = try XCTUnwrap(make(AccountHealth(
+            providerID: id,
+            outcome: .skipped(.rateLimitHold, retryAt: now.addingTimeInterval(-10)),
+            notice: notice
+        )))
+        XCTAssertEqual(expiredHold.note, .notice)
+
+        let failedWithNotice = try XCTUnwrap(make(AccountHealth(
+            providerID: id,
+            outcome: .failed(message: "Timeout", recovery: .retryOrWait, retryAt: nil),
+            notice: notice
+        )))
+        XCTAssertEqual(failedWithNotice.note, .retry)
+        XCTAssertTrue(failedWithNotice.countsAsAttention)
+        XCTAssertEqual(failedWithNotice.action, .refresh(providerID: id))
+        XCTAssertEqual(failedWithNotice.lines(now: now), ["Timeout"])
+    }
+
+    func testNoticeDoesNotDimNonStaleReadingsAndScrubsNoticeText() throws {
+        let okWithNotice = AccountHealth(providerID: id, outcome: .ok, notice: "Team accounts have no personal quota for Grok Team.")
+        XCTAssertFalse(okWithNotice.dimsReadings)
+        XCTAssertTrue(AccountHealth(providerID: id, outcome: .ok, isStale: true, notice: "Notice").dimsReadings)
+
+        let scrubber = AccountConcealment.accounts.scrubber(labels: ["Grok Team"])
+        let scrubbed = okWithNotice.scrubbing(scrubber)
+        XCTAssertEqual(scrubbed.notice, "Team accounts have no personal quota for \(AccountConcealment.mask).")
+    }
 }

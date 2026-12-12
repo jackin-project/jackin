@@ -83,6 +83,7 @@ struct JackinDetailsInput: Equatable, Sendable {
     var history: HistoryInput?
     var activity: ActivityInput? = nil
     var periodSpend: PeriodSpendInput?
+    var notice: String? = nil
     var extraUsageCap: ExtraUsageCapInput? = nil
     var keyType: KeyType? = nil
 }
@@ -99,6 +100,7 @@ struct JackinDetails: Equatable, Sendable {
     let lines: [String]
     let resets: [ResetGrantRow]
     let history: UsageHistory?
+    let notice: String?
     let extraUsageCap: String?
     let keyType: KeyType?
 
@@ -114,6 +116,7 @@ struct JackinDetails: Equatable, Sendable {
                 asOf: now,
                 calendar: calendar
             ),
+            notice: input.notice?.trimmedNonEmpty,
             extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) },
             keyType: input.keyType
         )
