@@ -60,8 +60,8 @@ final class AccountDetailsStore {
         details(for: account)?.lines.map(usage.scrub) ?? []
     }
 
-    func extraUsageCap(for account: UUID) -> String? {
-        details(for: account)?.extraUsageCap
+    func extraUsageCap(for account: UUID, in usage: ConcealedUsage) -> String? {
+        details(for: account)?.extraUsageCap.map(usage.scrub)
     }
 
     func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {

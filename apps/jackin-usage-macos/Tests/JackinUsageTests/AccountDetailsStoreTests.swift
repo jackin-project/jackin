@@ -120,16 +120,27 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         struct Leaky: LocalizedError { var errorDescription: String? { "jackin could not read Müller@x.com (Work) in the network" } }
         let failing = makeStore { _ in throw Leaky() }
         await failing.load(account)
-        let privacy = usage(.accounts, labels: ["work"])
+        let privacy = usage(.accounts, labels: ["work", "75.50"])
         XCTAssertEqual(failing.failure(for: account, in: privacy), "jackin could not read \(AccountConcealment.mask) (\(AccountConcealment.mask)) in the network")
         XCTAssertEqual(failing.failure(for: account, in: usage(.off)), "jackin could not read Müller@x.com (Work) in the network")
         XCTAssertNil(failing.failure(for: UUID(), in: privacy), "an account with no failed load has no error text")
 
-        let loaded = makeStore { id in input(id, lines: ["Signed in as me@x.com", "Work plan"]) }
+        let loaded = makeStore { id in
+            JackinDetailsInput(
+                account: id,
+                lines: ["Signed in as me@x.com", "Work plan"],
+                resets: [],
+                history: nil,
+                periodSpend: nil,
+                extraUsageCap: ExtraUsageCapInput(limit: 75.5, unit: "usd")
+            )
+        }
         await loaded.load(account)
         XCTAssertNil(loaded.failure(for: account, in: privacy))
         XCTAssertEqual(loaded.lines(for: account, in: privacy), ["Signed in as \(AccountConcealment.mask)", "\(AccountConcealment.mask) plan"])
         XCTAssertEqual(loaded.lines(for: account, in: usage(.off)), ["Signed in as me@x.com", "Work plan"])
+        XCTAssertEqual(loaded.extraUsageCap(for: account, in: privacy), "$\(AccountConcealment.mask)")
+        XCTAssertEqual(loaded.extraUsageCap(for: account, in: usage(.off)), "$75.50")
     }
 
     func testALoadThatFinishesAfterPruneDoesNotReinsertTheAccount() async {
@@ -312,7 +323,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             )
             await container.syncAccounts()
             let grok = try XCTUnwrap(container.accounts.first { $0.kind == .grok })
-            XCTAssertNil(container.details.extraUsageCap(for: grok.id))
+            XCTAssertNil(container.details.extraUsageCap(for: grok.id, in: container.dataStore.concealed))
             let view = AccountDetailView(
                 providerID: grok.cardID,
                 reorderLift: .constant(nil),
@@ -324,9 +335,9 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             defer { window.close() }
             try await waitUntil { container.details.status(for: grok.id) == .loaded }
             if includeCap {
-                XCTAssertEqual(container.details.extraUsageCap(for: grok.id), "$50")
+                XCTAssertEqual(container.details.extraUsageCap(for: grok.id, in: container.dataStore.concealed), "$50")
             } else {
-                XCTAssertNil(container.details.extraUsageCap(for: grok.id))
+                XCTAssertNil(container.details.extraUsageCap(for: grok.id, in: container.dataStore.concealed))
             }
             let expectedAnchor = includeCap ? "Pay-as-you-go cap: $50" : (lines.first ?? "Weekly")
             try await waitUntil {

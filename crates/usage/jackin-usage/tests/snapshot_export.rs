@@ -352,6 +352,20 @@ fn public_usage_and_details_export_and_sanitize_extra_usage_cap() {
         details_eur["usage"]["extraUsageCap"],
         json!({"limit": 25.5, "unit": "eur"})
     );
+    let eur_lines: Vec<String> =
+        serde_json::from_value(details_eur["details"].clone()).unwrap_or_default();
+    assert!(
+        eur_lines
+            .iter()
+            .any(|line| line == "Extra usage cap · 25.5 eur"),
+        "{eur_lines:?}"
+    );
+    assert!(
+        eur_lines
+            .iter()
+            .all(|line| !line.to_ascii_lowercase().contains("usd")),
+        "{eur_lines:?}"
+    );
 
     for invalid in [
         json!({ "resources": {} }),
