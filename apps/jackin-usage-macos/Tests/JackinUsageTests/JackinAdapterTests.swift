@@ -378,6 +378,7 @@ final class JackinAdapterTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testMapsAmountHistoryRangesRolledOverStartsAtUnboundedCurrencyAndDistinctOtherFamilies() async throws {
         let json = """
         {
@@ -517,34 +518,31 @@ final class JackinAdapterTests: XCTestCase {
         let claudeEntSnap = try XCTUnwrap(entMapped.snapshot(for: claude).get())
 
         let source = ProcessUsageSource()
-        let runtimes = await MainActor.run {
-            [
-                SourceRuntime(account: kimi, descriptors: kimiDescriptors, source: source) { .success(.automatic) },
-                SourceRuntime(account: claude, descriptors: claudeDescriptors, source: source) { .success(.automatic) },
-                SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
-                SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
-                SourceRuntime(account: failedCached, descriptors: failedCachedDescriptors, source: source) { .success(.automatic) },
-            ]
-        }
-        let registry = await MainActor.run { WidgetRegistry.from(runtimes) }
-        let store = await MainActor.run {
-            let s = WidgetDataStore(registry: registry, providers: runtimes, defaults: UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!)
-            s.accountHealth = mapped.healthByCardID
-            s.snapshots = [
-                kimi.cardID: kimiSnap,
-                claude.cardID: claudeSnap,
-                failedCached.cardID: failedCachedSnap,
-            ]
-            return s
-        }
+        let runtimes = [
+            SourceRuntime(account: kimi, descriptors: kimiDescriptors, source: source) { .success(.automatic) },
+            SourceRuntime(account: claude, descriptors: claudeDescriptors, source: source) { .success(.automatic) },
+            SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
+            SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
+            SourceRuntime(account: failedCached, descriptors: failedCachedDescriptors, source: source) { .success(.automatic) },
+        ]
+        let registry = WidgetRegistry.from(runtimes)
+        let store = WidgetDataStore(registry: registry, providers: runtimes, defaults: isolatedDefaults())
+        store.accountHealth = mapped.healthByCardID
+        store.snapshots = [
+            kimi.cardID: kimiSnap,
+            claude.cardID: claudeSnap,
+            failedCached.cardID: failedCachedSnap,
+        ]
         let sessionDescriptor = try XCTUnwrap(kimiDescriptors.first { $0.key == "session" })
-        let storedData = await MainActor.run { store.concealed.data(for: sessionDescriptor) }
+        let storedData = store.concealed.data(for: sessionDescriptor)
         XCTAssertTrue(storedData.isRolledOver)
 
         let failedWeeklyDesc = try XCTUnwrap(failedCachedDescriptors.first { $0.key == "weekly" })
-        let (failedData, failedNotice, failedHealthOut) = await MainActor.run {
-            (store.concealed.data(for: failedWeeklyDesc), store.concealed.notice(for: failedCached.cardID), store.concealed.health(for: failedCached.cardID))
-        }
+        let (failedData, failedNotice, failedHealthOut) = (
+            store.concealed.data(for: failedWeeklyDesc),
+            store.concealed.notice(for: failedCached.cardID),
+            store.concealed.health(for: failedCached.cardID)
+        )
         XCTAssertTrue(failedData.hasData)
         XCTAssertEqual(failedData.used, 33)
         XCTAssertEqual(failedNotice, "upstream 503")
@@ -553,9 +551,11 @@ final class JackinAdapterTests: XCTestCase {
         let orgOne = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/11111111-1111-4111-8111-111111111111" })
         let orgTwo = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/22222222-2222-4222-8222-222222222222" })
         let extraDesc = try XCTUnwrap(claudeDescriptors.first { $0.key == "extraUsage" })
-        let (oneData, twoData, proExtraData) = await MainActor.run {
-            (store.concealed.data(for: orgOne), store.concealed.data(for: orgTwo), store.concealed.data(for: extraDesc))
-        }
+        let (oneData, twoData, proExtraData) = (
+            store.concealed.data(for: orgOne),
+            store.concealed.data(for: orgTwo),
+            store.concealed.data(for: extraDesc)
+        )
         XCTAssertEqual(oneData.title, "Prepaid credits (organization)")
         XCTAssertEqual(twoData.title, "Prepaid credits (organization)")
         XCTAssertEqual(oneData.values.first?.number ?? 0, 100, accuracy: 0.001)
@@ -563,8 +563,8 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(proExtraData.title, "Extra usage spent")
         XCTAssertEqual(proExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
 
-        await MainActor.run { store.snapshots[claude.cardID] = claudeEntSnap }
-        let entExtraData = await MainActor.run { store.concealed.data(for: extraDesc) }
+        store.snapshots[claude.cardID] = claudeEntSnap
+        let entExtraData = store.concealed.data(for: extraDesc)
         XCTAssertEqual(entExtraData.title, "Spend")
         XCTAssertEqual(entExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
 
@@ -577,17 +577,13 @@ final class JackinAdapterTests: XCTestCase {
         )
         XCTAssertEqual(families.count, 2)
         XCTAssertEqual(families.map(\.provider.displayName), ["Mystery AI", "Beta AI"])
-        let otherRuntimes = await MainActor.run {
-            [
-                SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
-                SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
-            ]
-        }
-        let layout = await MainActor.run {
-            LayoutStore(registry: WidgetRegistry.from(otherRuntimes), defaults: UserDefaults(suiteName: "JackinAdapterTests-layout-\(UUID().uuidString)")!)
-        }
-        let reordered = await MainActor.run { layout.reorderFamily(dragged: mystery.provider.familyID, target: beta.provider.familyID) }
-        let orderedNames = await MainActor.run { layout.orderedProviders().map(\.displayName) }
+        let otherRuntimes = [
+            SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
+            SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
+        ]
+        let layout = LayoutStore(registry: WidgetRegistry.from(otherRuntimes), defaults: isolatedDefaults())
+        let reordered = layout.reorderFamily(dragged: mystery.provider.familyID, target: beta.provider.familyID)
+        let orderedNames = layout.orderedProviders().map(\.displayName)
         XCTAssertTrue(reordered)
         XCTAssertEqual(orderedNames, ["Beta AI", "Mystery AI"])
 
@@ -624,6 +620,7 @@ final class JackinAdapterTests: XCTestCase {
           "accounts": [
             {
               "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
+              "details": ["Extra usage cap · 50 usd", "Tier: Pro"],
               "usage": {
                 "extraUsageCap": { "limit": 50, "unit": "usd" },
                 "activity": {
@@ -646,9 +643,9 @@ final class JackinAdapterTests: XCTestCase {
         }
         """
         let openrouterDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(openrouterDetailsJSON.utf8))
-        let openrouterID = UUID(uuidString: "20000002-0000-4000-8000-000000000002")!
+        let openrouterID = try XCTUnwrap(UUID(uuidString: "20000002-0000-4000-8000-000000000002"))
         let openrouterDetails = try JackinMapper.mapDetails(openrouterDoc, for: openrouterID)
-        XCTAssertTrue(openrouterDetails.lines.contains("Pay-as-you-go cap: $50"))
+        XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro", "Pay-as-you-go cap: $50"])
         XCTAssertNil(openrouterDetails.history?.today)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.totals["tokens"], 600)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)

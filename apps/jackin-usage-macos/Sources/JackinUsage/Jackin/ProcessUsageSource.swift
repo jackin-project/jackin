@@ -47,7 +47,11 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
-        switch await currentOverview(using: connection) {
+        await snapshot(for: account, using: connection, force: false)
+    }
+
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection, force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
+        switch await fetchOverview(using: connection, force: force) {
         case .success(let mapped):
             return mapped.snapshot(for: account)
         case .failure(let failure):
@@ -120,7 +124,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             )
         }
         let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
-        try validateSchema(probe.schema)
+        try Self.validateSchema(probe.schema)
         let decoded = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: result.stdout)
         return try JackinMapper.mapDetails(decoded, for: account)
     }
@@ -196,11 +200,21 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 environment: located.environment,
                 timeout: .seconds(15)
             )
-            guard result.status == 0 || result.status == 4 else {
-                let err = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let msg = err.isEmpty ? String(localized: "jackin exited with code \(result.status).") : err
-                return .failure(JackinConnectionFailure(message: msg))
-            }
+            return Self.decodeOverviewResult(result)
+        } catch let failure as JackinConnectionFailure {
+            return .failure(failure)
+        } catch {
+            return .failure(JackinConnectionFailure(message: error.localizedDescription))
+        }
+    }
+
+    static func decodeOverviewResult(_ result: JackinProcessResult) -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        guard result.status == 0 || result.status == 4 else {
+            let err = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = err.isEmpty ? String(localized: "jackin exited with code \(result.status).") : err
+            return .failure(JackinConnectionFailure(message: msg))
+        }
+        do {
             let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
             try validateSchema(probe.schema)
             let overview = try JSONDecoder().decode(JackinWireOverview.self, from: result.stdout)
@@ -212,7 +226,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         }
     }
 
-    private func validateSchema(_ found: UInt32) throws(JackinConnectionFailure) {
+    private static func validateSchema(_ found: UInt32) throws(JackinConnectionFailure) {
         guard found != JackinWire.supportedSchema else { return }
         if found > JackinWire.supportedSchema {
             throw JackinConnectionFailure(

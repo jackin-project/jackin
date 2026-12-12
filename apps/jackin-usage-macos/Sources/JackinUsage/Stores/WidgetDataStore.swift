@@ -126,7 +126,7 @@ final class WidgetDataStore {
     private func refreshPass(_ providerIDs: [String], force: Bool) async {
         let start = ProcessInfo.processInfo.systemUptime
         AppLog.notice(.refresh, "batch start (\(providerIDs.count) providers, force=\(force))")
-        let outcomes = await refresh(providerIDs: providerIDs, force: force)
+        let outcomes = await refresh(providerIDs: providerIDs, force: force, forceSource: false)
         lastRefreshAt = now()
         let durationMs = durationMilliseconds(since: start)
         let refreshed = outcomes.count { $0 == .refreshed }
@@ -137,8 +137,12 @@ final class WidgetDataStore {
 
     @discardableResult
     func refresh(providerIDs: [String], force: Bool) async -> [RefreshOutcome] {
+        await refresh(providerIDs: providerIDs, force: force, forceSource: force)
+    }
+
+    private func refresh(providerIDs: [String], force: Bool, forceSource: Bool) async -> [RefreshOutcome] {
         let tasks = providerIDs.map { providerID in
-            Task { await self.refresh(providerID: providerID, force: force) }
+            Task { await self.refresh(providerID: providerID, force: force, forceSource: forceSource) }
         }
         var outcomes: [RefreshOutcome] = []
         outcomes.reserveCapacity(tasks.count)
@@ -152,6 +156,10 @@ final class WidgetDataStore {
 
     @discardableResult
     func refresh(providerID: String, force: Bool = false) async -> RefreshOutcome {
+        await refresh(providerID: providerID, force: force, forceSource: force)
+    }
+
+    private func refresh(providerID: String, force: Bool, forceSource: Bool) async -> RefreshOutcome {
         if !force, let shown = snapshots[providerID],
            (0..<refreshInterval()).contains(now().timeIntervalSince(shown.refreshedAt)) {
             AppLog.debug(.refresh, "cache hit \(providerID)")
@@ -166,14 +174,14 @@ final class WidgetDataStore {
             }
             _ = await running.value
             if let next = inFlight[providerID], next != running {
-                return await refresh(providerID: providerID, force: force)
+                return await refresh(providerID: providerID, force: force, forceSource: forceSource)
             }
         }
         guard let provider = providersByID[providerID] else { return .skipped }
         let start = ProcessInfo.processInfo.systemUptime
         let work = Task {
             guard !Task.isCancelled else { return Result<ProviderSnapshot, RefreshFailure>.failure(RefreshFailure("Refresh cancelled.")) }
-            return await provider.refresh()
+            return await provider.refresh(force: forceSource)
         }
         inFlight[providerID] = work
         defer { if inFlight[providerID] == work { inFlight[providerID] = nil } }
@@ -186,13 +194,17 @@ final class WidgetDataStore {
             AppLog.debug(.refresh, "cancelled \(providerID) refresh; keeping last-good snapshot")
             return .skipped
         }
+        let latestHealth = await provider.accountHealth()
         let durationMs = durationMilliseconds(since: start)
         let snapshot: ProviderSnapshot
         switch result {
-        case .failure(let failure): return recordFailure(failure, providerID: providerID)
-        case .success(let refreshed): snapshot = refreshed
+        case .failure(let failure):
+            if let latestHealth { accountHealth[providerID] = latestHealth }
+            return recordFailure(failure, providerID: providerID)
+        case .success(let refreshed):
+            snapshot = refreshed
         }
-        store(snapshot, for: providerID)
+        store(snapshot, for: providerID, health: latestHealth)
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
         return .refreshed
     }
@@ -207,8 +219,13 @@ final class WidgetDataStore {
         max(0, Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
     }
 
-    private func store(_ snapshot: ProviderSnapshot, for providerID: String) {
+    private func store(_ snapshot: ProviderSnapshot, for providerID: String, health: AccountHealth? = nil) {
         failures[providerID] = nil
+        if let health {
+            accountHealth[providerID] = health
+        } else if case .failed = accountHealth[providerID]?.outcome {
+            accountHealth[providerID]?.outcome = .ok
+        }
         snapshots[providerID] = snapshot
         cache.save(snapshots)
     }
@@ -276,13 +293,8 @@ final class WidgetDataStore {
     fileprivate func health(for providerID: String) -> AccountHealth? {
         if var reported = accountHealth[providerID] {
             reported.unconnectedSince = browserSkipSince[providerID]
-            if failures[providerID] != nil, let message = problem(for: providerID) {
-                switch reported.outcome {
-                case .ok, .skipped:
-                    reported.outcome = .failed(message: message, recovery: .retryOrWait, retryAt: nil)
-                case .failed:
-                    break
-                }
+            if let activeFailure = failures[providerID] {
+                reported.outcome = .failed(message: activeFailure.message, recovery: .retryOrWait, retryAt: nil)
             }
             return reported
         }

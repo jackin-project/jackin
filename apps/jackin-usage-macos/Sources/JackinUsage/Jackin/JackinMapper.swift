@@ -166,9 +166,9 @@ enum JackinMapper {
         } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
         var detailsLines = entry.details ?? []
         if let cap = entry.usage?.extraUsageCap {
-            let formatted = formatCapLimit(cap)
-            let capLine = "Pay-as-you-go cap: \(formatted)"
-            if !detailsLines.contains(where: { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }) {
+            detailsLines.removeAll { $0.localizedCaseInsensitiveContains("extra usage cap") }
+            let capLine = "Pay-as-you-go cap: \(formatCapLimit(cap))"
+            if !detailsLines.contains(where: { $0.localizedCaseInsensitiveContains("pay-as-you-go cap") }) {
                 detailsLines.append(capLine)
             }
         }
