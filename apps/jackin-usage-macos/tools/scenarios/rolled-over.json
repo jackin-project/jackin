@@ -1,0 +1,192 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "muse",
+          "email": "rolled-over@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "past_reset",
+        "stale": true,
+        "fetched_at": 1797039087,
+        "expires_at": 1797039687,
+        "oldest_reset_at": 1797040000,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Muse Code Max",
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 80,
+              "limit": 100,
+              "remaining": 20,
+              "utilization": 0.8,
+              "rolled_over": true,
+              "starts_at": 1797022000,
+              "resets_at": 1797040000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 25,
+              "limit": 100,
+              "remaining": 75,
+              "utilization": 0.25,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "muse",
+          "email": "rolled-over@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "past_reset",
+        "stale": true,
+        "fetched_at": 1797039087,
+        "expires_at": 1797039687,
+        "oldest_reset_at": 1797040000,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "plan": "Muse Code Max",
+          "resources": {
+            "session": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 80,
+              "limit": 100,
+              "remaining": 20,
+              "utilization": 0.8,
+              "rolled_over": true,
+              "starts_at": 1797022000,
+              "resets_at": 1797040000
+            },
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 25,
+              "limit": 100,
+              "remaining": 75,
+              "utilization": 0.25,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Plan · Muse Code Max",
+          "Session · rolled over",
+          "Weekly · 25% used"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,312 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "providers": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "muse",
+        "name": "Muse",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "grok",
+        "name": "Grok",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
+        "id": "kimi",
+        "name": "Kimi",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "zai",
+        "name": "Z.AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "minimax",
+        "name": "MiniMax",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "mimo",
+        "name": "MiMo",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "antigravity",
+        "name": "Google AI",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "openai-platform",
+        "name": "OpenAI API",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "google-cloud-billing",
+        "name": "Google Cloud",
+        "status": "not_connected",
+        "account_count": 0
+      },
+      {
+        "id": "quantum-ai",
+        "name": "Quantum AI",
+        "status": "connected",
+        "account_count": 1
+      }
+    ],
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "quantum-ai",
+          "email": "quantum@example.invalid",
+          "email_source": "provider",
+          "label": "Quantum Lab"
+        },
+        "acquisition": "quantum_link",
+        "freshness": "quantum_fresh",
+        "stale": false,
+        "fetched_at": 1797040987,
+        "expires_at": 1797041587,
+        "outcome": {
+          "state": "hovering"
+        },
+        "usage": {
+          "plan": "Entangled Pro",
+          "resources": {
+            "quantumPulse": {
+              "kind": "quantum_burst",
+              "label": "Burst quota",
+              "state": "active"
+            },
+            "unlimitedSlot": {
+              "kind": "consumption",
+              "unit": "percent",
+              "status": "unlimited"
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "solar-skip@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039887,
+        "expires_at": 1797040487,
+        "outcome": {
+          "state": "skipped",
+          "reason": "solar_flare"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 18,
+              "limit": 100,
+              "remaining": 82,
+              "utilization": 0.18,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000003-0000-4000-8000-000000000003",
+          "provider": "grok",
+          "email": null,
+          "label": "telepathy-acct"
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039287,
+        "expires_at": 1797039887,
+        "outcome": {
+          "state": "failed",
+          "kind": "cosmic_noise",
+          "message": "Telepathic link dropped",
+          "recovery": "telepathy"
+        },
+        "usage": {
+          "plan": "Team",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 40,
+              "limit": 100,
+              "remaining": 60,
+              "utilization": 0.4,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        }
+      }
+    ],
+    "spend_priority": []
+  },
+  "details": {
+    "schema": 3,
+    "generated_at": 1797041087,
+    "accounts": [
+      {
+        "account": {
+          "id": "10000001-0000-4000-8000-000000000001",
+          "provider": "quantum-ai",
+          "email": "quantum@example.invalid",
+          "email_source": "provider",
+          "label": "Quantum Lab"
+        },
+        "acquisition": "quantum_link",
+        "freshness": "quantum_fresh",
+        "stale": false,
+        "fetched_at": 1797040987,
+        "expires_at": 1797041587,
+        "outcome": {
+          "state": "hovering"
+        },
+        "usage": {
+          "plan": "Entangled Pro",
+          "resources": {
+            "quantumPulse": {
+              "kind": "quantum_burst",
+              "label": "Burst quota",
+              "state": "active"
+            },
+            "unlimitedSlot": {
+              "kind": "consumption",
+              "unit": "percent",
+              "status": "unlimited"
+            }
+          }
+        },
+        "details": [
+          "Provider · quantum-ai"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000002-0000-4000-8000-000000000002",
+          "provider": "claude",
+          "email": "solar-skip@example.invalid",
+          "email_source": "provider",
+          "label": ""
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039887,
+        "expires_at": 1797040487,
+        "outcome": {
+          "state": "skipped",
+          "reason": "solar_flare"
+        },
+        "usage": {
+          "plan": "Ultra",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 18,
+              "limit": 100,
+              "remaining": 82,
+              "utilization": 0.18,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · claude"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000003-0000-4000-8000-000000000003",
+          "provider": "grok",
+          "email": null,
+          "label": "telepathy-acct"
+        },
+        "acquisition": "polled_api",
+        "freshness": "stale",
+        "stale": true,
+        "fetched_at": 1797039287,
+        "expires_at": 1797039887,
+        "outcome": {
+          "state": "failed",
+          "kind": "cosmic_noise",
+          "message": "Telepathic link dropped",
+          "recovery": "telepathy"
+        },
+        "usage": {
+          "plan": "Team",
+          "resources": {
+            "weekly": {
+              "kind": "consumption",
+              "unit": "percent",
+              "used": 40,
+              "limit": 100,
+              "remaining": 60,
+              "utilization": 0.4,
+              "resets_at": 1797500000,
+              "window_seconds": 604800
+            }
+          }
+        },
+        "details": [
+          "Provider · grok"
+        ]
+      }
+    ]
+  }
+}
