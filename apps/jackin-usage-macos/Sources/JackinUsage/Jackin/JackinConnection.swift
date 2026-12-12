@@ -64,105 +64,135 @@ struct ValidatedJackinConnection: Equatable, Sendable {
     }
 
     static func binaryPath(_ text: String, trust: FileTrust = .current) throws(JackinConnectionFailure) -> String {
-        guard let unresolved = unresolved(text) else { throw .binaryNotExecutable }
-        let url = unresolved.resolvingSymlinksInPath()
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-              FileManager.default.isExecutableFile(atPath: url.path)
-        else { throw .binaryNotExecutable }
-        if let untrusted = untrustedComponent(unresolved: unresolved, resolved: url, by: trust) {
-            throw .binaryNotTrusted(at: untrusted.path)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.split(separator: "/").contains("..") else {
+            throw .binaryNotExecutable
         }
-        return url.path
+        return try vetBinary(trimmed, trust: trust)
     }
 
     static func configDirectory(_ text: String) throws(JackinConnectionFailure) -> String {
-        guard let url = resolved(text), (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+        guard let url = resolvedConfig(text), (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
             throw .configNotADirectory
         }
         return url.path
     }
 
-    private static func unresolved(_ text: String) -> URL? {
+    private static func resolvedConfig(_ text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), !trimmed.split(separator: "/").contains("..") else { return nil }
-        return URL(fileURLWithPath: trimmed).standardizedFileURL
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
     }
 
-    private static func resolved(_ text: String) -> URL? {
-        unresolved(text)?.resolvingSymlinksInPath()
+    private enum PathEntryKind {
+        case file, directory, symlink, other
     }
 
-    private static func untrustedComponent(unresolved: URL, resolved: URL, by trust: FileTrust) -> URL? {
-        if unresolved.path != resolved.path, !isTrustedOwnedEntry(unresolved, by: trust) {
-            return unresolved
+    private struct PathEntry {
+        let kind: PathEntryKind
+        let uid: uid_t
+        let gid: gid_t
+        let mode: mode_t
+    }
+
+    private static let maxSymlinkHops = 40
+
+    private static func vetBinary(_ path: String, trust: FileTrust) throws(JackinConnectionFailure) -> String {
+        let rootEntry = try statEntry("/", missing: .binaryNotExecutable)
+        guard rootEntry.kind == .directory else { throw .binaryNotExecutable }
+        if !isTrustedDirectoryEntry(rootEntry, by: trust) {
+            throw .binaryNotTrusted(at: "/")
         }
-        if !isTrustedExecutableFile(resolved, by: trust) {
-            return resolved
-        }
-        if let bad = firstUntrustedAncestor(startingAt: unresolved.deletingLastPathComponent(), by: trust, followSymlinks: false) {
-            return bad
-        }
-        return firstUntrustedAncestor(startingAt: resolved.deletingLastPathComponent(), by: trust, followSymlinks: true)
-    }
 
-    private static func isTrustedOwnedEntry(_ url: URL, by trust: FileTrust) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return false }
-        return info.st_uid == trust.ownerUID || info.st_uid == 0
-    }
+        var current = "/"
+        var stack: [String] = []
+        pushComponents(from: path, onto: &stack)
+        var hops = 0
 
-    private static func firstUntrustedAncestor(startingAt directory: URL, by trust: FileTrust, followSymlinks: Bool) -> URL? {
-        var current = directory.standardizedFileURL
-        while true {
-            if followSymlinks {
-                if !isTrustedDirectory(current, by: trust) { return current }
-            } else if !isTrustedLinkOrDirectory(current, by: trust) {
-                return current
+        while let name = stack.popLast() {
+            if name == ".." {
+                if current != "/" {
+                    let parent = URL(fileURLWithPath: current).deletingLastPathComponent().path
+                    current = parent.isEmpty ? "/" : parent
+                }
+                continue
             }
-            if current.path == "/" {
-                return nil
+            let next = current == "/" ? "/\(name)" : "\(current)/\(name)"
+            let entry = try statEntry(next, missing: .binaryNotExecutable)
+            switch entry.kind {
+            case .symlink:
+                hops += 1
+                guard hops <= maxSymlinkHops else { throw .binaryNotExecutable }
+                guard entry.uid == trust.ownerUID || entry.uid == 0 else {
+                    throw .binaryNotTrusted(at: normalizedPath(next))
+                }
+                guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else {
+                    throw .binaryNotExecutable
+                }
+                if target.hasPrefix("/") {
+                    current = "/"
+                }
+                pushComponents(from: target, onto: &stack)
+            case .directory where !stack.isEmpty:
+                guard isTrustedDirectoryEntry(entry, by: trust) else {
+                    throw .binaryNotTrusted(at: normalizedPath(next))
+                }
+                current = next
+            case .file where stack.isEmpty:
+                guard FileManager.default.isExecutableFile(atPath: next) else {
+                    throw .binaryNotExecutable
+                }
+                guard entry.uid == trust.ownerUID || entry.uid == 0,
+                      entry.mode & (S_IWGRP | S_IWOTH) == 0
+                else {
+                    throw .binaryNotTrusted(at: normalizedPath(next))
+                }
+                return normalizedPath(next)
+            case .file, .directory, .other:
+                throw .binaryNotExecutable
             }
-            let parent = current.deletingLastPathComponent().standardizedFileURL
-            if parent.path == current.path {
-                return nil
-            }
-            current = parent
+        }
+        throw .binaryNotExecutable
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private static func pushComponents(from path: String, onto stack: inout [String]) {
+        let parts = path.split(separator: "/").compactMap { part -> String? in
+            let component = String(part)
+            return component == "." ? nil : component
+        }
+        for component in parts.reversed() {
+            stack.append(component)
         }
     }
 
-    private static func isTrustedExecutableFile(_ url: URL, by trust: FileTrust) -> Bool {
+    private static func statEntry(_ path: String, missing: JackinConnectionFailure) throws(JackinConnectionFailure) -> PathEntry {
         var info = stat()
-        guard lstat(url.path, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_uid == trust.ownerUID || info.st_uid == 0
-        else { return false }
-        return info.st_mode & (S_IWGRP | S_IWOTH) == 0
+        guard lstat(path, &info) == 0 else {
+            if errno == EACCES || errno == EPERM {
+                throw .binaryNotTrusted(at: path)
+            }
+            throw missing
+        }
+        let kind: PathEntryKind = switch info.st_mode & S_IFMT {
+        case S_IFREG: .file
+        case S_IFDIR: .directory
+        case S_IFLNK: .symlink
+        default: .other
+        }
+        return PathEntry(kind: kind, uid: info.st_uid, gid: info.st_gid, mode: info.st_mode)
     }
 
-    private static func isTrustedLinkOrDirectory(_ url: URL, by trust: FileTrust) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_uid == trust.ownerUID || info.st_uid == 0 else { return false }
-        if (info.st_mode & S_IFMT) == S_IFLNK {
+    private static func isTrustedDirectoryEntry(_ entry: PathEntry, by trust: FileTrust) -> Bool {
+        guard entry.uid == trust.ownerUID || entry.uid == 0 else { return false }
+        if entry.mode & S_ISVTX != 0 {
             return true
         }
-        return (info.st_mode & S_IFMT) == S_IFDIR && isTrustedDirectoryMode(info, by: trust)
-    }
-
-    private static func isTrustedDirectory(_ url: URL, by trust: FileTrust) -> Bool {
-        var info = stat()
-        guard stat(url.path, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFDIR,
-              info.st_uid == trust.ownerUID || info.st_uid == 0
-        else { return false }
-        return isTrustedDirectoryMode(info, by: trust)
-    }
-
-    private static func isTrustedDirectoryMode(_ info: stat, by trust: FileTrust) -> Bool {
-        if info.st_mode & S_ISVTX != 0 {
-            return true
-        }
-        guard info.st_mode & S_IWOTH == 0 else { return false }
-        return info.st_mode & S_IWGRP == 0 || trust.groups.contains(info.st_gid)
+        guard entry.mode & S_IWOTH == 0 else { return false }
+        return entry.mode & S_IWGRP == 0 || trust.groups.contains(entry.gid)
     }
 }
 

@@ -188,9 +188,11 @@ private final class CollectorState: @unchecked Sendable {
 
     func appendStderr(_ chunk: Data, cap: Int) -> Bool {
         lock.withLock {
-            guard !finished, stderr.count < cap else { return false }
+            guard !finished else { return false }
             let remaining = cap - stderr.count
-            stderr.append(chunk.prefix(remaining))
+            if remaining > 0 {
+                stderr.append(chunk.prefix(remaining))
+            }
             return true
         }
     }

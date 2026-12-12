@@ -19,9 +19,16 @@ actor JackinLocator {
     private static let unsupportedShells: Set<String> = ["csh", "tcsh"]
     private static let endMarker = "jackin_probe=end"
 
+    private struct ProbeCacheKey: Hashable {
+        let shell: String
+        let path: String?
+        let xdgConfig: String?
+        let xdgCache: String?
+    }
+
     let trust: FileTrust
     let runner: JackinProcessRunner
-    private var cachedProbe: [String: LoginShellProbe] = [:]
+    private var cachedProbe: [ProbeCacheKey: LoginShellProbe] = [:]
 
     init(trust: FileTrust = .current, runner: JackinProcessRunner = JackinProcessRunner()) {
         self.trust = trust
@@ -63,7 +70,9 @@ actor JackinLocator {
         let needsXDGConfig = connection.configDirectory == nil && isUnset(baseEnvironment["XDG_CONFIG_HOME"])
         let needsXDGCache = isUnset(baseEnvironment["XDG_CACHE_HOME"])
         var probeResult: LoginShellProbe?
+        var attemptedProbe = false
         if needsXDGConfig || needsXDGCache {
+            attemptedProbe = true
             probeResult = await probeLoginShell(in: baseEnvironment)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
@@ -90,7 +99,7 @@ actor JackinLocator {
             }
         }
 
-        if probeResult == nil {
+        if !attemptedProbe {
             probeResult = await probeLoginShell(in: baseEnvironment)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
@@ -109,10 +118,6 @@ actor JackinLocator {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return nil }
         return trimmed
-    }
-
-    private func isUnset(_ value: String?) -> Bool {
-        value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
     }
 
     private static func searchDirectories(in env: [String: String]) -> [String] {
@@ -137,15 +142,23 @@ actor JackinLocator {
     ) -> [String: String] {
         var updated = base
         if connection.configDirectory == nil,
-           updated["XDG_CONFIG_HOME"]?.isEmpty ?? true,
+           Self.isUnset(updated["XDG_CONFIG_HOME"]),
            let cfg = probe.xdgConfigHome {
             updated["XDG_CONFIG_HOME"] = cfg
         }
-        if updated["XDG_CACHE_HOME"]?.isEmpty ?? true,
+        if Self.isUnset(updated["XDG_CACHE_HOME"]),
            let cache = probe.xdgCacheHome {
             updated["XDG_CACHE_HOME"] = cache
         }
         return updated
+    }
+
+    private func isUnset(_ value: String?) -> Bool {
+        Self.isUnset(value)
+    }
+
+    private static func isUnset(_ value: String?) -> Bool {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
     }
 
     private func probeVersion(at path: String, environment: [String: String]) async throws(JackinConnectionFailure) -> String {
@@ -169,20 +182,26 @@ actor JackinLocator {
     }
 
     private func probeLoginShell(in env: [String: String]) async -> LoginShellProbe? {
-        guard let shell = env["SHELL"], shell.hasPrefix("/"),
-              FileManager.default.isExecutableFile(atPath: shell) else {
+        guard let shell = env["SHELL"],
+              let trustedShell = try? ValidatedJackinConnection.binaryPath(shell, trust: trust) else {
             return nil
         }
-        let shellName = URL(fileURLWithPath: shell).lastPathComponent
+        let shellName = URL(fileURLWithPath: trustedShell).lastPathComponent
         guard !Self.unsupportedShells.contains(shellName) else {
             return nil
         }
-        if let cached = cachedProbe[shell] {
+        let key = ProbeCacheKey(
+            shell: trustedShell,
+            path: env["PATH"],
+            xdgConfig: env["XDG_CONFIG_HOME"],
+            xdgCache: env["XDG_CACHE_HOME"]
+        )
+        if let cached = cachedProbe[key] {
             return cached
         }
         let script = #"echo "jackin_path=$(command -v jackin 2>/dev/null || true)"; echo "xdg_config=${XDG_CONFIG_HOME:-}"; echo "xdg_cache=${XDG_CACHE_HOME:-}"; echo jackin_probe=end"#
         guard let output = try? await runner.run(
-            executable: shell,
+            executable: trustedShell,
             arguments: ["-lc", script],
             environment: env,
             timeout: .seconds(3)
@@ -191,7 +210,7 @@ actor JackinLocator {
         }
         let text = String(decoding: output.stdout, as: UTF8.self)
         guard let parsed = Self.parseLoginProbe(text) else { return nil }
-        cachedProbe[shell] = parsed
+        cachedProbe[key] = parsed
         return parsed
     }
 }

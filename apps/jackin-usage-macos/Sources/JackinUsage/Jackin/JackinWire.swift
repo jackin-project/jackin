@@ -252,7 +252,17 @@ struct WireHistory: Decodable, Sendable {
 }
 
 struct WireActivity: Decodable, Sendable {
+    let observedDays: Int?
     let days: [String: WireHistory.DayEntry]?
+    let yesterday: WireHistory.RangeEntry?
+    let prior30Days: [String: WireNumber]?
+
+    enum CodingKeys: String, CodingKey {
+        case observedDays = "observed_days"
+        case days
+        case yesterday
+        case prior30Days
+    }
 }
 
 struct WireUsage: Decodable, Sendable {

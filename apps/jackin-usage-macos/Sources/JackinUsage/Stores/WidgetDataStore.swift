@@ -275,8 +275,13 @@ final class WidgetDataStore {
     fileprivate func health(for providerID: String) -> AccountHealth? {
         if var reported = accountHealth[providerID] {
             reported.unconnectedSince = browserSkipSince[providerID]
-            if failures[providerID] != nil, case .ok = reported.outcome, let message = problem(for: providerID) {
-                reported.outcome = .failed(message: message, recovery: .retryOrWait, retryAt: nil)
+            if failures[providerID] != nil, let message = problem(for: providerID) {
+                switch reported.outcome {
+                case .ok, .skipped:
+                    reported.outcome = .failed(message: message, recovery: .retryOrWait, retryAt: nil)
+                case .failed:
+                    break
+                }
             }
             return reported
         }

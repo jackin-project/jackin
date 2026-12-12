@@ -255,4 +255,86 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(located.executablePath, secondDir.resolvingSymlinksInPath().appending(path: "jackin").path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
     }
+
+    func testLocatorNeverExecutesUntrustedShellWhenProbingEnvironment() async throws {
+        let root = try makeScriptDirectory()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        let binDir = root.appending(path: "bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        let markerFile = root.appending(path: "shell-ran")
+        let badShell = try writeExecutable("""
+        #!/bin/sh
+        echo "ran" > "\(markerFile.path)"
+        echo "jackin_probe=end"
+        exit 0
+        """, in: binDir, name: "zsh")
+        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: badShell.path)
+
+        let locator = JackinLocator(trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]))
+        let result = await locator.locate(
+            using: .automatic,
+            baseEnvironment: [
+                "HOME": root.path,
+                "PATH": binDir.path,
+                "SHELL": badShell.path,
+            ]
+        )
+        if case .success = result {
+            XCTFail("Expected no jackin binary to be located without a valid binary")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
+    }
+
+    func testRunnerDrainsStderrPastRetentionCapWithoutBlocking() async throws {
+        let dir = try makeScriptDirectory()
+        let script = try writeExecutable("""
+        #!/bin/sh
+        yes error_line | head -n 140000 >&2
+        echo "done-stdout"
+        """, in: dir, name: "noisy")
+
+        let runner = JackinProcessRunner()
+        let output = try await runner.run(
+            executable: script.path,
+            arguments: [],
+            environment: [:],
+            timeout: .seconds(5)
+        )
+        XCTAssertEqual(output.status, 0)
+        XCTAssertEqual(String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "done-stdout")
+        XCTAssertLessThanOrEqual(output.stderr.count, runner.maxStderrBytes)
+    }
+
+    func testSkippedAccountHealthSurfacesProcessFailureOnSubsequentError() async throws {
+        let provider = Provider(id: "claude@1", kind: .claude)
+        let runtime = await MainActor.run {
+            StubRuntime(
+                provider: provider,
+                descriptors: [],
+                failure: RefreshFailure(message: "temporary failure", logMessage: "temporary failure")
+            )
+        }
+        let store = await MainActor.run {
+            let s = WidgetDataStore(
+                registry: WidgetRegistry.from([runtime]),
+                providers: [runtime],
+                defaults: UserDefaults(suiteName: "ProcessUsageSourceTests-skipped-\(UUID().uuidString)")!
+            )
+            s.accountHealth = [
+                provider.id: AccountHealth(
+                    providerID: provider.id,
+                    outcome: .skipped(.withinPollCooldown, retryAt: nil),
+                    acquisition: .polledApi
+                )
+            ]
+            return s
+        }
+        await store.refresh(providerID: provider.id, force: true)
+        let health = await MainActor.run { store.concealed.health(for: provider.id) }
+        guard case .failed(let message, _, _) = health?.outcome else {
+            return XCTFail("Expected skipped account health to surface active process failure")
+        }
+        XCTAssertEqual(message, "temporary failure")
+        XCTAssertEqual(health?.acquisition, .polledApi)
+    }
 }

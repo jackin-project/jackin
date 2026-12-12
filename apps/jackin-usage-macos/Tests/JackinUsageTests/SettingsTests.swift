@@ -180,7 +180,7 @@ final class SettingsTests: XCTestCase {
 
         let staffGroup = try directory("staff", mode: 0o775)
         let staffBinary = try executable("jackin", mode: 0o775, in: staffGroup)
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffBinary.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staffBinary.path)
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
 
@@ -190,6 +190,18 @@ final class SettingsTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
         let nestedBinary = try executable("jackin", mode: 0o755, in: nestedDir)
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: nestedBinary.path)), .binaryNotTrusted(at: openAncestor.path))
+
+        let safeDir = try directory("safe", mode: 0o755)
+        let realBinary = try executable("real-jackin", mode: 0o755, in: safeDir)
+        let hopLink = openAncestor.appendingPathComponent("hop")
+        try FileManager.default.createSymbolicLink(at: hopLink, withDestinationURL: realBinary)
+        let chainedLink = safeDir.appendingPathComponent("chained-jackin")
+        try FileManager.default.createSymbolicLink(at: chainedLink, withDestinationURL: hopLink)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: chainedLink.path)), .binaryNotTrusted(at: openAncestor.path))
+
+        let dirLink = safeDir.appendingPathComponent("dir-link")
+        try FileManager.default.createSymbolicLink(at: dirLink, withDestinationURL: openAncestor)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: dirLink.appendingPathComponent("hop").path)), .binaryNotTrusted(at: openAncestor.path))
     }
 
     func testTheDefaultTrustIsTheCurrentUserAndTheRootAndAdminGroups() {
@@ -201,7 +213,8 @@ final class SettingsTests: XCTestCase {
         let mine = try executable("jackin")
         let theirs = FileTrust(ownerUID: getuid() &+ 1, groups: FileTrust.current.groups)
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: mine.path)))
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: mine.path), trust: theirs), .binaryNotTrusted(at: mine.path))
+        let rejected = failure(JackinConnectionSettings(binaryPath: mine.path), trust: theirs)
+        XCTAssertTrue(rejected?.message.contains("must be owned by you or root") == true)
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: "/bin/sh"), trust: theirs), "root owns /bin/sh and /bin")
         XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh", trust: theirs), "/bin/sh")
     }
@@ -218,7 +231,7 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting), .binaryNotTrusted(at: writable.path))
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: trusting))
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: writable.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: shared.path))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: strangers), .binaryNotTrusted(at: shared.path))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: FileTrust(ownerUID: getuid(), groups: [])), .binaryNotTrusted(at: shared.path))
     }

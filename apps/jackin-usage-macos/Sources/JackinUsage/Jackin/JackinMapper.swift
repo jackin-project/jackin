@@ -163,7 +163,7 @@ enum JackinMapper {
                 yesterday: historyRange(ranges.yesterday),
                 last30: historyRange(ranges.last30)
             )
-        }
+        } ?? activityHistory(entry.usage?.activity)
         return JackinDetailsInput(
             account: targetID,
             lines: entry.details ?? [],
@@ -624,6 +624,19 @@ enum JackinMapper {
         case "browser_capture": .browserCapture
         default: .unknown
         }
+    }
+
+    private static func activityHistory(_ activity: WireActivity?) -> HistoryInput? {
+        guard let activity else { return nil }
+        let yesterday = historyRange(activity.yesterday)
+        let last30 = activity.prior30Days.map { totals in
+            HistoryRangeInput(
+                observedDays: activity.observedDays,
+                totals: totals.mapValues(\.value)
+            )
+        }
+        guard yesterday != nil || last30 != nil else { return nil }
+        return HistoryInput(today: nil, yesterday: yesterday, last30: last30)
     }
 
     private static func historyRange(_ entry: WireHistory.RangeEntry?) -> HistoryRangeInput? {
