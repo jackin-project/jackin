@@ -454,6 +454,18 @@ mod usage_app_launcher {
 
     const USAGE_APP_EXECUTABLE: &str = "JackinUsage";
 
+    fn current_euid() -> String {
+        rustix::process::geteuid().as_raw().to_string()
+    }
+
+    pub(super) fn pgrep_args(euid: &str) -> [&str; 4] {
+        ["-u", euid, "-x", USAGE_APP_EXECUTABLE]
+    }
+
+    pub(super) fn pkill_args(euid: &str) -> [&str; 5] {
+        ["-TERM", "-u", euid, "-x", USAGE_APP_EXECUTABLE]
+    }
+
     fn run_system_tool(
         mut command: Command,
         program: &str,
@@ -499,11 +511,10 @@ mod usage_app_launcher {
 
         async fn is_running(&self) -> Result<bool, String> {
             tokio::task::spawn_blocking(|| {
-                let output = run_system_tool(
-                    Command::new("/usr/bin/pgrep"),
-                    "/usr/bin/pgrep",
-                    &[OsStr::new("-x"), OsStr::new(USAGE_APP_EXECUTABLE)],
-                )?;
+                let uid = current_euid();
+                let args = pgrep_args(&uid).map(OsStr::new);
+                let output =
+                    run_system_tool(Command::new("/usr/bin/pgrep"), "/usr/bin/pgrep", &args)?;
                 match output.status.code() {
                     Some(0) => Ok(true),
                     Some(1) => Ok(false),
@@ -519,15 +530,10 @@ mod usage_app_launcher {
 
         async fn send_term(&self) -> Result<(), String> {
             tokio::task::spawn_blocking(|| {
-                let output = run_system_tool(
-                    Command::new("/usr/bin/pkill"),
-                    "/usr/bin/pkill",
-                    &[
-                        OsStr::new("-TERM"),
-                        OsStr::new("-x"),
-                        OsStr::new(USAGE_APP_EXECUTABLE),
-                    ],
-                )?;
+                let uid = current_euid();
+                let args = pkill_args(&uid).map(OsStr::new);
+                let output =
+                    run_system_tool(Command::new("/usr/bin/pkill"), "/usr/bin/pkill", &args)?;
                 match output.status.code() {
                     Some(0 | 1) => Ok(()),
                     _ => Err(format!(
@@ -761,5 +767,17 @@ mod tests {
             signalled_during_the_wait(signal).await;
         }
         a_signal_received_before_the_wait_is_discarded().await;
+    }
+
+    #[test]
+    fn launcher_process_match_restricts_to_effective_user_id() {
+        assert_eq!(
+            usage_app_launcher::pgrep_args("501"),
+            ["-u", "501", "-x", "JackinUsage"]
+        );
+        assert_eq!(
+            usage_app_launcher::pkill_args("501"),
+            ["-TERM", "-u", "501", "-x", "JackinUsage"]
+        );
     }
 }

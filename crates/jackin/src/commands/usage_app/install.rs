@@ -229,11 +229,19 @@ fn try_acquire_lock(dir: &Path) -> Result<Option<InstallLock>, CommandError> {
     }
 }
 
+fn check_cancelled(cancel: &CancellationToken, message: &str) -> Result<(), CommandError> {
+    if cancel.is_cancelled() {
+        return Err(CommandError::Cancelled(message.into()));
+    }
+    Ok(())
+}
+
 async fn acquire_install_lock(
     dir: &Path,
     cancel: &CancellationToken,
 ) -> Result<InstallLock, CommandError> {
     loop {
+        check_cancelled(cancel, "cancelled while waiting for install lock")?;
         let lock_dir = dir.to_owned();
         if let Some(lock) = tokio::task::spawn_blocking(move || try_acquire_lock(&lock_dir))
             .await
@@ -541,6 +549,7 @@ async fn run_locked(
     .map_err(|e| CommandError::Session(e.to_string()))?;
     session.restore(resources);
     let prepared = prepared?;
+    check_cancelled(&app.cancel, "cancelled while preparing Jackin Usage")?;
     let running = app
         .deps
         .app_launcher
@@ -567,6 +576,7 @@ async fn run_locked(
             );
         }
     }
+    check_cancelled(&app.cancel, "cancelled before updating Jackin Usage")?;
     let bundle = prepared.bundle;
     let swap_dir = dir.to_owned();
     let resources = session.take_resources()?;
@@ -590,6 +600,7 @@ pub(super) async fn run(app: &mut App, args: UsageAppInstallArgs) -> Result<(), 
     if args.from.as_os_str().is_empty() {
         return Err(CommandError::Argument("--from must not be empty".into()));
     }
+    check_cancelled(&app.cancel, "cancelled before installing Jackin Usage")?;
     let from = absolutize(&args.from, &app.cwd)?.as_path().to_owned();
     let dir = target_dir(app, args.dir)?;
     let target = dir.join(BUNDLE_NAME);
@@ -601,6 +612,7 @@ pub(super) async fn run(app: &mut App, args: UsageAppInstallArgs) -> Result<(), 
     let outcome = run_locked(app, &mut session, source, &dir, &target, args.restart).await;
     session.finish().await;
     outcome?;
+    check_cancelled(&app.cancel, "cancelled before opening Jackin Usage")?;
     app.deps
         .app_launcher
         .open(&target)

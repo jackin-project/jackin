@@ -334,6 +334,7 @@ pub(crate) struct FakeAppLauncher {
     term_count: AtomicUsize,
     launched_bundle: Mutex<Option<PathBuf>>,
     open_error: Mutex<Option<String>>,
+    cancel_on_check: Mutex<Option<CancellationToken>>,
 }
 
 impl FakeAppLauncher {
@@ -380,6 +381,14 @@ impl FakeAppLauncher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = error.map(str::to_owned);
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn cancel_on_running_check(&self, cancel: CancellationToken) {
+        *self
+            .cancel_on_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel);
+    }
 }
 
 #[async_trait]
@@ -401,6 +410,14 @@ impl AppLauncher for FakeAppLauncher {
     }
 
     async fn is_running(&self) -> Result<bool, String> {
+        if let Some(cancel) = self
+            .cancel_on_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            cancel.cancel();
+        }
         let running = self.running.load(Ordering::SeqCst);
         if running && self.term_count.load(Ordering::SeqCst) > 0 {
             let remaining = self.polls_to_exit.load(Ordering::SeqCst);

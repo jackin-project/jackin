@@ -1217,6 +1217,53 @@ mod macos {
         })
         .await
     }
+
+    #[tokio::test]
+    async fn install_cancels_after_preparation_before_swap_leaving_existing_bundle_intact()
+    -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let v2 = build_bundle(&src.path().join("v2"), &BundleSpec::valid("2.0.0"))?;
+            let apps = world.home().as_path().join("Applications");
+
+            harness
+                .run(&["usage", "app", "install", "--from", &v1.to_string_lossy()])
+                .await?
+                .ok()?;
+            harness.app_launcher.clear_launched();
+
+            let pre_cancelled = CancellationToken::new();
+            pre_cancelled.cancel();
+            let pre_outcome = harness
+                .command(&["usage", "app", "install", "--from", &v2.to_string_lossy()])
+                .cancel(pre_cancelled)
+                .run()
+                .await?;
+            failed(&pre_outcome, ExitClass::Cancelled, &["cancelled"])?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
+
+            let cancel = CancellationToken::new();
+            harness.app_launcher.set_running(false);
+            harness.app_launcher.cancel_on_running_check(cancel.clone());
+            let post_prep_outcome = harness
+                .command(&["usage", "app", "install", "--from", &v2.to_string_lossy()])
+                .cancel(cancel)
+                .run()
+                .await?;
+            failed(&post_prep_outcome, ExitClass::Cancelled, &["cancelled"])?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
+            assert!(!has_installer_prefix(&apps, ".Jackin Usage.").await);
+
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            assert_eq!(status.value()?["version"], "1.0.0");
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
