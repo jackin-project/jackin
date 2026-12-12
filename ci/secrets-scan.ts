@@ -457,7 +457,7 @@ function extendsDefaultOnly(base: string): Record<string, unknown> {
   return parsed;
 }
 
-function extendByPath(base: string, rulesPath: string): string {
+export function gitleaksScanConfig(base: string, rulesPath: string): string {
   extendsDefaultOnly(base);
   if (/['\n]/.test(rulesPath)) {
     throw new Error(`the default rules path is not usable in a TOML literal string: ${JSON.stringify(rulesPath)}`);
@@ -465,84 +465,61 @@ function extendByPath(base: string, rulesPath: string): string {
   const text = base.replace(/^useDefault[ \t]*=[ \t]*true[ \t]*$/m, `path = '${rulesPath}'`);
   const extend = (Bun.TOML.parse(text) as { extend?: Record<string, unknown> }).extend ?? {};
   if (extend.path !== rulesPath || "useDefault" in extend) {
-    throw new Error("could not point .gitleaks.toml at the default rules without their allowlists; refusing to scan");
+    throw new Error("could not point .gitleaks.toml at the default rules without their path allowlist; refusing to scan");
   }
-  return text;
-}
-
-export function gitleaksScanConfig(base: string, rulesPath: string): string {
-  return `${extendByPath(base, rulesPath).trimEnd()}\n${vendoredRulesAllowlist()}`;
+  return `${text.trimEnd()}\n${vendoredRulesAllowlist()}`;
 }
 
 export function vendoredRulesAllowlist(): string {
   return `\n[[allowlists]]\ndescription = "the pinned upstream default rules, exact path only"\npaths = ['''${VENDORED_RULES_PATTERN}''']\n`;
 }
 
-export function betterleaksScanConfig(base: string, rulesPath: string): string {
+export function betterleaksScanConfig(base: string): string {
   const parsed = extendsDefaultOnly(base);
   if ("prefilter" in parsed) {
     throw new Error(".gitleaks.toml sets a prefilter, which would skip files before they are scanned; refusing to scan");
   }
-  return `prefilter = "false"\n${extendByPath(base, rulesPath).trimEnd()}\n${vendoredRulesAllowlist()}`;
+  return `prefilter = "false"\n${base.trimEnd()}\n${vendoredRulesAllowlist()}`;
 }
 
-const ALLOWLIST_HEADER = /^\[\[?(?:rules\.)?allowlists?\]\]?[ \t]*$/;
-const ALLOWLIST_KEYS = ["allowlist", "allowlists"];
-
-export function allowlistCount(node: unknown): number {
-  if (Array.isArray(node)) {
-    return node.reduce((sum: number, item) => sum + allowlistCount(item), 0);
+export function withoutGlobalPathAllowlist(text: string): string {
+  const lines = text.split("\n");
+  const table = lines.indexOf("[allowlist]");
+  const first = lines.findIndex((line, index) => index > table && line === "paths = [");
+  const last = lines.findIndex((line, index) => index > first && line === "]");
+  const rules = lines.findIndex((line, index) => index > table && line.startsWith("[["));
+  if (table < 0 || first < 0 || last < 0 || rules < 0 || first > rules || last > rules) {
+    throw new Error("the gitleaks default rules have no [allowlist] paths array; refusing to scan");
   }
-  if (node === null || typeof node !== "object") {
-    return 0;
-  }
-  return Object.entries(node).reduce(
-    (sum, [key, value]) => sum + (ALLOWLIST_KEYS.includes(key) ? 1 : 0) + allowlistCount(value),
-    0,
-  );
-}
-
-function withoutAllowlistKeys(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.map(withoutAllowlistKeys);
-  }
-  if (node === null || typeof node !== "object") {
-    return node;
-  }
-  return Object.fromEntries(
-    Object.entries(node)
-      .filter(([key]) => !ALLOWLIST_KEYS.includes(key))
-      .map(([key, value]) => [key, withoutAllowlistKeys(value)]),
-  );
-}
-
-export function withoutAllowlists(text: string): string {
-  const kept: string[] = [];
-  let skipping = false;
-  for (const line of text.split("\n")) {
-    if (/^\[/.test(line)) {
-      skipping = ALLOWLIST_HEADER.test(line);
-    }
-    if (!skipping) {
-      kept.push(line);
-    }
-  }
-  const stripped = kept.join("\n");
-  const before = Bun.TOML.parse(text);
-  if (allowlistCount(before) === 0) {
-    throw new Error("the gitleaks default rules have no allowlists; refusing to scan");
-  }
-  const after = Bun.TOML.parse(stripped);
-  if (allowlistCount(after) !== 0 || JSON.stringify(after) !== JSON.stringify(withoutAllowlistKeys(before))) {
-    throw new Error("removing the allowlists changed more than the allowlists; refusing to scan");
+  const stripped = [...lines.slice(0, first), ...lines.slice(last + 1)].join("\n");
+  const before = Bun.TOML.parse(text) as { allowlist: Record<string, unknown> };
+  const after = Bun.TOML.parse(stripped) as { allowlist: Record<string, unknown> };
+  const { paths: _paths, ...kept } = before.allowlist;
+  const expected = { ...before, allowlist: kept };
+  if ("paths" in after.allowlist || JSON.stringify(after) !== JSON.stringify(expected)) {
+    throw new Error("removing the allowlist paths changed more than the paths; refusing to scan");
   }
   return stripped;
 }
 
-export const KINGFISHER_UNSCANNED_PATHS: readonly RegExp[] = [/(?:^|\/)@octokit\/auth-token\/README\.md$/];
+export const KINGFISHER_ONLY_PATHS: readonly string[] = ["(?:^|/)@octokit/auth-token/README\\.md$"];
 
-export function kingfisherUnscannedPaths(paths: readonly string[]): string[] {
-  return [...new Set(paths.filter((path) => KINGFISHER_UNSCANNED_PATHS.some((pattern) => pattern.test(path))))].sort();
+export function ruleLevelPathPatterns(rules: string): string[] {
+  const parsed = Bun.TOML.parse(rules) as { rules?: { allowlist?: { paths?: string[] }; allowlists?: { paths?: string[] }[] }[] };
+  const found = new Set<string>(KINGFISHER_ONLY_PATHS);
+  for (const rule of parsed.rules ?? []) {
+    for (const allowlist of [...(rule.allowlists ?? []), ...(rule.allowlist === undefined ? [] : [rule.allowlist])]) {
+      for (const path of allowlist.paths ?? []) {
+        found.add(path);
+      }
+    }
+  }
+  return [...found].sort();
+}
+
+export function rejectedPaths(paths: readonly string[], patterns: readonly string[]): string[] {
+  const compiled = patterns.map((pattern) => (pattern.startsWith("(?i)") ? new RegExp(pattern.slice(4), "i") : new RegExp(pattern)));
+  return [...new Set(paths.filter((path) => compiled.some((regex) => regex.test(path))))].sort();
 }
 
 function sha256(text: string): string {
@@ -582,12 +559,12 @@ async function requireVendoredRulesPinned(tree: string, head: string): Promise<v
   }
 }
 
-async function kingfisherUnscanned(tree: string, head: string): Promise<string[]> {
+async function pathsToReject(tree: string, head: string, patterns: readonly string[]): Promise<string[]> {
   const listed = await Promise.all([
     mustGit(["-c", "core.quotePath=false", "ls-files", "-z"], tree),
     mustGit(["-c", "core.quotePath=false", "log", "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", head]),
   ]);
-  return kingfisherUnscannedPaths(listed.flatMap((text) => text.split("\0")).filter((path) => path !== ""));
+  return rejectedPaths(listed.flatMap((text) => text.split("\0")).filter((path) => path !== ""), patterns);
 }
 
 async function leakFingerprints(
@@ -664,11 +641,12 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
       await writeFile(join(policy, file), applied[file]);
     }
     const defaultRules = join(policy, "gitleaks-default-rules.toml");
-    await writeFile(defaultRules, withoutAllowlists(await gitleaksDefaultRules()));
+    const defaultText = await gitleaksDefaultRules();
+    await writeFile(defaultRules, withoutGlobalPathAllowlist(defaultText));
     const gitleaksConfig = join(policy, "gitleaks.scan.toml");
     const betterleaksConfig = join(policy, "betterleaks.scan.toml");
     await writeFile(gitleaksConfig, gitleaksScanConfig(applied[".gitleaks.toml"], defaultRules));
-    await writeFile(betterleaksConfig, betterleaksScanConfig(applied[".gitleaks.toml"], defaultRules));
+    await writeFile(betterleaksConfig, betterleaksScanConfig(applied[".gitleaks.toml"]));
     const dirIgnore = join(policy, ".gitleaks-dir-ignore");
     await mustGit(["worktree", "prune"]);
     const indexTree = await mustGit(["write-tree"]);
@@ -685,8 +663,8 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     }
 
     await requireVendoredRulesPinned(tree, head);
-    for (const path of await kingfisherUnscanned(tree, head)) {
-      fail(`kingfisher skips ${path} with its built-in rules, so no scanner of this set covers it; remove the path from the tree and history`);
+    for (const path of await pathsToReject(tree, head, ruleLevelPathPatterns(defaultText))) {
+      fail(`${path} matches a path allowlist of the default scanner rules, which would skip it; remove the path from the tree and history`);
     }
 
     const leakArgs = (config: string): string[] => [

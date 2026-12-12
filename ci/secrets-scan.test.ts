@@ -7,17 +7,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
-  allowlistCount,
   baselineEntries,
   betterleaksScanConfig,
   filterHistoryIgnore,
   gitEnvironment,
   gitleaksScanConfig,
   keepHeadBaseline,
-  kingfisherUnscannedPaths,
   originIsExpected,
+  rejectedPaths,
+  ruleLevelPathPatterns,
   scannerEnvironment,
-  withoutAllowlists,
+  withoutGlobalPathAllowlist,
 } from "./secrets-scan.ts";
 
 const SCRIPT = join(import.meta.dir, "secrets-scan.ts");
@@ -101,13 +101,6 @@ async function commitAll(clone: string, message: string): Promise<string> {
 }
 
 const TOKEN_FILE = "a.ts";
-
-function betterleaksIgnore(text: string): string {
-  return text
-    .split("\n")
-    .flatMap((line) => (/^[0-9a-f]{40}:[^:]+:github-pat:\d+$/.test(line) ? [line, line.replace(":github-pat:", ":generic-api-key:")] : [line]))
-    .join("\n");
-}
 
 async function writeToken(clone: string, token = fakeGithubToken()): Promise<void> {
   await writeFile(join(clone, TOKEN_FILE), `export const token = "${token}";\n`);
@@ -373,7 +366,7 @@ describe("trustedBase under a hostile mise [env]", () => {
     await writeToken(world.clone);
     const leaking = await commitAll(world.clone, "add a token");
     await writeFile(join(world.clone, ".gitleaksignore"), `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
-    await writeFile(join(world.clone, ".betterleaksignore"), betterleaksIgnore(`${leaking}:${TOKEN_FILE}:github-pat:1\n`));
+    await writeFile(join(world.clone, ".betterleaksignore"), `${leaking}:${TOKEN_FILE}:github-pat:1\n`);
     await commitAll(world.clone, "waive it");
     await git(world.clone, "push", "-q", "origin", "feature");
     await miseWorld(world, { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "feature" });
@@ -457,7 +450,7 @@ describe("scan", () => {
 
   async function writeIgnores(clone: string, text: string): Promise<void> {
     await writeFile(join(clone, ".gitleaksignore"), text);
-    await writeFile(join(clone, ".betterleaksignore"), betterleaksIgnore(text));
+    await writeFile(join(clone, ".betterleaksignore"), text);
   }
 
   const HISTORY_LEGS = ["gitleaks git reported findings", "betterleaks git reported findings"];
@@ -509,7 +502,7 @@ describe("scan", () => {
     const leaking = await commitAll(world.clone, "add a token");
     const entry = `${leaking}:${TOKEN_FILE}:github-pat:1\n`;
     await writeFile(join(world.clone, ".gitleaksignore"), entry);
-    await writeFile(join(world.clone, ".betterleaksignore"), betterleaksIgnore(entry));
+    await writeFile(join(world.clone, ".betterleaksignore"), entry);
     await commitAll(world.clone, "silence it");
     await git(world.clone, "push", "-q", "origin", "main");
     const payload = await writePayload(world, { before });
@@ -866,7 +859,7 @@ describe("scan", () => {
   }, 120_000);
 
 
-  describe("the allowlists of the default rules", () => {
+  describe("paths that a rule-level allowlist of the default rules would skip", () => {
     const LEGS = ["gitleaks dir", "gitleaks git", "betterleaks dir", "betterleaks git"];
     const AWS = `aws_secret_access_key = "${fakeGithubToken("aws").slice(4)}0123"`;
 
@@ -877,41 +870,68 @@ describe("scan", () => {
     }
 
     test.each(["@octokit/auth-token/README.md", "x/@octokit/auth-token/README.md"])(
-      "a github token in %s is reported by gitleaks and betterleaks and refused for kingfisher",
+      "a github token in %s fails the scan by path",
       async (path) => {
         const world = await scratchClone();
         await commitFile(world, path, `x = "${fakeGithubToken()}"\n`);
         const result = await scan(world, {}, "--local");
         expect(result.code).toBe(1);
-        for (const leg of LEGS) {
-          expect(result.err, path).toContain(`${leg} reported findings`);
-        }
-        expect(result.err).toContain(`kingfisher skips ${path}`);
+        expect(result.err).toContain(`${path} matches a path allowlist`);
       },
       240_000,
     );
 
-    test("a secret on a line that a yocto rule allowlist would skip is reported in an inc file and in a txt file", async () => {
+    test("a secret beside SRC= in a .inc file fails by path and in a .txt file fails by content", async () => {
       const world = await scratchClone();
       await commitFile(world, "conf/x.inc", `SRC="a"; ${AWS}\n`);
       const inc = await scan(world, {}, "--local");
-      await commitFile(world, "plain.txt", `SRC="a"; ${AWS}\n`);
-      const both = await scan(world, {}, "--local");
-      for (const result of [inc, both]) {
-        expect(result.code).toBe(1);
-        for (const leg of LEGS) {
-          expect(result.err).toContain(`${leg} reported findings`);
-        }
+      expect(inc.code).toBe(1);
+      expect(inc.err).toContain("conf/x.inc matches a path allowlist");
+      const plain = await scratchClone();
+      await commitFile(plain, "plain.txt", `SRC="a"; ${AWS}\n`);
+      const txt = await scan(plain, {}, "--local");
+      expect(txt.code).toBe(1);
+      for (const leg of LEGS) {
+        expect(txt.err).toContain(`${leg} reported findings`);
       }
+      expect(txt.err).not.toContain("matches a path allowlist");
     }, 240_000);
 
-    test("a clean tree passes every scanner and the control path is not refused", async () => {
+    test("a deleted path in history is still rejected, and a near miss is not", async () => {
       const world = await scratchClone();
-      await commitFile(world, "@octokit/auth-token/README.mdx", "no secret\n");
+      await commitFile(world, "conf/x.bbclass", "x\n");
+      await git(world.clone, "rm", "-q", "conf/x.bbclass");
+      await commitAll(world.clone, "remove it");
+      await commitFile(world, "conf/x.incx", "x\n");
       const result = await scan(world, {}, "--local");
-      expect(result.err).not.toContain("kingfisher skips");
-      expect(result.code, result.err).toBe(0);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("conf/x.bbclass matches a path allowlist");
+      expect(result.err).not.toContain("conf/x.incx matches");
     }, 240_000);
+
+    test("every rule-level paths entry of the vendored rules is enforced by the rejection", async () => {
+      const rules = await readFile(join(import.meta.dir, "gitleaks-default-8.30.1.toml"), "utf8");
+      const SAMPLES: Record<string, string> = {
+        "(?:^|/)@octokit/auth-token/README\\.md$": "a/@octokit/auth-token/README.md",
+        "\\.bb$": "meta/x.bb",
+        "\\.bbappend$": "meta/x.bbappend",
+        "\\.bbclass$": "meta/x.bbclass",
+        "\\.inc$": "conf/x.inc",
+      };
+      const parsed = Bun.TOML.parse(rules) as { rules: { allowlists?: { paths?: string[] }[] }[] };
+      const upstream = new Set(parsed.rules.flatMap((rule) => (rule.allowlists ?? []).flatMap(({ paths }) => paths ?? [])));
+      expect(upstream.size).toBeGreaterThan(0);
+      const derived = ruleLevelPathPatterns(rules);
+      for (const pattern of upstream) {
+        expect(derived, pattern).toContain(pattern);
+      }
+      expect([...derived].sort()).toEqual(Object.keys(SAMPLES).sort());
+      for (const [pattern, sample] of Object.entries(SAMPLES)) {
+        expect(rejectedPaths([sample], derived), pattern).toEqual([sample]);
+        expect(rejectedPaths([sample], [pattern]), pattern).toEqual([sample]);
+      }
+      expect(rejectedPaths(["plain.txt", "a.incx", "@octokit/auth-token/README.mdx"], derived)).toEqual([]);
+    });
   });
 
   describe("the vendored gitleaks default rules", () => {
@@ -967,7 +987,7 @@ describe("scan", () => {
 
     test("the scan configs allow exactly the anchored vendored path", () => {
       const BASE = "[extend]\nuseDefault = true\n";
-      for (const text of [gitleaksScanConfig(BASE, "/tmp/rules.toml"), betterleaksScanConfig(BASE, "/tmp/rules.toml")]) {
+      for (const text of [gitleaksScanConfig(BASE, "/tmp/rules.toml"), betterleaksScanConfig(BASE)]) {
         const config = Bun.TOML.parse(text) as { allowlists: { paths: string[] }[] };
         expect(config.allowlists.map(({ paths }) => paths)).toEqual([[`^ci/gitleaks-default-8\\.30\\.1\\.toml$`]]);
       }
@@ -1293,26 +1313,16 @@ describe("scan configs", () => {
     "",
   ].join("\n");
 
-  test("every allowlist of the default rules is dropped and every rule is kept", () => {
-    const stripped = Bun.TOML.parse(withoutAllowlists(DEFAULTS)) as { allowlist?: unknown; rules: unknown[] };
-    expect(stripped.allowlist).toBeUndefined();
+  test("the default global allowlist loses its paths and keeps its regexes, stopwords and rules", () => {
+    const stripped = Bun.TOML.parse(withoutGlobalPathAllowlist(DEFAULTS)) as {
+      allowlist: Record<string, unknown>;
+      rules: unknown[];
+    };
+    expect(stripped.allowlist.paths).toBeUndefined();
+    expect(stripped.allowlist.regexes).toEqual(["^true$"]);
+    expect(stripped.allowlist.stopwords).toEqual(["abc"]);
     expect(stripped.rules).toHaveLength(1);
-    expect(() => withoutAllowlists('[[rules]]\nid = "r1"\n')).toThrow("refusing to scan");
-  });
-
-  test("the derived vendored rules hold no allowlist anywhere and keep every detection field", async () => {
-    const original = await readFile(join(import.meta.dir, "gitleaks-default-8.30.1.toml"), "utf8");
-    const before = Bun.TOML.parse(original) as { rules: Record<string, unknown>[] };
-    expect(allowlistCount(before)).toBeGreaterThan(5);
-    const derived = Bun.TOML.parse(withoutAllowlists(original)) as { rules: Record<string, unknown>[] };
-    expect(allowlistCount(derived)).toBe(0);
-    expect(derived.rules).toHaveLength(before.rules.length);
-    for (const [index, rule] of before.rules.entries()) {
-      const { allowlists: _a, allowlist: _b, ...detection } = rule;
-      expect(derived.rules[index]).toEqual(detection);
-    }
-    const singular = '[[rules]]\nid = "r1"\nregex = \'\'\'x\'\'\'\n[rules.allowlist]\npaths = [\'\'\'p\'\'\']\n[[rules]]\nid = "r2"\nregex = \'\'\'y\'\'\'\n';
-    expect(allowlistCount(Bun.TOML.parse(withoutAllowlists(singular)))).toBe(0);
+    expect(() => withoutGlobalPathAllowlist('[[rules]]\nid = "r1"\n')).toThrow("refusing to scan");
   });
 
   test("gitleaks extends the stripped rules by path, and keeps the base allowlists", () => {
@@ -1327,25 +1337,11 @@ describe("scan configs", () => {
     expect(() => gitleaksScanConfig(BASE, "/tmp/it's.toml")).toThrow("TOML literal");
   });
 
-  test("betterleaks gets a prefilter that skips nothing and the stripped rules by path, and a base prefilter is refused", () => {
-    const config = Bun.TOML.parse(betterleaksScanConfig(BASE, "/tmp/rules.toml")) as { prefilter: string; extend: Record<string, unknown> };
+  test("betterleaks gets a prefilter that skips nothing, and a base prefilter is refused", () => {
+    const config = Bun.TOML.parse(betterleaksScanConfig(BASE)) as { prefilter: string; extend: Record<string, unknown> };
     expect(config.prefilter).toBe("false");
-    expect(config.extend).toEqual({ path: "/tmp/rules.toml" });
-    expect(() => betterleaksScanConfig(`prefilter = "true"\n${BASE}`, "/tmp/rules.toml")).toThrow("sets a prefilter");
-  });
-
-  test("the kingfisher unscanned paths are the octokit readme at any depth and nothing near it", () => {
-    expect(
-      kingfisherUnscannedPaths([
-        "@octokit/auth-token/README.md",
-        "x/@octokit/auth-token/README.md",
-        "./@octokit/auth-token/README.md",
-        "x@octokit/auth-token/README.md",
-        "@octokit/auth-token/README.md.txt",
-        "@octokit/auth-token/readme.md",
-        "plain.txt",
-      ]),
-    ).toEqual(["./@octokit/auth-token/README.md", "@octokit/auth-token/README.md", "x/@octokit/auth-token/README.md"]);
+    expect(config.extend).toEqual({ useDefault: true });
+    expect(() => betterleaksScanConfig(`prefilter = "true"\n${BASE}`)).toThrow("sets a prefilter");
   });
 });
 
