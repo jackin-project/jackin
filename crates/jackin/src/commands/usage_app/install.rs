@@ -86,41 +86,54 @@ impl InstallLock {
     }
 }
 
-struct InstallSession {
+struct InstallResources {
     lock: Option<InstallLock>,
     staging: Option<PathBuf>,
 }
 
+impl Drop for InstallResources {
+    fn drop(&mut self) {
+        cleanup_session(self.staging.take(), self.lock.take());
+    }
+}
+
+struct InstallSession(Option<InstallResources>);
+
 impl InstallSession {
     fn new(lock: InstallLock) -> Self {
-        Self {
+        Self(Some(InstallResources {
             lock: Some(lock),
             staging: None,
-        }
+        }))
     }
 
-    fn set_staging(&mut self, dir: PathBuf) {
-        self.staging = Some(dir);
+    fn take_resources(&mut self) -> Result<InstallResources, CommandError> {
+        self.0
+            .take()
+            .ok_or_else(|| CommandError::Session("install lock missing".into()))
+    }
+
+    fn restore(&mut self, resources: InstallResources) {
+        self.0 = Some(resources);
     }
 
     async fn finish(mut self) {
-        let lock = self.lock.take();
-        let staging = self.staging.take();
-        drop(tokio::task::spawn_blocking(move || cleanup_session(staging, lock)).await);
+        let Some(resources) = self.0.take() else {
+            return;
+        };
+        drop(tokio::task::spawn_blocking(move || drop(resources)).await);
     }
 }
 
 impl Drop for InstallSession {
     fn drop(&mut self) {
-        let lock = self.lock.take();
-        let staging = self.staging.take();
-        if lock.is_none() && staging.is_none() {
+        let Some(resources) = self.0.take() else {
             return;
-        }
+        };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            drop(handle.spawn_blocking(move || cleanup_session(staging, lock)));
+            drop(handle.spawn_blocking(move || drop(resources)));
         } else {
-            cleanup_session(staging, lock);
+            drop(resources);
         }
     }
 }
@@ -516,11 +529,18 @@ async fn run_locked(
 ) -> Result<(), CommandError> {
     let stage_dir = dir.to_owned();
     let stage_target = target.to_owned();
-    let prepared =
-        tokio::task::spawn_blocking(move || prepare_install(&source, &stage_dir, &stage_target))
-            .await
-            .map_err(|e| CommandError::Session(e.to_string()))??;
-    session.set_staging(prepared.staging_dir);
+    let mut resources = session.take_resources()?;
+    let (resources, prepared) = tokio::task::spawn_blocking(move || {
+        let outcome = prepare_install(&source, &stage_dir, &stage_target);
+        if let Ok(prepared) = &outcome {
+            resources.staging = Some(prepared.staging_dir.clone());
+        }
+        (resources, outcome)
+    })
+    .await
+    .map_err(|e| CommandError::Session(e.to_string()))?;
+    session.restore(resources);
+    let prepared = prepared?;
     let running = app
         .deps
         .app_launcher
@@ -549,9 +569,15 @@ async fn run_locked(
     }
     let bundle = prepared.bundle;
     let swap_dir = dir.to_owned();
-    tokio::task::spawn_blocking(move || swap(&swap_dir, &bundle))
-        .await
-        .map_err(|e| CommandError::Session(e.to_string()))??;
+    let resources = session.take_resources()?;
+    let (resources, swapped) = tokio::task::spawn_blocking(move || {
+        let outcome = swap(&swap_dir, &bundle);
+        (resources, outcome)
+    })
+    .await
+    .map_err(|e| CommandError::Session(e.to_string()))?;
+    session.restore(resources);
+    swapped?;
     app.io.note(&format!(
         "Installed Jackin Usage {} in {}",
         plain(&prepared.version),
@@ -582,7 +608,8 @@ pub(super) async fn run(app: &mut App, args: UsageAppInstallArgs) -> Result<(), 
         .map_err(CommandError::Environment)
 }
 
-fn remove_installed(target: &Path) -> Result<bool, CommandError> {
+fn remove_installed(dir: &Path, target: &Path) -> Result<bool, CommandError> {
+    settle(dir)?;
     if !entry_exists(target)? {
         return Ok(false);
     }
@@ -605,13 +632,26 @@ pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(),
     let target = dir.join(BUNDLE_NAME);
     let removed = if dir_exists {
         let lock = acquire_install_lock(&dir, &app.cancel).await?;
-        let session = InstallSession::new(lock);
+        let mut session = InstallSession::new(lock);
+        let remove_dir = dir.clone();
         let remove_target = target.clone();
-        let result = tokio::task::spawn_blocking(move || remove_installed(&remove_target))
-            .await
-            .map_err(|e| CommandError::Session(e.to_string()))?;
-        session.finish().await;
-        result?
+        let resources = session.take_resources()?;
+        let result = tokio::task::spawn_blocking(move || {
+            let outcome = remove_installed(&remove_dir, &remove_target);
+            (resources, outcome)
+        })
+        .await;
+        match result {
+            Ok((resources, outcome)) => {
+                session.restore(resources);
+                session.finish().await;
+                outcome?
+            }
+            Err(error) => {
+                session.finish().await;
+                return Err(CommandError::Session(error.to_string()));
+            }
+        }
     } else {
         false
     };

@@ -1033,6 +1033,190 @@ mod macos {
         })
         .await
     }
+
+    #[tokio::test]
+    async fn uninstall_settles_interrupted_swap_and_prevents_resurrection() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let custom = TempDir::new()?;
+            let custom_arg = custom.path().to_string_lossy().into_owned();
+
+            let old = build_bundle(&src.path().join("old"), &BundleSpec::valid("1.0.0"))?;
+            let new = build_bundle(&src.path().join("new"), &BundleSpec::valid("1.1.0"))?;
+            let incompatible = build_bundle(
+                &src.path().join("bad"),
+                &BundleSpec {
+                    schema: Some(EXPORT_SCHEMA + 1),
+                    ..BundleSpec::valid("2.0.0")
+                },
+            )?;
+
+            let staging = custom.path().join(".Jackin Usage.installing-99999");
+            fs::create_dir_all(&staging)?;
+            fs::write(staging.join("marker"), b"stale")?;
+            fs::rename(&old, custom.path().join(".Jackin Usage.previous"))?;
+
+            let removed_custom = harness
+                .run(&["usage", "app", "uninstall", "--dir", &custom_arg])
+                .await?;
+            removed_custom.ok()?;
+            assert!(
+                removed_custom.stderr.contains("Removed"),
+                "stderr={}",
+                removed_custom.stderr
+            );
+            assert_eq!(fs::read_dir(custom.path())?.count(), 0);
+
+            let failed_install = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &incompatible.to_string_lossy(),
+                    "--dir",
+                    &custom_arg,
+                ])
+                .await?;
+            failed(
+                &failed_install,
+                ExitClass::Failure,
+                &["app expects schema", "this jackin emits"],
+            )?;
+            assert_eq!(fs::read_dir(custom.path())?.count(), 0);
+
+            let apps = world.home().as_path().join("Applications");
+            fs::create_dir_all(&apps)?;
+            let old_home = build_bundle(&src.path().join("old-home"), &BundleSpec::valid("1.0.0"))?;
+            fs::rename(&old_home, apps.join(".Jackin Usage.previous"))?;
+            fs::rename(&new, apps.join(BUNDLE_NAME))?;
+
+            let removed_home = harness.run(&["usage", "app", "uninstall"]).await?;
+            removed_home.ok()?;
+            assert_eq!(fs::read_dir(&apps)?.count(), 0);
+
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            assert_eq!(status.value()?["installed"], false);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn has_installer_prefix(dir: &Path, prefix: &str) -> bool {
+        let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+            return false;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.file_name().to_string_lossy().starts_with(prefix) {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn wait_for_installer_cleanup(dir: &Path) -> bool {
+        for _ in 0..200 {
+            if !has_installer_prefix(dir, ".Jackin Usage.").await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    async fn cancel_once_staged(dir: &Path, trigger: CancellationToken) {
+        for _ in 0..200 {
+            if has_installer_prefix(dir, ".Jackin Usage.installing-").await {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                trigger.cancel();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        trigger.cancel();
+    }
+
+    #[tokio::test]
+    async fn install_abandonment_keeps_lock_until_work_finishes_and_cleans_up() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let v2 = build_bundle(&src.path().join("v2"), &BundleSpec::valid("2.0.0"))?;
+            let apps = world.home().as_path().join("Applications");
+
+            harness
+                .run(&["usage", "app", "install", "--from", &v1.to_string_lossy()])
+                .await?
+                .ok()?;
+
+            harness.app_launcher.set_running(true);
+            harness.app_launcher.set_stays_running();
+            let abandon = CancellationToken::new();
+            let trigger = abandon.clone();
+            let (abandoned, ()) = tokio::join!(
+                harness
+                    .command(&[
+                        "usage",
+                        "app",
+                        "install",
+                        "--from",
+                        &v2.to_string_lossy(),
+                        "--restart",
+                    ])
+                    .abandon(abandon)
+                    .run(),
+                cancel_once_staged(&apps, trigger),
+            );
+            assert_eq!(abandoned?.exit, ExitClass::Cancelled);
+            assert!(
+                wait_for_installer_cleanup(&apps).await,
+                "abandoned install left staging or lock files behind"
+            );
+
+            let mid_abandon = CancellationToken::new();
+            let mid_trigger = mid_abandon.clone();
+            let (mid_result, ()) = tokio::join!(
+                harness
+                    .command(&[
+                        "usage",
+                        "app",
+                        "install",
+                        "--from",
+                        &v2.to_string_lossy(),
+                        "--restart",
+                    ])
+                    .abandon(mid_abandon)
+                    .run(),
+                async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    mid_trigger.cancel();
+                }
+            );
+            let mid_ran = mid_result?;
+            assert!(matches!(mid_ran.exit, ExitClass::Ok | ExitClass::Cancelled));
+            assert!(
+                wait_for_installer_cleanup(&apps).await,
+                "mid-flight abandoned install left staging or lock files behind"
+            );
+
+            harness.app_launcher.set_running(false);
+            harness
+                .run(&["usage", "app", "install", "--from", &v2.to_string_lossy()])
+                .await?
+                .ok()?;
+            verify_signature(&apps.join(BUNDLE_NAME))?;
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            assert_eq!(status.value()?["version"], "2.0.0");
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
