@@ -99,16 +99,24 @@ description = "Install the workspace release binary to ~/.local/bin/jackin"
 run = "cargo install --path crates/jackin --root ~/.local --locked --force"
 
 [tasks."app:test"]
-description = "Run macOS Jackin Usage bundle script and Swift tests"
+description = "Run macOS Jackin Usage tooling and Swift tests"
 dir = "apps/jackin-usage-macos"
-run = "bun --no-env-file --config=/dev/null test scripts/bundle-app.test.ts && swift test"
+run = "bun --no-env-file --config=/dev/null test scripts tools && swift test"
+
+[tasks."app:package"]
+description = "Build release Jackin Usage.app, archive dist/jackin-usage-app.zip, and sync target/macos/Jackin Usage.app"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/tools/package.ts"
+
+[tasks."app:verify"]
+description = "Verify dist/Jackin Usage.app bundle layout, SDK restamp, signature, and binary invariants"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/tools/verify.ts"
 
 [tasks."app:bundle"]
-description = "Build and ad-hoc sign target/macos/Jackin Usage.app"
+description = "Build and runtime-sign target/macos/Jackin Usage.app"
 run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts"
 
 [tasks."app:smoke"]
-description = "Build, ad-hoc sign, and smoke-launch target/macos/Jackin Usage.app"
+description = "Build, runtime-sign, and smoke-launch target/macos/Jackin Usage.app"
 run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --smoke"
 
 [tasks."app:install"]
@@ -116,15 +124,13 @@ description = "Build and install Jackin Usage.app into ~/Applications"
 run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --install"
 
 [tasks."app:ci"]
-description = "Run macOS Jackin Usage tests, bundle, smoke check, and archive dist/jackin-usage-app.zip"
+description = "Run macOS Jackin Usage tests, package, verify, and smoke check"
 run = """
 set -eu
 mise run app:test
-mise run app:bundle
+mise run app:package
+mise run app:verify
 mise run app:smoke
-rm -f dist/jackin-usage-app.zip
-mkdir -p dist
-/usr/bin/ditto -c -k --keepParent "target/macos/Jackin Usage.app" dist/jackin-usage-app.zip
 """
 
 [tasks."check:sonar"]
