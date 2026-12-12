@@ -525,7 +525,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let container = try await makeFixtureContainer(prefix: "jackin-notice", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
+        let container = try makeFixtureContainer(prefix: "jackin-notice", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
 
         let grok = try XCTUnwrap(container.accounts.first { $0.kind == .grok })
         let muse = try XCTUnwrap(container.accounts.first { $0.kind == .muse })
@@ -693,7 +693,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let container = try await makeFixtureContainer(prefix: "jackin-branches", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
+        let container = try makeFixtureContainer(prefix: "jackin-branches", overviewJSON: overviewJSON, detailsJSON: detailsJSON)
 
         let fallbackAccount = try XCTUnwrap(container.accounts.first { $0.id == fallbackID })
         let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
@@ -754,7 +754,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         }
         """
 
-        let container = try await makeFixtureContainer(prefix: "jackin-unified", overviewJSON: overviewJSON)
+        let container = try makeFixtureContainer(prefix: "jackin-unified", overviewJSON: overviewJSON)
         XCTAssertTrue(container.layout.setUnifiesAccounts(true, of: .grok))
 
         let failedAccount = try XCTUnwrap(container.accounts.first { $0.id == failedID })
@@ -783,41 +783,28 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         prefix: String,
         overviewJSON: String,
         detailsJSON: String? = nil
-    ) async throws -> AppContainer {
+    ) throws -> AppContainer {
         useAccessibilityTree()
-        let dir = FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-
-        let overviewFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
-        try Data(overviewJSON.utf8).write(to: overviewFile)
-        let detailsFile = dir.appending(path: "details.json", directoryHint: .notDirectory)
-        try Data((detailsJSON ?? overviewJSON).utf8).write(to: detailsFile)
-
-        let executable = dir.appending(path: prefix, directoryHint: .notDirectory)
-        let script = """
-        #!/bin/sh
-        case "$1" in
-          --version) echo "jackin 0.1.0"; exit 0 ;;
-          usage)
-            if [ "$2" = "details" ]; then cat "\(detailsFile.path)"
-            else cat "\(overviewFile.path)"
-            fi
-            exit 0
-            ;;
-        esac
-        exit 1
-        """
-        try Data(script.utf8).write(to: executable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let mapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(status: 0, stdout: Data(overviewJSON.utf8), stderr: Data())
+        ).get()
 
         let defaults = isolatedDefaults()
-        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
-        defaults.set(dir.path, forKey: JackinSettings.configDirectoryKey)
+        defaults.set("/nonexistent/\(prefix)-isolated", forKey: JackinSettings.binaryPathKey)
         let source = ProcessUsageSource()
         let container = AppContainer(source: source, detailsSource: source, connection: source, defaults: defaults)
-        await container.syncAccounts()
-        await container.dataStore.refreshAll(force: true)
+        container.applyOverview(mapped)
+
+        if let detailsJSON {
+            let detailsData = Data(detailsJSON.utf8)
+            for account in mapped.accounts {
+                let input = try ProcessUsageSource.decodeDetailsResult(
+                    JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
+                    for: account.id
+                )
+                container.details.apply(input)
+            }
+        }
         return container
     }
 

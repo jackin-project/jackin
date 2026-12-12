@@ -88,6 +88,10 @@ final class AccountDetailsStore {
         }
     }
 
+    func apply(_ input: JackinDetailsInput) {
+        write(.loaded(JackinDetails.make(input, now: now())), for: input.account)
+    }
+
     func invalidate(_ account: UUID) {
         if isTracked(account) { stale.insert(account) }
     }
