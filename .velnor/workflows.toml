@@ -8,7 +8,7 @@ runner = "macos-26"
 hosted = true
 
 [workflow.concurrency]
-group = "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
+group = "${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.head_ref || github.run_id }}"
 cancel_in_progress = true
 
 [workflow.on]
@@ -30,6 +30,7 @@ paths = [
   "mise.toml",
   "mise.lock",
   ".velnor/workflows.toml",
+  ".github/workflows/macos-app.yml",
 ]
 
 [[workflow.job]]
@@ -37,7 +38,7 @@ id = "app"
 name = "Jackin Usage app"
 timeout_minutes = 60
 permissions = { contents = "read" }
-env = { DEVELOPER_DIR = "/Applications/Xcode_26.1.app/Contents/Developer" }
+env = { DEVELOPER_DIR = "/Applications/Xcode_26.1.app/Contents/Developer", MISE_AUTO_INSTALL = "false" }
 
 [[workflow.job.step]]
 uses = "checkout"
@@ -47,26 +48,9 @@ uses = "mise"
 with = { version = "2026.11.10", sha256 = "3f4ba9d21c6f2170048d0870fd98ab287e04730b76a6fc8e83964d59c80eb704", install_args = "bun" }
 
 [[workflow.job.step]]
-name = "Build Jackin Usage app"
-working_directory = "apps/jackin-usage-macos"
-run = "swift build"
-
-[[workflow.job.step]]
-name = "Test Jackin Usage app"
-working_directory = "apps/jackin-usage-macos"
-run = "swift test"
-
-[[workflow.job.step]]
-name = "Test macOS bundle script"
-if = "hashFiles('apps/jackin-usage-macos/scripts/bundle-app.test.ts') != ''"
-working_directory = "apps/jackin-usage-macos"
-run = "bun --no-env-file --config=/dev/null test scripts/bundle-app.test.ts"
-
-[[workflow.job.step]]
-name = "Bundle and smoke-test Jackin Usage app"
-if = "hashFiles('apps/jackin-usage-macos/scripts/bundle-app.ts') != ''"
-run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --smoke"
+name = "Run Jackin Usage app CI"
+run = "mise run app:ci"
 
 [[workflow.job.step]]
 uses = "upload-artifact"
-with = { name = "jackin-usage-app", path = "dist/jackin-usage-app.zip", if-no-files-found = "ignore" }
+with = { name = "jackin-usage-app", path = "dist/jackin-usage-app.zip", if-no-files-found = "error" }
