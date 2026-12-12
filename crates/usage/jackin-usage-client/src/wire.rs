@@ -95,6 +95,32 @@ pub(crate) struct Usage {
     pub(crate) resets: Vec<Reset>,
     pub(crate) history: Option<History>,
     pub(crate) period_spend: Option<PeriodSpend>,
+    pub(crate) notice: Option<String>,
+    #[serde(rename = "extraUsageCap")]
+    pub(crate) extra_usage_cap: Option<ExtraUsageCap>,
+    pub(crate) activity: Option<Activity>,
+    #[cfg_attr(test, schemars(with = "Option<crate::model::KeyType>"))]
+    pub(crate) key_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct ExtraUsageCap {
+    pub(crate) limit: f64,
+    pub(crate) unit: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct Activity {
+    pub(crate) expected_days: Option<u32>,
+    pub(crate) observed_days: Option<u32>,
+    pub(crate) as_of: Option<String>,
+    #[serde(default)]
+    pub(crate) days: BTreeMap<String, Range>,
+    pub(crate) yesterday: Option<Range>,
+    #[serde(rename = "prior30Days")]
+    pub(crate) prior_30_days: Option<BTreeMap<String, Num>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

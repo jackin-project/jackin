@@ -7,11 +7,11 @@ use serde::de::DeserializeOwned;
 
 use crate::label::{display_label, shown};
 use crate::model::{
-    Account, AccountDetails, AccountId, AccountUsage, Acquisition, Amount, Balance, CatalogEntry,
-    CatalogStatus, Consumption, FailureKind, Freshness, History, Number, Offer, Outcome,
-    PeriodSpend, ProviderId, Quota, Reading, Recovery, RefreshSummary, ResetGrant, Resource,
-    SkipReason, Snapshot, SpendKind, SpendPriority, SpendRoute, SpendStep, Status, Totals,
-    UnixSeconds, UrgencyTier, UsageRange,
+    Account, AccountDetails, AccountId, AccountUsage, Acquisition, Activity, Amount, Balance,
+    CatalogEntry, CatalogStatus, Consumption, ExtraUsageCap, FailureKind, Freshness, History,
+    KeyType, Number, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading, Recovery,
+    RefreshSummary, ResetGrant, Resource, SkipReason, Snapshot, SpendKind, SpendPriority,
+    SpendRoute, SpendStep, Status, Totals, UnixSeconds, UrgencyTier, UsageRange,
 };
 use crate::{ClientError, SUPPORTED_SCHEMA, wire};
 
@@ -297,6 +297,17 @@ fn period_spend(wire: wire::PeriodSpend) -> Decoded<PeriodSpend> {
     })
 }
 
+fn activity(wire: wire::Activity) -> Decoded<Activity> {
+    Ok(Activity {
+        expected_days: wire.expected_days,
+        observed_days: wire.observed_days,
+        as_of: wire.as_of,
+        days: ranges(wire.days)?,
+        yesterday: wire.yesterday.map(range).transpose()?,
+        prior_30_days: wire.prior_30_days.map(totals).transpose()?,
+    })
+}
+
 fn reset(index: usize, wire: wire::Reset) -> Decoded<ResetGrant> {
     let number = u32::try_from(index + 1).map_err(invalid)?;
     Ok(ResetGrant {
@@ -312,9 +323,17 @@ fn reset(index: usize, wire: wire::Reset) -> Decoded<ResetGrant> {
 
 fn details(wire: wire::Account) -> Decoded<AccountDetails> {
     let usage = wire.usage;
-    let (resets, history_of, period) = match usage {
-        Some(usage) => (usage.resets, usage.history, usage.period_spend),
-        None => (Vec::new(), None, None),
+    let (resets, history_of, period, notice, cap, act, key_type) = match usage {
+        Some(usage) => (
+            usage.resets,
+            usage.history,
+            usage.period_spend,
+            usage.notice,
+            usage.extra_usage_cap,
+            usage.activity,
+            usage.key_type,
+        ),
+        None => (Vec::new(), None, None, None, None, None, None),
     };
     Ok(AccountDetails {
         account: AccountId::new(wire.account.id),
@@ -326,5 +345,12 @@ fn details(wire: wire::Account) -> Decoded<AccountDetails> {
             .collect::<Decoded<_>>()?,
         history: history_of.map(history).transpose()?,
         period_spend: period.map(period_spend).transpose()?,
+        notice,
+        extra_usage_cap: cap.map(|cap| ExtraUsageCap {
+            limit: cap.limit,
+            unit: cap.unit,
+        }),
+        activity: act.map(activity).transpose()?,
+        key_type: key_type.as_deref().map(KeyType::from_wire),
     })
 }

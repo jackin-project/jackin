@@ -56,6 +56,19 @@ struct ResetGrantRow: Identifiable, Equatable, Sendable {
             )
         }
     }
+
+    func resolved(at now: Date) -> ResetGrantRow {
+        guard status != .expired, expiresAt <= now else { return self }
+        return ResetGrantRow(
+            number: number,
+            kind: kind,
+            expiresAt: expiresAt,
+            remaining: remaining,
+            clears: clears,
+            givesBackWeekly: givesBackWeekly,
+            status: .expired
+        )
+    }
 }
 
 struct ResetInventory {

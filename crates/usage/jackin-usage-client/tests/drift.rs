@@ -3,10 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use jackin_usage::accounts::{FailureKind as ExportFailureKind, UsageProvider};
+use jackin_usage::accounts::{AccountPreferences, FailureKind as ExportFailureKind, UsageProvider};
+use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::export::{
     AccountExport, AccountRefExport, EXPORT_SCHEMA, OutcomeExport, RefreshSummaryExport,
-    SpendPriorityExport, UsageExportReport,
+    SpendPriorityExport, UsageExportReport, details_account,
 };
 use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
@@ -16,9 +17,10 @@ use jackin_usage::view::{
     UrgencyTier,
 };
 use jackin_usage_client::{
-    Acquisition, ClientError, FailureKind, Freshness, Outcome, ProviderId, Recovery,
-    SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind,
-    SpendRoute as ClientSpendRoute, UrgencyTier as ClientUrgencyTier, decode_snapshot,
+    AccountDetails, Acquisition, ClientError, FailureKind, Freshness, KeyType, Outcome, ProviderId,
+    Recovery, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind,
+    SpendRoute as ClientSpendRoute, UrgencyTier as ClientUrgencyTier, decode_details,
+    decode_snapshot,
 };
 use uuid::Uuid;
 
@@ -453,5 +455,256 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
         Some(1_600)
     );
     assert!(!decoded.stale);
+    Ok(())
+}
+
+fn export_details_bytes(
+    accounts: Vec<(
+        jackin_usage::accounts::ConnectedAccount,
+        Option<serde_json::Value>,
+    )>,
+) -> Result<Vec<u8>, ClientError> {
+    let settings = DashboardSettings::default();
+    let now = timestamp_by_inference(2_000)?;
+    let exported: Vec<_> = accounts
+        .into_iter()
+        .enumerate()
+        .map(|(index, (acc, usage))| {
+            details_account((acc, Some(1_000), usage), index, &settings, None, now)
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "schema": EXPORT_SCHEMA,
+        "generated_at": 2_000,
+        "accounts": exported,
+    }))
+    .map_err(|e| ClientError::Internal {
+        detail: e.to_string(),
+    })
+}
+
+fn connected(provider: UsageProvider, label: &str) -> jackin_usage::accounts::ConnectedAccount {
+    jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(match provider {
+            UsageProvider::Grok => 11,
+            UsageProvider::OpenRouter => 12,
+            _ => 13,
+        }),
+        provider,
+        label: label.to_owned(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    }
+}
+
+fn find_details(
+    details: &[AccountDetails],
+    provider: UsageProvider,
+) -> Result<&AccountDetails, ClientError> {
+    let target = match provider {
+        UsageProvider::Grok => Uuid::from_u128(11),
+        UsageProvider::OpenRouter => Uuid::from_u128(12),
+        _ => Uuid::from_u128(13),
+    };
+    details
+        .iter()
+        .find(|d| d.account.as_uuid() == target)
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing details account".into(),
+        })
+}
+
+#[test]
+fn details_account_round_trips_notice_cap_activity_and_key_type() -> Result<(), ClientError> {
+    let grok_raw = serde_json::json!({
+        "plan": "SuperGrok Heavy",
+        "notice": "Team accounts have no personal quota",
+        "extraUsageCap": { "limit": 75.5, "unit": "usd" },
+        "resources": {}
+    });
+    let openrouter_raw = serde_json::json!({
+        "plan": "Pay-as-you-go",
+        "key_type": "management",
+        "activity": {
+            "expected_days": 30,
+            "observed_days": 14,
+            "as_of": "2026-12-10",
+            "days": {
+                "2026-12-10": {
+                    "observedDays": 1,
+                    "expectedDays": 1,
+                    "totals": { "tokens": 900, "reasoningTokens": 150, "usageValue": 40, "spend": "1.25" },
+                    "byModel": { "openai/gpt-5": { "tokens": 900, "reasoningTokens": 150, "usageValue": 40, "spend": "1.25" } }
+                }
+            },
+            "yesterday": {
+                "observedDays": 1,
+                "expectedDays": 1,
+                "totals": { "tokens": 450, "reasoningTokens": 50, "spend": "0.50" },
+                "by_model": { "anthropic/claude": { "tokens": 450, "reasoningTokens": 50 } }
+            },
+            "prior30Days": { "tokens": 12_000, "reasoningTokens": 600, "usageValue": 95, "spend": "19.75" }
+        },
+        "resources": {}
+    });
+    let claude_raw = serde_json::json!({
+        "extraUsageCap": { "limit": 100, "unit": "usd" },
+        "key_type": "standard",
+        "resources": {}
+    });
+    let bytes = export_details_bytes(vec![
+        (connected(UsageProvider::Grok, "grok"), Some(grok_raw)),
+        (
+            connected(UsageProvider::OpenRouter, "router"),
+            Some(openrouter_raw),
+        ),
+        (connected(UsageProvider::Claude, "claude"), Some(claude_raw)),
+    ])?;
+    let decoded = decode_details(&bytes)?;
+
+    let grok = find_details(&decoded, UsageProvider::Grok)?;
+    assert_eq!(
+        grok.notice.as_deref(),
+        Some("Team accounts have no personal quota")
+    );
+    let cap = grok
+        .extra_usage_cap
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing extra_usage_cap".into(),
+        })?;
+    assert_eq!(cap.limit.to_bits(), 75.5_f64.to_bits());
+    assert_eq!(cap.unit, "usd");
+    assert_eq!(grok.activity, None);
+    assert_eq!(grok.key_type, None);
+
+    let router = find_details(&decoded, UsageProvider::OpenRouter)?;
+    assert_eq!(router.key_type, Some(KeyType::Management));
+    let activity = router
+        .activity
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing activity".into(),
+        })?;
+    assert_eq!(activity.expected_days, Some(30));
+    assert_eq!(activity.observed_days, Some(14));
+    assert_eq!(activity.as_of.as_deref(), Some("2026-12-10"));
+    let day = activity
+        .days
+        .get("2026-12-10")
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing activity day".into(),
+        })?;
+    assert!(day.by_model.contains_key("openai/gpt-5"));
+    assert_eq!(
+        day.totals
+            .values
+            .get("spend")
+            .and_then(|n| n.exact.as_deref()),
+        Some("1.25")
+    );
+    let yesterday = activity
+        .yesterday
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing yesterday".into(),
+        })?;
+    assert_eq!(
+        yesterday
+            .totals
+            .values
+            .get("tokens")
+            .map(|n| n.value.to_bits()),
+        Some(450.0_f64.to_bits())
+    );
+    let prior = activity
+        .prior_30_days
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing prior_30_days".into(),
+        })?;
+    assert_eq!(
+        prior.values.get("tokens").map(|n| n.value.to_bits()),
+        Some(12_000.0_f64.to_bits())
+    );
+    assert_eq!(
+        prior
+            .values
+            .get("reasoningTokens")
+            .map(|n| n.value.to_bits()),
+        Some(600.0_f64.to_bits())
+    );
+    assert_eq!(
+        prior.values.get("usageValue").map(|n| n.value.to_bits()),
+        Some(95.0_f64.to_bits())
+    );
+    assert_eq!(
+        prior.values.get("spend").and_then(|n| n.exact.as_deref()),
+        Some("19.75")
+    );
+    assert!(
+        router
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Activity · 2026-12-10 · "))
+    );
+
+    let claude = find_details(&decoded, UsageProvider::Claude)?;
+    assert_eq!(claude.key_type, Some(KeyType::Standard));
+    assert_eq!(
+        claude.extra_usage_cap.as_ref().map(|c| c.limit.to_bits()),
+        Some(100.0_f64.to_bits())
+    );
+    Ok(())
+}
+
+#[test]
+fn details_account_absence_and_exporter_sanitization_round_trip() -> Result<(), ClientError> {
+    let invalid_activity = serde_json::json!({
+        "activity": {
+            "as_of": "2026-02-30",
+            "days": {
+                "not-a-day": { "totals": { "tokens": 1 } },
+                "2026-12-10": { "totals": { "tokens": 5 } }
+            }
+        },
+        "resources": {}
+    });
+    let bytes = export_details_bytes(vec![
+        (connected(UsageProvider::Grok, "none"), None),
+        (
+            connected(UsageProvider::OpenRouter, "empty"),
+            Some(serde_json::json!({ "resources": {} })),
+        ),
+        (
+            connected(UsageProvider::Claude, "clean"),
+            Some(invalid_activity),
+        ),
+    ])?;
+    let decoded = decode_details(&bytes)?;
+
+    let none_acc = find_details(&decoded, UsageProvider::Grok)?;
+    assert_eq!(none_acc.notice, None);
+    assert_eq!(none_acc.extra_usage_cap, None);
+    assert_eq!(none_acc.activity, None);
+    assert_eq!(none_acc.key_type, None);
+
+    let empty_acc = find_details(&decoded, UsageProvider::OpenRouter)?;
+    assert_eq!(empty_acc.notice, None);
+    assert_eq!(empty_acc.extra_usage_cap, None);
+    assert_eq!(empty_acc.activity, None);
+    assert_eq!(empty_acc.key_type, None);
+
+    let clean_acc = find_details(&decoded, UsageProvider::Claude)?;
+    let activity = clean_acc
+        .activity
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing activity".into(),
+        })?;
+    assert_eq!(activity.as_of, None);
+    assert!(!activity.days.contains_key("not-a-day"));
+    assert!(activity.days.contains_key("2026-12-10"));
     Ok(())
 }

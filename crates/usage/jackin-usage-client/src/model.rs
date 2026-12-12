@@ -120,6 +120,11 @@ string_enum!(CatalogStatus {
     NotConnected => "not_connected",
 });
 
+string_enum!(KeyType {
+    Standard => "standard",
+    Management => "management",
+});
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProviderId(String);
 
@@ -368,10 +373,30 @@ pub struct PeriodSpend {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ExtraUsageCap {
+    pub limit: f64,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Activity {
+    pub expected_days: Option<u32>,
+    pub observed_days: Option<u32>,
+    pub as_of: Option<String>,
+    pub days: BTreeMap<String, UsageRange>,
+    pub yesterday: Option<UsageRange>,
+    pub prior_30_days: Option<Totals>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountDetails {
     pub account: AccountId,
     pub lines: Vec<String>,
     pub resets: Vec<ResetGrant>,
     pub history: Option<History>,
     pub period_spend: Option<PeriodSpend>,
+    pub notice: Option<String>,
+    pub extra_usage_cap: Option<ExtraUsageCap>,
+    pub activity: Option<Activity>,
+    pub key_type: Option<KeyType>,
 }

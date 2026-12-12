@@ -14,6 +14,7 @@ final class WidgetDataStore {
     private let defaults: UserDefaults
     private let now: () -> Date
     @ObservationIgnored private let currentConcealment: @MainActor () -> AccountConcealment
+    @ObservationIgnored private let refreshInterval: @MainActor () -> TimeInterval
 
     private static let meterStyleKey = "meterStyle"
     private static let resetDisplayModeKey = "resetDisplayMode"
@@ -79,9 +80,11 @@ final class WidgetDataStore {
         providers: [ProviderRuntime],
         defaults: UserDefaults,
         now: @escaping () -> Date = Date.init,
-        concealment: @escaping @MainActor () -> AccountConcealment = { .off }
+        concealment: @escaping @MainActor () -> AccountConcealment = { .off },
+        refreshInterval: @escaping @MainActor () -> TimeInterval = { RefreshSetting.interval }
     ) {
         self.currentConcealment = concealment
+        self.refreshInterval = refreshInterval
         self.registry = registry
         self.providersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         self.cache = ProviderSnapshotCache(userDefaults: defaults)
@@ -106,8 +109,10 @@ final class WidgetDataStore {
         let ids = Set(providersByID.keys)
         for (id, task) in inFlight where providersByID[id] !== previous[id] { task.cancel() }
         inFlight = inFlight.filter { providersByID[$0.key] === previous[$0.key] }
-        let next = snapshots.filter { ids.contains($0.key) }
-        let removed = next.count < snapshots.count
+        let persisted = cache.load(for: registry.providers)
+        let retained = snapshots.filter { ids.contains($0.key) }
+        let removed = retained.count < snapshots.count
+        let next = persisted.merging(retained) { _, live in live }
         snapshots = next
         if removed { cache.save(next) }
         failures = failures.filter { ids.contains($0.key) }
@@ -148,7 +153,7 @@ final class WidgetDataStore {
     @discardableResult
     func refresh(providerID: String, force: Bool = false) async -> RefreshOutcome {
         if !force, let shown = snapshots[providerID],
-           (0..<RefreshSetting.interval).contains(now().timeIntervalSince(shown.refreshedAt)) {
+           (0..<refreshInterval()).contains(now().timeIntervalSince(shown.refreshedAt)) {
             AppLog.debug(.refresh, "cache hit \(providerID)")
             return .cacheHit
         }
@@ -285,7 +290,7 @@ final class WidgetDataStore {
 
     fileprivate func stalenessHint(for providerID: String) -> String? {
         let date = now()
-        if let snapshot = snapshots[providerID], snapshot.isStale(at: date),
+        if let snapshot = snapshots[providerID], snapshot.isStale(at: date, threshold: refreshInterval() * 2),
            let duration = Formatters.duration(from: snapshot.refreshedAt, to: date) {
             return String(localized: "Last updated \(duration) ago")
         }

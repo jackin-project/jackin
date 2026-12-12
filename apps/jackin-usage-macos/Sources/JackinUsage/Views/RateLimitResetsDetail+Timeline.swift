@@ -56,7 +56,8 @@ extension RateLimitResetsDetail {
 
     nonisolated static func entries(from grants: [ResetGrantRow], now: Date) -> [Entry] {
         var seen: [Date: Int] = [:]
-        return grants.enumerated().map { index, grant in
+        return grants.enumerated().map { index, rawGrant in
+            let grant = rawGrant.resolved(at: now)
             let ordinal = seen[grant.expiresAt, default: 0]
             seen[grant.expiresAt] = ordinal + 1
             let relative = Formatters.whenLabel(at: grant.expiresAt, now: now)

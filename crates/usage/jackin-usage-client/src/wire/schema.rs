@@ -10,11 +10,12 @@ use schemars::schema::{InstanceType, Schema, SchemaObject, SubschemaValidation};
 use serde_json::{Value, json};
 
 use super::{
-    Account, AccountRef, Catalog, Days, Document, Fields, History, Kind, Num, OneOrMany, Outcome,
-    PeriodSpend, Range, Reading, Reset, SchemaProbe, Spend, Step, Summary, Usage,
+    Account, AccountRef, Activity, Catalog, Days, Document, ExtraUsageCap, Fields, History, Kind,
+    Num, OneOrMany, Outcome, PeriodSpend, Range, Reading, Reset, SchemaProbe, Spend, Step, Summary,
+    Usage,
 };
 use crate::model::{
-    Acquisition, CatalogStatus, FailureKind, Freshness, Recovery, SkipReason, SpendKind,
+    Acquisition, CatalogStatus, FailureKind, Freshness, KeyType, Recovery, SkipReason, SpendKind,
     SpendRoute, Status, UrgencyTier,
 };
 
@@ -337,11 +338,14 @@ fn schema_names_are_unique_and_cover_every_definition() {
         UrgencyTier::schema_name(),
         Account::schema_name(),
         AccountRef::schema_name(),
+        Activity::schema_name(),
         Catalog::schema_name(),
         Days::schema_name(),
         Document::schema_name(),
+        ExtraUsageCap::schema_name(),
         Fields::schema_name(),
         History::schema_name(),
+        KeyType::schema_name(),
         Kind::schema_name(),
         Outcome::schema_name(),
         PeriodSpend::schema_name(),

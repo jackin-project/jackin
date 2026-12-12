@@ -7,6 +7,7 @@ mod error;
 mod label;
 mod locate;
 mod model;
+mod present;
 mod run;
 mod variable;
 mod wire;
@@ -20,6 +21,7 @@ pub use locate::{
     locate, locate_in, locate_in_at,
 };
 pub use model::*;
+pub use present::{Meter, MoneyText, balance_text, meter, resource_order, title};
 #[doc(hidden)]
 pub use run::ALLOWED_VARIABLES;
 pub use run::{RefreshScope, read_details, read_overview, refresh};
