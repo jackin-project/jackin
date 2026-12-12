@@ -116,23 +116,14 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
     func testDashboardContentViewRendersBannersAndHidesEmptyOrMetricStatesAppropriately() async throws {
         useAccessibilityTree()
 
-        let missingCLI = try makeCLI()
-        let missingSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: missingCLI.environment)
-        let missingDefaults = isolatedDefaults()
-        let missingContainer = AppContainer(
-            source: missingSource,
-            detailsSource: missingSource,
-            connection: missingSource,
-            defaults: missingDefaults
+        let missingCLI = try makeExternalJackinCLI(prefix: "banner-cli")
+        let missingContainer = try makeConfiguredProcessContainer(
+            cli: missingCLI,
+            commitBinary: false,
+            defaults: isolatedDefaults()
         )
         await missingContainer.readUsageNow()
-        let missingView = DashboardContentView(
-            reorderLift: .constant(nil),
-            scrollPosition: .constant(ScrollPosition(edge: .top))
-        )
-        .frame(width: PanelMetrics.width)
-        .jackinUsageEnvironment(missingContainer)
-        let (missingWindow, missingHost) = show(missingView)
+        let (missingWindow, missingHost) = showDashboard(missingContainer)
         defer { missingWindow.close() }
         try await waitUntil { self.accessibilityTexts(in: missingHost).contains("jackin not found") }
         XCTAssertFalse(accessibilityTexts(in: missingHost).contains("No Accounts"))
@@ -145,26 +136,12 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         {"schema":3,"generated_at":1800000000,"accounts":[{"account":{"id":"\(accountID)","provider":"claude","label":"never-read@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":20,"limit":100}}}}],"spend_priority":[]}
         """
         for tab in [DashboardTab.priority, DashboardTab.allUsage] {
-            let cli = try makeCLI(installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
-            let source = ProcessUsageSource(systemDirectories: [], baseEnvironment: cli.environment)
-            let container = AppContainer(
-                source: source,
-                detailsSource: source,
-                connection: source,
-                defaults: isolatedDefaults()
-            )
-            try container.jackin.commitBinaryPath(cli.binaryURL.path)
-            try container.jackin.commitConfigDirectory(cli.configDir.path)
+            let cli = try makeExternalJackinCLI(prefix: "banner-cli", installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
+            let container = try makeConfiguredProcessContainer(cli: cli, defaults: isolatedDefaults())
             container.popover.dashboardTab = tab
             await container.readUsageNow()
 
-            let view = DashboardContentView(
-                reorderLift: .constant(nil),
-                scrollPosition: .constant(ScrollPosition(edge: .top))
-            )
-            .frame(width: PanelMetrics.width)
-            .jackinUsageEnvironment(container)
-            let (window, host) = show(view)
+            let (window, host) = showDashboard(container)
             defer { window.close() }
             try await waitUntil { self.accessibilityTexts(in: host).contains("Nothing fetched yet") }
             let texts = accessibilityTexts(in: host)
@@ -178,16 +155,8 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
             try await waitUntil { container.connectionState == .ready }
         }
 
-        let noUsageFooterCLI = try makeCLI(installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
-        let noUsageFooterSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: noUsageFooterCLI.environment)
-        let noUsageFooterContainer = AppContainer(
-            source: noUsageFooterSource,
-            detailsSource: noUsageFooterSource,
-            connection: noUsageFooterSource,
-            defaults: isolatedDefaults()
-        )
-        try noUsageFooterContainer.jackin.commitBinaryPath(noUsageFooterCLI.binaryURL.path)
-        try noUsageFooterContainer.jackin.commitConfigDirectory(noUsageFooterCLI.configDir.path)
+        let noUsageFooterCLI = try makeExternalJackinCLI(prefix: "banner-cli", installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
+        let noUsageFooterContainer = try makeConfiguredProcessContainer(cli: noUsageFooterCLI, defaults: isolatedDefaults())
         noUsageFooterContainer.popover.dashboardTab = .allUsage
         await noUsageFooterContainer.readUsageNow()
         let footer = PopoverFooter(screen: .dashboard)
@@ -200,47 +169,35 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         XCTAssertFalse(footerTexts.contains("Customize Menu Bar"))
         XCTAssertFalse(footerTexts.contains { $0.hasPrefix("Next update in") })
 
-        let locatingCLI = try makeCLI()
-        let locatingSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: locatingCLI.environment)
-        let locatingContainer = AppContainer(
-            source: locatingSource,
-            detailsSource: locatingSource,
-            connection: locatingSource,
+        let locatingCLI = try makeExternalJackinCLI(prefix: "banner-cli")
+        let locatingContainer = try makeConfiguredProcessContainer(
+            cli: locatingCLI,
+            commitBinary: false,
             defaults: isolatedDefaults()
         )
-        let locatingView = DashboardContentView(
-            reorderLift: .constant(nil),
-            scrollPosition: .constant(ScrollPosition(edge: .top))
-        )
-        .frame(width: PanelMetrics.width)
-        .jackinUsageEnvironment(locatingContainer)
-        let (locatingWindow, locatingHost) = show(locatingView)
+        let (locatingWindow, locatingHost) = showDashboard(locatingContainer)
         defer { locatingWindow.close() }
         try await waitUntil { self.accessibilityTexts(in: locatingHost).contains("Connecting to jackin…") }
         XCTAssertFalse(accessibilityTexts(in: locatingHost).contains("No Accounts"))
 
         let emptyPayload = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
-        let emptyCLI = try makeCLI(installScript: true, readStdout: emptyPayload, refreshStdout: emptyPayload)
-        let emptySource = ProcessUsageSource(systemDirectories: [], baseEnvironment: emptyCLI.environment)
-        let emptyContainer = AppContainer(
-            source: emptySource,
-            detailsSource: emptySource,
-            connection: emptySource,
-            defaults: isolatedDefaults()
-        )
-        try emptyContainer.jackin.commitBinaryPath(emptyCLI.binaryURL.path)
-        try emptyContainer.jackin.commitConfigDirectory(emptyCLI.configDir.path)
+        let emptyCLI = try makeExternalJackinCLI(prefix: "banner-cli", installScript: true, readStdout: emptyPayload, refreshStdout: emptyPayload)
+        let emptyContainer = try makeConfiguredProcessContainer(cli: emptyCLI, defaults: isolatedDefaults())
         await emptyContainer.readUsageNow()
-        let emptyView = DashboardContentView(
+        let (emptyWindow, emptyHost) = showDashboard(emptyContainer)
+        defer { emptyWindow.close() }
+        try await waitUntil { self.accessibilityTexts(in: emptyHost).contains("No Accounts") }
+        XCTAssertFalse(accessibilityTexts(in: emptyHost).contains("jackin not found"))
+    }
+
+    private func showDashboard(_ container: AppContainer) -> (NSWindow, NSView) {
+        let view = DashboardContentView(
             reorderLift: .constant(nil),
             scrollPosition: .constant(ScrollPosition(edge: .top))
         )
         .frame(width: PanelMetrics.width)
-        .jackinUsageEnvironment(emptyContainer)
-        let (emptyWindow, emptyHost) = show(emptyView)
-        defer { emptyWindow.close() }
-        try await waitUntil { self.accessibilityTexts(in: emptyHost).contains("No Accounts") }
-        XCTAssertFalse(accessibilityTexts(in: emptyHost).contains("jackin not found"))
+        .jackinUsageEnvironment(container)
+        return show(view)
     }
 
     private func pressButton(_ title: String, in view: NSView) throws {
@@ -257,99 +214,5 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
                 || role == NSAccessibility.Role.link.rawValue
             return isActionRole && label == title
         }
-    }
-
-    private func accessibilityTexts(in view: NSView) -> [String] {
-        accessibilityNodes(in: view).compactMap { node in
-            accessibilityAttribute("accessibilityValue", on: node)
-                ?? accessibilityAttribute("accessibilityLabel", on: node)
-                ?? accessibilityAttribute("accessibilityTitle", on: node)
-        }
-    }
-
-    private func accessibilityAttribute(_ key: String, on node: NSObject) -> String? {
-        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
-        return node.value(forKey: key) as? String
-    }
-
-    private func makeCLI(
-        installScript: Bool = false,
-        readStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#,
-        refreshStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
-    ) throws -> BannerExternalCLI {
-        let cli = try BannerExternalCLI()
-        addTeardownBlock { try? FileManager.default.removeItem(at: cli.rootDir) }
-        try cli.writeReadStdout(readStdout)
-        try cli.writeRefreshStdout(refreshStdout)
-        if installScript {
-            try cli.installBinary()
-        }
-        return cli
-    }
-}
-
-private struct BannerExternalCLI {
-    let rootDir: URL
-    let homeDir: URL
-    let configDir: URL
-    let cacheDir: URL
-    let stateDir: URL
-    let binaryURL: URL
-
-    init() throws {
-        rootDir = FileManager.default.temporaryDirectory.appending(path: "banner-cli-\(UUID().uuidString)", directoryHint: .isDirectory)
-        homeDir = rootDir.appending(path: "home", directoryHint: .isDirectory)
-        configDir = rootDir.appending(path: "config", directoryHint: .isDirectory)
-        cacheDir = rootDir.appending(path: "cache", directoryHint: .isDirectory)
-        stateDir = rootDir.appending(path: "state", directoryHint: .isDirectory)
-        let localBin = homeDir.appending(path: ".local/bin", directoryHint: .isDirectory)
-        binaryURL = localBin.appending(path: "jackin", directoryHint: .notDirectory)
-
-        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: homeDir.appending(path: ".local", directoryHint: .isDirectory), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-    }
-
-    var environment: [String: String] {
-        [
-            "HOME": homeDir.path,
-            "PATH": "/usr/bin:/bin",
-            "SHELL": "/nonexistent",
-            "XDG_CONFIG_HOME": configDir.path,
-            "XDG_CACHE_HOME": cacheDir.path,
-        ]
-    }
-
-    func writeReadStdout(_ json: String) throws {
-        try Data(json.utf8).write(to: stateDir.appending(path: "read.stdout"))
-    }
-
-    func writeRefreshStdout(_ json: String) throws {
-        try Data(json.utf8).write(to: stateDir.appending(path: "refresh.stdout"))
-    }
-
-    func installBinary() throws {
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-          echo "jackin 0.1.0 (50a6115a)"
-          exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
-          cat "\(stateDir.appending(path: "refresh.stdout").path)"
-          exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
-          cat "\(stateDir.appending(path: "read.stdout").path)"
-          exit 0
-        fi
-        exit 2
-        """
-        try Data(script.utf8).write(to: binaryURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
     }
 }

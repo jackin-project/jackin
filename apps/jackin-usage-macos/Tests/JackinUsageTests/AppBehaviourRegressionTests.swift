@@ -282,25 +282,17 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let defaults = isolatedDefaults()
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let cli = try makeCLI(
+        let cli = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 10),
             refreshStdout: Self.overviewJSON(used: 10)
         )
-        let source = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: cli.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-        let setup = JackinSettings(defaults: defaults)
-        try setup.commitBinaryPath(cli.binaryURL.path)
-        try setup.commitConfigDirectory(cli.configDir.path)
-        let container = AppContainer(
-            source: source,
-            detailsSource: source,
-            connection: source,
+        let container = try makeConfiguredProcessContainer(
+            cli: cli,
             defaults: defaults,
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
@@ -338,26 +330,17 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let clock = ManualTimerClock(baseNow)
         let workspaceCenter = NotificationCenter()
         let appCenter = NotificationCenter()
-        let cli = try makeCLI(
+        let cli = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 15),
             refreshStdout: Self.overviewJSON(used: 15)
         )
-        let source = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: cli.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-
-        let setup = JackinSettings(defaults: defaults)
-        try setup.commitBinaryPath(cli.binaryURL.path)
-        try setup.commitConfigDirectory(cli.configDir.path)
-        let container = AppContainer(
-            source: source,
-            detailsSource: source,
-            connection: source,
+        let container = try makeConfiguredProcessContainer(
+            cli: cli,
             defaults: defaults,
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) },
             workspaceNotifications: workspaceCenter,
             applicationNotifications: appCenter
@@ -409,7 +392,8 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
         XCTAssertEqual(container.connectionState, .ready)
 
-        let sleepCLI = try makeCLI(
+        let sleepCLI = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 55, label: "sleep@example.invalid"),
             refreshStdout: Self.overviewJSON(
@@ -420,21 +404,11 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         )
         let sleepWorkspace = NotificationCenter()
         let sleepApp = NotificationCenter()
-        let sleepSource = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: sleepCLI.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-        let sleepDefaults = isolatedDefaults()
-        let sleepSetup = JackinSettings(defaults: sleepDefaults)
-        try sleepSetup.commitBinaryPath(sleepCLI.binaryURL.path)
-        try sleepSetup.commitConfigDirectory(sleepCLI.configDir.path)
-        let sleepContainer = AppContainer(
-            source: sleepSource,
-            detailsSource: sleepSource,
-            connection: sleepSource,
-            defaults: sleepDefaults,
+        let sleepContainer = try makeConfiguredProcessContainer(
+            cli: sleepCLI,
+            defaults: isolatedDefaults(),
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) },
             workspaceNotifications: sleepWorkspace,
             applicationNotifications: sleepApp
@@ -470,22 +444,18 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
 
         let missingClock = ManualTimerClock(baseNow)
-        let missingCLI = try makeCLI(
+        let missingCLI = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: false,
             readStdout: Self.overviewJSON(used: 30),
             refreshStdout: Self.overviewJSON(used: 30)
         )
-        let missingSource = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: missingCLI.environment,
-            now: { missingClock.now.timeIntervalSince1970 }
-        )
-        let missingContainer = AppContainer(
-            source: missingSource,
-            detailsSource: missingSource,
-            connection: missingSource,
+        let missingContainer = try makeConfiguredProcessContainer(
+            cli: missingCLI,
+            commitBinary: false,
             defaults: isolatedDefaults(),
             now: { missingClock.now },
+            sourceNow: { missingClock.now.timeIntervalSince1970 },
             sleep: { duration in try await missingClock.sleep(for: duration) }
         )
         missingContainer.startRefreshing()
@@ -504,23 +474,19 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
                        .progress(label: "Session", used: 30, limit: 100, format: .percent))
 
         let failingClock = ManualTimerClock(baseNow)
-        let failingCLI = try makeCLI(
+        let failingCLI = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 30),
             refreshStdout: Self.overviewJSON(used: 30)
         )
         try failingCLI.setFailure("temporary outage")
-        let failingSource = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: failingCLI.environment,
-            now: { failingClock.now.timeIntervalSince1970 }
-        )
-        let failingContainer = AppContainer(
-            source: failingSource,
-            detailsSource: failingSource,
-            connection: failingSource,
+        let failingContainer = try makeConfiguredProcessContainer(
+            cli: failingCLI,
+            commitBinary: false,
             defaults: isolatedDefaults(),
             now: { failingClock.now },
+            sourceNow: { failingClock.now.timeIntervalSince1970 },
             sleep: { duration in try await failingClock.sleep(for: duration) }
         )
         failingContainer.startRefreshing()
@@ -542,22 +508,18 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
 
         let mismatchClock = ManualTimerClock(baseNow)
         let mismatchPayload = #"{"schema":2,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
-        let mismatchCLI = try makeCLI(
+        let mismatchCLI = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: mismatchPayload,
             refreshStdout: mismatchPayload
         )
-        let mismatchSource = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: mismatchCLI.environment,
-            now: { mismatchClock.now.timeIntervalSince1970 }
-        )
-        let mismatchContainer = AppContainer(
-            source: mismatchSource,
-            detailsSource: mismatchSource,
-            connection: mismatchSource,
+        let mismatchContainer = try makeConfiguredProcessContainer(
+            cli: mismatchCLI,
+            commitBinary: false,
             defaults: isolatedDefaults(),
             now: { mismatchClock.now },
+            sourceNow: { mismatchClock.now.timeIntervalSince1970 },
             sleep: { duration in try await mismatchClock.sleep(for: duration) }
         )
         mismatchContainer.startRefreshing()
@@ -573,22 +535,18 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
 
         let noUsageClock = ManualTimerClock(baseNow)
         let noUsagePayload = Self.noUsageJSON()
-        let noUsageCLI = try makeCLI(
+        let noUsageCLI = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: noUsagePayload,
             refreshStdout: noUsagePayload
         )
-        let noUsageSource = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: noUsageCLI.environment,
-            now: { noUsageClock.now.timeIntervalSince1970 }
-        )
-        let noUsageContainer = AppContainer(
-            source: noUsageSource,
-            detailsSource: noUsageSource,
-            connection: noUsageSource,
+        let noUsageContainer = try makeConfiguredProcessContainer(
+            cli: noUsageCLI,
+            commitBinary: false,
             defaults: isolatedDefaults(),
             now: { noUsageClock.now },
+            sourceNow: { noUsageClock.now.timeIntervalSince1970 },
             sleep: { duration in try await noUsageClock.sleep(for: duration) }
         )
         noUsageContainer.startRefreshing()
@@ -607,26 +565,17 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
         let upToDateSummary = JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 0)
-        let cli = try makeCLI(
+        let cli = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 20),
             refreshStdout: Self.overviewJSON(used: 20, summary: upToDateSummary)
         )
-        let source = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: cli.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-
-        let setup = JackinSettings(defaults: defaults)
-        try setup.commitBinaryPath(cli.binaryURL.path)
-        try setup.commitConfigDirectory(cli.configDir.path)
-        let container = AppContainer(
-            source: source,
-            detailsSource: source,
-            connection: source,
+        let container = try makeConfiguredProcessContainer(
+            cli: cli,
             defaults: defaults,
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         await container.refreshNow()
@@ -667,23 +616,12 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
         let payload = Self.overviewJSON(used: 30, fetchedAt: 1_800_000_000)
-        let cli = try makeCLI(installScript: true, readStdout: payload, refreshStdout: payload)
-        let source = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: cli.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-
-        let mergeDefaults = isolatedDefaults()
-        let mergeSetup = JackinSettings(defaults: mergeDefaults)
-        try mergeSetup.commitBinaryPath(cli.binaryURL.path)
-        try mergeSetup.commitConfigDirectory(cli.configDir.path)
-        let container = AppContainer(
-            source: source,
-            detailsSource: source,
-            connection: source,
-            defaults: mergeDefaults,
+        let cli = try makeExternalJackinCLI(prefix: "jackin-regression", installScript: true, readStdout: payload, refreshStdout: payload)
+        let container = try makeConfiguredProcessContainer(
+            cli: cli,
+            defaults: isolatedDefaults(),
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
@@ -728,28 +666,18 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
     func testReadUsageNowDuringInitialSchedulerReadDoesNotCancelInitialRefresh() async throws {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let cli = try makeCLI(
+        let cli = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 12),
             refreshStdout: Self.overviewJSON(used: 12)
         )
         try cli.setPauseNextRead(true)
-        let source = ProcessUsageSource(
-            systemDirectories: [],
-            baseEnvironment: cli.environment,
-            now: { clock.now.timeIntervalSince1970 }
-        )
-
-        let defaults = isolatedDefaults()
-        let setup = JackinSettings(defaults: defaults)
-        try setup.commitBinaryPath(cli.binaryURL.path)
-        try setup.commitConfigDirectory(cli.configDir.path)
-        let container = AppContainer(
-            source: source,
-            detailsSource: source,
-            connection: source,
-            defaults: defaults,
+        let container = try makeConfiguredProcessContainer(
+            cli: cli,
+            defaults: isolatedDefaults(),
             now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
@@ -770,28 +698,19 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
     func testSchedulerReleasesContainerWhileSleeping() async throws {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let cli = try makeCLI(
+        let cli = try makeExternalJackinCLI(
+            prefix: "jackin-regression",
             installScript: true,
             readStdout: Self.overviewJSON(used: 15),
             refreshStdout: Self.overviewJSON(used: 15)
         )
         weak var weakContainer: AppContainer?
         do {
-            let source = ProcessUsageSource(
-                systemDirectories: [],
-                baseEnvironment: cli.environment,
-                now: { clock.now.timeIntervalSince1970 }
-            )
-            let releaseDefaults = isolatedDefaults()
-            let releaseSetup = JackinSettings(defaults: releaseDefaults)
-            try releaseSetup.commitBinaryPath(cli.binaryURL.path)
-            try releaseSetup.commitConfigDirectory(cli.configDir.path)
-            let container = AppContainer(
-                source: source,
-                detailsSource: source,
-                connection: source,
-                defaults: releaseDefaults,
+            let container = try makeConfiguredProcessContainer(
+                cli: cli,
+                defaults: isolatedDefaults(),
                 now: { clock.now },
+                sourceNow: { clock.now.timeIntervalSince1970 },
                 sleep: { duration in try await clock.sleep(for: duration) }
             )
             weakContainer = container
@@ -820,34 +739,6 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             else { return [NSAccessibilityCustomAction]() }
             return actions
         }
-    }
-
-    private func accessibilityTexts(in view: NSView) -> [String] {
-        accessibilityNodes(in: view).compactMap { node in
-            accessibilityAttribute("accessibilityValue", on: node)
-                ?? accessibilityAttribute("accessibilityLabel", on: node)
-                ?? accessibilityAttribute("accessibilityTitle", on: node)
-        }
-    }
-
-    private func accessibilityAttribute(_ key: String, on node: NSObject) -> String? {
-        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
-        return node.value(forKey: key) as? String
-    }
-
-    private func makeCLI(
-        installScript: Bool = false,
-        readStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#,
-        refreshStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
-    ) throws -> RegressionExternalCLI {
-        let cli = try RegressionExternalCLI()
-        addTeardownBlock { try? FileManager.default.removeItem(at: cli.rootDir) }
-        try cli.writeReadStdout(readStdout)
-        try cli.writeRefreshStdout(refreshStdout)
-        if installScript {
-            try cli.installBinary()
-        }
-        return cli
     }
 
     private static func overviewJSON(
@@ -942,140 +833,5 @@ private final class ManualTimerClock: @unchecked Sendable {
             }
             cancelled?.resume(throwing: CancellationError())
         }
-    }
-}
-
-private struct RegressionExternalCLI {
-    let rootDir: URL
-    let homeDir: URL
-    let configDir: URL
-    let cacheDir: URL
-    let stateDir: URL
-    let binaryURL: URL
-    let refreshLogURL: URL
-    let refreshStartedMarker: URL
-    let sleepModeMarker: URL
-    let pauseNextReadMarker: URL
-    let readPausedMarker: URL
-    let failureFileURL: URL
-
-    init() throws {
-        rootDir = FileManager.default.temporaryDirectory.appending(path: "jackin-regression-\(UUID().uuidString)", directoryHint: .isDirectory)
-        homeDir = rootDir.appending(path: "home", directoryHint: .isDirectory)
-        configDir = rootDir.appending(path: "config", directoryHint: .isDirectory)
-        cacheDir = rootDir.appending(path: "cache", directoryHint: .isDirectory)
-        stateDir = rootDir.appending(path: "state", directoryHint: .isDirectory)
-        let localBin = homeDir.appending(path: ".local/bin", directoryHint: .isDirectory)
-        binaryURL = localBin.appending(path: "jackin", directoryHint: .notDirectory)
-        refreshLogURL = stateDir.appending(path: "refresh.log", directoryHint: .notDirectory)
-        refreshStartedMarker = stateDir.appending(path: "refresh_started", directoryHint: .notDirectory)
-        sleepModeMarker = stateDir.appending(path: "sleep_mode", directoryHint: .notDirectory)
-        pauseNextReadMarker = stateDir.appending(path: "pause_next_read", directoryHint: .notDirectory)
-        readPausedMarker = stateDir.appending(path: "read_paused", directoryHint: .notDirectory)
-        failureFileURL = stateDir.appending(path: "failure.txt", directoryHint: .notDirectory)
-
-        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: homeDir.appending(path: ".local", directoryHint: .isDirectory), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-    }
-
-    var environment: [String: String] {
-        [
-            "HOME": homeDir.path,
-            "PATH": "/usr/bin:/bin",
-            "SHELL": "/nonexistent",
-            "XDG_CONFIG_HOME": configDir.path,
-            "XDG_CACHE_HOME": cacheDir.path,
-        ]
-    }
-
-    func writeReadStdout(_ json: String) throws {
-        try Data(json.utf8).write(to: stateDir.appending(path: "read.stdout"))
-    }
-
-    func writeRefreshStdout(_ json: String) throws {
-        try Data(json.utf8).write(to: stateDir.appending(path: "refresh.stdout"))
-    }
-
-    func setFailure(_ message: String) throws {
-        try Data(message.utf8).write(to: failureFileURL)
-    }
-
-    func clearFailure() throws {
-        if FileManager.default.fileExists(atPath: failureFileURL.path) {
-            try FileManager.default.removeItem(at: failureFileURL)
-        }
-    }
-
-    func setSleepOnRefresh(_ enabled: Bool) throws {
-        if enabled {
-            FileManager.default.createFile(atPath: sleepModeMarker.path, contents: nil)
-        } else if FileManager.default.fileExists(atPath: sleepModeMarker.path) {
-            try FileManager.default.removeItem(at: sleepModeMarker)
-        }
-    }
-
-    func setPauseNextRead(_ enabled: Bool) throws {
-        if enabled {
-            FileManager.default.createFile(atPath: pauseNextReadMarker.path, contents: nil)
-        } else if FileManager.default.fileExists(atPath: pauseNextReadMarker.path) {
-            try FileManager.default.removeItem(at: pauseNextReadMarker)
-        }
-    }
-
-    func resumeRead() throws {
-        if FileManager.default.fileExists(atPath: readPausedMarker.path) {
-            try FileManager.default.removeItem(at: readPausedMarker)
-        }
-    }
-
-    func refreshInvocationCount() -> Int {
-        guard let text = try? String(contentsOf: refreshLogURL, encoding: .utf8) else { return 0 }
-        return text.split(whereSeparator: \.isNewline).count
-    }
-
-    func installBinary() throws {
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-          echo "jackin 0.1.0 (50a6115a)"
-          exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
-          echo "refresh" >> "\(refreshLogURL.path)"
-          if [ -f "\(sleepModeMarker.path)" ]; then
-            touch "\(refreshStartedMarker.path)"
-            exec sleep 30
-          fi
-          if [ -f "\(failureFileURL.path)" ]; then
-            cat "\(failureFileURL.path)" >&2
-            exit 1
-          fi
-          cat "\(stateDir.appending(path: "refresh.stdout").path)"
-          exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
-          if [ -f "\(pauseNextReadMarker.path)" ]; then
-            rm -f "\(pauseNextReadMarker.path)"
-            touch "\(readPausedMarker.path)"
-            while [ -f "\(readPausedMarker.path)" ]; do
-              sleep 0.02
-            done
-          fi
-          if [ -f "\(failureFileURL.path)" ]; then
-            cat "\(failureFileURL.path)" >&2
-            exit 1
-          fi
-          cat "\(stateDir.appending(path: "read.stdout").path)"
-          exit 0
-        fi
-        exit 2
-        """
-        try Data(script.utf8).write(to: binaryURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
     }
 }
