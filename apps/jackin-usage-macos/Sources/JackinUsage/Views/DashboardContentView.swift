@@ -11,6 +11,7 @@ struct DashboardContentView: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @Binding var reorderLift: ReorderLift?
     @Binding var scrollPosition: ScrollPosition
+    var chooseBinary: @MainActor (@escaping @MainActor (URL?) -> Void) -> Void = JackinBinaryPicker.present
     @State private var binaryPickerError: String?
 
     static let barGap: CGFloat = 7
@@ -30,7 +31,7 @@ struct DashboardContentView: View {
         .scrollPosition($scrollPosition)
         .onChange(of: popover.dashboardTab) { scrollPosition.scrollTo(edge: .top) }
         .onChange(of: container.connectionState) { _, state in
-            if state == .ready || state == .noUsageYet {
+            if state != .notInstalled {
                 binaryPickerError = nil
             }
             if state == .noUsageYet {
@@ -110,14 +111,14 @@ struct DashboardContentView: View {
             state: scrubbedState,
             isRefreshing: container.isRefreshingNow,
             detailError: binaryPickerError.map(texts.failure),
-            onChooseBinary: chooseBinary,
+            onChooseBinary: pickBinary,
             onOpenSettings: { popover.toggle(.settings) },
             onRefresh: { Task { await container.refreshNow() } }
         )
     }
 
-    private func chooseBinary() {
-        JackinBinaryPicker.present { url in
+    private func pickBinary() {
+        chooseBinary { url in
             guard let url else { return }
             do throws(JackinConnectionFailure) {
                 try container.jackin.commitBinaryPath(url.path)

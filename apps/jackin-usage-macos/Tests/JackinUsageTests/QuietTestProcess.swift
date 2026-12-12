@@ -31,6 +31,7 @@ enum QuietTestProcess {
         let screens = NSScreen.screens.map(\.frame)
         let origin = NSPoint(x: (screens.map(\.maxX).max() ?? 0) + 1_000, y: (screens.map(\.maxY).max() ?? 0) + 1_000)
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         window.alphaValue = 0
         window.setFrameOrigin(origin)
         window.orderFrontRegardless()
@@ -175,6 +176,7 @@ final class ReorderFrames {
 final class QuietWindow: NSWindow, NSWindowDelegate {
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType, defer flag: Bool) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        animationBehavior = .none
         delegate = self
     }
 
@@ -190,6 +192,7 @@ final class QuietWindow: NSWindow, NSWindowDelegate {
 final class QuietMenuBarPanel: MenuBarPanel, NSWindowDelegate {
     override init(contentRect: NSRect) {
         super.init(contentRect: contentRect)
+        animationBehavior = .none
         delegate = self
     }
 

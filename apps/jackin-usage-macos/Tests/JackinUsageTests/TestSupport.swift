@@ -71,10 +71,35 @@ extension Result where Success == ProviderSnapshot, Failure == RefreshFailure {
     }
 }
 
+struct StubConnection: JackinConnectionProviding {
+    let resultBox: TestSwitch<Result<JackinConnectionInfo, JackinConnectionFailure>>
+
+    var result: Result<JackinConnectionInfo, JackinConnectionFailure> {
+        get { resultBox.value }
+        nonmutating set { resultBox.value = newValue }
+    }
+
+    init(_ result: Result<JackinConnectionInfo, JackinConnectionFailure> = .success(JackinConnectionInfo(version: "0.1.0", schema: JackinWire.supportedSchema))) {
+        self.resultBox = TestSwitch(result)
+    }
+
+    func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? {
+        try? result.get()
+    }
+
+    func test(_ connection: ValidatedJackinConnection) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
+        result
+    }
+}
+
 struct StubUsageSource: UsageSource {
     let accountBox: TestSwitch<[Account]>
     var descriptorsByAccount: @Sendable (Account) -> [WidgetDescriptor]
     var snapshotForAccount: @Sendable (Account) -> Result<ProviderSnapshot, RefreshFailure>
+    var onBeginRefresh: (@Sendable (ValidatedJackinConnection, Bool) async -> UsageSourceRefresh?)?
+    var onLatestSnapshots: (@Sendable (ValidatedJackinConnection) async -> [String: ProviderSnapshot]?)?
+    var onSpendFirst: (@Sendable (ValidatedJackinConnection) async -> SpendFirst?)?
+    var onAccountHealth: (@Sendable (ValidatedJackinConnection) async -> [String: AccountHealth]?)?
 
     var accountList: [Account] {
         get { accountBox.value }
@@ -86,11 +111,19 @@ struct StubUsageSource: UsageSource {
         descriptorsByAccount: @escaping @Sendable (Account) -> [WidgetDescriptor] = { _ in [] },
         snapshotForAccount: @escaping @Sendable (Account) -> Result<ProviderSnapshot, RefreshFailure> = { _ in
             .failure(RefreshFailure("No usage."))
-        }
+        },
+        onBeginRefresh: (@Sendable (ValidatedJackinConnection, Bool) async -> UsageSourceRefresh?)? = nil,
+        onLatestSnapshots: (@Sendable (ValidatedJackinConnection) async -> [String: ProviderSnapshot]?)? = nil,
+        onSpendFirst: (@Sendable (ValidatedJackinConnection) async -> SpendFirst?)? = nil,
+        onAccountHealth: (@Sendable (ValidatedJackinConnection) async -> [String: AccountHealth]?)? = nil
     ) {
         self.accountBox = TestSwitch(accountList)
         self.descriptorsByAccount = descriptorsByAccount
         self.snapshotForAccount = snapshotForAccount
+        self.onBeginRefresh = onBeginRefresh
+        self.onLatestSnapshots = onLatestSnapshots
+        self.onSpendFirst = onSpendFirst
+        self.onAccountHealth = onAccountHealth
     }
 
     static func percentLimits(
@@ -117,6 +150,18 @@ struct StubUsageSource: UsageSource {
         )
     }
 
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
+        await onBeginRefresh?(connection, force)
+    }
+    func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
+        await onLatestSnapshots?(connection)
+    }
+    func spendFirst(using connection: ValidatedJackinConnection) async -> SpendFirst? {
+        await onSpendFirst?(connection)
+    }
+    func accountHealth(using connection: ValidatedJackinConnection) async -> [String: AccountHealth]? {
+        await onAccountHealth?(connection)
+    }
     func accounts(using connection: ValidatedJackinConnection) async -> [Account] { accountList }
     func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
         descriptorsByAccount(account)
@@ -265,6 +310,22 @@ extension XCTestCase {
     @MainActor
     func makeContainer(source: any UsageSource = EmptyUsageSource(), defaults: UserDefaults? = nil) -> AppContainer {
         .forTesting(source: source, defaults: defaults ?? isolatedDefaults())
+    }
+}
+
+@MainActor
+extension QuietWindowTestCase {
+    func accessibilityAttribute(_ key: String, on node: NSObject) -> String? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key) as? String
+    }
+
+    func accessibilityTexts(in view: NSView) -> [String] {
+        accessibilityNodes(in: view).compactMap { node in
+            accessibilityAttribute("accessibilityValue", on: node)
+                ?? accessibilityAttribute("accessibilityLabel", on: node)
+                ?? accessibilityAttribute("accessibilityTitle", on: node)
+        }
     }
 }
 

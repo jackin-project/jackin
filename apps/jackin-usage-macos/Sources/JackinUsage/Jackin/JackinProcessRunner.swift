@@ -35,15 +35,28 @@ enum JackinProcessError: Error, LocalizedError, Sendable {
 }
 
 struct JackinProcessRunner: Sendable {
+    typealias Executor = @Sendable (
+        _ executable: String,
+        _ arguments: [String],
+        _ environment: [String: String],
+        _ timeout: Duration
+    ) async throws -> JackinProcessResult
+
     static let defaultMaxOutputBytes = 8 * 1024 * 1024
     static let defaultMaxStderrBytes = 1024 * 1024
 
     let maxOutputBytes: Int
     let maxStderrBytes: Int
+    private let executor: Executor?
 
-    init(maxOutputBytes: Int = defaultMaxOutputBytes, maxStderrBytes: Int = defaultMaxStderrBytes) {
+    init(
+        maxOutputBytes: Int = defaultMaxOutputBytes,
+        maxStderrBytes: Int = defaultMaxStderrBytes,
+        executor: Executor? = nil
+    ) {
         self.maxOutputBytes = maxOutputBytes
         self.maxStderrBytes = maxStderrBytes
+        self.executor = executor
     }
 
     func run(
@@ -53,6 +66,9 @@ struct JackinProcessRunner: Sendable {
         timeout: Duration
     ) async throws -> JackinProcessResult {
         try Task.checkCancellation()
+        if let executor {
+            return try await executor(executable, arguments, environment, timeout)
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)

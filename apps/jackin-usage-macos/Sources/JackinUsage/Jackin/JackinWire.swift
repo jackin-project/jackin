@@ -108,7 +108,6 @@ struct WireRefreshSummary: Decodable, Equatable, Sendable {
 struct JackinWireOverview: Decodable, Sendable {
     let schema: UInt32
     let generatedAt: Double?
-    let hasUsage: Bool?
     let accounts: [WireAccountEntry]
     let spendPriority: [WireSpendPriority]
     let providers: [WireProvider]
@@ -117,7 +116,6 @@ struct JackinWireOverview: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schema
         case generatedAt = "generated_at"
-        case hasUsage = "has_usage"
         case accounts
         case spendPriority = "spend_priority"
         case providers
@@ -128,7 +126,6 @@ struct JackinWireOverview: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decode(UInt32.self, forKey: .schema)
         generatedAt = try c.decodeIfPresent(Double.self, forKey: .generatedAt)
-        hasUsage = try c.decodeIfPresent(Bool.self, forKey: .hasUsage)
         accounts = try c.decodeIfPresent([WireAccountEntry].self, forKey: .accounts) ?? []
         spendPriority = try c.decodeIfPresent([WireSpendPriority].self, forKey: .spendPriority) ?? []
         providers = try c.decodeIfPresent([WireProvider].self, forKey: .providers) ?? []

@@ -89,7 +89,7 @@ enum JackinMapper {
             providerNames[provider.id] = provider.name
         }
         let generatedAt = overview.generatedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
-        let hasUsage = overview.hasUsage ?? overview.accounts.contains { $0.usage != nil }
+        let hasUsage = overview.accounts.contains { $0.usage != nil }
 
         var accounts: [Account] = []
         var descriptorsByCardID: [String: [WidgetDescriptor]] = [:]
