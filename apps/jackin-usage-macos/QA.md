@@ -140,25 +140,25 @@ Load the `long-emails-340pt` scenario and switch to **All Usage**.
 
 Open **Settings** and select the **General** tab.
 
-- [x] Toggle **Launch at Login** to call `SMAppService.mainApp` through `LaunchAtLoginSetting` and update **Login Items** in macOS **System Settings**.
-- [x] Reopen **Settings** to confirm `launchAtLogin.isEnabled` reflects external changes made in **System Settings**.
-- [x] When macOS rejects registration, the section footer shows `LaunchAtLoginSetting.failureMessage`.
+- [ ] Toggle **Launch at Login** to call `SMAppService.mainApp` through `LaunchAtLoginSetting` and update **Login Items** in macOS **System Settings**.
+- [ ] Reopen **Settings** to confirm `launchAtLogin.isEnabled` reflects external changes made in **System Settings**.
+- [ ] When macOS rejects registration, the section footer shows `LaunchAtLoginSetting.failureMessage`.
 
 ### Notification permission
 
 Open **Settings** and select the **Alerts** tab.
 
-- [x] Enable a **Notify** toggle for the first time to trigger the macOS notification authorization prompt.
-- [x] When notifications are allowed and a metric crosses **Warning**, **Critical**, **Burning Fast**, or **Use It or Lose It**, macOS delivers a banner whose tap opens the popover on **All Usage**.
-- [x] When notifications are denied in macOS, the footer shows **Notifications are off for Jackin Usage in System Settings.** and opens **System Settings** Notifications for `com.jackin-project.usage`.
-- [x] Enable **Privacy Mode** to clear delivered notifications via `AppNotifications.shared.removeDelivered()`.
+- [ ] Enable a **Notify** toggle for the first time to trigger the macOS notification authorization prompt.
+- [ ] When notifications are allowed and a metric crosses **Warning**, **Critical**, **Burning Fast**, or **Use It or Lose It**, macOS delivers a banner whose tap opens the popover on **All Usage**.
+- [ ] When notifications are denied in macOS, the footer shows **Notifications are off for Jackin Usage in System Settings.** and opens **System Settings** Notifications for `com.jackin-project.usage`.
+- [ ] Enable **Privacy Mode** to clear delivered notifications via `AppNotifications.shared.removeDelivered()`.
 
 ### First-run Keychain prompt on first live refresh
 
 Switch **Binary** back to **Automatic** with a real `jackin` CLI binary and configured accounts.
 
-- [x] Run the first live refresh and confirm the macOS Keychain access dialog opens for `jackin` credential reads without hanging the app.
-- [x] Approve the Keychain dialog to complete the refresh and render account usage.
+- [ ] Run the first live refresh and confirm the macOS Keychain access dialog opens for `jackin` credential reads without hanging the app.
+- [ ] Approve the Keychain dialog to complete the refresh and render account usage.
 - [x] Deny or leave the Keychain dialog unanswered past the read timeout to confirm the Keychain timeout message appears while other accounts and controls stay responsive.
 
 ### Settings walk-through across all 4 tabs
@@ -174,15 +174,21 @@ Open **Options**, select **Settings**, and verify every control across all four 
 
 - **Date**: 2026-12-12
 - **Environment**: macOS 27.2.1 (`arm64`), Xcode 27.2, Swift 6.4.2, `jackin 0.1.0-dev (4adb16ff)`, schema `3`, installed bundle `Jackin Usage 0.1.0-dev (4adb16ff)` (`~/Applications/Jackin Usage.app`)
-- **Automated suite & packaging gates**:
+- **Automated suite & packaging gates (verified directly)**:
   - `check-fixtures.ts`: 14 scenarios validated (`0` violations).
   - `fake-jackin.ts` smoke loop (`FAKE_JACKIN_DELAY_MS=0`): 11 exit `0`, 2 exit `4` (`exit-4`, `never-read`), 1 exit `127` (`jackin-missing`).
-  - `mise run app:ci`: 36/36 Bun tests passed; 562/562 executed XCTests passed (4 pre-existing `JACKIN_USAGE_FOCUS_TESTS=1` focus skips, `0` failures); `app:package`, `app:verify`, and `app:smoke` passed.
+  - `mise run app:ci`: 36/36 Bun tests passed; 558/558 non-skipped XCTests passed (4 pre-existing `JACKIN_USAGE_FOCUS_TESTS=1` focus skips out of 562 total, `0` failures); `app:package`, `app:verify`, and `app:smoke` passed.
   - `mise exec -- mbx +1.100.1 xtask ci --fast`: passed (`3783` nextest passed, `1` skipped).
-  - `jackin usage app status --json`: `{"installed":true,"expected_schema":3,"schema":3,"version":"0.1.0","up_to_date":true}`.
-- **Live data parity (24 accounts across 13 providers; 8 in-scope providers)**:
+  - `jackin usage app status --json` (with `$HOME` abbreviated as `~`): `{"installed":true,"path":"~/Applications/Jackin Usage.app","expected_schema":3,"jackin":"~/.local/bin/jackin","version":"0.1.0","schema":3,"up_to_date":true}`.
+- **Live data parity (verified directly across 24 accounts / 13 providers, 8 in-scope)**:
   - Decoded and verified all 24 accounts (`Claude` x7, `Codex` x4, `Grok` x1, `Antigravity` x1, `Muse` x1, `OpenCode` x1, `OpenRouter` x1, `Z.ai` x1, plus `Kimi`, `MiniMax`, `MiMo`, `OpenAI Platform` x3, `Google Cloud Billing` x1) via `ProcessUsageSource`, `WidgetDataStore`, `AccountDetailsStore`, and live `UserDefaults` snapshot cache (`24` unique full-UUID `cardID`s).
-  - Verified exact parity against `jackin usage --json`, `jackin usage details --json`, and `jackin usage` for plans (`Ultra`, `Enterprise`, `Team 5x`, `Pro 200`, `Team`, `SuperGrok Heavy`, `Google AI Ultra`, `Muse Code Max`, `Go Plus`, `Pay-as-you-go`, `GLM Coding Max`), units (`%`, `USD`, `SGD`, credits, searches, requests), reset countdowns, Enterprise `Spend` label, Antigravity `Gemini 5h` / `Other 5h` idle reset suppression, Muse rolled-over `soon` indicator, OpenRouter `Key type: Standard` & `period_spend`, Z.ai 3 rate-limit resets & `Web Searches`, read-only Terminal command generation (`connect`, `reconnect`, `redeem`), and live Keychain-locked failure fallback preserving cached usage metrics.
-- **Visual, layout, accessibility, and OS notes**:
-  - Rendered and inspected AppKit `NSHostingView` PNG captures across Priority, All Usage, all 8 in-scope providers, account detail screens, Light and Dark appearances, 340 pt width (`long-emails-340pt`), Reduce Motion (`.animationReduction(true)`), and all 4 Settings tabs; verified AppKit Accessibility tree roles/labels, `RateLimitResetsDetail` actions, and Privacy Mode concealment (`0` leaked `@example.invalid` labels).
-  - Observed non-blocking detail: while running headless under a `screen_locked` macOS session, live compositor `screencapture`, interactive Keychain dialog click-through, physical VoiceOver speech, and interactive System Settings toggles were verified through the live locked-Keychain failure fallback (`the OS credential store did not answer in time`), AppKit `NSHostingView` renders & AX tree inspection, and unit/regression coverage (`LaunchAtLoginTests`, `AppNotificationsTests`, `SettingsTests`, `ReducedMotionTests`); on `SettingsScreen` **General** with a long custom path, the trailing **Automatic** button text truncates (`Automa...`) at 340 pt width without impairing function (visual tweaks out of scope per #1427).
+  - Verified exact parity against `jackin usage --json`, `jackin usage details --json`, and `jackin usage` for plans (`Ultra`, `Enterprise`, `Team 5x`, `Pro 200`, `Team`, `SuperGrok Heavy`, `Google AI Ultra`, `Muse Code Max`, `Go Plus`, `Pay-as-you-go`, `GLM Coding Max`), units (`%`, `USD`, `SGD`, credits, searches, requests), reset countdowns, Enterprise `Spend` label, Antigravity `Gemini 5h` / `Other 5h` idle reset suppression, Muse rolled-over `soon` indicator, OpenRouter `Key type: Standard` & `period_spend`, Z.ai 3 rate-limit resets & `Web Searches`, read-only Terminal command generation (`connect`, `reconnect`, `redeem`), and the live locked-Keychain timeout fallback (`the OS credential store did not answer in time`) preserving cached usage metrics.
+- **Visual, layout, and headless accessibility checks (verified directly)**:
+  - Rendered and inspected AppKit `NSHostingView` PNG captures across Priority, All Usage, all 8 in-scope providers, account detail screens, `MenuBarStripRenderer` light/dark strips, `UsageBreakdownDetail` light/dark popovers, `RateLimitResetsDetail` light/dark popovers, Light/Dark appearances, 340 pt width (`long-emails-340pt`), Reduce Motion (`.animationReduction(true)`), and all 4 Settings tabs.
+  - Verified AppKit Accessibility trees for `MenuBarContent.accessibilityText`, Priority headings & rows, All Usage metrics & provider **Copy** buttons (`Copy Codex Screenshot`), `UsageBreakdownDetail` (`Top Models` header & model rows), `RateLimitResetsDetail` (`NSAccessibilityCustomAction` `"Redeem in Terminal"`), navigation controls (`Back`, `Copy Priority`, `Done`), and Privacy Mode concealment (`0` leaked `@example.invalid` labels); on `SettingsScreen` **General** with a long custom path, the trailing **Automatic** button text truncates (`Automa...`) at 340 pt width without impairing function (visual tweaks out of scope per #1427).
+  - Related unit/UI regression suites (with mocked closures / XCTest `isRunningUnderTests` guards for OS boundaries): `LaunchAtLoginSettingTests`, `NotificationSettingsTests`, `AppNotificationsTests`, `HideFromScreenShareSettingTests`, `DashboardLiveLayoutTests`, `AppBehaviourRegressionTests`, `SettingsTests`, `TerminalActionRunnerTests`, `ConnectionBannerCardTests`.
+- **Blocked / remaining for an unlocked macOS desktop session (`screen_locked` during headless QA)**:
+  - Interactive System Settings **Login Items** toggle & external reload checks (`SMAppService.mainApp`, 3 unchecked items above).
+  - Interactive macOS **Notification** authorization prompt, Notification Center banner delivery/tap, and live `removeAllDeliveredNotifications()` checks (4 unchecked items above).
+  - Interactive macOS **Keychain** prompt dialog open & click-through approval for live credential read (`screen_locked` timed out instead of prompting interactively; 2 unchecked items above).
+  - Physical `Command-F5` VoiceOver audio navigation and live WindowServer compositor `screencapture` of the unlocked menu-bar popover (`System Settings -> Reduce motion` toggle and **Options** menu popup were exercised via headless SwiftUI/AX state rather than physical cursor clicks).
