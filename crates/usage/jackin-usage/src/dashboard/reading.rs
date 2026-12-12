@@ -132,7 +132,7 @@ pub(super) fn read(
     if let Some(cap) = body["extraUsageCap"]["limit"].as_f64()
         && let Some(m) = decode(
             "payAsYouGo",
-            &json!({"kind":"amount","unit":"usd","amount":cap}),
+            &json!({"kind":"amount","unit":body["extraUsageCap"]["unit"].as_str().unwrap_or("usd"),"amount":cap}),
             None,
             None,
         )

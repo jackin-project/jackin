@@ -636,7 +636,7 @@ final class JackinAdapterTests: XCTestCase {
           "accounts": [
             {
               "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
-              "details": ["Extra usage cap · 50 usd", "Tier: Pro"],
+              "details": ["Extra usage cap · 50 USD", "Pay-as-you-go cap: $50", "Tier: Pro"],
               "usage": {
                 "extraUsageCap": { "limit": 50, "unit": "usd" },
                 "activity": {
@@ -661,13 +661,28 @@ final class JackinAdapterTests: XCTestCase {
         let openrouterDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(openrouterDetailsJSON.utf8))
         let openrouterID = try XCTUnwrap(UUID(uuidString: "20000002-0000-4000-8000-000000000002"))
         let openrouterDetails = try JackinMapper.mapDetails(openrouterDoc, for: openrouterID)
-        XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro", "Pay-as-you-go cap: $50"])
+        XCTAssertEqual(openrouterDetails.lines, ["Tier: Pro"])
+        XCTAssertEqual(openrouterDetails.extraUsageCap, ExtraUsageCapInput(limit: 50, unit: "usd"))
+        XCTAssertEqual(JackinDetails.make(openrouterDetails, now: Date(timeIntervalSince1970: 1797041087)).extraUsageCap, "$50")
         XCTAssertNil(openrouterDetails.history?.today)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.totals["tokens"], 600)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)
         XCTAssertEqual(openrouterDetails.history?.last30?.observedDays, 9)
         XCTAssertEqual(openrouterDetails.history?.last30?.totals["tokens"], 18_000)
         XCTAssertEqual(openrouterDetails.history?.last30?.byModel["anthropic/claude-sonnet"]?["tokens"], 12_000)
+
+        XCTAssertNil(try JackinMapper.mapDetails(detailsDoc, for: kimi.id).extraUsageCap)
+        for invalidLimit in [-5, Double.nan, Double.infinity] {
+            let invalidInput = JackinDetailsInput(
+                account: openrouterID,
+                lines: [],
+                resets: [],
+                history: nil,
+                periodSpend: nil,
+                extraUsageCap: ExtraUsageCapInput(limit: invalidLimit, unit: "usd")
+            )
+            XCTAssertNil(JackinDetails.make(invalidInput, now: Date(timeIntervalSince1970: 1797041087)).extraUsageCap)
+        }
 
         let staleOpenrouterJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"2026-12-12\"", with: "\"2026-12-11\"")
         let staleDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(staleOpenrouterJSON.utf8))
@@ -676,5 +691,94 @@ final class JackinAdapterTests: XCTestCase {
         let missingAsOfJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"as_of\": \"2026-12-12\",", with: "")
         let missingAsOfDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(missingAsOfJSON.utf8))
         XCTAssertNil(try JackinMapper.mapDetails(missingAsOfDoc, for: openrouterID).history)
+    }
+
+    @MainActor
+    func testMapsExtraUsageCapOverviewBadgeAndOmitsWhenAbsentOrNegative() throws {
+        let json = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "grok", "name": "Grok", "status": "connected", "account_count": 3 }
+          ],
+          "spend_priority": [],
+          "accounts": [
+            {
+              "account": { "id": "30000001-0000-4000-8000-000000000001", "provider": "grok", "label": "with-cap@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "SuperGrok Heavy",
+                "extraUsageCap": { "limit": 75.5, "unit": "usd" },
+                "resources": {
+                  "weekly": { "kind": "consumption", "unit": "percent", "used": 10, "limit": 100 }
+                }
+              }
+            },
+            {
+              "account": { "id": "30000002-0000-4000-8000-000000000002", "provider": "grok", "label": "no-cap@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "SuperGrok",
+                "resources": {
+                  "weekly": { "kind": "consumption", "unit": "percent", "used": 20, "limit": 100 }
+                }
+              }
+            },
+            {
+              "account": { "id": "30000003-0000-4000-8000-000000000003", "provider": "grok", "label": "negative-cap@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "fresh",
+              "stale": false,
+              "fetched_at": 1797040900,
+              "outcome": { "state": "ok" },
+              "usage": {
+                "plan": "SuperGrok",
+                "extraUsageCap": { "limit": -5, "unit": "usd" },
+                "resources": {
+                  "weekly": { "kind": "consumption", "unit": "percent", "used": 30, "limit": 100 }
+                }
+              }
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        let mapped = JackinMapper.mapOverview(overview)
+
+        let withCap = try XCTUnwrap(mapped.accounts.first { $0.label == "with-cap@example.com" })
+        let noCap = try XCTUnwrap(mapped.accounts.first { $0.label == "no-cap@example.com" })
+        let negCap = try XCTUnwrap(mapped.accounts.first { $0.label == "negative-cap@example.com" })
+
+        let capDescriptor = try XCTUnwrap(mapped.descriptors(for: withCap).first { $0.key == "extraUsageCap" })
+        XCTAssertEqual(capDescriptor.title, "Pay-as-you-go cap")
+        let withCapSnap = try XCTUnwrap(mapped.snapshot(for: withCap).get())
+        if case .badge(let label, let text)? = withCapSnap.line(label: "Pay-as-you-go cap") {
+            XCTAssertEqual(label, "Pay-as-you-go cap")
+            XCTAssertEqual(text, "$75.50")
+        } else {
+            XCTFail("Expected Pay-as-you-go cap badge line on overview snapshot")
+        }
+
+        let source = ProcessUsageSource()
+        let runtimes = mapped.accounts.map { account in
+            SourceRuntime(account: account, descriptors: mapped.descriptors(for: account), source: source) { .success(.automatic) }
+        }
+        let store = WidgetDataStore(registry: WidgetRegistry.from(runtimes), providers: runtimes, defaults: isolatedDefaults())
+        store.snapshots = [withCap.cardID: withCapSnap]
+        XCTAssertEqual(store.concealed.data(for: capDescriptor).valueText, "$75.50")
+
+        XCTAssertFalse(mapped.descriptors(for: noCap).contains { $0.key == "extraUsageCap" })
+        XCTAssertNil(try mapped.snapshot(for: noCap).get().line(label: "Pay-as-you-go cap"))
+        XCTAssertFalse(mapped.descriptors(for: negCap).contains { $0.key == "extraUsageCap" })
+        XCTAssertNil(try mapped.snapshot(for: negCap).get().line(label: "Pay-as-you-go cap"))
     }
 }

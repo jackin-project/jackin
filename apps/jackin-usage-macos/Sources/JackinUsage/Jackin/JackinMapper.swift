@@ -164,12 +164,15 @@ enum JackinMapper {
                 last30: historyRange(ranges.last30)
             )
         } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
+        let capInput = entry.usage?.extraUsageCap.flatMap { cap -> ExtraUsageCapInput? in
+            guard cap.limit.value.isFinite, cap.limit.value >= 0 else { return nil }
+            return ExtraUsageCapInput(limit: cap.limit.value, unit: cap.unit)
+        }
         var detailsLines = entry.details ?? []
-        if let cap = entry.usage?.extraUsageCap {
-            detailsLines.removeAll { $0.localizedCaseInsensitiveContains("extra usage cap") }
-            let capLine = "Pay-as-you-go cap: \(formatCapLimit(cap))"
-            if !detailsLines.contains(where: { $0.localizedCaseInsensitiveContains("pay-as-you-go cap") }) {
-                detailsLines.append(capLine)
+        if capInput != nil {
+            detailsLines.removeAll {
+                $0.localizedCaseInsensitiveContains("extra usage cap")
+                    || $0.localizedCaseInsensitiveContains("pay-as-you-go cap")
             }
         }
         return JackinDetailsInput(
@@ -177,7 +180,8 @@ enum JackinMapper {
             lines: detailsLines,
             resets: resets,
             history: history,
-            periodSpend: periodSpend
+            periodSpend: periodSpend,
+            extraUsageCap: capInput
         )
     }
 
@@ -251,6 +255,14 @@ enum JackinMapper {
             if let line = mapped.line {
                 lines.append(line)
             }
+        }
+
+        if let cap = entry.usage?.extraUsageCap,
+           let capText = JackinDetails.formatCapLimit(limit: cap.limit.value, unit: cap.unit) {
+            let capTitle = "Pay-as-you-go cap"
+            let sample = WidgetData(title: capTitle, kind: .count, used: 0)
+            descriptors.append(WidgetDescriptor(provider: provider, key: "extraUsageCap", metricLabel: capTitle, sample: sample))
+            lines.append(.badge(label: capTitle, text: capText))
         }
 
         let fetchedAt = entry.fetchedAt.map { Date(timeIntervalSince1970: $0) } ?? fallbackTimestamp
@@ -580,7 +592,7 @@ enum JackinMapper {
         return first.uppercased() + trimmed.dropFirst()
     }
 
-    private static func currencyCode(_ candidate: String) -> String? {
+    static func currencyCode(_ candidate: String) -> String? {
         let code = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
         guard code.count == 3, code.allSatisfy(\.isASCII), code.allSatisfy(\.isLetter) else { return nil }
         return code.uppercased()
@@ -633,13 +645,6 @@ enum JackinMapper {
         case "browser_capture": .browserCapture
         default: .unknown
         }
-    }
-
-    private static func formatCapLimit(_ cap: WireExtraUsageCap) -> String {
-        if let currency = cap.unit.flatMap(currencyCode) {
-            return MetricFormatter.number(cap.limit.value, kind: .dollars, style: .row, currencyCode: currency)
-        }
-        return MetricFormatter.number(cap.limit.value, kind: .count, style: .row)
     }
 
     private static func activityHistory(_ activity: WireActivity?, generatedAt: Double?) -> HistoryInput? {

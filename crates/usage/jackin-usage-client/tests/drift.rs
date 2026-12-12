@@ -757,3 +757,85 @@ fn exporter_email_round_trip_and_invalid_wire_emails_fail_cleanly() -> Result<()
     ));
     Ok(())
 }
+
+#[test]
+fn snapshot_account_round_trips_and_omits_extra_usage_cap() -> Result<(), ClientError> {
+    use jackin_usage::export::export_account;
+
+    let grok = connected(UsageProvider::Grok, "grok-cap");
+    let absent = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(21),
+        ..connected(UsageProvider::Grok, "grok-absent")
+    };
+    let negative = jackin_usage::accounts::ConnectedAccount {
+        id: Uuid::from_u128(22),
+        ..connected(UsageProvider::Grok, "grok-negative")
+    };
+
+    let with_cap_raw = serde_json::json!({
+        "plan": "SuperGrok Heavy",
+        "extraUsageCap": { "limit": 75.5, "unit": "usd" },
+        "resources": {}
+    });
+    let absent_raw = serde_json::json!({
+        "plan": "SuperGrok",
+        "resources": {}
+    });
+    let negative_raw = serde_json::json!({
+        "plan": "SuperGrok",
+        "extraUsageCap": { "limit": -5.0, "unit": "usd" },
+        "resources": {}
+    });
+
+    let exported = vec![
+        export_account(
+            &grok,
+            Some(1_000),
+            Some(&with_cap_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &absent,
+            Some(1_000),
+            Some(&absent_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+        export_account(
+            &negative,
+            Some(1_000),
+            Some(&negative_raw),
+            LastOutcome::Ok,
+            2_000,
+        ),
+    ];
+    let decoded = decode(&report(exported))?;
+    assert_eq!(decoded.accounts.len(), 3);
+
+    let cap = decoded.accounts[0]
+        .usage
+        .as_ref()
+        .and_then(|u| u.extra_usage_cap.as_ref())
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing snapshot extra_usage_cap".into(),
+        })?;
+    assert_eq!(cap.limit.to_bits(), 75.5_f64.to_bits());
+    assert_eq!(cap.unit, "usd");
+
+    assert_eq!(
+        decoded.accounts[1]
+            .usage
+            .as_ref()
+            .and_then(|u| u.extra_usage_cap.as_ref()),
+        None
+    );
+    assert_eq!(
+        decoded.accounts[2]
+            .usage
+            .as_ref()
+            .and_then(|u| u.extra_usage_cap.as_ref()),
+        None
+    );
+    Ok(())
+}

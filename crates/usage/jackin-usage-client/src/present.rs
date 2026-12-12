@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Balance, Consumption, Number, ProviderId, Quota, Reading, Status};
+use crate::{Balance, Consumption, ExtraUsageCap, Number, ProviderId, Quota, Reading, Status};
 
 const PERCENT: f64 = 100.0;
 const MAX_EXPONENT: usize = 18;
@@ -51,6 +51,12 @@ pub struct Meter {
 pub struct MoneyText {
     pub amount: String,
     pub currency: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraUsageCapText {
+    pub label: &'static str,
+    pub value: MoneyText,
 }
 
 struct Shape<'a> {
@@ -279,4 +285,45 @@ pub fn balance_text(balance: &Balance) -> Option<MoneyText> {
         None => currency_code(balance.unit.as_ref()),
     };
     Some(MoneyText { amount, currency })
+}
+
+#[must_use]
+pub fn extra_usage_cap_text(cap: &ExtraUsageCap) -> Option<ExtraUsageCapText> {
+    if !cap.limit.is_finite() || cap.limit < 0.0 {
+        return None;
+    }
+    let currency = currency_code(Some(&cap.unit));
+    let amount = if currency.is_some() {
+        let cents = (cap.limit * 100.0).round();
+        if !cents.is_finite() {
+            return None;
+        }
+        if (cents % 100.0).abs() < 0.5 {
+            let whole = (cents / 100.0).round();
+            if whole == 0.0 {
+                "0".to_owned()
+            } else {
+                format!("{whole:.0}")
+            }
+        } else {
+            format!("{:.2}", cents / 100.0)
+        }
+    } else if (cap.limit - cap.limit.round()).abs() < 1e-9 {
+        let whole = cap.limit.round();
+        if whole == 0.0 {
+            "0".to_owned()
+        } else {
+            format!("{whole:.0}")
+        }
+    } else {
+        let formatted = format!("{:.2}", cap.limit);
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    };
+    Some(ExtraUsageCapText {
+        label: "Pay-as-you-go cap",
+        value: MoneyText { amount, currency },
+    })
 }

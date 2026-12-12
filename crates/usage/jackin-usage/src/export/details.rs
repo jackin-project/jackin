@@ -208,9 +208,6 @@ fn enrich(usage: &mut Value, data: &Value) {
         Value::is_boolean,
     ));
     root.extend(fields(data, &["period_start"], Value::is_i64));
-    if let Some(limit) = data["extraUsageCap"]["limit"].as_f64() {
-        root.insert("extraUsageCap".into(), json!({"limit":limit,"unit":"usd"}));
-    }
     if let Some(items) = data["resets"].as_array() {
         root.insert(
             "resets".into(),
