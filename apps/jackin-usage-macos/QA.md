@@ -87,7 +87,7 @@ open "target/macos/Jackin Usage.app"
 3. Open the menu bar popover, open **Options**, and choose **Settings**.
 4. In the **General** tab under **Jackin**, click **Choose…** next to **Binary** and select `~/.cache/jackin-qa/fake-jackin`.
 5. Click **Test Connection** and verify that **jackin Version** shows `0.1.0 (50a6115a)` and **Schema** shows `3`.
-6. To test another scenario while the app runs, edit `FAKE_JACKIN_SCENARIO` in `~/.cache/jackin-qa/fake-jackin`, then click **Next update** in the footer or press `Command-R`.
+6. To test another scenario while the app runs, edit `FAKE_JACKIN_SCENARIO` in `~/.cache/jackin-qa/fake-jackin`, then click **Next update in …** in the footer or press `Command-R` (both are hidden when `layout.displayGroups.isEmpty`, such as on `exit-4`).
 7. To override the scenario from Terminal without editing the script, quit the app and launch `"target/macos/Jackin Usage.app/Contents/MacOS/JackinUsage"` with `FAKE_JACKIN_SCENARIO` exported.
 8. When you finish, click **Automatic** next to **Binary** in `JackinSettingsSection` and delete `~/.cache/jackin-qa`.
 

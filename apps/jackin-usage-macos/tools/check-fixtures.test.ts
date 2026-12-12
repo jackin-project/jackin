@@ -466,7 +466,7 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
     expect(failedAccounts.length).toBe(2);
     const failedOne = requireObject(failedAccounts[0], "failed-auth[0]");
     const failedTwo = requireObject(failedAccounts[1], "failed-auth[1]");
-    expect(requireObject(failedOne.outcome, "outcome").kind).toBe("auth");
+    expect(requireObject(failedOne.outcome, "outcome").kind).toBe("authentication");
     expect(requireObject(failedOne.outcome, "outcome").recovery).toBe("reconnect");
     expect(isJsonObject(failedOne.usage)).toBe(true);
     expect(failedTwo.usage).toBeNull();

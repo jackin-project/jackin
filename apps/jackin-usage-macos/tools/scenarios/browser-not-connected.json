@@ -130,7 +130,7 @@
         "expires_at": 1797037487,
         "outcome": {
           "state": "failed",
-          "kind": "service",
+          "kind": "authentication",
           "message": "Browser capture did not detect an active billing session.",
           "recovery": "recapture"
         },
@@ -205,7 +205,7 @@
         "expires_at": 1797037487,
         "outcome": {
           "state": "failed",
-          "kind": "service",
+          "kind": "authentication",
           "message": "Browser capture did not detect an active billing session.",
           "recovery": "recapture"
         },

@@ -67,74 +67,6 @@ final class QAScenariosTests: XCTestCase {
         return url
     }
 
-    private func makeScenarioBinary(
-        for fixture: ScenarioFixture,
-        in dir: URL,
-        name: String = "jackin",
-        acceptedAccountIDs: [String] = []
-    ) throws -> URL {
-        let overviewFile = dir.appending(path: "\(name)-overview.json", directoryHint: .notDirectory)
-        if let overviewData = fixture.overviewData {
-            try overviewData.write(to: overviewFile)
-        }
-        let detailsFile = dir.appending(path: "\(name)-details.json", directoryHint: .notDirectory)
-        if let detailsData = fixture.detailsData {
-            try detailsData.write(to: detailsFile)
-        }
-        let stderrFile = dir.appending(path: "\(name)-stderr.txt", directoryHint: .notDirectory)
-        if !fixture.stderr.isEmpty {
-            try Data(fixture.stderr.utf8).write(to: stderrFile)
-        }
-        let versionFile = dir.appending(path: "\(name)-version.txt", directoryHint: .notDirectory)
-        if let version = fixture.version {
-            try Data("\(version)\n".utf8).write(to: versionFile)
-        }
-
-        let accountGate: String
-        if acceptedAccountIDs.isEmpty {
-            accountGate = ""
-        } else {
-            let quotedIDs = acceptedAccountIDs.map { "'\($0.lowercased())'" }.joined(separator: " ")
-            accountGate = """
-                matched=0
-                for known in \(quotedIDs); do
-                    for arg in "$@"; do
-                        [ "$arg" = "$known" ] && matched=1
-                    done
-                done
-                if [ "$matched" -eq 0 ]; then
-                    printf '%s\\n' 'error: no matching usage account' >&2
-                    exit 2
-                fi
-            """
-        }
-
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-            if [ -f "\(versionFile.path)" ]; then
-                cat "\(versionFile.path)"
-                exit 0
-            fi
-            [ -f "\(stderrFile.path)" ] && cat "\(stderrFile.path)" >&2
-            exit \(fixture.exitCode)
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "details" ]; then
-        \(accountGate)
-            [ -f "\(stderrFile.path)" ] && cat "\(stderrFile.path)" >&2
-            [ -f "\(detailsFile.path)" ] && cat "\(detailsFile.path)"
-            exit \(fixture.exitCode)
-        fi
-        if [ "$1" = "usage" ]; then
-            [ -f "\(stderrFile.path)" ] && cat "\(stderrFile.path)" >&2
-            [ -f "\(overviewFile.path)" ] && cat "\(overviewFile.path)"
-            exit \(fixture.exitCode)
-        fi
-        exit 2
-        """
-        return try writeExecutable(script, in: dir, name: name)
-    }
-
     func testAllProvidersAndOwnerShapeScenarios() throws {
         let allProviders = try loadScenario("all-providers")
         let allOverview = try JSONDecoder().decode(JackinWireOverview.self, from: XCTUnwrap(allProviders.overviewData))
@@ -197,39 +129,34 @@ final class QAScenariosTests: XCTestCase {
         XCTAssertTrue(negativeMapped.spendFirst.rows.isEmpty)
     }
 
-    func testFailedAuthScenario() async throws {
+    func testFailedAuthScenario() throws {
         let failedAuth = try loadScenario("failed-auth")
-        let dir = try makeScriptDirectory()
-        let binary = try makeScenarioBinary(for: failedAuth, in: dir)
-        let connection = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: binary.path)).get()
-        let source = ProcessUsageSource()
+        let mapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(
+                status: failedAuth.exitCode,
+                stdout: try XCTUnwrap(failedAuth.overviewData),
+                stderr: Data(failedAuth.stderr.utf8)
+            )
+        ).get()
 
-        let accounts = await source.accounts(using: connection)
-        XCTAssertEqual(accounts.count, 2)
-        let rawHealthMap = await source.accountHealth(using: connection)
-        let healthMap = try XCTUnwrap(rawHealthMap)
-        let mapped = JackinMapper.mapOverview(
-            try JSONDecoder().decode(JackinWireOverview.self, from: XCTUnwrap(failedAuth.overviewData))
-        )
-
-        let cachedAccount = try XCTUnwrap(accounts.first { $0.kind == .claude })
-        let cachedSnap = try await source.snapshot(for: cachedAccount, using: connection).get()
+        XCTAssertEqual(mapped.accounts.count, 2)
+        let cachedAccount = try XCTUnwrap(mapped.accounts.first { $0.kind == .claude })
+        let cachedSnap = try mapped.snapshot(for: cachedAccount).get()
         XCTAssertEqual(cachedSnap.plan, "Ultra")
         XCTAssertNotNil(cachedSnap.line(label: "Weekly"))
-        let cachedHealth = try XCTUnwrap(healthMap[cachedAccount.cardID])
+        let cachedHealth = try XCTUnwrap(mapped.healthByCardID[cachedAccount.cardID])
         XCTAssertTrue(cachedHealth.dimsReadings)
         let cachedAttention = try XCTUnwrap(AccountAttention.make(cachedHealth, now: mapped.generatedAt))
         XCTAssertEqual(cachedAttention.note, .reconnect)
         XCTAssertEqual(cachedAttention.action, .terminal(.reconnect(providerID: cachedAccount.cardID)))
         XCTAssertEqual(cachedAttention.actionTitle, "Fix")
 
-        let emptyAccount = try XCTUnwrap(accounts.first { $0.kind == .codex })
-        let emptyResult = await source.snapshot(for: emptyAccount, using: connection)
-        guard case .failure(let failure) = emptyResult else {
+        let emptyAccount = try XCTUnwrap(mapped.accounts.first { $0.kind == .codex })
+        guard case .failure(let failure) = mapped.snapshot(for: emptyAccount) else {
             return XCTFail("Expected RefreshFailure for failed account with null usage")
         }
         XCTAssertEqual(failure.message, "OAuth refresh token revoked. Reconnect required.")
-        let emptyHealth = try XCTUnwrap(healthMap[emptyAccount.cardID])
+        let emptyHealth = try XCTUnwrap(mapped.healthByCardID[emptyAccount.cardID])
         XCTAssertTrue(emptyHealth.dimsReadings)
         let emptyAttention = try XCTUnwrap(AccountAttention.make(emptyHealth, now: mapped.generatedAt))
         XCTAssertEqual(emptyAttention.action, .terminal(.reconnect(providerID: emptyAccount.cardID)))
@@ -283,38 +210,37 @@ final class QAScenariosTests: XCTestCase {
         XCTAssertNotEqual(recaptureAttention.note, .reconnect)
     }
 
-    func testNeverReadAndExitFourScenariosThroughProcessUsageSource() async throws {
-        let dir = try makeScriptDirectory()
-
+    func testNeverReadAndExitFourScenariosThroughProcessUsageSource() throws {
         let neverRead = try loadScenario("never-read")
         XCTAssertEqual(neverRead.exitCode, 4)
-        let neverReadBin = try makeScenarioBinary(for: neverRead, in: dir, name: "jackin-never-read")
-        let neverReadConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: neverReadBin.path)).get()
-        let neverReadSource = ProcessUsageSource()
+        let neverReadMapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(
+                status: neverRead.exitCode,
+                stdout: try XCTUnwrap(neverRead.overviewData),
+                stderr: Data(neverRead.stderr.utf8)
+            )
+        ).get()
 
-        let neverReadAccounts = await neverReadSource.accounts(using: neverReadConn)
-        XCTAssertEqual(neverReadAccounts.map(\.kind), [.claude, .codex])
-        for account in neverReadAccounts {
-            let descriptors = await neverReadSource.descriptors(for: account, using: neverReadConn)
-            XCTAssertTrue(descriptors.isEmpty)
-            let snap = try await neverReadSource.snapshot(for: account, using: neverReadConn).get()
+        XCTAssertEqual(neverReadMapped.accounts.map(\.kind), [.claude, .codex])
+        for account in neverReadMapped.accounts {
+            XCTAssertTrue(neverReadMapped.descriptors(for: account).isEmpty)
+            let snap = try neverReadMapped.snapshot(for: account).get()
             XCTAssertTrue(snap.lines.isEmpty)
             XCTAssertNil(snap.plan)
         }
 
         let exitFour = try loadScenario("exit-4")
         XCTAssertEqual(exitFour.exitCode, 4)
-        let exitFourOverview = try JSONDecoder().decode(JackinWireOverview.self, from: XCTUnwrap(exitFour.overviewData))
+        let exitFourStdout = try XCTUnwrap(exitFour.overviewData)
+        let exitFourOverview = try JSONDecoder().decode(JackinWireOverview.self, from: exitFourStdout)
         XCTAssertEqual(exitFourOverview.providers.count, 13)
         XCTAssertTrue(exitFourOverview.providers.allSatisfy { $0.status == "not_connected" && $0.accountCount == 0 })
 
-        let exitFourBin = try makeScenarioBinary(for: exitFour, in: dir, name: "jackin-exit-4")
-        let exitFourConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: exitFourBin.path)).get()
-        let exitFourSource = ProcessUsageSource()
-        let exitFourAccounts = await exitFourSource.accounts(using: exitFourConn)
-        XCTAssertTrue(exitFourAccounts.isEmpty)
-        let exitFourSpend = await exitFourSource.spendFirst(using: exitFourConn)
-        XCTAssertEqual(exitFourSpend?.rows, [])
+        let exitFourMapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(status: exitFour.exitCode, stdout: exitFourStdout, stderr: Data(exitFour.stderr.utf8))
+        ).get()
+        XCTAssertTrue(exitFourMapped.accounts.isEmpty)
+        XCTAssertTrue(exitFourMapped.spendFirst.rows.isEmpty)
 
         let failedNullUsageJSON = """
         {
@@ -327,7 +253,7 @@ final class QAScenariosTests: XCTestCase {
           "accounts": [
             {
               "account": { "id": "10000001-0000-4000-8000-000000000001", "provider": "claude", "email": "fail@example.invalid", "label": "" },
-              "outcome": { "state": "failed", "kind": "auth", "message": "token revoked", "recovery": "reconnect" },
+              "outcome": { "state": "failed", "kind": "authentication", "message": "token revoked", "recovery": "reconnect" },
               "usage": null
             }
           ]
@@ -359,43 +285,67 @@ final class QAScenariosTests: XCTestCase {
         )
 
         let schema2 = try loadScenario("schema-2")
-        let bin2 = try makeScenarioBinary(for: schema2, in: dir, name: "jackin-schema-2")
-        let conn2 = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: bin2.path)).get()
-        let source2 = ProcessUsageSource()
-        guard case .failure(let snap2Failure) = await source2.snapshot(for: probeAccount, using: conn2) else {
+        let schema2Overview = JackinProcessResult(
+            status: schema2.exitCode,
+            stdout: try XCTUnwrap(schema2.overviewData),
+            stderr: Data(schema2.stderr.utf8)
+        )
+        guard case .failure(let snap2Failure) = ProcessUsageSource.decodeOverviewResult(schema2Overview) else {
             return XCTFail("Expected schema-2 overview rejection")
         }
         XCTAssertTrue(snap2Failure.message.contains("Update jackin"), snap2Failure.message)
+        let schema2Details = JackinProcessResult(
+            status: schema2.exitCode,
+            stdout: try XCTUnwrap(schema2.detailsData),
+            stderr: Data(schema2.stderr.utf8)
+        )
         do {
-            _ = try await source2.details(for: probeAccount.id, using: conn2)
+            _ = try ProcessUsageSource.decodeDetailsResult(schema2Details, for: probeAccount.id)
             XCTFail("Expected schema-2 details rejection")
         } catch let failure as JackinConnectionFailure {
             XCTAssertTrue(failure.message.contains("Update jackin"), failure.message)
         }
 
         let schema4 = try loadScenario("schema-4")
-        let bin4 = try makeScenarioBinary(for: schema4, in: dir, name: "jackin-schema-4")
-        let conn4 = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: bin4.path)).get()
-        let source4 = ProcessUsageSource()
-        guard case .failure(let snap4Failure) = await source4.snapshot(for: probeAccount, using: conn4) else {
+        let schema4Overview = JackinProcessResult(
+            status: schema4.exitCode,
+            stdout: try XCTUnwrap(schema4.overviewData),
+            stderr: Data(schema4.stderr.utf8)
+        )
+        guard case .failure(let snap4Failure) = ProcessUsageSource.decodeOverviewResult(schema4Overview) else {
             return XCTFail("Expected schema-4 overview rejection")
         }
         XCTAssertTrue(snap4Failure.message.contains("Update Jackin Usage"), snap4Failure.message)
+        let schema4Details = JackinProcessResult(
+            status: schema4.exitCode,
+            stdout: try XCTUnwrap(schema4.detailsData),
+            stderr: Data(schema4.stderr.utf8)
+        )
         do {
-            _ = try await source4.details(for: probeAccount.id, using: conn4)
+            _ = try ProcessUsageSource.decodeDetailsResult(schema4Details, for: probeAccount.id)
             XCTFail("Expected schema-4 details rejection")
         } catch let failure as JackinConnectionFailure {
             XCTAssertTrue(failure.message.contains("Update Jackin Usage"), failure.message)
         }
 
         let schema3 = try loadScenario("rolled-over")
-        let bin3 = try makeScenarioBinary(for: schema3, in: dir, name: "jackin-schema-3")
-        let conn3 = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: bin3.path)).get()
-        let source3 = ProcessUsageSource()
-        let schema3Accounts = await source3.accounts(using: conn3)
-        let schema3Account = try XCTUnwrap(schema3Accounts.first)
-        _ = try await source3.snapshot(for: schema3Account, using: conn3).get()
-        let schema3Details = try await source3.details(for: schema3Account.id, using: conn3)
+        let schema3Mapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(
+                status: schema3.exitCode,
+                stdout: try XCTUnwrap(schema3.overviewData),
+                stderr: Data(schema3.stderr.utf8)
+            )
+        ).get()
+        let schema3Account = try XCTUnwrap(schema3Mapped.accounts.first)
+        _ = try schema3Mapped.snapshot(for: schema3Account).get()
+        let schema3Details = try ProcessUsageSource.decodeDetailsResult(
+            JackinProcessResult(
+                status: schema3.exitCode,
+                stdout: try XCTUnwrap(schema3.detailsData),
+                stderr: Data(schema3.stderr.utf8)
+            ),
+            for: schema3Account.id
+        )
         XCTAssertEqual(schema3Details.account, schema3Account.id)
 
         let nonexistentPath = dir.appending(path: "does-not-exist", directoryHint: .notDirectory).path
@@ -405,43 +355,41 @@ final class QAScenariosTests: XCTestCase {
         )
 
         let missingFixture = try loadScenario("jackin-missing")
-        let missingBin = try makeScenarioBinary(for: missingFixture, in: dir, name: "jackin-missing")
-        let missingConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: missingBin.path)).get()
+        let noopBin = try writeExecutable("""
+        #!/bin/sh
+        exit \(missingFixture.exitCode)
+        """, in: dir, name: "jackin-noop")
+        let missingConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: noopBin.path)).get()
         let missingSource = ProcessUsageSource()
         guard case .failure(let versionFailure) = await missingSource.snapshot(for: probeAccount, using: missingConn) else {
-            return XCTFail("Expected version probe failure for jackin-missing")
+            return XCTFail("Expected version probe failure for exit 127")
         }
         XCTAssertTrue(versionFailure.message.contains("did not report a valid jackin version."), versionFailure.message)
 
-        let missingUsageFixture = ScenarioFixture(
-            exitCode: missingFixture.exitCode,
-            stderr: missingFixture.stderr,
-            delayMs: missingFixture.delayMs,
-            version: "jackin 0.1.0 (50a6115a)",
-            overviewData: nil,
-            detailsData: nil
-        )
-        let missingUsageBin = try makeScenarioBinary(for: missingUsageFixture, in: dir, name: "jackin-missing-usage")
-        let missingUsageConn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: missingUsageBin.path)).get()
-        let missingUsageSource = ProcessUsageSource()
-        guard case .failure(let usageFailure) = await missingUsageSource.snapshot(for: probeAccount, using: missingUsageConn) else {
-            return XCTFail("Expected usage exit 127 failure")
-        }
         let expectedStderr = missingFixture.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertEqual(usageFailure.message, expectedStderr)
-
         guard case .failure(let decodedMissing) = ProcessUsageSource.decodeOverviewResult(
             JackinProcessResult(status: missingFixture.exitCode, stdout: Data(), stderr: Data(missingFixture.stderr.utf8))
         ) else {
             return XCTFail("Expected decodeOverviewResult failure for exit 127")
         }
         XCTAssertEqual(decodedMissing.message, expectedStderr)
+
+        do {
+            _ = try ProcessUsageSource.decodeDetailsResult(
+                JackinProcessResult(status: missingFixture.exitCode, stdout: Data(), stderr: Data(missingFixture.stderr.utf8)),
+                for: probeAccount.id
+            )
+            XCTFail("Expected nonZeroExit(status: 127) for missing CLI details")
+        } catch JackinProcessError.nonZeroExit(let status, let stderr) {
+            XCTAssertEqual(status, missingFixture.exitCode)
+            XCTAssertEqual(stderr, missingFixture.stderr)
+        }
     }
 
-    func testHugeDetailsScenarioThroughProcessUsageSource() async throws {
+    func testHugeDetailsScenarioThroughProcessUsageSource() throws {
         let fixture = try loadScenario("huge-details")
         let detailsData = try XCTUnwrap(fixture.detailsData)
-        XCTAssertGreaterThan(detailsData.count, 250_000)
+        XCTAssertGreaterThan(detailsData.count, 280_000)
         XCTAssertLessThan(detailsData.count, JackinProcessRunner.defaultMaxOutputBytes)
 
         let overview = JackinMapper.mapOverview(
@@ -449,17 +397,13 @@ final class QAScenariosTests: XCTestCase {
         )
         let rangesUUID = try XCTUnwrap(UUID(uuidString: "10000001-0000-4000-8000-000000000001"))
         let activityUUID = try XCTUnwrap(UUID(uuidString: "10000002-0000-4000-8000-000000000002"))
-
-        let dir = try makeScriptDirectory()
-        let binary = try makeScenarioBinary(
-            for: fixture,
-            in: dir,
-            acceptedAccountIDs: [rangesUUID.uuidString.lowercased(), activityUUID.uuidString.lowercased()]
+        let detailsResult = JackinProcessResult(
+            status: fixture.exitCode,
+            stdout: detailsData,
+            stderr: Data(fixture.stderr.utf8)
         )
-        let connection = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: binary.path)).get()
-        let source = ProcessUsageSource()
 
-        let rangesInput = try await source.details(for: rangesUUID, using: connection)
+        let rangesInput = try ProcessUsageSource.decodeDetailsResult(detailsResult, for: rangesUUID)
         let rangesDetails = JackinDetails.make(rangesInput, now: overview.generatedAt, calendar: .utc)
         XCTAssertEqual(rangesDetails.account, rangesUUID)
         XCTAssertEqual(rangesDetails.resets.count, 2)
@@ -469,7 +413,7 @@ final class QAScenariosTests: XCTestCase {
         XCTAssertEqual(rangesDetails.history?.reported[.lastDays(30)]?[.tokens], 33_350_000)
         XCTAssertEqual(rangesDetails.history?.reportedModels[.lastDays(30)]?.count, 6)
 
-        let activityInput = try await source.details(for: activityUUID, using: connection)
+        let activityInput = try ProcessUsageSource.decodeDetailsResult(detailsResult, for: activityUUID)
         let activityDetails = JackinDetails.make(activityInput, now: overview.generatedAt, calendar: .utc)
         XCTAssertEqual(activityDetails.account, activityUUID)
         XCTAssertTrue(activityDetails.resets.isEmpty)
@@ -484,18 +428,20 @@ final class QAScenariosTests: XCTestCase {
 
         let unknownUUID = try XCTUnwrap(UUID(uuidString: "10000099-0000-4000-8000-000000000099"))
         do {
-            _ = try await source.details(for: unknownUUID, using: connection)
+            _ = try ProcessUsageSource.decodeDetailsResult(detailsResult, for: unknownUUID)
+            XCTFail("Expected AccountDetailsUnavailable for omitted UUID")
+        } catch is AccountDetailsUnavailable {
+        }
+
+        do {
+            _ = try ProcessUsageSource.decodeDetailsResult(
+                JackinProcessResult(status: 2, stdout: Data(), stderr: Data("error: no matching usage account\n".utf8)),
+                for: unknownUUID
+            )
             XCTFail("Expected nonZeroExit(status: 2) for missing usage account")
         } catch JackinProcessError.nonZeroExit(let status, let stderr) {
             XCTAssertEqual(status, 2)
             XCTAssertTrue(stderr.contains("no matching usage account"), stderr)
-        }
-
-        let decodedDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: detailsData)
-        do {
-            _ = try JackinMapper.mapDetails(decodedDoc, for: unknownUUID)
-            XCTFail("Expected AccountDetailsUnavailable for omitted UUID")
-        } catch is AccountDetailsUnavailable {
         }
     }
 

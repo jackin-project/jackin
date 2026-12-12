@@ -102,7 +102,7 @@
         "expires_at": 1797038087,
         "outcome": {
           "state": "failed",
-          "kind": "auth",
+          "kind": "authentication",
           "message": "Session expired for auth-cached@example.invalid. Reconnect to refresh.",
           "recovery": "reconnect"
         },
@@ -137,7 +137,7 @@
         "expires_at": null,
         "outcome": {
           "state": "failed",
-          "kind": "auth",
+          "kind": "authentication",
           "message": "OAuth refresh token revoked. Reconnect required.",
           "recovery": "reconnect"
         },
@@ -165,7 +165,7 @@
         "expires_at": 1797038087,
         "outcome": {
           "state": "failed",
-          "kind": "auth",
+          "kind": "authentication",
           "message": "Session expired for auth-cached@example.invalid. Reconnect to refresh.",
           "recovery": "reconnect"
         },
@@ -203,7 +203,7 @@
         "expires_at": null,
         "outcome": {
           "state": "failed",
-          "kind": "auth",
+          "kind": "authentication",
           "message": "OAuth refresh token revoked. Reconnect required.",
           "recovery": "reconnect"
         },
