@@ -174,6 +174,8 @@ final class SettingsTests: XCTestCase {
         for url in [adminOwned, adminBinary] {
             guard chown(url.path, uid_t.max, 80) == 0 else { throw XCTSkip("this user is not in the admin group") }
         }
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: adminBinary.path)), .binaryNotTrusted(at: adminBinary.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adminBinary.path)
         XCTAssertEqual(try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: adminBinary.path)).get().binaryPath, adminBinary.path)
 
         let staffGroup = try directory("staff", mode: 0o775)
@@ -181,6 +183,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffBinary.path))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staffBinary.path)
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
+
+        let openAncestor = try directory("open-ancestor", mode: 0o777)
+        let nestedDir = openAncestor.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+        let nestedBinary = try executable("jackin", mode: 0o755, in: nestedDir)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: nestedBinary.path)), .binaryNotTrusted(at: openAncestor.path))
     }
 
     func testTheDefaultTrustIsTheCurrentUserAndTheRootAndAdminGroups() {
@@ -197,7 +206,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh", trust: theirs), "/bin/sh")
     }
 
-    func testOnlyAGroupInTheTrustedSetMayWriteTheFileOrItsFolder() throws {
+    func testOnlyAGroupInTheTrustedSetMayWriteTheFolderAndNeverTheExecutableFile() throws {
         let shared = try directory("shared", mode: 0o775)
         let writable = try executable("writable", mode: 0o775, in: shared)
         let sealed = try executable("sealed", mode: 0o755, in: shared)
@@ -207,7 +216,7 @@ final class SettingsTests: XCTestCase {
         let trusting = FileTrust(ownerUID: getuid(), groups: [owning])
         let strangers = FileTrust(ownerUID: getuid(), groups: [owning &+ 1])
 
-        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting), .binaryNotTrusted(at: writable.path))
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: trusting))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: writable.path))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: strangers), .binaryNotTrusted(at: shared.path))

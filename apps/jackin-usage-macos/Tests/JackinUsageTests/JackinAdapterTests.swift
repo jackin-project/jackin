@@ -314,7 +314,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let claudeEnt = try XCTUnwrap(mapped.accounts.first { $0.label == "Work Enterprise" })
         let entDescriptors = mapped.descriptors(for: claudeEnt)
-        XCTAssertTrue(entDescriptors.contains { $0.key == "extraUsage" && $0.metricLabel == "Spend" })
+        XCTAssertTrue(entDescriptors.contains { $0.key == "extraUsage" && $0.metricLabel == "extraUsage" && $0.title == "Spend" })
         XCTAssertFalse(entDescriptors.contains { $0.key == "sonnet" })
 
         let codex = try XCTUnwrap(mapped.accounts.first { $0.label == "codex-pro@example.com" })
@@ -425,7 +425,11 @@ final class JackinAdapterTests: XCTestCase {
             {
               "account": { "id": "20000004-0000-4000-8000-000000000004", "provider": "beta-ai", "label": "Two" },
               "outcome": { "state": "ok" },
-              "usage": { "resources": {} }
+              "usage": {
+                "resources": {
+                  "session": { "kind": "consumption", "unit": "percent", "used": 10, "limit": 100, "window_seconds": 1e20 }
+                }
+              }
             }
           ]
         }
@@ -450,24 +454,9 @@ final class JackinAdapterTests: XCTestCase {
             XCTFail("Expected rolled-over Session progress with derived periodMs")
         }
 
-        let kimiDescriptors = mapped.descriptors(for: kimi)
-        let runtime = await MainActor.run {
-            SourceRuntime(account: kimi, descriptors: kimiDescriptors, source: StaticSnapshotUsageSource(snapshot: kimiSnap)) { .success(.automatic) }
-        }
-        let registry = await MainActor.run { WidgetRegistry.from([runtime]) }
-        let defaults = UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!
-        let providerID = kimi.provider.id
-        let store = await MainActor.run {
-            WidgetDataStore(registry: registry, providers: [runtime], defaults: defaults)
-        }
-        await store.refresh(providerID: providerID, force: true)
-        let sessionDescriptor = try XCTUnwrap(kimiDescriptors.first { $0.key == "session" })
-        let storedData = await MainActor.run { store.concealed.data(for: sessionDescriptor) }
-        XCTAssertTrue(storedData.isRolledOver)
-
         let claude = try XCTUnwrap(mapped.accounts.first { $0.kind == .claude })
         let claudeSnap = try XCTUnwrap(mapped.snapshot(for: claude).get())
-        if case .values(_, let extraValues, _)? = claudeSnap.line(label: "Extra usage spent") {
+        if case .values(_, let extraValues, _)? = claudeSnap.line(label: "extraUsage") {
             XCTAssertEqual(extraValues.first?.kind, .dollars)
             XCTAssertEqual(extraValues.first?.currencyCode, "USD")
             XCTAssertEqual(extraValues.first?.number ?? 0, 12.5, accuracy: 0.001)
@@ -475,32 +464,102 @@ final class JackinAdapterTests: XCTestCase {
             XCTFail("Expected unbounded currency consumption to map as dollars")
         }
 
-        let claudeDescriptors = mapped.descriptors(for: claude)
-        let claudeRuntime = await MainActor.run {
-            SourceRuntime(account: claude, descriptors: claudeDescriptors, source: StaticSnapshotUsageSource(snapshot: claudeSnap)) { .success(.automatic) }
+        let beta = try XCTUnwrap(mapped.accounts.first { $0.label == "Two" })
+        let betaSnap = try XCTUnwrap(mapped.snapshot(for: beta).get())
+        if case .progress(_, _, _, _, _, let overflowPeriodMs, _)? = betaSnap.line(label: "Session") {
+            XCTAssertNil(overflowPeriodMs)
+        } else {
+            XCTFail("Expected extreme window_seconds to drop periodMs without trapping")
         }
-        let claudeStore = await MainActor.run {
-            WidgetDataStore(registry: WidgetRegistry.from([claudeRuntime]), providers: [claudeRuntime], defaults: UserDefaults(suiteName: "JackinAdapterTests-org-\(UUID().uuidString)")!)
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "jackin-adapter-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempDir) }
+
+        let planFile = tempDir.appending(path: "plan")
+        try "pro".write(to: planFile, atomically: true, encoding: .utf8)
+        let enterpriseJSON = json.replacingOccurrences(of: "\"usage\": {", with: "\"usage\": { \"plan\": \"Enterprise\",")
+        let proFixture = tempDir.appending(path: "pro.json")
+        let entFixture = tempDir.appending(path: "ent.json")
+        try Data(json.utf8).write(to: proFixture)
+        try Data(enterpriseJSON.utf8).write(to: entFixture)
+
+        let fakeBinary = tempDir.appending(path: "jackin")
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0-dev (abc1234)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          if [ "$(cat "\(planFile.path)")" = "ent" ]; then
+            cat "\(entFixture.path)"
+          else
+            cat "\(proFixture.path)"
+          fi
+          exit 0
+        fi
+        exit 1
+        """
+        try Data(script.utf8).write(to: fakeBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeBinary.path)
+
+        let conn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: fakeBinary.path)).get()
+        let processSource = ProcessUsageSource(trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]))
+        await processSource.beginRefresh(using: conn, force: true)
+        let processAccounts = await processSource.accounts(using: conn)
+        let processKimi = try XCTUnwrap(processAccounts.first { $0.kind == .kimi })
+        let processClaude = try XCTUnwrap(processAccounts.first { $0.kind == .claude })
+        let processMystery = try XCTUnwrap(processAccounts.first { $0.label == "One" })
+        let processBeta = try XCTUnwrap(processAccounts.first { $0.label == "Two" })
+
+        let kimiDescriptors = await processSource.descriptors(for: processKimi, using: conn)
+        let claudeDescriptors = await processSource.descriptors(for: processClaude, using: conn)
+        let mysteryDescriptors = await processSource.descriptors(for: processMystery, using: conn)
+        let betaDescriptors = await processSource.descriptors(for: processBeta, using: conn)
+
+        let runtimes = await MainActor.run {
+            [
+                SourceRuntime(account: processKimi, descriptors: kimiDescriptors, source: processSource) { .success(conn) },
+                SourceRuntime(account: processClaude, descriptors: claudeDescriptors, source: processSource) { .success(conn) },
+                SourceRuntime(account: processMystery, descriptors: mysteryDescriptors, source: processSource) { .success(conn) },
+                SourceRuntime(account: processBeta, descriptors: betaDescriptors, source: processSource) { .success(conn) },
+            ]
         }
-        await claudeStore.refresh(providerID: claude.provider.id, force: true)
+        let registry = await MainActor.run { WidgetRegistry.from(runtimes) }
+        let store = await MainActor.run {
+            WidgetDataStore(registry: registry, providers: runtimes, defaults: UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!)
+        }
+        await store.refresh(providerID: processKimi.provider.id, force: true)
+        await store.refresh(providerID: processClaude.provider.id, force: true)
+        let sessionDescriptor = try XCTUnwrap(kimiDescriptors.first { $0.key == "session" })
+        let storedData = await MainActor.run { store.concealed.data(for: sessionDescriptor) }
+        XCTAssertTrue(storedData.isRolledOver)
+
         let orgOne = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/11111111-1111-4111-8111-111111111111" })
         let orgTwo = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/22222222-2222-4222-8222-222222222222" })
-        let (oneData, twoData) = await MainActor.run {
-            (claudeStore.concealed.data(for: orgOne), claudeStore.concealed.data(for: orgTwo))
+        let extraDesc = try XCTUnwrap(claudeDescriptors.first { $0.key == "extraUsage" })
+        let (oneData, twoData, proExtraData) = await MainActor.run {
+            (store.concealed.data(for: orgOne), store.concealed.data(for: orgTwo), store.concealed.data(for: extraDesc))
         }
         XCTAssertEqual(oneData.title, "Prepaid credits (organization)")
         XCTAssertEqual(twoData.title, "Prepaid credits (organization)")
         XCTAssertEqual(oneData.values.first?.number ?? 0, 100, accuracy: 0.001)
         XCTAssertEqual(twoData.values.first?.number ?? 0, 250, accuracy: 0.001)
+        XCTAssertEqual(proExtraData.title, "Extra usage spent")
+        XCTAssertEqual(proExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
 
-        let mystery = try XCTUnwrap(mapped.accounts.first { $0.label == "One" })
-        let beta = try XCTUnwrap(mapped.accounts.first { $0.label == "Two" })
-        let mysteryDesc = WidgetDescriptor(provider: mystery.provider, key: "k", metricLabel: "K", sample: WidgetData(title: "K", kind: .count, used: 0))
-        let betaDesc = WidgetDescriptor(provider: beta.provider, key: "k", metricLabel: "K", sample: WidgetData(title: "K", kind: .count, used: 0))
+        try "ent".write(to: planFile, atomically: true, encoding: .utf8)
+        await processSource.beginRefresh(using: conn, force: true)
+        await store.refresh(providerID: processClaude.provider.id, force: true)
+        let entExtraData = await MainActor.run { store.concealed.data(for: extraDesc) }
+        XCTAssertEqual(entExtraData.title, "Spend")
+        XCTAssertEqual(entExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
+
         let families = DashboardFamily.make(
             groups: [
-                ProviderMetrics(provider: mystery.provider, metrics: mapped.descriptors(for: mystery)),
-                ProviderMetrics(provider: beta.provider, metrics: mapped.descriptors(for: beta)),
+                ProviderMetrics(provider: processMystery.provider, metrics: mysteryDescriptors),
+                ProviderMetrics(provider: processBeta.provider, metrics: betaDescriptors),
             ],
             line: { DashboardLine(descriptor: $0, data: $0.sample) }
         )
@@ -508,14 +567,14 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(families.map(\.provider.displayName), ["Mystery AI", "Beta AI"])
         let otherRuntimes = await MainActor.run {
             [
-                SourceRuntime(account: mystery, descriptors: [mysteryDesc], source: StaticSnapshotUsageSource(snapshot: ProviderSnapshot(provider: mystery.provider, plan: nil, lines: []))) { .success(.automatic) },
-                SourceRuntime(account: beta, descriptors: [betaDesc], source: StaticSnapshotUsageSource(snapshot: ProviderSnapshot(provider: beta.provider, plan: nil, lines: []))) { .success(.automatic) },
+                SourceRuntime(account: processMystery, descriptors: mysteryDescriptors, source: processSource) { .success(conn) },
+                SourceRuntime(account: processBeta, descriptors: betaDescriptors, source: processSource) { .success(conn) },
             ]
         }
         let layout = await MainActor.run {
             LayoutStore(registry: WidgetRegistry.from(otherRuntimes), defaults: UserDefaults(suiteName: "JackinAdapterTests-layout-\(UUID().uuidString)")!)
         }
-        let reordered = await MainActor.run { layout.reorderFamily(dragged: mystery.provider.familyID, target: beta.provider.familyID) }
+        let reordered = await MainActor.run { layout.reorderFamily(dragged: processMystery.provider.familyID, target: processBeta.provider.familyID) }
         let orderedNames = await MainActor.run { layout.orderedProviders().map(\.displayName) }
         XCTAssertTrue(reordered)
         XCTAssertEqual(orderedNames, ["Beta AI", "Mystery AI"])
@@ -546,11 +605,4 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(detailsInput.history?.today?.byModel["kimi-k2"]?["turns"], 3)
         XCTAssertEqual(detailsInput.history?.last30?.totals["tokens"], 50_000)
     }
-}
-
-private struct StaticSnapshotUsageSource: UsageSource {
-    let snapshot: ProviderSnapshot
-    func accounts(using _: ValidatedJackinConnection) async -> [Account] { [] }
-    func descriptors(for _: Account, using _: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
-    func snapshot(for _: Account, using _: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> { .success(snapshot) }
 }

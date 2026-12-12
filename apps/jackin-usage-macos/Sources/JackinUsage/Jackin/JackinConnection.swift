@@ -64,11 +64,12 @@ struct ValidatedJackinConnection: Equatable, Sendable {
     }
 
     static func binaryPath(_ text: String, trust: FileTrust = .current) throws(JackinConnectionFailure) -> String {
-        guard let url = resolved(text),
-              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+        guard let unresolved = unresolved(text) else { throw .binaryNotExecutable }
+        let url = unresolved.resolvingSymlinksInPath()
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               FileManager.default.isExecutableFile(atPath: url.path)
         else { throw .binaryNotExecutable }
-        if let untrusted = [url, url.deletingLastPathComponent()].first(where: { !isTrusted($0, by: trust) }) {
+        if let untrusted = untrustedComponent(unresolved: unresolved, resolved: url, by: trust) {
             throw .binaryNotTrusted(at: untrusted.path)
         }
         return url.path
@@ -81,15 +82,86 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         return url.path
     }
 
-    private static func resolved(_ text: String) -> URL? {
+    private static func unresolved(_ text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), !trimmed.split(separator: "/").contains("..") else { return nil }
-        return URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
+        return URL(fileURLWithPath: trimmed).standardizedFileURL
     }
 
-    private static func isTrusted(_ url: URL, by trust: FileTrust) -> Bool {
+    private static func resolved(_ text: String) -> URL? {
+        unresolved(text)?.resolvingSymlinksInPath()
+    }
+
+    private static func untrustedComponent(unresolved: URL, resolved: URL, by trust: FileTrust) -> URL? {
+        if unresolved.path != resolved.path, !isTrustedOwnedEntry(unresolved, by: trust) {
+            return unresolved
+        }
+        if !isTrustedExecutableFile(resolved, by: trust) {
+            return resolved
+        }
+        if let bad = firstUntrustedAncestor(startingAt: unresolved.deletingLastPathComponent(), by: trust, followSymlinks: false) {
+            return bad
+        }
+        return firstUntrustedAncestor(startingAt: resolved.deletingLastPathComponent(), by: trust, followSymlinks: true)
+    }
+
+    private static func isTrustedOwnedEntry(_ url: URL, by trust: FileTrust) -> Bool {
         var info = stat()
-        guard stat(url.path, &info) == 0, info.st_uid == trust.ownerUID || info.st_uid == 0, info.st_mode & S_IWOTH == 0 else { return false }
+        guard lstat(url.path, &info) == 0 else { return false }
+        return info.st_uid == trust.ownerUID || info.st_uid == 0
+    }
+
+    private static func firstUntrustedAncestor(startingAt directory: URL, by trust: FileTrust, followSymlinks: Bool) -> URL? {
+        var current = directory.standardizedFileURL
+        while true {
+            if followSymlinks {
+                if !isTrustedDirectory(current, by: trust) { return current }
+            } else if !isTrustedLinkOrDirectory(current, by: trust) {
+                return current
+            }
+            if current.path == "/" {
+                return nil
+            }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == current.path {
+                return nil
+            }
+            current = parent
+        }
+    }
+
+    private static func isTrustedExecutableFile(_ url: URL, by trust: FileTrust) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_uid == trust.ownerUID || info.st_uid == 0
+        else { return false }
+        return info.st_mode & (S_IWGRP | S_IWOTH) == 0
+    }
+
+    private static func isTrustedLinkOrDirectory(_ url: URL, by trust: FileTrust) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_uid == trust.ownerUID || info.st_uid == 0 else { return false }
+        if (info.st_mode & S_IFMT) == S_IFLNK {
+            return true
+        }
+        return (info.st_mode & S_IFMT) == S_IFDIR && isTrustedDirectoryMode(info, by: trust)
+    }
+
+    private static func isTrustedDirectory(_ url: URL, by trust: FileTrust) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == trust.ownerUID || info.st_uid == 0
+        else { return false }
+        return isTrustedDirectoryMode(info, by: trust)
+    }
+
+    private static func isTrustedDirectoryMode(_ info: stat, by trust: FileTrust) -> Bool {
+        if info.st_mode & S_ISVTX != 0 {
+            return true
+        }
+        guard info.st_mode & S_IWOTH == 0 else { return false }
         return info.st_mode & S_IWGRP == 0 || trust.groups.contains(info.st_gid)
     }
 }

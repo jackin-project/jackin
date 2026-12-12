@@ -106,8 +106,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         case .failure(let failure):
             throw failure
         }
+        let trustedExecutable = try ValidatedJackinConnection.binaryPath(located.executablePath, trust: locator.trust)
         let result = try await runner.run(
-            executable: located.executablePath,
+            executable: trustedExecutable,
             arguments: ["usage", "details", "--json", "--account", account.uuidString.lowercased()],
             environment: located.environment,
             timeout: .seconds(20)
@@ -188,8 +189,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         located: LocatedJackin
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
         do {
+            let trustedExecutable = try ValidatedJackinConnection.binaryPath(located.executablePath, trust: locator.trust)
             let result = try await runner.run(
-                executable: located.executablePath,
+                executable: trustedExecutable,
                 arguments: ["usage", "--json"],
                 environment: located.environment,
                 timeout: .seconds(15)

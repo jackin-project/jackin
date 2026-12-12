@@ -292,7 +292,7 @@ enum JackinMapper {
         provider: Provider
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
         let title = resourceTitle(key: key, rawProvider: rawProvider, plan: plan)
-        let lookupLabel = isOrgPrepaid(key) ? key : title
+        let lookupLabel = (isOrgPrepaid(key) || key == "extraUsage") ? key : title
         let startsOnFirstUse = startsOnFirstUseKeys.contains("\(rawProvider):\(key)")
 
         switch resource.kind {
@@ -380,9 +380,9 @@ enum JackinMapper {
         let resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let startsAt: Date? = resource.startsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         let periodMs: Int? = if let windowSeconds = resource.windowSeconds, windowSeconds > 0 {
-            Int((windowSeconds * 1000).rounded())
+            Int(exactly: (windowSeconds * 1000).rounded())
         } else if let startsAt, let resetsAt, resetsAt > startsAt {
-            Int((resetsAt.timeIntervalSince(startsAt) * 1000).rounded())
+            Int(exactly: (resetsAt.timeIntervalSince(startsAt) * 1000).rounded())
         } else {
             nil
         }

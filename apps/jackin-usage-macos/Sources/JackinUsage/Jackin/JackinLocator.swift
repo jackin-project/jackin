@@ -51,18 +51,20 @@ actor JackinLocator {
         return LoginShellProbe(binaryPath: binaryPath, xdgConfigHome: xdgConfig, xdgCacheHome: xdgCache)
     }
 
-    func locate(using connection: ValidatedJackinConnection) async -> Result<LocatedJackin, JackinConnectionFailure> {
-        let baseEnv = ProcessInfo.processInfo.environment
-        var env = baseEnv
+    func locate(
+        using connection: ValidatedJackinConnection,
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) async -> Result<LocatedJackin, JackinConnectionFailure> {
+        var env = baseEnvironment
         if let configDir = connection.configDirectory {
             env["XDG_CONFIG_HOME"] = configDir
         }
 
-        let needsXDGConfig = connection.configDirectory == nil && isUnset(baseEnv["XDG_CONFIG_HOME"])
-        let needsXDGCache = isUnset(baseEnv["XDG_CACHE_HOME"])
+        let needsXDGConfig = connection.configDirectory == nil && isUnset(baseEnvironment["XDG_CONFIG_HOME"])
+        let needsXDGCache = isUnset(baseEnvironment["XDG_CACHE_HOME"])
         var probeResult: LoginShellProbe?
         if needsXDGConfig || needsXDGCache {
-            probeResult = await probeLoginShell(in: baseEnv)
+            probeResult = await probeLoginShell(in: baseEnvironment)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }
@@ -89,7 +91,7 @@ actor JackinLocator {
         }
 
         if probeResult == nil {
-            probeResult = await probeLoginShell(in: baseEnv)
+            probeResult = await probeLoginShell(in: baseEnvironment)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }

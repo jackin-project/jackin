@@ -197,12 +197,62 @@ final class ProcessUsageSourceTests: XCTestCase {
         await source.beginRefresh(using: conn, force: true)
         let preserved = await source.accounts(using: conn)
         XCTAssertEqual(preserved, initial)
-        let descriptors = await source.descriptors(for: initial[0], using: conn)
-        XCTAssertEqual(descriptors.count, 1)
         let snap = await source.snapshot(for: initial[0], using: conn)
         guard case .failure(let failure) = snap else {
             return XCTFail("Expected failure snapshot while preserving account inventory")
         }
         XCTAssertTrue(failure.message.contains("temporary database busy"))
+
+        let descriptors = await source.descriptors(for: initial[0], using: conn)
+        let runtime = await MainActor.run {
+            SourceRuntime(account: initial[0], descriptors: descriptors, source: source) { .success(conn) }
+        }
+        let store = await MainActor.run {
+            WidgetDataStore(registry: WidgetRegistry.from([runtime]), providers: [runtime], defaults: UserDefaults(suiteName: "ProcessUsageSourceTests-\(UUID().uuidString)")!)
+        }
+        await store.refresh(providerID: initial[0].provider.id, force: true)
+        let detailHealth = await MainActor.run { store.concealed.health(for: initial[0].provider.id) }
+        guard case .failed(let healthMessage, _, _) = detailHealth?.outcome else {
+            return XCTFail("Expected WidgetDataStore.health to surface failure alongside preserved acquisition")
+        }
+        XCTAssertTrue(healthMessage.contains("temporary database busy"))
+    }
+
+    func testLocatorSkipsGroupWritableCandidateBinaryInSearchPath() async throws {
+        let root = try makeScriptDirectory()
+        let firstDir = root.appending(path: ".local/bin", directoryHint: .isDirectory)
+        let secondDir = root.appending(path: ".cargo/bin", directoryHint: .isDirectory)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        try FileManager.default.createDirectory(at: firstDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: secondDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        let markerFile = root.appending(path: "bad-binary-ran")
+        let groupWritable = try writeExecutable("""
+        #!/bin/sh
+        echo "ran" > "\(markerFile.path)"
+        echo "jackin 9.9.9"
+        exit 0
+        """, in: firstDir)
+        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: groupWritable.path)
+        _ = try writeExecutable("""
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0-dev (dead1234)"
+          exit 0
+        fi
+        exit 1
+        """, in: secondDir)
+
+        let locator = JackinLocator(trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]))
+        let located = try await locator.locate(
+            using: .automatic,
+            baseEnvironment: [
+                "HOME": root.path,
+                "PATH": "\(firstDir.path):\(secondDir.path)",
+                "SHELL": "/nonexistent-shell",
+            ]
+        ).get()
+        XCTAssertEqual(located.version, "0.1.0-dev (dead1234)")
+        XCTAssertEqual(located.executablePath, secondDir.resolvingSymlinksInPath().appending(path: "jackin").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
     }
 }
