@@ -1,0 +1,20 @@
+{
+  "exit_code": 0,
+  "stderr": "",
+  "delay_ms": 0,
+  "version": "jackin 0.1.0 (50a6115a)",
+  "overview": {
+    "schema": 4,
+    "generated_at": 1797041087,
+    "accounts": {
+      "breaking": true
+    }
+  },
+  "details": {
+    "schema": 4,
+    "generated_at": 1797041087,
+    "accounts": {
+      "breaking": true
+    }
+  }
+}
