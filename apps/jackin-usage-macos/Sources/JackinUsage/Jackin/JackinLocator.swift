@@ -36,17 +36,20 @@ actor JackinLocator {
     let trust: FileTrust
     let runner: JackinProcessRunner
     let systemDirectories: [String]
+    let defaultEnvironment: [String: String]
     private var cachedProbe: [ProbeCacheKey: LoginShellProbe] = [:]
     private let cachedLocationStorage = OSAllocatedUnfairLock<CachedLocation>(initialState: CachedLocation())
 
     init(
         trust: FileTrust = .current,
         runner: JackinProcessRunner = JackinProcessRunner(),
-        systemDirectories: [String] = defaultSystemDirectories
+        systemDirectories: [String] = defaultSystemDirectories,
+        defaultEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.trust = trust
         self.runner = runner
         self.systemDirectories = systemDirectories
+        self.defaultEnvironment = defaultEnvironment
     }
 
     nonisolated func cachedLocation() -> (probe: LoginShellProbe?, binaryPath: String?) {
@@ -78,20 +81,21 @@ actor JackinLocator {
 
     func locate(
         using connection: ValidatedJackinConnection,
-        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+        baseEnvironment: [String: String]? = nil
     ) async -> Result<LocatedJackin, JackinConnectionFailure> {
-        var env = baseEnvironment
+        let baseEnv = baseEnvironment ?? defaultEnvironment
+        var env = baseEnv
         if let configDir = connection.configDirectory {
             env["XDG_CONFIG_HOME"] = configDir
         }
 
-        let needsXDGConfig = connection.configDirectory == nil && Self.isUnset(baseEnvironment["XDG_CONFIG_HOME"])
-        let needsXDGCache = Self.isUnset(baseEnvironment["XDG_CACHE_HOME"])
+        let needsXDGConfig = connection.configDirectory == nil && Self.isUnset(baseEnv["XDG_CONFIG_HOME"])
+        let needsXDGCache = Self.isUnset(baseEnv["XDG_CACHE_HOME"])
         var probeResult: LoginShellProbe?
         var attemptedProbe = false
         if needsXDGConfig || needsXDGCache {
             attemptedProbe = true
-            probeResult = await probeLoginShell(in: baseEnvironment)
+            probeResult = await probeLoginShell(in: baseEnv)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }
@@ -119,7 +123,7 @@ actor JackinLocator {
         }
 
         if !attemptedProbe {
-            probeResult = await probeLoginShell(in: baseEnvironment)
+            probeResult = await probeLoginShell(in: baseEnv)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }

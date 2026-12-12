@@ -6,11 +6,11 @@ import Foundation
 actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnectionProviding {
     private let runner: JackinProcessRunner
     let locator: JackinLocator
-    private let clock = ContinuousClock()
-    private let batchCacheWindow: Duration = .seconds(5)
+    private let now: @Sendable () -> TimeInterval
+    private let batchCacheWindow: TimeInterval
 
     private var cachedConnection: ValidatedJackinConnection?
-    private var cachedAt: ContinuousClock.Instant?
+    private var cachedAt: TimeInterval?
     private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
     private var lastSuccess: (connection: ValidatedJackinConnection, overview: JackinMappedOverview)?
     private var nextFlightID: UInt64 = 0
@@ -19,10 +19,20 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     init(
         trust: FileTrust = .current,
         runner: JackinProcessRunner = JackinProcessRunner(),
-        systemDirectories: [String] = JackinLocator.defaultSystemDirectories
+        systemDirectories: [String] = JackinLocator.defaultSystemDirectories,
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        batchCacheWindow: TimeInterval = 5
     ) {
         self.runner = runner
-        self.locator = JackinLocator(trust: trust, runner: runner, systemDirectories: systemDirectories)
+        self.locator = JackinLocator(
+            trust: trust,
+            runner: runner,
+            systemDirectories: systemDirectories,
+            defaultEnvironment: baseEnvironment
+        )
+        self.now = now
+        self.batchCacheWindow = batchCacheWindow
     }
 
     @discardableResult
@@ -191,9 +201,11 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             }
         } else if cachedConnection == connection,
                   let cachedOutcome,
-                  let cachedAt,
-                  clock.now - cachedAt < batchCacheWindow {
-            return cachedOutcome
+                  let cachedAt {
+            let age = now() - cachedAt
+            if age >= 0, age < batchCacheWindow {
+                return cachedOutcome
+            }
         }
 
         let fallbackNames = lastSuccess?.connection == connection ? lastSuccess?.overview.providerNames ?? [:] : [:]
@@ -235,7 +247,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             AppLog.error(.refresh, "jackin usage fetch failed: \(failure.message)")
         }
         cachedConnection = connection
-        cachedAt = clock.now
+        cachedAt = now()
         cachedOutcome = result
     }
 

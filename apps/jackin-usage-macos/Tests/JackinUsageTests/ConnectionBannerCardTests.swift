@@ -116,10 +116,13 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
     func testDashboardContentViewRendersBannersAndHidesEmptyOrMetricStatesAppropriately() async throws {
         useAccessibilityTree()
 
+        let missingCLI = try makeCLI()
+        let missingSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: missingCLI.environment)
         let missingDefaults = isolatedDefaults()
         let missingContainer = AppContainer(
-            source: BannerSource(mode: .notInstalled),
-            connection: BannerConnection(info: nil),
+            source: missingSource,
+            detailsSource: missingSource,
+            connection: missingSource,
             defaults: missingDefaults
         )
         await missingContainer.readUsageNow()
@@ -134,15 +137,24 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         try await waitUntil { self.accessibilityTexts(in: missingHost).contains("jackin not found") }
         XCTAssertFalse(accessibilityTexts(in: missingHost).contains("No Accounts"))
 
-        let account = Account(kind: .claude, label: "never-read@example.invalid")
-        let descriptor = account.provider.percent("session", "Session")
+        let accountID = "10000001-0000-4000-8000-000000000001"
+        let noUsagePayload = """
+        {"schema":3,"generated_at":1800000000,"accounts":[{"account":{"id":"\(accountID)","provider":"claude","label":"never-read@example.invalid"},"acquisition":"polled_api","freshness":"stale","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}
+        """
+        let readyPayload = """
+        {"schema":3,"generated_at":1800000000,"accounts":[{"account":{"id":"\(accountID)","provider":"claude","label":"never-read@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":20,"limit":100}}}}],"spend_priority":[]}
+        """
         for tab in [DashboardTab.priority, DashboardTab.allUsage] {
-            let source = BannerSource(mode: .noUsageYet(account: account, descriptors: [descriptor]))
+            let cli = try makeCLI(installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
+            let source = ProcessUsageSource(systemDirectories: [], baseEnvironment: cli.environment)
             let container = AppContainer(
                 source: source,
-                connection: BannerConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+                detailsSource: source,
+                connection: source,
                 defaults: isolatedDefaults()
             )
+            try container.jackin.commitBinaryPath(cli.binaryURL.path)
+            try container.jackin.commitConfigDirectory(cli.configDir.path)
             container.popover.dashboardTab = tab
             await container.readUsageNow()
 
@@ -160,17 +172,22 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
             XCTAssertFalse(texts.contains("Every metric is hidden. Turn them back on in Accounts."))
             XCTAssertFalse(texts.contains("Session"))
 
-            source.mode = .ready(account: account, descriptors: [descriptor])
+            try cli.writeReadStdout(readyPayload)
+            try cli.writeRefreshStdout(readyPayload)
             try pressButton("Refresh", in: host)
             try await waitUntil { container.connectionState == .ready }
         }
 
-        let noUsageFooterSource = BannerSource(mode: .noUsageYet(account: account, descriptors: [descriptor]))
+        let noUsageFooterCLI = try makeCLI(installScript: true, readStdout: noUsagePayload, refreshStdout: noUsagePayload)
+        let noUsageFooterSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: noUsageFooterCLI.environment)
         let noUsageFooterContainer = AppContainer(
             source: noUsageFooterSource,
-            connection: BannerConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            detailsSource: noUsageFooterSource,
+            connection: noUsageFooterSource,
             defaults: isolatedDefaults()
         )
+        try noUsageFooterContainer.jackin.commitBinaryPath(noUsageFooterCLI.binaryURL.path)
+        try noUsageFooterContainer.jackin.commitConfigDirectory(noUsageFooterCLI.configDir.path)
         noUsageFooterContainer.popover.dashboardTab = .allUsage
         await noUsageFooterContainer.readUsageNow()
         let footer = PopoverFooter(screen: .dashboard)
@@ -183,9 +200,12 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         XCTAssertFalse(footerTexts.contains("Customize Menu Bar"))
         XCTAssertFalse(footerTexts.contains { $0.hasPrefix("Next update in") })
 
+        let locatingCLI = try makeCLI()
+        let locatingSource = ProcessUsageSource(systemDirectories: [], baseEnvironment: locatingCLI.environment)
         let locatingContainer = AppContainer(
-            source: BannerSource(mode: .emptyReady),
-            connection: BannerConnection(info: nil),
+            source: locatingSource,
+            detailsSource: locatingSource,
+            connection: locatingSource,
             defaults: isolatedDefaults()
         )
         let locatingView = DashboardContentView(
@@ -199,11 +219,17 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         try await waitUntil { self.accessibilityTexts(in: locatingHost).contains("Connecting to jackin…") }
         XCTAssertFalse(accessibilityTexts(in: locatingHost).contains("No Accounts"))
 
+        let emptyPayload = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
+        let emptyCLI = try makeCLI(installScript: true, readStdout: emptyPayload, refreshStdout: emptyPayload)
+        let emptySource = ProcessUsageSource(systemDirectories: [], baseEnvironment: emptyCLI.environment)
         let emptyContainer = AppContainer(
-            source: BannerSource(mode: .emptyReady),
-            connection: BannerConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            source: emptySource,
+            detailsSource: emptySource,
+            connection: emptySource,
             defaults: isolatedDefaults()
         )
+        try emptyContainer.jackin.commitBinaryPath(emptyCLI.binaryURL.path)
+        try emptyContainer.jackin.commitConfigDirectory(emptyCLI.configDir.path)
         await emptyContainer.readUsageNow()
         let emptyView = DashboardContentView(
             reorderLift: .constant(nil),
@@ -224,9 +250,9 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
 
     private func buttonNode(_ title: String, in view: NSView) -> NSObject? {
         accessibilityNodes(in: view).first { node in
-            let role = node.value(forKey: "accessibilityRole") as? String
-            let label = node.value(forKey: "accessibilityLabel") as? String
-                ?? node.value(forKey: "accessibilityTitle") as? String
+            let role = accessibilityAttribute("accessibilityRole", on: node)
+            let label = accessibilityAttribute("accessibilityLabel", on: node)
+                ?? accessibilityAttribute("accessibilityTitle", on: node)
             let isActionRole = role == NSAccessibility.Role.button.rawValue
                 || role == NSAccessibility.Role.link.rawValue
             return isActionRole && label == title
@@ -235,80 +261,95 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
 
     private func accessibilityTexts(in view: NSView) -> [String] {
         accessibilityNodes(in: view).compactMap { node in
-            node.value(forKey: "accessibilityValue") as? String
-                ?? node.value(forKey: "accessibilityLabel") as? String
-                ?? node.value(forKey: "accessibilityTitle") as? String
+            accessibilityAttribute("accessibilityValue", on: node)
+                ?? accessibilityAttribute("accessibilityLabel", on: node)
+                ?? accessibilityAttribute("accessibilityTitle", on: node)
         }
+    }
+
+    private func accessibilityAttribute(_ key: String, on node: NSObject) -> String? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key) as? String
+    }
+
+    private func makeCLI(
+        installScript: Bool = false,
+        readStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#,
+        refreshStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
+    ) throws -> BannerExternalCLI {
+        let cli = try BannerExternalCLI()
+        addTeardownBlock { try? FileManager.default.removeItem(at: cli.rootDir) }
+        try cli.writeReadStdout(readStdout)
+        try cli.writeRefreshStdout(refreshStdout)
+        if installScript {
+            try cli.installBinary()
+        }
+        return cli
     }
 }
 
-private struct BannerConnection: JackinConnectionProviding {
-    let info: JackinConnectionInfo?
+private struct BannerExternalCLI {
+    let rootDir: URL
+    let homeDir: URL
+    let configDir: URL
+    let cacheDir: URL
+    let stateDir: URL
+    let binaryURL: URL
 
-    func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? { info }
+    init() throws {
+        rootDir = FileManager.default.temporaryDirectory.appending(path: "banner-cli-\(UUID().uuidString)", directoryHint: .isDirectory)
+        homeDir = rootDir.appending(path: "home", directoryHint: .isDirectory)
+        configDir = rootDir.appending(path: "config", directoryHint: .isDirectory)
+        cacheDir = rootDir.appending(path: "cache", directoryHint: .isDirectory)
+        stateDir = rootDir.appending(path: "state", directoryHint: .isDirectory)
+        let localBin = homeDir.appending(path: ".local/bin", directoryHint: .isDirectory)
+        binaryURL = localBin.appending(path: "jackin", directoryHint: .notDirectory)
 
-    func test(_ connection: ValidatedJackinConnection) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
-        guard let info else {
-            return .failure(JackinConnectionFailure(kind: .notInstalled, message: "jackin binary not found."))
-        }
-        return .success(info)
-    }
-}
-
-private final class BannerSource: UsageSource, @unchecked Sendable {
-    enum Mode {
-        case notInstalled
-        case noUsageYet(account: Account, descriptors: [WidgetDescriptor])
-        case ready(account: Account, descriptors: [WidgetDescriptor])
-        case emptyReady
-    }
-
-    var mode: Mode
-
-    init(mode: Mode) {
-        self.mode = mode
-    }
-
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
-        switch mode {
-        case .notInstalled:
-            return UsageSourceRefresh(
-                hasAccounts: false,
-                hasUsage: false,
-                summary: nil,
-                failure: JackinConnectionFailure(kind: .notInstalled, message: "jackin binary not found.")
-            )
-        case .noUsageYet:
-            return UsageSourceRefresh(hasAccounts: true, hasUsage: false, summary: nil, failure: nil)
-        case .ready:
-            return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
-        case .emptyReady:
-            return UsageSourceRefresh(hasAccounts: false, hasUsage: false, summary: nil, failure: nil)
-        }
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: homeDir.appending(path: ".local", directoryHint: .isDirectory), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
     }
 
-    func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
-        switch mode {
-        case .notInstalled, .emptyReady: []
-        case .noUsageYet(let account, _), .ready(let account, _): [account]
-        }
+    var environment: [String: String] {
+        [
+            "HOME": homeDir.path,
+            "PATH": "/usr/bin:/bin",
+            "SHELL": "/nonexistent",
+            "XDG_CONFIG_HOME": configDir.path,
+            "XDG_CACHE_HOME": cacheDir.path,
+        ]
     }
 
-    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
-        switch mode {
-        case .notInstalled, .emptyReady: []
-        case .noUsageYet(_, let descriptors), .ready(_, let descriptors): descriptors
-        }
+    func writeReadStdout(_ json: String) throws {
+        try Data(json.utf8).write(to: stateDir.appending(path: "read.stdout"))
     }
 
-    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
-        switch mode {
-        case .notInstalled, .emptyReady:
-            return .failure(RefreshFailure("No snapshot"))
-        case .noUsageYet:
-            return .success(ProviderSnapshot(provider: account.provider, plan: nil, lines: []))
-        case .ready:
-            return .success(ProviderSnapshot(provider: account.provider, plan: "Ultra", lines: [.percent("Session", 20)]))
-        }
+    func writeRefreshStdout(_ json: String) throws {
+        try Data(json.utf8).write(to: stateDir.appending(path: "refresh.stdout"))
+    }
+
+    func installBinary() throws {
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
+          cat "\(stateDir.appending(path: "refresh.stdout").path)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          cat "\(stateDir.appending(path: "read.stdout").path)"
+          exit 0
+        fi
+        exit 2
+        """
+        try Data(script.utf8).write(to: binaryURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
     }
 }

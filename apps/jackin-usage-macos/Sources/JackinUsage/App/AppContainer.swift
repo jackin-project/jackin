@@ -232,64 +232,83 @@ final class AppContainer {
             nextRetryAt = nil
             needsInitialRead = true
         }
-        schedulerTask = Task { [weak self, sleep, needsInitialRead, taskID] in
+        schedulerTask = Task { @MainActor [weak self, sleep, needsInitialRead, taskID] in
             var initialReadPending = needsInitialRead
             while !Task.isCancelled {
-                guard let self else { return }
-                if initialReadPending {
-                    initialReadPending = false
-                    await self.readUsagePass()
-                    guard !Task.isCancelled else { return }
-                    if self.needsConnectionRetry || self.isSchemaMismatch {
-                        let after = self.now()
-                        self.nextRefreshAt = after.addingTimeInterval(self.jackin.refreshInterval.interval)
-                        self.nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
-                        self.nextRetryAt = self.needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
-                        continue
-                    }
-                }
-                let tick = self.now()
-                if let refreshAt = self.nextRefreshAt, refreshAt <= tick {
-                    await self.refreshPass()
-                    guard !Task.isCancelled else { return }
-                    let after = self.now()
-                    self.nextRefreshAt = after.addingTimeInterval(self.jackin.refreshInterval.interval)
-                    self.nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
-                    self.nextRetryAt = self.needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
-                    continue
-                }
-                if let retryAt = self.nextRetryAt, retryAt <= tick {
-                    await self.readUsagePass()
-                    guard !Task.isCancelled else { return }
-                    let after = self.now()
-                    self.nextRetryAt = self.needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
-                    self.nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
-                    continue
-                }
-                if let readAt = self.nextReadAt, readAt <= tick {
-                    await self.readUsagePass()
-                    guard !Task.isCancelled else { return }
-                    let after = self.now()
-                    self.nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
-                    self.nextRetryAt = self.needsConnectionRetry ? (self.nextRetryAt ?? after.addingTimeInterval(Self.connectionRetryInterval)) : nil
-                    continue
-                }
-                let candidates = [self.nextRefreshAt, self.nextReadAt, self.nextRetryAt].compactMap { $0 }
-                guard let earliest = candidates.min() else { return }
-                let delaySeconds = max(0, earliest.timeIntervalSince(tick))
-                self.sleepingSchedulerTaskID = taskID
-                do {
-                    try await sleep(.seconds(delaySeconds))
-                } catch {
-                    if self.sleepingSchedulerTaskID == taskID {
-                        self.sleepingSchedulerTaskID = nil
-                    }
+                guard let step = await self?.runSchedulerStep(
+                    taskID: taskID,
+                    initialReadPending: initialReadPending
+                ) else {
                     return
                 }
-                if self.sleepingSchedulerTaskID == taskID {
-                    self.sleepingSchedulerTaskID = nil
+                initialReadPending = step.initialReadPending
+                guard !Task.isCancelled else { return }
+                do {
+                    try await sleep(.seconds(step.delay))
+                } catch {
+                    self?.clearSleepingSchedulerTask(taskID)
+                    return
+                }
+                self?.clearSleepingSchedulerTask(taskID)
+            }
+        }
+    }
+
+    private func runSchedulerStep(
+        taskID: UUID,
+        initialReadPending: Bool
+    ) async -> (delay: TimeInterval, initialReadPending: Bool)? {
+        var pending = initialReadPending
+        while !Task.isCancelled {
+            if pending {
+                pending = false
+                await readUsagePass()
+                guard !Task.isCancelled else { return nil }
+                if needsConnectionRetry || isSchemaMismatch {
+                    let after = now()
+                    nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
+                    nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                    nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                    continue
                 }
             }
+            let tick = now()
+            if let refreshAt = nextRefreshAt, refreshAt <= tick {
+                await refreshPass()
+                guard !Task.isCancelled else { return nil }
+                let after = now()
+                nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                continue
+            }
+            if let retryAt = nextRetryAt, retryAt <= tick {
+                await readUsagePass()
+                guard !Task.isCancelled else { return nil }
+                let after = now()
+                nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                continue
+            }
+            if let readAt = nextReadAt, readAt <= tick {
+                await readUsagePass()
+                guard !Task.isCancelled else { return nil }
+                let after = now()
+                nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                nextRetryAt = needsConnectionRetry ? (nextRetryAt ?? after.addingTimeInterval(Self.connectionRetryInterval)) : nil
+                continue
+            }
+            let candidates = [nextRefreshAt, nextReadAt, nextRetryAt].compactMap { $0 }
+            guard let earliest = candidates.min() else { return nil }
+            sleepingSchedulerTaskID = taskID
+            return (delay: max(0, earliest.timeIntervalSince(tick)), initialReadPending: pending)
+        }
+        return nil
+    }
+
+    private func clearSleepingSchedulerTask(_ taskID: UUID) {
+        if sleepingSchedulerTaskID == taskID {
+            sleepingSchedulerTaskID = nil
         }
     }
 

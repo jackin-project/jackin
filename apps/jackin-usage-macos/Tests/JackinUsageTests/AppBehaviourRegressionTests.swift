@@ -282,28 +282,35 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let defaults = isolatedDefaults()
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let source = ControlledUsageSource(
-            account: account,
-            descriptors: [descriptor],
-            initialUsed: 10,
-            clock: clock
+        let cli = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 10),
+            refreshStdout: Self.overviewJSON(used: 10)
         )
-
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: cli.environment,
+            now: { clock.now.timeIntervalSince1970 }
+        )
+        let setup = JackinSettings(defaults: defaults)
+        try setup.commitBinaryPath(cli.binaryURL.path)
+        try setup.commitConfigDirectory(cli.configDir.path)
         let container = AppContainer(
             source: source,
-            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            detailsSource: source,
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
         try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+        let account = try XCTUnwrap(container.accounts.first)
         XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
                        .progress(label: "Session", used: 10, limit: 100, format: .percent))
 
-        source.setSnapshotUsed(25, activeOnlyUsed: 80)
+        try cli.writeReadStdout(Self.overviewJSON(used: 25))
+        try cli.writeRefreshStdout(Self.overviewJSON(used: 80))
         clock.advance(by: 59)
         await Task.yield()
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
@@ -331,18 +338,24 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let clock = ManualTimerClock(baseNow)
         let workspaceCenter = NotificationCenter()
         let appCenter = NotificationCenter()
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let source = ControlledUsageSource(
-            account: account,
-            descriptors: [descriptor],
-            initialUsed: 15,
-            clock: clock
+        let cli = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 15),
+            refreshStdout: Self.overviewJSON(used: 15)
+        )
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: cli.environment,
+            now: { clock.now.timeIntervalSince1970 }
         )
 
+        let setup = JackinSettings(defaults: defaults)
+        try setup.commitBinaryPath(cli.binaryURL.path)
+        try setup.commitConfigDirectory(cli.configDir.path)
         let container = AppContainer(
             source: source,
-            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            detailsSource: source,
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) },
@@ -351,11 +364,13 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         )
         container.startRefreshing()
         try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+        let account = try XCTUnwrap(container.accounts.first)
 
         let (window, _) = show(DashboardView().jackinUsageEnvironment(container))
         defer { window.close() }
 
-        source.setSnapshotUsed(22)
+        clock.advance(by: 6)
+        try cli.writeReadStdout(Self.overviewJSON(used: 22))
         workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         try await waitUntil {
             container.dataStore.snapshots[account.cardID]?.line(label: "Session")
@@ -363,7 +378,8 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         }
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
 
-        source.setSnapshotUsed(33)
+        clock.advance(by: 6)
+        try cli.writeReadStdout(Self.overviewJSON(used: 33))
         appCenter.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         try await waitUntil {
             container.dataStore.snapshots[account.cardID]?.line(label: "Session")
@@ -371,7 +387,8 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         }
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
 
-        source.setSnapshotUsed(44)
+        clock.advance(by: 6)
+        try cli.writeReadStdout(Self.overviewJSON(used: 44))
         container.popover.popoverShown = true
         try await waitUntil {
             container.dataStore.snapshots[account.cardID]?.line(label: "Session")
@@ -379,7 +396,8 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         }
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
 
-        source.setSnapshotUsed(48)
+        clock.advance(by: 6)
+        try cli.writeReadStdout(Self.overviewJSON(used: 48))
         container.popover.popoverShown = false
         await Task.yield()
         try await Task.sleep(for: .milliseconds(30))
@@ -391,35 +409,26 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         XCTAssertEqual(container.dataStore.lastRefreshAt, baseNow)
         XCTAssertEqual(container.connectionState, .ready)
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "jackin-sleep-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        let configDir = tempDir.appending(path: "config", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try? FileManager.default.removeItem(at: tempDir) }
-
-        let startedMarker = tempDir.appending(path: "started")
-        let sleepMode = tempDir.appending(path: "sleep_mode")
-        let scriptURL = tempDir.appending(path: "jackin", directoryHint: .notDirectory)
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-          echo "jackin 0.1.0 (50a6115a)"
-          exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ] && [ -f "\(sleepMode.path)" ]; then
-          touch "\(startedMarker.path)"
-          exec sleep 30
-        fi
-        echo '{"schema":3,"generated_at":1797041080,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"sleep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}}],"spend_priority":[],"summary":{"total":1,"refreshed":1,"skipped":0,"failed":0,"hubs_failed":0}}'
-        exit 0
-        """
-        try Data(script.utf8).write(to: scriptURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
-
-        let sleepDefaults = isolatedDefaults()
+        let sleepCLI = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 55, label: "sleep@example.invalid"),
+            refreshStdout: Self.overviewJSON(
+                used: 55,
+                label: "sleep@example.invalid",
+                summary: JackinRefreshSummary(total: 1, refreshed: 1, skipped: 0, failed: 0, hubsFailed: 0)
+            )
+        )
         let sleepWorkspace = NotificationCenter()
         let sleepApp = NotificationCenter()
-        let sleepSource = ProcessUsageSource()
+        let sleepSource = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: sleepCLI.environment,
+            now: { clock.now.timeIntervalSince1970 }
+        )
+        let sleepDefaults = isolatedDefaults()
+        let sleepSetup = JackinSettings(defaults: sleepDefaults)
+        try sleepSetup.commitBinaryPath(sleepCLI.binaryURL.path)
+        try sleepSetup.commitConfigDirectory(sleepCLI.configDir.path)
         let sleepContainer = AppContainer(
             source: sleepSource,
             detailsSource: sleepSource,
@@ -430,8 +439,6 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             workspaceNotifications: sleepWorkspace,
             applicationNotifications: sleepApp
         )
-        try sleepContainer.jackin.commitBinaryPath(scriptURL.path)
-        try sleepContainer.jackin.commitConfigDirectory(configDir.path)
 
         await sleepContainer.refreshNow()
         let initialRefreshAt = try XCTUnwrap(sleepContainer.dataStore.lastRefreshAt)
@@ -439,9 +446,12 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         XCTAssertEqual(sleepContainer.dataStore.snapshots[savedAccount.cardID]?.line(label: "Session"),
                        .progress(label: "Session", used: 55, limit: 100, format: .percent))
 
-        FileManager.default.createFile(atPath: sleepMode.path, contents: nil)
+        try sleepCLI.setSleepOnRefresh(true)
         let pendingRefresh = Task { await sleepContainer.refreshNow() }
-        try await waitUntil { FileManager.default.fileExists(atPath: startedMarker.path) && sleepContainer.isRefreshingNow }
+        try await waitUntil {
+            FileManager.default.fileExists(atPath: sleepCLI.refreshStartedMarker.path)
+                && sleepContainer.isRefreshingNow
+        }
 
         await sleepContainer.readUsageNow()
         sleepWorkspace.post(name: NSWorkspace.didWakeNotification, object: nil)
@@ -458,83 +468,133 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
 
     func testConnectionRetriesEveryThirtySecondsOnlyWhenMissingOrFailing() async throws {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
 
-        for initialFailure in [
-            JackinConnectionFailure(kind: .notInstalled, message: "jackin binary not found."),
-            JackinConnectionFailure(kind: .other, message: "temporary outage"),
-        ] {
-            let clock = ManualTimerClock(baseNow)
-            let connection = ControlledConnection(info: nil)
-            let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 30, clock: clock)
-            source.setFailure(initialFailure)
+        let missingClock = ManualTimerClock(baseNow)
+        let missingCLI = try makeCLI(
+            installScript: false,
+            readStdout: Self.overviewJSON(used: 30),
+            refreshStdout: Self.overviewJSON(used: 30)
+        )
+        let missingSource = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: missingCLI.environment,
+            now: { missingClock.now.timeIntervalSince1970 }
+        )
+        let missingContainer = AppContainer(
+            source: missingSource,
+            detailsSource: missingSource,
+            connection: missingSource,
+            defaults: isolatedDefaults(),
+            now: { missingClock.now },
+            sleep: { duration in try await missingClock.sleep(for: duration) }
+        )
+        missingContainer.startRefreshing()
+        try await waitUntil { missingContainer.connectionState == .notInstalled && missingClock.waiterCount == 1 }
 
-            let container = AppContainer(
-                source: source,
-                connection: connection,
-                defaults: isolatedDefaults(),
-                now: { clock.now },
-                sleep: { duration in try await clock.sleep(for: duration) }
-            )
-            container.startRefreshing()
-            let expectedState: JackinConnectionState = initialFailure.kind == .notInstalled ? .notInstalled : .failing(message: initialFailure.message)
-            try await waitUntil { container.connectionState == expectedState && clock.waiterCount == 1 }
+        try missingCLI.installBinary()
+        missingClock.advance(by: 29)
+        await Task.yield()
+        XCTAssertEqual(missingContainer.connectionState, .notInstalled)
+        XCTAssertTrue(missingContainer.accounts.isEmpty)
 
-            connection.setInfo(JackinConnectionInfo(version: "0.1.0", schema: 3))
-            source.setFailure(nil)
+        missingClock.advance(by: 1)
+        try await waitUntil { missingContainer.connectionState == .ready && !missingContainer.accounts.isEmpty }
+        let recoveredMissingAccount = try XCTUnwrap(missingContainer.accounts.first)
+        XCTAssertEqual(missingContainer.dataStore.snapshots[recoveredMissingAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 30, limit: 100, format: .percent))
 
-            clock.advance(by: 29)
-            await Task.yield()
-            XCTAssertEqual(container.connectionState, expectedState)
-            XCTAssertTrue(container.accounts.isEmpty)
-
-            clock.advance(by: 1)
-            try await waitUntil { container.connectionState == .ready && container.accounts == [account] }
-            XCTAssertEqual(container.dataStore.snapshots[account.cardID]?.line(label: "Session"),
-                           .progress(label: "Session", used: 30, limit: 100, format: .percent))
+        let failingClock = ManualTimerClock(baseNow)
+        let failingCLI = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 30),
+            refreshStdout: Self.overviewJSON(used: 30)
+        )
+        try failingCLI.setFailure("temporary outage")
+        let failingSource = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: failingCLI.environment,
+            now: { failingClock.now.timeIntervalSince1970 }
+        )
+        let failingContainer = AppContainer(
+            source: failingSource,
+            detailsSource: failingSource,
+            connection: failingSource,
+            defaults: isolatedDefaults(),
+            now: { failingClock.now },
+            sleep: { duration in try await failingClock.sleep(for: duration) }
+        )
+        failingContainer.startRefreshing()
+        try await waitUntil {
+            failingContainer.connectionState == .failing(message: "temporary outage") && failingClock.waiterCount == 1
         }
 
-        for nonRetryingFailure in [
-            JackinConnectionFailure(kind: .schemaMismatch(found: 2, expected: 3), message: "Update jackin"),
-        ] {
-            let clock = ManualTimerClock(baseNow)
-            let connection = ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3))
-            let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 10, clock: clock)
-            source.setFailure(nonRetryingFailure)
+        try failingCLI.clearFailure()
+        failingClock.advance(by: 29)
+        await Task.yield()
+        XCTAssertEqual(failingContainer.connectionState, .failing(message: "temporary outage"))
+        XCTAssertTrue(failingContainer.accounts.isEmpty)
 
-            let container = AppContainer(
-                source: source,
-                connection: connection,
-                defaults: isolatedDefaults(),
-                now: { clock.now },
-                sleep: { duration in try await clock.sleep(for: duration) }
-            )
-            container.startRefreshing()
-            try await waitUntil {
-                container.connectionState == .schemaMismatch(found: 2, expected: 3) && clock.waiterCount == 1
-            }
+        failingClock.advance(by: 1)
+        try await waitUntil { failingContainer.connectionState == .ready && !failingContainer.accounts.isEmpty }
+        let recoveredFailingAccount = try XCTUnwrap(failingContainer.accounts.first)
+        XCTAssertEqual(failingContainer.dataStore.snapshots[recoveredFailingAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 30, limit: 100, format: .percent))
 
-            source.setFailure(nil)
-            clock.advance(by: 30)
-            await Task.yield()
-            try await Task.sleep(for: .milliseconds(20))
-            XCTAssertEqual(container.connectionState, .schemaMismatch(found: 2, expected: 3))
+        let mismatchClock = ManualTimerClock(baseNow)
+        let mismatchPayload = #"{"schema":2,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
+        let mismatchCLI = try makeCLI(
+            installScript: true,
+            readStdout: mismatchPayload,
+            refreshStdout: mismatchPayload
+        )
+        let mismatchSource = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: mismatchCLI.environment,
+            now: { mismatchClock.now.timeIntervalSince1970 }
+        )
+        let mismatchContainer = AppContainer(
+            source: mismatchSource,
+            detailsSource: mismatchSource,
+            connection: mismatchSource,
+            defaults: isolatedDefaults(),
+            now: { mismatchClock.now },
+            sleep: { duration in try await mismatchClock.sleep(for: duration) }
+        )
+        mismatchContainer.startRefreshing()
+        try await waitUntil {
+            mismatchContainer.connectionState == .schemaMismatch(found: 2, expected: 3) && mismatchClock.waiterCount == 1
         }
+        try mismatchCLI.writeReadStdout(Self.overviewJSON(used: 10))
+        try mismatchCLI.writeRefreshStdout(Self.overviewJSON(used: 10))
+        mismatchClock.advance(by: 30)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(mismatchContainer.connectionState, .schemaMismatch(found: 2, expected: 3))
 
         let noUsageClock = ManualTimerClock(baseNow)
-        let noUsageSource = ControlledUsageSource(account: account, descriptors: [], initialUsed: 0, clock: noUsageClock)
-        noUsageSource.setNoUsageYet(true)
+        let noUsagePayload = Self.noUsageJSON()
+        let noUsageCLI = try makeCLI(
+            installScript: true,
+            readStdout: noUsagePayload,
+            refreshStdout: noUsagePayload
+        )
+        let noUsageSource = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: noUsageCLI.environment,
+            now: { noUsageClock.now.timeIntervalSince1970 }
+        )
         let noUsageContainer = AppContainer(
             source: noUsageSource,
-            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            detailsSource: noUsageSource,
+            connection: noUsageSource,
             defaults: isolatedDefaults(),
             now: { noUsageClock.now },
             sleep: { duration in try await noUsageClock.sleep(for: duration) }
         )
         noUsageContainer.startRefreshing()
         try await waitUntil { noUsageContainer.connectionState == .noUsageYet && noUsageClock.waiterCount == 1 }
-        noUsageSource.setNoUsageYet(false)
+        try noUsageCLI.writeReadStdout(Self.overviewJSON(used: 10))
+        try noUsageCLI.writeRefreshStdout(Self.overviewJSON(used: 10))
         noUsageClock.advance(by: 30)
         await Task.yield()
         try await Task.sleep(for: .milliseconds(20))
@@ -546,14 +606,25 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         let defaults = isolatedDefaults()
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 20, clock: clock)
-        source.setSummary(JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 0))
+        let upToDateSummary = JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 0)
+        let cli = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 20),
+            refreshStdout: Self.overviewJSON(used: 20, summary: upToDateSummary)
+        )
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: cli.environment,
+            now: { clock.now.timeIntervalSince1970 }
+        )
 
+        let setup = JackinSettings(defaults: defaults)
+        try setup.commitBinaryPath(cli.binaryURL.path)
+        try setup.commitConfigDirectory(cli.configDir.path)
         let container = AppContainer(
             source: source,
-            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            detailsSource: source,
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
@@ -576,13 +647,13 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         ]
         for summary in nonUpToDateCases {
             container.popover.upToDateNotice.clear()
-            source.setSummary(summary)
+            try cli.writeRefreshStdout(Self.overviewJSON(used: 20, summary: summary))
             await container.refreshNow()
             XCTAssertNil(container.popover.upToDateNotice.id)
         }
 
         container.popover.upToDateNotice.clear()
-        source.setSummary(JackinRefreshSummary(total: 2, refreshed: 0, skipped: 2, failed: 0, hubsFailed: 0))
+        try cli.writeRefreshStdout(Self.overviewJSON(used: 20, summary: upToDateSummary))
         container.startRefreshing()
         try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
         XCTAssertNil(container.popover.upToDateNotice.id)
@@ -595,73 +666,139 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
     func testMergeSnapshotsClearsStaleFailureWhenSnapshotUnchangedAndRefreshNowReschedulesRetry() async throws {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 30, clock: clock)
-        source.setFixedTimestamp(baseNow)
-        let connection = ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3))
+        let payload = Self.overviewJSON(used: 30, fetchedAt: 1_800_000_000)
+        let cli = try makeCLI(installScript: true, readStdout: payload, refreshStdout: payload)
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: cli.environment,
+            now: { clock.now.timeIntervalSince1970 }
+        )
 
+        let mergeDefaults = isolatedDefaults()
+        let mergeSetup = JackinSettings(defaults: mergeDefaults)
+        try mergeSetup.commitBinaryPath(cli.binaryURL.path)
+        try mergeSetup.commitConfigDirectory(cli.configDir.path)
         let container = AppContainer(
             source: source,
-            connection: connection,
-            defaults: isolatedDefaults(),
+            detailsSource: source,
+            connection: source,
+            defaults: mergeDefaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
         try await waitUntil { container.connectionState == .ready && clock.waiterCount == 1 }
+        let account = try XCTUnwrap(container.accounts.first)
         let cachedSnap = try XCTUnwrap(container.dataStore.snapshots[account.cardID])
 
-        source.setFailure(JackinConnectionFailure(kind: .other, message: "transient error"))
+        try cli.setFailure("transient error")
         await container.refreshNow()
         try await waitUntil { clock.waiterCount == 1 }
         XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
-        XCTAssertNotNil(container.dataStore.concealed.health(for: account.cardID))
+        if case .failed(let message, _, _) = container.dataStore.concealed.health(for: account.cardID)?.outcome {
+            XCTAssertEqual(message, "transient error")
+        } else {
+            XCTFail("Expected failed outcome after refreshNow error")
+        }
 
+        clock.advance(by: 6)
         await container.readUsageNow()
         try await waitUntil { clock.waiterCount == 1 }
         XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
-        XCTAssertNotNil(container.dataStore.concealed.health(for: account.cardID))
+        if case .failed(let message, _, _) = container.dataStore.concealed.health(for: account.cardID)?.outcome {
+            XCTAssertEqual(message, "transient error")
+        } else {
+            XCTFail("Expected failed outcome to remain after failing readUsageNow")
+        }
 
-        source.setFailure(nil)
+        try cli.clearFailure()
         clock.advance(by: 29)
         await Task.yield()
         XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
 
         clock.advance(by: 1)
-        try await waitUntil { container.connectionState == .ready && container.dataStore.concealed.health(for: account.cardID) == nil }
+        try await waitUntil {
+            container.connectionState == .ready
+                && container.dataStore.concealed.health(for: account.cardID)?.outcome == .ok
+        }
         XCTAssertEqual(container.dataStore.snapshots[account.cardID], cachedSnap)
-        XCTAssertNil(container.dataStore.concealed.health(for: account.cardID))
+        XCTAssertEqual(container.dataStore.concealed.health(for: account.cardID)?.outcome, .ok)
     }
 
     func testReadUsageNowDuringInitialSchedulerReadDoesNotCancelInitialRefresh() async throws {
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 12, clock: clock)
-        source.pauseFirstRead()
+        let cli = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 12),
+            refreshStdout: Self.overviewJSON(used: 12)
+        )
+        try cli.setPauseNextRead(true)
+        let source = ProcessUsageSource(
+            systemDirectories: [],
+            baseEnvironment: cli.environment,
+            now: { clock.now.timeIntervalSince1970 }
+        )
 
+        let defaults = isolatedDefaults()
+        let setup = JackinSettings(defaults: defaults)
+        try setup.commitBinaryPath(cli.binaryURL.path)
+        try setup.commitConfigDirectory(cli.configDir.path)
         let container = AppContainer(
             source: source,
-            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
-            defaults: isolatedDefaults(),
+            detailsSource: source,
+            connection: source,
+            defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
-        try await waitUntil { source.isFirstReadPaused }
+        try await waitUntil { FileManager.default.fileExists(atPath: cli.readPausedMarker.path) }
 
         let readTask = Task { await container.readUsageNow() }
         await Task.yield()
-        source.resumeFirstRead()
+        try cli.resumeRead()
 
         await readTask.value
         try await waitUntil {
-            source.forceRefreshCount >= 1
+            cli.refreshInvocationCount() >= 1
                 && container.dataStore.lastRefreshAt == baseNow
                 && clock.waiterCount == 1
         }
+    }
+
+    func testSchedulerReleasesContainerWhileSleeping() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let cli = try makeCLI(
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 15),
+            refreshStdout: Self.overviewJSON(used: 15)
+        )
+        weak var weakContainer: AppContainer?
+        do {
+            let source = ProcessUsageSource(
+                systemDirectories: [],
+                baseEnvironment: cli.environment,
+                now: { clock.now.timeIntervalSince1970 }
+            )
+            let releaseDefaults = isolatedDefaults()
+            let releaseSetup = JackinSettings(defaults: releaseDefaults)
+            try releaseSetup.commitBinaryPath(cli.binaryURL.path)
+            try releaseSetup.commitConfigDirectory(cli.configDir.path)
+            let container = AppContainer(
+                source: source,
+                detailsSource: source,
+                connection: source,
+                defaults: releaseDefaults,
+                now: { clock.now },
+                sleep: { duration in try await clock.sleep(for: duration) }
+            )
+            weakContainer = container
+            container.startRefreshing()
+            try await waitUntil { container.connectionState == .ready && clock.waiterCount == 1 }
+        }
+        try await waitUntil { weakContainer == nil && clock.waiterCount == 0 }
     }
 
     private func renderedLines<V: View>(of view: V) throws -> [String] {
@@ -687,10 +824,49 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
 
     private func accessibilityTexts(in view: NSView) -> [String] {
         accessibilityNodes(in: view).compactMap { node in
-            node.value(forKey: "accessibilityValue") as? String
-                ?? node.value(forKey: "accessibilityLabel") as? String
-                ?? node.value(forKey: "accessibilityTitle") as? String
+            accessibilityAttribute("accessibilityValue", on: node)
+                ?? accessibilityAttribute("accessibilityLabel", on: node)
+                ?? accessibilityAttribute("accessibilityTitle", on: node)
         }
+    }
+
+    private func accessibilityAttribute(_ key: String, on node: NSObject) -> String? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key) as? String
+    }
+
+    private func makeCLI(
+        installScript: Bool = false,
+        readStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#,
+        refreshStdout: String = #"{"schema":3,"generated_at":1800000000,"accounts":[],"spend_priority":[]}"#
+    ) throws -> RegressionExternalCLI {
+        let cli = try RegressionExternalCLI()
+        addTeardownBlock { try? FileManager.default.removeItem(at: cli.rootDir) }
+        try cli.writeReadStdout(readStdout)
+        try cli.writeRefreshStdout(refreshStdout)
+        if installScript {
+            try cli.installBinary()
+        }
+        return cli
+    }
+
+    private static func overviewJSON(
+        used: Double,
+        label: String = "primary@example.invalid",
+        fetchedAt: Int = 1_800_000_000,
+        summary: JackinRefreshSummary? = nil
+    ) -> String {
+        let summaryClause: String
+        if let summary {
+            summaryClause = #","summary":{"total":\#(summary.total),"refreshed":\#(summary.refreshed),"skipped":\#(summary.skipped),"failed":\#(summary.failed),"hubs_failed":\#(summary.hubsFailed)}"#
+        } else {
+            summaryClause = ""
+        }
+        return #"{"schema":3,"generated_at":\#(fetchedAt),"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"\#(label)"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\#(fetchedAt),"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":\#(Int(used)),"limit":100}}}}],"spend_priority":[]\#(summaryClause)}"#
+    }
+
+    private static func noUsageJSON(label: String = "primary@example.invalid") -> String {
+        #"{"schema":3,"generated_at":1800000000,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"\#(label)"},"acquisition":"polled_api","freshness":"stale","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}"#
     }
 }
 
@@ -769,163 +945,137 @@ private final class ManualTimerClock: @unchecked Sendable {
     }
 }
 
-private final class ControlledConnection: JackinConnectionProviding, @unchecked Sendable {
-    private let infoLock: OSAllocatedUnfairLock<JackinConnectionInfo?>
+private struct RegressionExternalCLI {
+    let rootDir: URL
+    let homeDir: URL
+    let configDir: URL
+    let cacheDir: URL
+    let stateDir: URL
+    let binaryURL: URL
+    let refreshLogURL: URL
+    let refreshStartedMarker: URL
+    let sleepModeMarker: URL
+    let pauseNextReadMarker: URL
+    let readPausedMarker: URL
+    let failureFileURL: URL
 
-    init(info: JackinConnectionInfo?) {
-        self.infoLock = OSAllocatedUnfairLock(initialState: info)
+    init() throws {
+        rootDir = FileManager.default.temporaryDirectory.appending(path: "jackin-regression-\(UUID().uuidString)", directoryHint: .isDirectory)
+        homeDir = rootDir.appending(path: "home", directoryHint: .isDirectory)
+        configDir = rootDir.appending(path: "config", directoryHint: .isDirectory)
+        cacheDir = rootDir.appending(path: "cache", directoryHint: .isDirectory)
+        stateDir = rootDir.appending(path: "state", directoryHint: .isDirectory)
+        let localBin = homeDir.appending(path: ".local/bin", directoryHint: .isDirectory)
+        binaryURL = localBin.appending(path: "jackin", directoryHint: .notDirectory)
+        refreshLogURL = stateDir.appending(path: "refresh.log", directoryHint: .notDirectory)
+        refreshStartedMarker = stateDir.appending(path: "refresh_started", directoryHint: .notDirectory)
+        sleepModeMarker = stateDir.appending(path: "sleep_mode", directoryHint: .notDirectory)
+        pauseNextReadMarker = stateDir.appending(path: "pause_next_read", directoryHint: .notDirectory)
+        readPausedMarker = stateDir.appending(path: "read_paused", directoryHint: .notDirectory)
+        failureFileURL = stateDir.appending(path: "failure.txt", directoryHint: .notDirectory)
+
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: homeDir.appending(path: ".local", directoryHint: .isDirectory), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
     }
 
-    func setInfo(_ info: JackinConnectionInfo?) {
-        infoLock.withLock { $0 = info }
+    var environment: [String: String] {
+        [
+            "HOME": homeDir.path,
+            "PATH": "/usr/bin:/bin",
+            "SHELL": "/nonexistent",
+            "XDG_CONFIG_HOME": configDir.path,
+            "XDG_CACHE_HOME": cacheDir.path,
+        ]
     }
 
-    func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? {
-        infoLock.withLock { $0 }
+    func writeReadStdout(_ json: String) throws {
+        try Data(json.utf8).write(to: stateDir.appending(path: "read.stdout"))
     }
 
-    func test(_ connection: ValidatedJackinConnection) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
-        guard let info = infoLock.withLock({ $0 }) else {
-            return .failure(JackinConnectionFailure(kind: .notInstalled, message: "jackin not found"))
-        }
-        return .success(info)
-    }
-}
-
-private final class ControlledUsageSource: UsageSource, @unchecked Sendable {
-    private struct State {
-        var readUsed: Double
-        var activeUsed: Double
-        var failure: JackinConnectionFailure?
-        var summary: JackinRefreshSummary?
-        var noUsageYet = false
-        var hasSucceeded = false
-        var fixedTimestamp: Date?
-        var shouldPauseFirstRead = false
-        var firstReadWaiter: CheckedContinuation<Void, Never>?
-        var forceRefreshCount = 0
-        var latest: [String: ProviderSnapshot] = [:]
+    func writeRefreshStdout(_ json: String) throws {
+        try Data(json.utf8).write(to: stateDir.appending(path: "refresh.stdout"))
     }
 
-    private let account: Account
-    private let descriptors: [WidgetDescriptor]
-    private let clock: ManualTimerClock
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(account: Account, descriptors: [WidgetDescriptor], initialUsed: Double, clock: ManualTimerClock) {
-        self.account = account
-        self.descriptors = descriptors
-        self.clock = clock
-        self.state = OSAllocatedUnfairLock(initialState: State(readUsed: initialUsed, activeUsed: initialUsed))
+    func setFailure(_ message: String) throws {
+        try Data(message.utf8).write(to: failureFileURL)
     }
 
-    func setSnapshotUsed(_ readUsed: Double, activeOnlyUsed: Double? = nil) {
-        state.withLock {
-            $0.readUsed = readUsed
-            $0.activeUsed = activeOnlyUsed ?? readUsed
-        }
-    }
-
-    func setFailure(_ failure: JackinConnectionFailure?) {
-        state.withLock { $0.failure = failure }
-    }
-
-    func setSummary(_ summary: JackinRefreshSummary?) {
-        state.withLock { $0.summary = summary }
-    }
-
-    func setNoUsageYet(_ value: Bool) {
-        state.withLock { $0.noUsageYet = value }
-    }
-
-    func setFixedTimestamp(_ timestamp: Date?) {
-        state.withLock { $0.fixedTimestamp = timestamp }
-    }
-
-    func pauseFirstRead() {
-        state.withLock { $0.shouldPauseFirstRead = true }
-    }
-
-    var isFirstReadPaused: Bool {
-        state.withLock { $0.firstReadWaiter != nil }
-    }
-
-    var forceRefreshCount: Int {
-        state.withLock { $0.forceRefreshCount }
-    }
-
-    func resumeFirstRead() {
-        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
-            let current = s.firstReadWaiter
-            s.firstReadWaiter = nil
-            return current
-        }
-        waiter?.resume()
-    }
-
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
-        let shouldPause = !force && state.withLock { s -> Bool in
-            guard s.shouldPauseFirstRead else { return false }
-            s.shouldPauseFirstRead = false
-            return true
-        }
-        if shouldPause {
-            await withCheckedContinuation { continuation in
-                state.withLock { $0.firstReadWaiter = continuation }
-            }
-        }
-        return state.withLock { s in
-            if force {
-                s.forceRefreshCount += 1
-            }
-            if let failure = s.failure {
-                return UsageSourceRefresh(hasAccounts: s.hasSucceeded, hasUsage: s.hasSucceeded && !s.noUsageYet, summary: nil, failure: failure)
-            }
-            s.hasSucceeded = true
-            let timestamp = s.fixedTimestamp ?? clock.now
-            if s.noUsageYet {
-                s.latest = [account.cardID: ProviderSnapshot(provider: account.provider, plan: nil, lines: [], refreshedAt: timestamp)]
-                return UsageSourceRefresh(hasAccounts: true, hasUsage: false, summary: force ? s.summary : nil, failure: nil)
-            }
-            let used = force ? s.activeUsed : s.readUsed
-            let snap = ProviderSnapshot(
-                provider: account.provider,
-                plan: "Ultra",
-                lines: [.percent("Session", used)],
-                refreshedAt: timestamp
-            )
-            s.latest = [account.cardID: snap]
-            return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: force ? s.summary : nil, failure: nil)
+    func clearFailure() throws {
+        if FileManager.default.fileExists(atPath: failureFileURL.path) {
+            try FileManager.default.removeItem(at: failureFileURL)
         }
     }
 
-    func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
-        state.withLock { s in
-            s.hasSucceeded ? s.latest : nil
+    func setSleepOnRefresh(_ enabled: Bool) throws {
+        if enabled {
+            FileManager.default.createFile(atPath: sleepModeMarker.path, contents: nil)
+        } else if FileManager.default.fileExists(atPath: sleepModeMarker.path) {
+            try FileManager.default.removeItem(at: sleepModeMarker)
         }
     }
 
-    func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
-        state.withLock { s in
-            (s.hasSucceeded || s.failure == nil) ? [account] : []
+    func setPauseNextRead(_ enabled: Bool) throws {
+        if enabled {
+            FileManager.default.createFile(atPath: pauseNextReadMarker.path, contents: nil)
+        } else if FileManager.default.fileExists(atPath: pauseNextReadMarker.path) {
+            try FileManager.default.removeItem(at: pauseNextReadMarker)
         }
     }
 
-    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
-        state.withLock { s in
-            ((s.hasSucceeded || s.failure == nil) && !s.noUsageYet) ? descriptors : []
+    func resumeRead() throws {
+        if FileManager.default.fileExists(atPath: readPausedMarker.path) {
+            try FileManager.default.removeItem(at: readPausedMarker)
         }
     }
 
-    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
-        state.withLock { s in
-            if let failure = s.failure {
-                return .failure(RefreshFailure(message: failure.message, logMessage: failure.message))
-            }
-            if let snap = s.latest[account.cardID] {
-                return .success(snap)
-            }
-            return .success(ProviderSnapshot(provider: account.provider, plan: "Ultra", lines: [.percent("Session", s.activeUsed)], refreshedAt: clock.now))
-        }
+    func refreshInvocationCount() -> Int {
+        guard let text = try? String(contentsOf: refreshLogURL, encoding: .utf8) else { return 0 }
+        return text.split(whereSeparator: \.isNewline).count
+    }
+
+    func installBinary() throws {
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "refresh" ] && [ "$3" = "--json" ]; then
+          echo "refresh" >> "\(refreshLogURL.path)"
+          if [ -f "\(sleepModeMarker.path)" ]; then
+            touch "\(refreshStartedMarker.path)"
+            exec sleep 30
+          fi
+          if [ -f "\(failureFileURL.path)" ]; then
+            cat "\(failureFileURL.path)" >&2
+            exit 1
+          fi
+          cat "\(stateDir.appending(path: "refresh.stdout").path)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          if [ -f "\(pauseNextReadMarker.path)" ]; then
+            rm -f "\(pauseNextReadMarker.path)"
+            touch "\(readPausedMarker.path)"
+            while [ -f "\(readPausedMarker.path)" ]; do
+              sleep 0.02
+            done
+          fi
+          if [ -f "\(failureFileURL.path)" ]; then
+            cat "\(failureFileURL.path)" >&2
+            exit 1
+          fi
+          cat "\(stateDir.appending(path: "read.stdout").path)"
+          exit 0
+        fi
+        exit 2
+        """
+        try Data(script.utf8).write(to: binaryURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
     }
 }
