@@ -115,7 +115,7 @@ fn add_accounts(database: &Path, accounts: &[(UsageProvider, &str)]) -> Result<V
     accounts
         .iter()
         .map(|&(provider, identity)| {
-            Ok(db.add_browser_snapshot_account(provider, identity, identity)?)
+            Ok(db.add_browser_snapshot_account(provider, None, identity, identity)?)
         })
         .collect()
 }
@@ -659,7 +659,12 @@ async fn active_refresh_of_a_large_fleet_fits_the_browser_queue_and_deadline() -
     let ids = (0..272)
         .map(|index| {
             let identity = format!("org-account{index}");
-            db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, &identity, &identity)
+            db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                None,
+                &identity,
+                &identity,
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     drop(db);

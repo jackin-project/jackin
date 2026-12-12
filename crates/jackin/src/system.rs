@@ -437,6 +437,117 @@ impl Terminal for SystemTerminal {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemAppLauncher;
+
+mod usage_app_launcher {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+
+    use async_trait::async_trait;
+
+    use crate::app::AppLauncher;
+
+    use super::SystemAppLauncher;
+
+    const USAGE_APP_EXECUTABLE: &str = "JackinUsage";
+
+    fn current_euid() -> String {
+        rustix::process::geteuid().as_raw().to_string()
+    }
+
+    pub(super) fn pgrep_args(euid: &str) -> [&str; 4] {
+        ["-u", euid, "-x", USAGE_APP_EXECUTABLE]
+    }
+
+    pub(super) fn pkill_args(euid: &str) -> [&str; 5] {
+        ["-TERM", "-u", euid, "-x", USAGE_APP_EXECUTABLE]
+    }
+
+    fn run_system_tool(
+        mut command: Command,
+        program: &str,
+        args: &[&OsStr],
+    ) -> Result<Output, String> {
+        let failed = |e: io::Error| format!("cannot run {program}: {e}");
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?
+            .wait_with_output()
+            .map_err(failed)
+    }
+
+    #[async_trait]
+    impl AppLauncher for SystemAppLauncher {
+        async fn open(&self, bundle: &Path) -> Result<(), String> {
+            let bundle = bundle.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let bundle = std::path::absolute(&bundle)
+                    .map_err(|e| format!("cannot resolve {}: {e}", bundle.display()))?;
+                let output = run_system_tool(
+                    Command::new("/usr/bin/open"),
+                    "/usr/bin/open",
+                    &[bundle.as_os_str()],
+                )?;
+                if output.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "cannot open {}: {}",
+                        bundle.display(),
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ))
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+
+        async fn is_running(&self) -> Result<bool, String> {
+            tokio::task::spawn_blocking(|| {
+                let uid = current_euid();
+                let args = pgrep_args(&uid).map(OsStr::new);
+                let output =
+                    run_system_tool(Command::new("/usr/bin/pgrep"), "/usr/bin/pgrep", &args)?;
+                match output.status.code() {
+                    Some(0) => Ok(true),
+                    Some(1) => Ok(false),
+                    _ => Err(format!(
+                        "cannot check running Jackin Usage: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+
+        async fn send_term(&self) -> Result<(), String> {
+            tokio::task::spawn_blocking(|| {
+                let uid = current_euid();
+                let args = pkill_args(&uid).map(OsStr::new);
+                let output =
+                    run_system_tool(Command::new("/usr/bin/pkill"), "/usr/bin/pkill", &args)?;
+                match output.status.code() {
+                    Some(0 | 1) => Ok(()),
+                    _ => Err(format!(
+                        "cannot stop Jackin Usage: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -656,5 +767,17 @@ mod tests {
             signalled_during_the_wait(signal).await;
         }
         a_signal_received_before_the_wait_is_discarded().await;
+    }
+
+    #[test]
+    fn launcher_process_match_restricts_to_effective_user_id() {
+        assert_eq!(
+            usage_app_launcher::pgrep_args("501"),
+            ["-u", "501", "-x", "JackinUsage"]
+        );
+        assert_eq!(
+            usage_app_launcher::pkill_args("501"),
+            ["-TERM", "-u", "501", "-x", "JackinUsage"]
+        );
     }
 }

@@ -23,6 +23,13 @@ fn invisible(c: char) -> bool {
                 )))
 }
 
+pub(crate) fn is_invisible_or_separator(c: char) -> bool {
+    c == ZERO_WIDTH_JOINER
+        || invisible(c)
+        || c.is_whitespace()
+        || matches!(get_general_category(c), GeneralCategory::SpaceSeparator)
+}
+
 fn combining(c: char) -> bool {
     matches!(c, '\u{034f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
         || matches!(

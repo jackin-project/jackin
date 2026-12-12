@@ -94,7 +94,7 @@ Muse                                                                   1 account
     fetched Tue 24 Nov 08:39 · stale
 
 Grok                                                                   1 account
-  default                                            reset · fetched 13h 57m ago
+  no email                                           reset · fetched 13h 57m ago
     SuperGrok Heavy
     Weekly           ╌╌╌╌╌╌╌╌    -       reset 1h 49m ago · 20:47 · was 55%
                      was 55% at fetch · 7d window from Tue 17 Nov 20:47
@@ -103,7 +103,7 @@ Grok                                                                   1 account
     fetched Tue 24 Nov 08:39 · stale
 
 Kimi                                                                   1 account
-  default                                            reset · fetched 13h 57m ago
+  no email                                           reset · fetched 13h 57m ago
     Weekly           █░░░░░░░  <1% used  5d 22h  Mon 21:33
                      >99% left · 7d window from Mon 23 Nov 21:33 · exact 0.04%
     └─ Session       ╌╌╌╌╌╌╌╌    -       reset 10h 3m ago · 12:33 · was 0%
@@ -114,7 +114,7 @@ Kimi                                                                   1 account
     region Global · auth API key
 
 Z.AI                                                                   1 account
-  default                                            stale · fetched 13h 57m ago
+  no email                                           stale · fetched 13h 57m ago
     GLM Coding Max
     Weekly           ░░░░░░░░   0% used   5d 0h  Sun 22:49
                      100% left · 7d window from Sun 22 Nov 22:49
@@ -133,7 +133,7 @@ Z.AI                                                                   1 account
     redeem a reset: jackin usage redeem <id> <n>
 
 MiniMax                                                                1 account
-  default                                            reset · fetched 13h 57m ago
+  no email                                           reset · fetched 13h 57m ago
     General weekly   ███░░░░░  34% used  8h 27m  Wed 07:04
                      66% left · 7d window from Wed 18 Nov 07:04
     └─ General 5h    ╌╌╌╌╌╌╌╌    -       reset 8h 57m ago · 13:39 · was 0%
@@ -144,7 +144,7 @@ MiniMax                                                                1 account
     region Global · auth API key
 
 MiMo                                                                   1 account
-  default                                            stale · fetched 13h 57m ago
+  no email                                           stale · fetched 13h 57m ago
     max
     Token Plan       ███░░░░░  38% used  17d 8h  12 Dec
                      31.5B of 82B credits used · 50.5B left
@@ -203,7 +203,7 @@ OpenCode                                                               1 account
     fetched Tue 24 Nov 08:39 · stale
 
 OpenRouter                                                             1 account
-  default                                            stale · fetched 13h 57m ago
+  no email                                           stale · fetched 13h 57m ago
     Pay-as-you-go
     Free requests    ░░░░░░░░   0% used  8h 23m  Wed 07:00
                      0 of 1,000 requests used · 1,000 left

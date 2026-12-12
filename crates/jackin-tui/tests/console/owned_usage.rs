@@ -103,6 +103,7 @@ pub(super) async fn journey(
     db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         provider,
+        None,
         &label,
         &identity,
         &SecretBytes::new(vec![1]),

@@ -14,6 +14,92 @@ use uuid::Uuid;
 use super::ConnectionError;
 use crate::state::AcquisitionMode;
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Email(String);
+
+impl Email {
+    pub fn parse(value: &str) -> Option<Self> {
+        let trimmed = value.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 320
+            || trimmed.chars().any(jackin_core::is_invisible_or_separator)
+        {
+            return None;
+        }
+        let (user, domain) = trimmed.split_once('@')?;
+        if user.is_empty() || domain.is_empty() || domain.contains('@') {
+            return None;
+        }
+        Some(Self(trimmed.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Email {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for Email {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Email {
+    type Err = ConnectionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or(ConnectionError::InvalidEmail)
+    }
+}
+
+impl<'de> Deserialize<'de> for Email {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| serde::de::Error::custom("invalid account email address"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmailSource {
+    Provider,
+    User,
+}
+
+impl EmailSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::User => "user",
+        }
+    }
+}
+
+impl fmt::Display for EmailSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for EmailSource {
+    type Err = ConnectionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "provider" => Ok(Self::Provider),
+            "user" => Ok(Self::User),
+            _ => Err(ConnectionError::Invalid),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageProvider {
@@ -68,6 +154,18 @@ impl UsageProvider {
             Self::OpenAiPlatform => "openai-platform",
             Self::GoogleCloudBilling => "google-cloud-billing",
         }
+    }
+
+    pub const fn is_provider_email_sourced(self) -> bool {
+        matches!(
+            self,
+            Self::Claude
+                | Self::ChatGpt
+                | Self::Muse
+                | Self::Grok
+                | Self::OpenCode
+                | Self::Antigravity
+        )
     }
 
     pub const fn default_acquisition(self) -> AcquisitionMode {
@@ -199,10 +297,30 @@ pub struct AccountPreferences {
 pub struct ConnectedAccount {
     pub id: Uuid,
     pub provider: UsageProvider,
+    #[serde(default)]
+    pub email: Option<Email>,
+    #[serde(default)]
+    pub email_source: Option<EmailSource>,
     pub label: String,
     pub position: i64,
     pub preferences: AccountPreferences,
     pub acquisition: AcquisitionMode,
+}
+
+impl ConnectedAccount {
+    pub fn display_name(&self) -> String {
+        format_account_display(self.email.as_ref().map(Email::as_str), &self.label)
+    }
+}
+
+pub fn format_account_display(email: Option<&str>, label: &str) -> String {
+    match (email, label.trim()) {
+        (Some(email), "") => email.to_owned(),
+        (Some(email), nickname) if nickname.eq_ignore_ascii_case(email) => email.to_owned(),
+        (Some(email), nickname) => format!("{email} · {nickname}"),
+        (None, "") => "no email".to_owned(),
+        (None, nickname) => format!("no email · {nickname}"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -48,6 +48,11 @@ pub(crate) struct Account {
 pub(crate) struct AccountRef {
     pub(crate) id: Uuid,
     pub(crate) provider: String,
+    #[serde(default)]
+    pub(crate) email: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Option<crate::model::EmailSource>"))]
+    pub(crate) email_source: Option<String>,
     pub(crate) label: String,
 }
 

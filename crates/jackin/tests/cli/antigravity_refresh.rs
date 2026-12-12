@@ -127,6 +127,7 @@ impl Lab {
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             label,
             &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
             &SecretBytes::new(serde_json::to_vec(&json!({
@@ -312,11 +313,11 @@ async fn the_console_board_lists_every_bucket_of_the_account_the_cli_refreshed()
         assert_eq!(
             titles,
             [
-                "Personal · Argon Weekly",
-                "Personal · Claude Session",
-                "Personal · Claude Weekly",
-                "Personal · Session",
-                "Personal · Weekly"
+                "ultra@example.com · Personal · Argon Weekly",
+                "ultra@example.com · Personal · Claude Session",
+                "ultra@example.com · Personal · Claude Weekly",
+                "ultra@example.com · Personal · Session",
+                "ultra@example.com · Personal · Weekly"
             ],
             "{board:?}"
         );
@@ -1091,6 +1092,7 @@ async fn live_refresh_streams_account_results_before_the_summary() -> TestResult
         let missing = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             "Unavailable",
             &CandidateIdentity::OAuth(Some("unavailable@example.com".into())),
             &SecretBytes::new(vec![1]),
@@ -1216,10 +1218,16 @@ async fn run_live_browser_cancel_case() -> Result<(), Failure> {
     let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
     let first = db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "First",
         "org-cancel-first",
     )?;
-    db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, "Second", "org-cancel-second")?;
+    db.add_browser_snapshot_account(
+        UsageProvider::OpenAiPlatform,
+        None,
+        "Second",
+        "org-cancel-second",
+    )?;
     drop(db);
 
     let mut extension = ConnectedExtension::start(&path, world.home().as_path()).await?;
@@ -1278,6 +1286,7 @@ async fn run_short_height_case(rows: u16) -> Result<(), Failure> {
         db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             &format!("Work {idx}"),
             &CandidateIdentity::OAuth(Some(format!("acct{idx}@example.com"))),
             &SecretBytes::new(serde_json::to_vec(&json!({
@@ -1484,6 +1493,7 @@ async fn run_live_browser_case(cols: u16, rows: u16) -> Result<(), Failure> {
     let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
     db.add_browser_snapshot_account(
         UsageProvider::OpenAiPlatform,
+        None,
         "OpenAI",
         "org-connected-refresh",
     )?;
@@ -1548,6 +1558,7 @@ async fn run_shrink_case(labels: &[&str], from_cols: u16, to_cols: u16) -> Resul
             db.add_with_snapshot(
                 &jackin_core::CriticalWrite::begin(),
                 UsageProvider::Antigravity,
+                None,
                 label,
                 &CandidateIdentity::OAuth(Some(format!("shrink{idx}@example.com"))),
                 &SecretBytes::new(serde_json::to_vec(&json!({
@@ -1781,6 +1792,7 @@ async fn a_real_failure_beside_a_skipped_status_line_account_still_fails_the_ref
         db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             "Personal",
             &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
             &SecretBytes::new(vec![1]),
@@ -1871,6 +1883,7 @@ async fn a_missing_credential_failure_names_the_sign_in_command_and_no_retry() -
         let id = db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Antigravity,
+            None,
             "Personal",
             &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
             &SecretBytes::new(vec![1]),
@@ -1880,10 +1893,13 @@ async fn a_missing_credential_failure_names_the_sign_in_command_and_no_retry() -
         let refreshed = cli
             .run(&["usage", "refresh", "--account", &id.to_string()])
             .await?;
+        let normalized = refreshed
+            .stdout
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            refreshed
-                .stdout
-                .contains("the credential is missing; sign in again"),
+            normalized.contains("the credential is missing; sign in again"),
             "{}",
             refreshed.stdout
         );
@@ -1927,6 +1943,7 @@ async fn mixed_refresh_lab(world: &World) -> Result<(Harness, Uuid), Failure> {
     let id = db.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::Antigravity,
+        None,
         "Personal",
         &CandidateIdentity::OAuth(Some("ultra.quota.owner@example.com".into())),
         &SecretBytes::new(vec![1]),
@@ -2219,6 +2236,7 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
         let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
         let id = db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "Platform",
             "org-refresh-skip",
         )?;
@@ -2308,6 +2326,7 @@ async fn refresh_json_emits_rate_limit_hold_as_skipped_not_failed() -> TestResul
         let id = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::OpenRouter,
+            None,
             "Router",
             &CandidateIdentity::ApiKey(
                 match CandidateIdentity::api_key(&Secret::new("sk-rl".into())) {
@@ -2351,11 +2370,13 @@ async fn refresh_compacts_redundant_provider_prefix_in_text_output() -> TestResu
         let mut db = AccountRegistry::with_vault(&path, jackin_testkit::MemoryVault::shared())?;
         db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "OpenAI acct-a",
             "org-compact-refresh",
         )?;
         db.add_browser_snapshot_account(
             UsageProvider::GoogleCloudBilling,
+            None,
             "Google Cloud acct-b",
             "012345-6789AB-CDEF01",
         )?;
@@ -2410,11 +2431,13 @@ async fn manual_refresh_saves_connected_browser_accounts_and_skips_signed_out_ac
         let mut db = AccountRegistry::with_vault(&path, Arc::clone(&cli.usage_vault))?;
         let openai = db.add_browser_snapshot_account(
             UsageProvider::OpenAiPlatform,
+            None,
             "OpenAI",
             "org-connected-refresh",
         )?;
         let gcp = db.add_browser_snapshot_account(
             UsageProvider::GoogleCloudBilling,
+            None,
             "Google Cloud",
             "012345-6789AB-CDEF01",
         )?;

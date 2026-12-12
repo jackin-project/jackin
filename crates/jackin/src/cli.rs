@@ -144,6 +144,8 @@ pub enum UsageCommand {
     Host(JsonArg),
     #[command(about = "Discover local agent profiles and summarize their read-only usage")]
     Local(UsageLocalArgs),
+    #[command(about = "Install, open, check or remove the Jackin Usage macOS app")]
+    App(UsageAppArgs),
     #[command(about = "Print a redacted usage report for sharing")]
     Share,
 
@@ -190,6 +192,52 @@ pub enum UsageCommand {
         #[arg(help = "Reset number from the account inventory, starting at 1")]
         reset: std::num::NonZeroUsize,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct UsageAppArgs {
+    #[command(subcommand)]
+    pub command: Option<UsageAppCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsageAppCommand {
+    #[command(about = "Install the Jackin Usage app bundle and open it")]
+    Install(UsageAppInstallArgs),
+    #[command(about = "Open the installed Jackin Usage app")]
+    Open,
+    #[command(about = "Show the installed Jackin Usage app and whether it matches this jackin")]
+    Status {
+        #[arg(long, help = "Print JSON")]
+        json: bool,
+    },
+    #[command(about = "Remove the installed Jackin Usage app")]
+    Uninstall {
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory that holds the app (default ~/Applications)"
+        )]
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct UsageAppInstallArgs {
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "App bundle directory or a zip with exactly one app bundle"
+    )]
+    pub from: PathBuf,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Directory that receives the app (default ~/Applications)"
+    )]
+    pub dir: Option<PathBuf>,
+    #[arg(long, help = "Stop a running Jackin Usage app before the swap")]
+    pub restart: bool,
 }
 
 #[derive(Debug, Args)]
@@ -301,6 +349,13 @@ pub enum UsageAccountCommand {
         id: uuid::Uuid,
         #[arg(long, help = "Provider cluster for a regional account")]
         region: Option<String>,
+    },
+    #[command(about = "Set the email address of an account without a provider-supplied email")]
+    SetEmail {
+        #[arg(help = "Stable usage account ID")]
+        id: uuid::Uuid,
+        #[arg(help = "Account email address")]
+        email: String,
     },
     #[command(about = "Set the display name of a usage account")]
     Rename {

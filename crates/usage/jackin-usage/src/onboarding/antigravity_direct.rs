@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{Candidate, LoginError, LoginPrompt, open_browser};
-use crate::accounts::CandidateIdentity;
+use crate::accounts::{CandidateIdentity, Email, EmailSource};
 use crate::antigravity_quota::{is_complete, merge, plan_name, project_id};
 use crate::browser::BrowserLogin;
 use crate::grants::{GrantError, Tokens};
@@ -73,6 +73,7 @@ impl Credential {
                 access: Secret::new(stored.access),
                 refresh: stored.refresh.map(Secret::new),
                 expires_at: stored.expires_at.map(Timestamp),
+                email: None,
             },
         })
     }
@@ -136,6 +137,10 @@ impl Credential {
             .ok_or(GrantError::SignInAgain)?;
         self.tokens = exchange_refresh(http, refresh, now).await?;
         self.encode()
+    }
+
+    pub(super) fn access_token(&self) -> &str {
+        self.tokens.access.expose()
     }
 
     pub(super) async fn read(
@@ -469,6 +474,7 @@ async fn token_response(
         access: Secret::new(body.access_token),
         refresh: body.refresh_token.map(Secret::new),
         expires_at: expires,
+        email: None,
     })
 }
 
@@ -532,16 +538,21 @@ pub(super) async fn connect(
             ReadError::Failed(error) => error,
         });
     Ok(Candidate {
-        label: identity.label,
+        email: identity.email.map(|email| (email, EmailSource::Provider)),
+        label: String::new(),
         identity: CandidateIdentity::OAuth(Some(identity.key)),
         material,
         snapshot,
     })
 }
 
+pub(super) async fn identify_email(http: &Http, token: &str) -> Option<Email> {
+    identify(http, token).await.ok().and_then(|id| id.email)
+}
+
 struct Identity {
     key: String,
-    label: String,
+    email: Option<Email>,
 }
 
 async fn identify(http: &Http, token: &str) -> Result<Identity, LoginError> {
@@ -552,13 +563,14 @@ async fn identify(http: &Http, token: &str) -> Result<Identity, LoginError> {
     };
     let reply = http.get_reply(url, Auth::Bearer(token), &[]).await?;
     reply.ensure_success()?;
-    let email = reply
+    let email_raw = reply
         .body
         .get("email")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let email = email_raw.as_deref().and_then(Email::parse);
     let id = reply
         .body
         .get("id")
@@ -567,12 +579,12 @@ async fn identify(http: &Http, token: &str) -> Result<Identity, LoginError> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let key = email
-        .clone()
-        .map(|value| value.to_ascii_lowercase())
+        .as_ref()
+        .map(|value| value.as_str().to_owned())
+        .or_else(|| email_raw.map(|value| value.to_ascii_lowercase()))
         .or(id)
         .ok_or(ProviderError::Decode(
             "Google did not return an account identity",
         ))?;
-    let label = email.unwrap_or_else(|| "Google Account".to_owned());
-    Ok(Identity { key, label })
+    Ok(Identity { key, email })
 }

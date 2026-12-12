@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use crate::label::{display_label, shown};
 use crate::model::{
     Account, AccountDetails, AccountId, AccountUsage, Acquisition, Activity, Amount, Balance,
-    CatalogEntry, CatalogStatus, Consumption, ExtraUsageCap, FailureKind, Freshness, History,
-    KeyType, Number, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading, Recovery,
+    CatalogEntry, CatalogStatus, Consumption, EmailSource, ExtraUsageCap, FailureKind, Freshness,
+    History, KeyType, Number, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading, Recovery,
     RefreshSummary, ResetGrant, Resource, SkipReason, Snapshot, SpendKind, SpendPriority,
     SpendRoute, SpendStep, Status, Totals, UnixSeconds, UrgencyTier, UsageRange,
 };
@@ -81,14 +81,47 @@ fn seconds(value: i64) -> UnixSeconds {
     UnixSeconds::new(value)
 }
 
+fn parse_email(raw: &str) -> Decoded<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 320
+        || trimmed.chars().any(crate::label::is_invisible_or_separator)
+    {
+        return Err(invalid(format!("invalid account email {raw:?}")));
+    }
+    let Some((user, domain)) = trimmed.split_once('@') else {
+        return Err(invalid(format!("invalid account email {raw:?}")));
+    };
+    if user.is_empty() || domain.is_empty() || domain.contains('@') {
+        return Err(invalid(format!("invalid account email {raw:?}")));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
 fn account(wire: wire::Account) -> Decoded<Account> {
+    let email = wire.account.email.as_deref().map(parse_email).transpose()?;
+    let email_source = wire
+        .account
+        .email_source
+        .as_deref()
+        .map(EmailSource::from_wire);
+    if email.is_none() && email_source.is_some() {
+        return Err(invalid("email_source requires email"));
+    }
+    let label = if email.is_some() {
+        shown(&wire.account.label).unwrap_or_default()
+    } else {
+        display_label(&wire.account.label)
+    };
     let usage = wire
         .usage
         .map(|usage| usage_of(usage.plan, usage.resources));
     Ok(Account {
         id: AccountId::new(wire.account.id),
         provider: ProviderId::parse(&wire.account.provider)?,
-        label: display_label(&wire.account.label),
+        email,
+        email_source,
+        label,
         acquisition: Acquisition::from_wire(&wire.acquisition),
         freshness: Freshness::from_wire(&wire.freshness),
         stale: wire.stale,

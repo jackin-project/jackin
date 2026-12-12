@@ -43,7 +43,8 @@ async fn details_reads_all_twelve_saved_accounts_and_filters_by_exact_identity()
         assert_eq!(listed.len(), 12);
         for (shown, account) in listed.iter().zip(&accounts) {
             assert_eq!(shown["account"]["id"], account.id.to_string());
-            assert_eq!(shown["account"]["label"], account.label);
+            assert_eq!(shown["account"]["email"], json!(account.email));
+            assert_eq!(shown["account"]["label"], account.stored_label);
             assert!(shown["usage"]["resources"].is_object());
         }
         let codex = cli
@@ -137,6 +138,7 @@ async fn daily_details_report_exact_amounts_optional_failures_and_no_private_fie
         db.add_with_snapshot(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Mimo,
+            None,
             "Daily",
             &CandidateIdentity::api_key(&jackin_core::Secret::new("test-only".into())),
             &SecretBytes::new(vec![1]),
@@ -145,6 +147,7 @@ async fn daily_details_report_exact_amounts_optional_failures_and_no_private_fie
         let id = db.add(
             &jackin_core::CriticalWrite::begin(),
             UsageProvider::Claude,
+            None,
             "Awaiting usage",
             &CandidateIdentity::OAuth(None),
             &SecretBytes::new(vec![1]),

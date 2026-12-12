@@ -270,7 +270,8 @@ pub(super) async fn connect(
     .await
     .map_err(DeviceLoginError::from)?;
     Ok(Candidate {
-        label: "MiniMax Token Plan".into(),
+        email: None,
+        label: String::new(),
         identity: CandidateIdentity::OAuth(None),
         snapshot: Ok(credential.snapshot(http).await?),
         material: credential.encode()?,

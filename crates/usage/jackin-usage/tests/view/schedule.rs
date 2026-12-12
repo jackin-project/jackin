@@ -228,7 +228,16 @@ fn spend_plan_builds_owner_time_ordered_schedules_and_excludes_non_expiring() {
 
     let ordered: Vec<_> = plans
         .iter()
-        .map(|plan| (plan.rank, plan.account.as_str(), plan.route, plan.urgency))
+        .map(|plan| {
+            (
+                plan.rank,
+                plan.account
+                    .strip_prefix("no email · ")
+                    .unwrap_or(&plan.account),
+                plan.route,
+                plan.urgency,
+            )
+        })
         .collect();
     assert_eq!(
         ordered,
@@ -253,7 +262,7 @@ fn spend_plan_builds_owner_time_ordered_schedules_and_excludes_non_expiring() {
             ),
             (
                 4,
-                "default",
+                "no email",
                 SpendRoute::RunningClient,
                 UrgencyTier::UrgentNow
             ),
@@ -420,7 +429,12 @@ fn find_plan<'a>(
 ) -> super::Result<&'a AccountSpendPlan> {
     plans
         .iter()
-        .find(|plan| plan.account == account_name)
+        .find(|plan| {
+            plan.account
+                .strip_prefix("no email · ")
+                .unwrap_or(&plan.account)
+                == account_name
+        })
         .ok_or_else(|| format!("missing account spend plan: {account_name}").into())
 }
 
@@ -1306,7 +1320,7 @@ fn spend_plan_preserves_distinct_reset_numbers_for_same_expiry_and_multipool() -
     let priority_rows = spend_priority_rows(&view);
     let pair_priority = priority_rows
         .iter()
-        .find(|row| row.account == "same-expiry-pair")
+        .find(|row| row.account == "no email · same-expiry-pair")
         .ok_or("missing same-expiry-pair priority row")?;
     assert!(
         pair_priority
@@ -1962,7 +1976,7 @@ fn spend_plan_bounds_aggregate_expanded_reset_phases() -> super::Result<()> {
     let priority_rows = spend_priority_rows(&view);
     let same_row = priority_rows
         .iter()
-        .find(|row| row.account == "many-grants-same-expiry")
+        .find(|row| row.account == "no email · many-grants-same-expiry")
         .ok_or("missing many-grants-same-expiry priority row")?;
     assert!(
         same_row
@@ -1974,7 +1988,7 @@ fn spend_plan_bounds_aggregate_expanded_reset_phases() -> super::Result<()> {
     );
     let blocker_row = priority_rows
         .iter()
-        .find(|row| row.account == "blocker-after-64-earlier-weekly")
+        .find(|row| row.account == "no email · blocker-after-64-earlier-weekly")
         .ok_or("missing blocker-after-64-earlier-weekly priority row")?;
     assert!(
         blocker_row

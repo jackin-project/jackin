@@ -747,6 +747,7 @@ fn stored(
     registry.add_with_snapshot(
         &jackin_core::CriticalWrite::begin(),
         UsageProvider::OpenRouter,
+        None,
         "Router",
         &CandidateIdentity::api_key(&Secret::new("fixture".into())),
         &jackin_core::SecretBytes::new(b"fixture".to_vec()),

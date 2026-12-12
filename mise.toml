@@ -98,6 +98,35 @@ run = "bun --no-env-file --config=/dev/null ci/secrets-scan.ts scan --local"
 description = "Install the workspace release binary to ~/.local/bin/jackin"
 run = "cargo install --path crates/jackin --root ~/.local --locked --force"
 
+[tasks."app:test"]
+description = "Run macOS Jackin Usage bundle script and Swift tests"
+dir = "apps/jackin-usage-macos"
+run = "bun --no-env-file --config=/dev/null test scripts/bundle-app.test.ts && swift test"
+
+[tasks."app:bundle"]
+description = "Build and ad-hoc sign target/macos/Jackin Usage.app"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts"
+
+[tasks."app:smoke"]
+description = "Build, ad-hoc sign, and smoke-launch target/macos/Jackin Usage.app"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --smoke"
+
+[tasks."app:install"]
+description = "Build and install Jackin Usage.app into ~/Applications"
+run = "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/scripts/bundle-app.ts --install"
+
+[tasks."app:ci"]
+description = "Run macOS Jackin Usage tests, bundle, smoke check, and archive dist/jackin-usage-app.zip"
+run = """
+set -eu
+mise run app:test
+mise run app:bundle
+mise run app:smoke
+rm -f dist/jackin-usage-app.zip
+mkdir -p dist
+/usr/bin/ditto -c -k --keepParent "target/macos/Jackin Usage.app" dist/jackin-usage-app.zip
+"""
+
 [tasks."check:sonar"]
 description = "Verify the Sonar scanner configuration applies the repository properties from the repository root"
 run = """

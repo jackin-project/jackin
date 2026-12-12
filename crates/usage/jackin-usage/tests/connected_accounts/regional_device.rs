@@ -27,6 +27,14 @@ async fn drive(
     let (tx, mut rx) = mpsc::channel(4);
     let cancel = CancellationToken::new();
     let prompts = async {
+        if replace.is_none() {
+            let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await else {
+                return Err("expected email prompt");
+            };
+            reply
+                .send(Secret::new("user@example.com".into()))
+                .map_err(|_| "closed")?;
+        }
         if expect_field {
             let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await else {
                 return Err("expected client id");
@@ -272,8 +280,10 @@ async fn minimax_device_checks_pkce_and_uses_grant_product_and_renewal() -> Resu
         Route::json(200, r#"{"state":"wrong"}"#),
     );
     let input = async {
-        if let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await {
-            let _sent = reply.send(Secret::new("registered-client".into()));
+        for answer in ["minimax@example.com", "registered-client"] {
+            if let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await {
+                let _sent = reply.send(Secret::new(answer.into()));
+            }
         }
     };
     let (result, ()) = tokio::join!(
@@ -330,6 +340,7 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
     let muse_id = reg.add(
         &write,
         UsageProvider::Muse,
+        None,
         "Muse Code Account",
         &CandidateIdentity::OAuth(None),
         &muse_secret,
@@ -354,6 +365,7 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
     let grok_id = reg.add(
         &write,
         UsageProvider::Grok,
+        None,
         "Grok Account",
         &CandidateIdentity::OAuth(None),
         &grok_secret,
@@ -373,6 +385,7 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
     let or_id = reg.add(
         &write,
         UsageProvider::OpenRouter,
+        None,
         "OpenRouter Account",
         &CandidateIdentity::api_key(&or_key),
         &or_secret,
@@ -391,8 +404,22 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
         login.refresh(&row, &CancellationToken::new()).await?;
     }
     let rows: HashMap<Uuid, _> = reg.list()?.into_iter().map(|r| (r.id, r)).collect();
-    assert_eq!(rows[&muse_id].label, "muse@example.com");
-    assert_eq!(rows[&grok_id].label, "grok@example.com");
+    assert_eq!(
+        rows[&muse_id]
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("muse@example.com")
+    );
+    assert_eq!(rows[&muse_id].label, "");
+    assert_eq!(
+        rows[&grok_id]
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("grok@example.com")
+    );
+    assert_eq!(rows[&grok_id].label, "");
     assert_eq!(rows[&or_id].label, "OpenRouter Prod Key");
 
     let conn = rusqlite::Connection::open(&path)?;
