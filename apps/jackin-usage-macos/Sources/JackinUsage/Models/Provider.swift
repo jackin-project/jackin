@@ -6,7 +6,7 @@ import Foundation
 
 extension Account {
     var provider: Provider {
-        Provider(id: cardID, kind: kind, accountLabel: label)
+        Provider(id: cardID, kind: kind, accountLabel: label, customDisplayName: customProviderName)
     }
 }
 
@@ -15,8 +15,9 @@ struct Provider: Identifiable, Hashable {
     let kind: ProviderKind
     var accountLabel: String? = nil
     var badge: String? = nil
+    var customDisplayName: String? = nil
 
-    var displayName: String { kind.displayName }
+    var displayName: String { customDisplayName ?? kind.displayName }
     var icon: String { kind.rawValue }
 
     var accountName: String {

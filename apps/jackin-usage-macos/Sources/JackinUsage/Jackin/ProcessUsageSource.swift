@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnectionProviding {
+    private let runner: JackinProcessRunner
+    private let locator: JackinLocator
+    private let clock = ContinuousClock()
+    private let batchCacheWindow: Duration = .seconds(5)
+
+    private var cachedConnection: ValidatedJackinConnection?
+    private var cachedAt: ContinuousClock.Instant?
+    private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
+    private var inFlight: (connection: ValidatedJackinConnection, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
+
+    init(
+        trust: FileTrust = .current,
+        runner: JackinProcessRunner = JackinProcessRunner()
+    ) {
+        self.runner = runner
+        self.locator = JackinLocator(trust: trust, runner: runner)
+    }
+
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
+        _ = await fetchOverview(using: connection, force: force)
+    }
+
+    func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
+        guard case .success(let mapped) = await currentOverview(using: connection) else { return [] }
+        return mapped.accounts
+    }
+
+    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
+        guard case .success(let mapped) = await currentOverview(using: connection) else { return [] }
+        return mapped.descriptors(for: account)
+    }
+
+    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
+        switch await currentOverview(using: connection) {
+        case .success(let mapped):
+            return mapped.snapshot(for: account)
+        case .failure(let failure):
+            return .failure(RefreshFailure(message: failure.message, logMessage: failure.message))
+        }
+    }
+
+    func spendFirst(using connection: ValidatedJackinConnection) async -> SpendFirst? {
+        guard case .success(let mapped) = await currentOverview(using: connection) else { return nil }
+        return mapped.spendFirst
+    }
+
+    func accountHealth(using connection: ValidatedJackinConnection) async -> [String: AccountHealth]? {
+        guard case .success(let mapped) = await currentOverview(using: connection) else { return nil }
+        return mapped.healthByCardID
+    }
+
+    func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? {
+        switch await locator.locate(using: connection) {
+        case .success(let located):
+            return JackinConnectionInfo(version: located.version, schema: JackinWire.supportedSchema)
+        case .failure:
+            return nil
+        }
+    }
+
+    func test(_ connection: ValidatedJackinConnection) async -> Result<JackinConnectionInfo, JackinConnectionFailure> {
+        let located: LocatedJackin
+        switch await locator.locate(using: connection) {
+        case .success(let found):
+            located = found
+        case .failure(let failure):
+            return .failure(failure)
+        }
+        switch await invokeOverview(located: located) {
+        case .success:
+            return .success(JackinConnectionInfo(version: located.version, schema: JackinWire.supportedSchema))
+        case .failure(let failure):
+            return .failure(failure)
+        }
+    }
+
+    func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput {
+        let located: LocatedJackin
+        switch await locator.locate(using: connection) {
+        case .success(let found):
+            located = found
+        case .failure(let failure):
+            throw failure
+        }
+        let result = try await runner.run(
+            executable: located.executablePath,
+            arguments: ["usage", "details", "--json", "--account", account.uuidString.lowercased()],
+            environment: located.environment,
+            timeout: .seconds(20)
+        )
+        guard result.status == 0 || result.status == 4 else {
+            throw JackinProcessError.nonZeroExit(
+                status: result.status,
+                stderr: String(decoding: result.stderr, as: UTF8.self)
+            )
+        }
+        let decoded = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: result.stdout)
+        try validateSchema(decoded.schema)
+        return try JackinMapper.mapDetails(decoded, for: account)
+    }
+
+    private func currentOverview(
+        using connection: ValidatedJackinConnection
+    ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        await fetchOverview(using: connection, force: false)
+    }
+
+    private func fetchOverview(
+        using connection: ValidatedJackinConnection,
+        force: Bool
+    ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        if !force,
+           cachedConnection == connection,
+           let cachedOutcome,
+           let cachedAt,
+           clock.now - cachedAt < batchCacheWindow {
+            return cachedOutcome
+        }
+        if !force, let inFlight, inFlight.connection == connection {
+            return await inFlight.task.value
+        }
+
+        let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
+            switch await locator.locate(using: connection) {
+            case .success(let located):
+                return await invokeOverview(located: located)
+            case .failure(let failure):
+                return .failure(failure)
+            }
+        }
+        inFlight = (connection, task)
+        let result = await task.value
+        if case .failure(let failure) = result {
+            AppLog.error(.refresh, "jackin usage fetch failed: \(failure.message)")
+        }
+        if inFlight?.connection == connection {
+            inFlight = nil
+        }
+        cachedConnection = connection
+        cachedAt = clock.now
+        cachedOutcome = result
+        return result
+    }
+
+    private func invokeOverview(
+        located: LocatedJackin
+    ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        do {
+            let result = try await runner.run(
+                executable: located.executablePath,
+                arguments: ["usage", "--json"],
+                environment: located.environment,
+                timeout: .seconds(15)
+            )
+            guard result.status == 0 || result.status == 4 else {
+                let err = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let msg = err.isEmpty ? String(localized: "jackin exited with code \(result.status).") : err
+                return .failure(JackinConnectionFailure(message: msg))
+            }
+            let overview = try JSONDecoder().decode(JackinWireOverview.self, from: result.stdout)
+            try validateSchema(overview.schema)
+            return .success(JackinMapper.mapOverview(overview))
+        } catch let failure as JackinConnectionFailure {
+            return .failure(failure)
+        } catch {
+            return .failure(JackinConnectionFailure(message: error.localizedDescription))
+        }
+    }
+
+    private func validateSchema(_ found: UInt32) throws(JackinConnectionFailure) {
+        guard found != JackinWire.supportedSchema else { return }
+        if found > JackinWire.supportedSchema {
+            throw JackinConnectionFailure(
+                message: String(localized: "Update Jackin Usage (jackin schema \(found), app expects \(JackinWire.supportedSchema)).")
+            )
+        }
+        throw JackinConnectionFailure(
+            message: String(localized: "Update jackin (found schema \(found), app expects \(JackinWire.supportedSchema)).")
+        )
+    }
+}

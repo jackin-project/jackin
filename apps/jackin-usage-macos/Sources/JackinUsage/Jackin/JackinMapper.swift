@@ -1,0 +1,556 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+struct JackinMappedOverview: Sendable {
+    let generatedAt: Date
+    let accounts: [Account]
+    let descriptorsByCardID: [String: [WidgetDescriptor]]
+    let snapshotsByCardID: [String: Result<ProviderSnapshot, RefreshFailure>]
+    let healthByCardID: [String: AccountHealth]
+    let spendFirst: SpendFirst
+
+    func descriptors(for account: Account) -> [WidgetDescriptor] {
+        descriptorsByCardID[account.cardID] ?? []
+    }
+
+    func snapshot(for account: Account) -> Result<ProviderSnapshot, RefreshFailure> {
+        snapshotsByCardID[account.cardID] ?? .failure(RefreshFailure("No snapshot available."))
+    }
+}
+
+enum JackinMapper {
+    private static let knownTitles: [(key: String, title: String)] = [
+        ("session", "Session"),
+        ("weekly", "Weekly"),
+        ("monthly", "Monthly"),
+        ("sonnet", "Sonnet"),
+        ("fable", "Fable"),
+        ("spark", "Spark"),
+        ("sparkWeekly", "Spark Weekly"),
+        ("creditLimit", "Credit Limit"),
+        ("general/interval", "General 5h"),
+        ("general/weekly", "General weekly"),
+        ("gemini-5h", "Gemini 5h"),
+        ("gemini-weekly", "Gemini Weekly"),
+        ("gemini-argon-wtu-weekly", "Argon Weekly"),
+        ("3p-5h", "Other 5h"),
+        ("3p-weekly", "Other Weekly"),
+        ("tokenPlan", "Token Plan"),
+        ("freeRequests", "Free Requests"),
+        ("webSearches", "Web Searches"),
+        ("extraUsage", "Extra usage spent"),
+        ("balance", "Balance"),
+        ("keyLimit", "Key Limit"),
+        ("budget", "Budget"),
+        ("credits", "Credits"),
+        ("prepaidCredits", "Prepaid credits"),
+        ("platformCredits", "Platform credits"),
+        ("cloudCredits", "Cloud credits"),
+        ("freeTrial", "Free trial"),
+        ("rateLimitResets", "Rate Limit Resets"),
+    ]
+
+    private static let prepaidPrefix = "prepaidCredits/"
+    private static let startsOnFirstUseKeys: Set<String> = [
+        "claude:session",
+        "antigravity:gemini-5h",
+        "antigravity:3p-5h",
+        "muse:session",
+        "opencode:session",
+    ]
+
+    static func mapOverview(_ overview: JackinWireOverview) -> JackinMappedOverview {
+        let providerNames = Dictionary(
+            overview.providers.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let generatedAt = overview.generatedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
+
+        var accounts: [Account] = []
+        var descriptorsByCardID: [String: [WidgetDescriptor]] = [:]
+        var snapshotsByCardID: [String: Result<ProviderSnapshot, RefreshFailure>] = [:]
+        var healthByCardID: [String: AccountHealth] = [:]
+        var uuidByRawID: [String: UUID] = [:]
+
+        for entry in overview.accounts {
+            let kind = providerKind(entry.account.provider)
+            let id = accountUUID(raw: entry.account.id, provider: entry.account.provider)
+            uuidByRawID[entry.account.id] = id
+            let customName = kind == .other ? (providerNames[entry.account.provider] ?? humanise(entry.account.provider)) : nil
+            let account = Account(
+                id: id,
+                kind: kind,
+                label: accountDisplayLabel(entry.account),
+                customProviderName: customName
+            )
+            accounts.append(account)
+
+            let provider = account.provider
+            let mapped = mapEntry(entry, provider: provider, fallbackTimestamp: generatedAt)
+            descriptorsByCardID[account.cardID] = mapped.descriptors
+            snapshotsByCardID[account.cardID] = mapped.snapshot
+            healthByCardID[account.cardID] = mapped.health
+        }
+
+        let spendRows: [SpendFirstRow] = overview.spendPriority.map { row in
+            let uuid = uuidByRawID[row.accountId]
+                ?? UUID(uuidString: row.accountId)
+                ?? JackinWire.deterministicID(provider: row.provider, id: row.accountId)
+            let steps = (row.steps ?? []).map { step in
+                SpendFirstRow.Step(
+                    spendable: step.spendable,
+                    deadline: step.deadline,
+                    deadlineAt: Date(timeIntervalSince1970: step.deadlineAt),
+                    recommendation: step.recommendation
+                )
+            }
+            return SpendFirstRow(
+                rank: row.rank,
+                parallelCount: row.parallelCount,
+                account: uuid,
+                providerName: row.provider,
+                accountLabel: row.account,
+                spendable: row.spendable,
+                deadline: row.deadline,
+                deadlineAt: Date(timeIntervalSince1970: row.deadlineAt),
+                run: row.run,
+                recommendation: row.recommendation,
+                steps: steps
+            )
+        }
+
+        return JackinMappedOverview(
+            generatedAt: generatedAt,
+            accounts: accounts,
+            descriptorsByCardID: descriptorsByCardID,
+            snapshotsByCardID: snapshotsByCardID,
+            healthByCardID: healthByCardID,
+            spendFirst: SpendFirst(spendRows)
+        )
+    }
+
+    static func mapDetails(_ document: JackinWireDetailsDocument, for targetID: UUID) throws -> JackinDetailsInput {
+        guard let entry = document.accounts.first(where: {
+            targetID == accountUUID(raw: $0.account.id, provider: $0.account.provider)
+        }) else {
+            throw AccountDetailsUnavailable()
+        }
+        let grants = entry.usage?.resets ?? []
+        let resets: [ResetGrantInput] = grants.enumerated().compactMap { index, grant in
+            guard let expires = grant.expiresAt, expires > 0 else { return nil }
+            return ResetGrantInput(
+                number: grant.number ?? (index + 1),
+                kind: grant.kind ?? "reset",
+                expiresAt: Date(timeIntervalSince1970: expires),
+                usable: grant.usable ?? false,
+                remaining: grant.remaining ?? 0,
+                clears: grant.clears ?? [],
+                givesBackWeekly: grant.givesBackWeekly ?? false
+            )
+        }
+        let periodSpend = entry.usage?.periodSpend.map { spend in
+            PeriodSpendInput(
+                today: stringMap(spend.today),
+                thisWeek: stringMap(spend.thisWeek),
+                thisMonth: stringMap(spend.thisMonth)
+            )
+        }
+        return JackinDetailsInput(
+            account: targetID,
+            lines: entry.details ?? [],
+            resets: resets,
+            history: nil,
+            periodSpend: periodSpend
+        )
+    }
+
+    static func providerKind(_ raw: String) -> ProviderKind {
+        switch raw {
+        case "claude": .claude
+        case "codex": .codex
+        case "muse": .muse
+        case "grok": .grok
+        case "kimi": .kimi
+        case "zai": .zai
+        case "minimax": .minimax
+        case "mimo": .mimo
+        case "antigravity": .antigravity
+        case "opencode": .opencode
+        case "openrouter": .openrouter
+        case "openai-platform": .openaiPlatform
+        case "google-cloud-billing": .googleCloudBilling
+        default: .other
+        }
+    }
+
+    private static func accountUUID(raw: String, provider: String) -> UUID {
+        UUID(uuidString: raw) ?? JackinWire.deterministicID(provider: provider, id: raw)
+    }
+
+    private static func accountDisplayLabel(_ account: WireAccountRef) -> String {
+        let email = account.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !email.isEmpty {
+            if !label.isEmpty,
+               label.caseInsensitiveCompare(email) != .orderedSame,
+               label.caseInsensitiveCompare("default") != .orderedSame {
+                return "\(email) · \(label)"
+            }
+            return email
+        }
+        return label
+    }
+
+    private static func mapEntry(
+        _ entry: WireAccountEntry,
+        provider: Provider,
+        fallbackTimestamp: Date
+    ) -> (
+        descriptors: [WidgetDescriptor],
+        snapshot: Result<ProviderSnapshot, RefreshFailure>,
+        health: AccountHealth
+    ) {
+        let sortedResources = (entry.usage?.resources ?? [:]).sorted { lhs, rhs in
+            resourceOrder(lhs.key) < resourceOrder(rhs.key)
+        }
+        let plan = entry.usage?.plan
+        var descriptors: [WidgetDescriptor] = []
+        var lines: [MetricLine] = []
+
+        for (key, resource) in sortedResources {
+            if resource.status == "not_in_plan" { continue }
+            guard let mapped = mapResource(
+                key: key,
+                resource: resource,
+                rawProvider: entry.account.provider,
+                plan: plan,
+                provider: provider
+            ) else { continue }
+            descriptors.append(mapped.descriptor)
+            if let line = mapped.line {
+                lines.append(line)
+            }
+        }
+
+        if let cap = entry.usage?.extraUsageCap {
+            let capTitle = "Pay-as-you-go cap"
+            let currency = cap.unit.flatMap(currencyCode)
+            let formatted: String = if let currency {
+                MetricFormatter.number(cap.limit.value, kind: .dollars, style: .row, currencyCode: currency)
+            } else {
+                MetricFormatter.number(cap.limit.value, kind: .count, style: .row)
+            }
+            let sample = WidgetData(title: capTitle, kind: .dollars, used: 0)
+            descriptors.append(WidgetDescriptor(provider: provider, key: "extraUsageCap", metricLabel: capTitle, sample: sample))
+            lines.append(.badge(label: capTitle, text: formatted))
+        }
+
+        let fetchedAt = entry.fetchedAt.map { Date(timeIntervalSince1970: $0) } ?? fallbackTimestamp
+        let outcome = mapOutcome(entry.outcome)
+        let health = AccountHealth(
+            providerID: provider.id,
+            outcome: outcome,
+            isStale: entry.stale ?? false,
+            acquisition: mapAcquisition(entry.acquisition)
+        )
+
+        if case .failed(let message, _, _) = outcome {
+            return (descriptors, .failure(RefreshFailure(message: message, logMessage: message)), health)
+        }
+
+        let snapshot = ProviderSnapshot(
+            provider: provider,
+            plan: plan,
+            lines: lines,
+            notice: entry.usage?.notice,
+            refreshedAt: fetchedAt
+        )
+        return (descriptors, .success(snapshot), health)
+    }
+
+    private static func mapResource(
+        key: String,
+        resource: WireResource,
+        rawProvider: String,
+        plan: String?,
+        provider: Provider
+    ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
+        let title = resourceTitle(key: key, rawProvider: rawProvider, plan: plan)
+        let startsOnFirstUse = startsOnFirstUseKeys.contains("\(rawProvider):\(key)")
+
+        switch resource.kind {
+        case "consumption", "quota":
+            if resource.status == "unreported" {
+                let sample = WidgetData(title: title, kind: .percent, used: 0, limit: 100, startsOnFirstUse: startsOnFirstUse)
+                return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), nil)
+            }
+            if resource.status == "unlimited" {
+                let sample = WidgetData(title: title, kind: .percent, used: 0)
+                return (
+                    WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample),
+                    .badge(label: title, text: String(localized: "Unlimited"))
+                )
+            }
+            if let meter = meterReading(for: resource, unit: resource.unit) {
+                var sample = WidgetData(
+                    title: title,
+                    kind: meter.format.metricKind,
+                    currencyCode: meter.format.currencyCode,
+                    used: 0,
+                    limit: meter.limit,
+                    periodDurationMs: meter.periodMs,
+                    startsOnFirstUse: startsOnFirstUse
+                )
+                sample.isRolledOver = meter.rolledOver
+                let exportKind: LimitResourceDescriptor.Kind = .consumption
+                let descriptor = WidgetDescriptor(
+                    provider: provider,
+                    key: key,
+                    metricLabel: title,
+                    sample: sample,
+                    limitResource: LimitResourceDescriptor(key, kind: exportKind, unit: resource.unit ?? "percent")
+                )
+                let line: MetricLine = .progress(
+                    label: title,
+                    used: meter.used,
+                    limit: meter.limit,
+                    format: meter.format,
+                    resetsAt: meter.resetsAt,
+                    periodDurationMs: meter.periodMs
+                )
+                return (descriptor, line)
+            }
+            if let available = resource.available?.value ?? resource.used?.value {
+                let word = resource.unit ?? "count"
+                let val = MetricValue(number: available, kind: .count, englishLabel: word)
+                let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
+                let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
+                return (descriptor, .values(label: title, values: [val]))
+            }
+            return nil
+
+        case "balance":
+            return mapBalance(key: key, title: title, resource: resource, provider: provider)
+
+        case "offer":
+            let text = resource.label ?? resource.state ?? "Offer"
+            let sample = WidgetData(title: title, kind: .count, used: 0)
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
+
+        default:
+            let text = resource.label ?? resource.state ?? resource.status ?? resource.kind
+            let sample = WidgetData(title: title, kind: .count, used: 0)
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
+        }
+    }
+
+    private struct MappedMeter {
+        let used: Double
+        let limit: Double
+        let format: ProgressFormat
+        let resetsAt: Date?
+        let periodMs: Int?
+        let rolledOver: Bool
+    }
+
+    private static func meterReading(for resource: WireResource, unit: String?) -> MappedMeter? {
+        let resetsAt: Date? = resource.resetsAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        let periodMs: Int? = resource.windowSeconds.flatMap { $0 > 0 ? Int(($0 * 1000).rounded()) : nil }
+        let rolledOver = resource.rolledOver == true
+
+        let format: ProgressFormat = if let code = unit.flatMap(currencyCode) {
+            .currency(code: code)
+        } else if unit == nil || unit == "percent" {
+            .percent
+        } else {
+            .count(suffix: unit ?? "count")
+        }
+
+        if let boost = resource.boostPermille, boost != 1000, let remaining = resource.remainingPercent {
+            let used = rolledOver ? 0 : max(0, 100 - remaining)
+            return MappedMeter(used: used, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
+        }
+        if let used = resource.used?.value, let limit = resource.limit?.value, used.isFinite, limit.isFinite, limit > 0 {
+            let clamped = resource.status == "exhausted" ? limit : (rolledOver ? 0 : used)
+            return MappedMeter(used: clamped, limit: limit, format: format, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
+        }
+        let pctUsed: Double? = resource.utilization.map { $0 * 100 }
+            ?? resource.remainingPercent.map { 100 - $0 }
+            ?? resource.remainingFraction.map { (1 - $0) * 100 }
+        if let pctUsed, pctUsed.isFinite {
+            let clamped = resource.status == "exhausted" ? 100 : (rolledOver ? 0 : pctUsed)
+            return MappedMeter(used: clamped, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: rolledOver)
+        }
+        if resource.status == "exhausted" {
+            return MappedMeter(used: 100, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
+        }
+        return nil
+    }
+
+    private static func mapBalance(
+        key: String,
+        title: String,
+        resource: WireResource,
+        provider: Provider
+    ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
+        let expiries = (resource.expiresAt ?? []).filter { $0 > 0 }.map { Date(timeIntervalSince1970: $0) }
+        if key == "rateLimitResets" {
+            let count = resource.available?.value ?? 0
+            let sample = WidgetData(title: title, kind: .count, used: 0, showsResetExpiries: true)
+            let descriptor = WidgetDescriptor(
+                provider: provider,
+                key: key,
+                metricLabel: title,
+                sample: sample,
+                limitResource: LimitResourceDescriptor(key, kind: .balance, unit: "resets", source: .value(kind: .count, label: "available"))
+            )
+            let values = [MetricValue(number: count, kind: .count, englishLabel: "available")]
+            return (descriptor, .values(label: title, values: values, expiriesAt: expiries))
+        }
+
+        if let usd = resource.usd?.value {
+            var values: [MetricValue] = [MetricValue(number: usd, kind: .dollars, englishLabel: nil, currencyCode: "USD")]
+            if let available = resource.available?.value {
+                values.append(MetricValue(number: available, kind: .count, englishLabel: resource.unit ?? "credits"))
+            }
+            let sample = WidgetData(title: title, kind: .dollars, currencyCode: "USD", used: 0)
+            let descriptor = WidgetDescriptor(
+                provider: provider,
+                key: key,
+                metricLabel: title,
+                sample: sample,
+                limitResource: LimitResourceDescriptor(key, kind: .balance, unit: "usd", source: .value(kind: .dollars))
+            )
+            return (descriptor, .values(label: title, values: values, expiriesAt: expiries))
+        }
+
+        if let available = resource.available?.value {
+            let exponent = max(0, resource.exponent ?? 0)
+            let divisor = pow(10.0, Double(exponent))
+            let scaled = divisor > 0 ? available / divisor : available
+            if let code = currencyCode(resource.currency ?? resource.unit ?? "") {
+                let sample = WidgetData(title: title, kind: .dollars, currencyCode: code, used: 0)
+                let descriptor = WidgetDescriptor(
+                    provider: provider,
+                    key: key,
+                    metricLabel: title,
+                    sample: sample,
+                    limitResource: LimitResourceDescriptor(key, kind: .balance, unit: code.lowercased(), source: .value(kind: .dollars))
+                )
+                let value = MetricValue(number: scaled, kind: .dollars, englishLabel: nil, currencyCode: code)
+                return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+            }
+            let word = resource.unit ?? "credits"
+            let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
+            let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
+            let value = MetricValue(number: scaled, kind: .count, englishLabel: word)
+            return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+        }
+        return nil
+    }
+
+    private static func resourceTitle(key: String, rawProvider: String, plan: String?) -> String {
+        if rawProvider == "claude",
+           key == "extraUsage",
+           plan?.localizedCaseInsensitiveContains("enterprise") == true {
+            return "Spend"
+        }
+        if key.hasPrefix(prepaidPrefix), key.count > prepaidPrefix.count {
+            return "Prepaid credits (organization)"
+        }
+        if let found = knownTitles.first(where: { $0.key == key }) {
+            return found.title
+        }
+        return humanise(key)
+    }
+
+    private static func resourceOrder(_ key: String) -> (Int, String) {
+        let family = key.hasPrefix(prepaidPrefix) && key.count > prepaidPrefix.count ? "prepaidCredits" : key
+        let rank = knownTitles.firstIndex(where: { $0.key == family }) ?? Int.max
+        return (rank, key)
+    }
+
+    private static func humanise(_ key: String) -> String {
+        var words = ""
+        var previous: Character?
+        for c in key {
+            if c == "/" || c == "-" || c == "_" {
+                if !words.isEmpty, !words.hasSuffix(" ") {
+                    words.append(" ")
+                }
+            } else {
+                if c.isUppercase, let prev = previous, prev.isLowercase || prev.isNumber {
+                    words.append(" ")
+                }
+                words.append(contentsOf: c.lowercased())
+            }
+            previous = c
+        }
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return key }
+        return first.uppercased() + trimmed.dropFirst()
+    }
+
+    private static func currencyCode(_ candidate: String) -> String? {
+        let code = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.count == 3, code.allSatisfy(\.isASCII), code.allSatisfy(\.isLetter) else { return nil }
+        return code.uppercased()
+    }
+
+    private static func mapOutcome(_ outcome: WireOutcome?) -> AccountHealth.Outcome {
+        guard let outcome else { return .ok }
+        let retryAt = outcome.retryAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        switch outcome.state {
+        case "failed":
+            let message = outcome.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failed(
+                message: (message?.isEmpty == false ? message : nil) ?? String(localized: "Refresh failed."),
+                recovery: mapRecovery(outcome.recovery),
+                retryAt: retryAt
+            )
+        case "skipped":
+            return .skipped(mapSkipReason(outcome.reason), retryAt: retryAt)
+        default:
+            return .ok
+        }
+    }
+
+    private static func mapRecovery(_ raw: String?) -> AccountHealth.Recovery {
+        switch raw {
+        case "reconnect": .reconnect
+        case "recapture": .recapture
+        case "wait_for_status_line": .waitForStatusLine
+        case "retry_or_wait": .retryOrWait
+        default: .unknown
+        }
+    }
+
+    private static func mapSkipReason(_ raw: String?) -> AccountHealth.SkipReason {
+        switch raw {
+        case "within_poll_cooldown": .withinPollCooldown
+        case "rate_limit_hold": .rateLimitHold
+        case "push_feed_only": .pushFeedOnly
+        case "browser_not_connected": .browserNotConnected
+        case "browser_sign_in_required": .browserSignInRequired
+        case "browser_on_demand_only": .browserOnDemandOnly
+        default: .unknown
+        }
+    }
+
+    private static func mapAcquisition(_ raw: String?) -> AccountHealth.Acquisition? {
+        switch raw {
+        case "polled_api": .polledApi
+        case "push_status_line": .pushStatusLine
+        case "browser_capture": .browserCapture
+        default: .unknown
+        }
+    }
+
+    private static func stringMap(_ map: [String: WireNumber]?) -> [String: String]? {
+        map?.mapValues { number in
+            number.exact ?? String(number.value)
+        }
+    }
+}
