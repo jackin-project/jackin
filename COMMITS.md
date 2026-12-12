@@ -79,7 +79,7 @@ The `docs` step runs `bun install --frozen-lockfile` and `bun run build` in `doc
 mise exec -- mbx +1.100.1 xtask ci --fast
 ```
 
-To run named steps only, once each in plan order, use `--only` with a comma-delimited list from `fmt clippy nextest deny shear comments layers pins containers errors baseline screen demo-gate reuse docs`. `--only` cannot combine with `--fast` or `--no-docs`. A usage error exits with status 2, and a failed step exits with status 1:
+To run named steps only, once each in plan order, use `--only` with a comma-delimited list from `fmt clippy nextest deny shear comments layers pins containers errors baseline screen demo-gate secret-ignores reuse docs`. `--only` cannot combine with `--fast` or `--no-docs`. A usage error exits with status 2, and a failed step exits with status 1:
 
 ```sh
 mise exec -- mbx +1.100.1 xtask ci --only comments,layers,pins,containers

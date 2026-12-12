@@ -22,3 +22,9 @@ path = "apps/jackin-usage-macos/Sources/JackinUsage/Resources/Localizable.xcstri
 precedence = "closest"
 SPDX-FileCopyrightText = ["2026 Robin Ebers", "2026 Alexey Zhokhov"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ci/gitleaks-default-8.30.1.toml"
+precedence = "closest"
+SPDX-FileCopyrightText = "Copyright (c) 2019 Zachary Rice"
+SPDX-License-Identifier = "MIT"

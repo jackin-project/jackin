@@ -48,14 +48,25 @@ run = "cargo shear --deny-warnings"
 [tasks."check:fixture-recorder"]
 description = "Test the usage fixture recorder and scan every committed usage fixture with its allowlist"
 run = """
-bun test crates/usage/jackin-usage-client/tools
-bun crates/usage/jackin-usage-client/tools/record-fixtures.ts --check
+bun --no-env-file --config=/dev/null test crates/usage/jackin-usage-client/tools
+bun --no-env-file --config=/dev/null crates/usage/jackin-usage-client/tools/record-fixtures.ts --check
 """
 
 [tasks."check:repository-steps"]
-description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, plus the usage fixture recorder checks"
+description = "Run the repository steps that start no external tool: comments, layers, pins, containers, errors, secret-ignores, plus the usage fixture recorder checks; secret-ignores needs the full history and the policy base, which ci/secrets-scan.ts prepares from the fetched default branch and passes as --secrets-base"
 depends = ["check:fixture-recorder"]
-run = "cargo xtask ci --only comments,layers,pins,containers,errors"
+run = """
+base=$(bun --no-env-file --config=/dev/null ci/secrets-scan.ts prepare) || exit 1
+cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores --secrets-base "$base"
+"""
+
+[tasks."check:repository-steps:local"]
+description = "The local form of check:repository-steps: the policy base comes from SECRETS_POLICY_REF or origin/HEAD"
+depends = ["check:fixture-recorder"]
+run = """
+base=$(bun --no-env-file --config=/dev/null ci/secrets-scan.ts prepare --local) || exit 1
+cargo xtask ci --only comments,layers,pins,containers,errors,secret-ignores ${base:+--secrets-base "$base"}
+"""
 
 [tasks."check:zizmor"]
 description = "Audit the GitHub workflows with zizmor"
@@ -69,40 +80,19 @@ run = "mbx +1.100.1 xtask ci --fast"
 description = "Run the repository gates; the docs build joins at P12.1"
 run = "mbx +1.100.1 xtask ci --no-docs"
 
+[tasks."test:ci-scripts"]
+description = "Run the Bun tests of the CI scripts in ci/ (they need git, gitleaks, betterleaks and Kingfisher)"
+run = "bun --no-env-file --config=/dev/null test ci/"
+
 [tasks."check:secrets-scan"]
-description = "Scan the indexed tree in a temporary linked worktree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; a shallow checkout is deepened first because the ignore files key findings by commit id"
-run = """
-status=0
-if [ "$(git rev-parse --is-shallow-repository)" = true ]
-then
-  git fetch --no-tags --unshallow origin "$(git rev-parse HEAD)" || exit 1
-fi
-index_tree=$(git write-tree) || exit 1
-parent=$(mktemp -d) || exit 1
-tree="$parent/worktree"
-cleanup() {
-  result=$?
-  trap - 0 HUP INT TERM
-  git -c core.hooksPath=/dev/null worktree remove --force "$tree" >/dev/null 2>&1 || result=1
-  rmdir "$parent" 2>/dev/null || result=1
-  exit "$result"
-}
-trap cleanup 0
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-git -c core.hooksPath=/dev/null worktree add --detach --no-checkout "$tree" HEAD || exit 1
-git_dir=$(git -C "$tree" rev-parse --absolute-git-dir) || exit 1
-GIT_INDEX_FILE="$git_dir/index" git -C "$tree" -c core.hooksPath=/dev/null read-tree "$index_tree" || exit 1
-GIT_INDEX_FILE="$git_dir/index" git -C "$tree" -c core.hooksPath=/dev/null checkout-index --all || exit 1
-(cd "$tree" && gitleaks dir . --redact --no-banner) || status=1
-gitleaks git . --redact --no-banner --log-opts=HEAD || status=1
-(cd "$tree" && betterleaks dir . --config .gitleaks.toml --redact --no-banner) || status=1
-betterleaks git . --config .gitleaks.toml --redact --no-banner --log-opts=HEAD || status=1
-(cd "$tree" && kingfisher scan . --git-history none --confidence low --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml) || status=1
-kingfisher scan . --git-history full --branch HEAD --confidence low --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml || status=1
-exit "$status"
-"""
+description = "Scan the indexed tree and the history reachable from HEAD with gitleaks, betterleaks and Kingfisher; the policy files come from the fetched default branch, a shallow checkout is deepened first because the ignore files key findings by commit id"
+depends = ["test:ci-scripts"]
+run = "bun --no-env-file --config=/dev/null ci/secrets-scan.ts scan"
+
+[tasks."check:secrets-scan:local"]
+description = "The local form of check:secrets-scan: the policy files come from the working tree, or from SECRETS_POLICY_REF when it is set"
+depends = ["test:ci-scripts"]
+run = "bun --no-env-file --config=/dev/null ci/secrets-scan.ts scan --local"
 
 [tasks."install:local"]
 description = "Install the workspace release binary to ~/.local/bin/jackin"

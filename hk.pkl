@@ -10,7 +10,7 @@ fail_fast = false
 steps {
   ["mise"] = Builtins.mise
   ["gitleaks"] = (Builtins.gitleaks) {
-    check = "tree=$(mktemp -d) && trap 'rm -rf \"$tree\"' EXIT && git checkout-index --all --prefix=\"$tree/\" && cd \"$tree\" && gitleaks dir --redact --verbose --no-banner ."
+    check = "tree=$(mktemp -d) && trap 'rm -rf \"$tree\"' EXIT && git checkout-index --all --prefix=\"$tree/\" && cd \"$tree\" && gitleaks dir --redact --verbose --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path .gitleaks-dir-ignore ."
   }
   ["cargo_fmt"] {
     glob = List("**/*.rs", "rustfmt.toml")
@@ -24,7 +24,7 @@ steps {
     check_first = false
   }
   ["xtask_repo_gates"] {
-    check = "mise exec -- mbx +1.100.1 xtask ci --only comments,layers,pins,containers,errors"
+    check = "mise exec -- mbx +1.100.1 xtask ci --only comments,layers,pins,containers,errors,secret-ignores"
   }
   ["rumdl"] = (Builtins.rumdl) {
     exclude = List("rewrite/**", "README.md")
@@ -48,20 +48,20 @@ hooks {
     stage = false
     stash = "none"
     steps {
-      ["kingfisher-staged"] { check = "kingfisher scan . --staged --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
+      ["kingfisher-staged"] { check = "kingfisher scan . --staged --no-ignore --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
     }
   }
   ["pre-push"] {
     steps {
-      ["betterleaks-history"] { check = "betterleaks git . --config .gitleaks.toml --redact --log-opts=\"HEAD --not --remotes\"" }
+      ["betterleaks-history"] { check = "betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m HEAD --not --remotes\"" }
       ["xtask-ci"] { check = "mise run ci:fast" }
     }
   }
   ["security-audit"] {
     steps {
-      ["kingfisher-history"] { check = "mise exec --locked -- kingfisher scan . --git-history full --confidence low --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
-      ["betterleaks-history"] { check = "mise exec --locked -- betterleaks git . --config .gitleaks.toml --redact" }
-      ["gitleaks-history"] { check = "mise exec --locked -- gitleaks git . --redact --no-banner" }
+      ["kingfisher-history"] { check = "mise exec --locked -- kingfisher scan . --git-history full --confidence low --no-ignore --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
+      ["betterleaks-history"] { check = "mise exec --locked -- betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m --full-history --all\"" }
+      ["gitleaks-history"] { check = "mise exec --locked -- gitleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --no-banner --log-opts=\"-m --full-history --all\"" }
     }
   }
 }

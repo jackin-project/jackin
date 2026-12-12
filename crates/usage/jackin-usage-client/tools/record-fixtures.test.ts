@@ -341,7 +341,7 @@ test("F3: the required repository-steps check runs bun test and the fixture chec
   const steps = mise.tasks["check:repository-steps"];
   const reached = [steps, ...(steps?.depends ?? []).map((name) => mise.tasks[name])];
   const commands = reached.flatMap((task) => [task?.run ?? []].flat()).join("\n");
-  expect(commands).toContain("bun test");
+  expect(commands).toContain("bun --no-env-file --config=/dev/null test ");
   expect(commands).toContain("record-fixtures.ts --check");
   const velnor = Bun.TOML.parse(await readFile(join(REPO, ".velnor", "rust-ci.toml"), "utf8")) as {
     lint: { task?: string; tools?: string[] }[];

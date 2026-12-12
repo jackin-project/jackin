@@ -71,7 +71,7 @@ fn ci(args: CiArgs) -> ExitCode {
         Ok(repo) => repo,
         Err(code) => return code,
     };
-    match run_ci(&args.steps(), &repo) {
+    match run_ci(&args.steps(), &repo, args.secrets_base.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CiFailure::Violations { step, violations }) => {
             let mut stderr = io::stderr().lock();

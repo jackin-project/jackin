@@ -45,6 +45,10 @@ impl Workspace {
         Ok(workspace)
     }
 
+    pub(crate) fn adopt(dir: TempDir, root: PathBuf) -> Self {
+        Self { dir, root }
+    }
+
     pub(crate) fn write(&self, relative: &str, text: &str) -> TestResult {
         let path = self.root.join(relative);
         if let Some(parent) = path.parent() {

@@ -9,6 +9,7 @@ mod errors;
 mod layers;
 mod pins;
 mod screen;
+mod secret_ignores;
 
 pub use baseline::*;
 pub use comments::*;
@@ -18,6 +19,7 @@ pub use errors::*;
 pub use layers::*;
 pub use pins::*;
 pub use screen::*;
+pub use secret_ignores::*;
 
 use crate::ci::CiStep;
 use crate::repo::Repo;

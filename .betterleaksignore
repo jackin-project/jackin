@@ -2,9 +2,6 @@
 # Each block gives the written reason. Entries are exact finding fingerprints (commit:file:rule:line); the rules are NOT weakened.
 # A possibly real credential is never listed here; those are tracked for rotation by the owner.
 
-# Reason: synthetic model-probe sentinel in research notes, not a credential
-06b087a580ff79b49fba6b80b02747565924b4eb:rewrite/research/t13-t22-models.md:generic-api-key:118
-
 # Reason: generated CI matrix key / task digest / cache key, not a credential
 # 138 finding(s); rules: generic-api-key; files: .github/workflows/ci.yml (138)
 0aa821a088e1bacf3d4d85a4c9faaa67faa85132:.github/workflows/ci.yml:generic-api-key:5334
@@ -146,26 +143,6 @@
 6c389d38eadab93d6d6a4005e01dbdd8c4160221:.github/workflows/ci.yml:generic-api-key:854
 6c389d38eadab93d6d6a4005e01dbdd8c4160221:.github/workflows/ci.yml:generic-api-key:883
 
-# Reason: velnor generated manifest: sha256 digests / action pins, not credentials
-# 17 finding(s); rules: generic-api-key; files: .github/velnor/task-execution-manifest-v1.json (17)
-0d2312f0d1239daa714bef0ef804d383b0c7f27a:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-138733b4e326039741b2190aac1d0590ff14c3a0:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-3d16f8e6b329a1fe10687abd9edd018fa31cd2fe:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-4673a9f98d3f904feabc1e90b6dca60da75f7785:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-508bbe0b12293feeca6af8d16cb9b3916b56e355:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-6132678b1027fd73f026087513dfd9845198c69a:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-8027561e6b022184410fff644ee490cc13014a01:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-87f1f26c1631828a7de1dee96fe1754ad1d07809:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-9c4700800ca886ea9ecec2e015d0610dd59f9a3b:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-9d97b4eb5d6eb429d5ac5e100472d7831abf5dd3:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-9f61129005d388f30aa1edf3419199ea6273f9ea:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-a12e73afd75b944a872e8295d61a15f93f5789a2:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-a2fbdede9945d3153262d791c16f168ada349c16:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-c73fff83f10e879bf3c92a8dc35d94010a9217fc:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-efac05271ca14a6be33d9fc359f655c2fea96f51:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-fa5e527295fcef89db7aae01da7a483825a9cd48:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-fd2d260d5a80ff791970da55a9c750c5bced6a2e:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
-
 # Reason: local-development default / placeholder value
 # 2 finding(s); rules: generic-credential-uri; files: docs/consolidation-20261013/plan/goal-references/tools/test_collector.py (2)
 0e56a9eba608748930af939b668d5e474c4d52ba:docs/consolidation-20261013/plan/goal-references/tools/test_collector.py:generic-credential-uri:43
@@ -186,7 +163,7 @@ ae3b28eed7fc0276fffc8f5c27fd26ba13605945:plans/jackin-build-split/stop-preservat
 ae3b28eed7fc0276fffc8f5c27fd26ba13605945:plans/jackin-build-split/stop-preservation/mbx-24b8-code.tar!mbx-24b8-code/cargo-seed-verify-fixture-24b8-v3.py:generic-credential-uri:34
 
 # Reason: test fixture in a redaction/secret-handling test (fake token, short dummy key body, placeholder URI)
-# 84 finding(s); rules: generic-credential-uri, generic-password, jwt, private-key; files: crates/services/jackin-diagnostics/src/redact/tests/case_01.rs (24), preserved/historical-layout/crates/jackin-diagnostics/src/redact/tests.rs (13), crates/jackin-diagnostics/src/redact/tests.rs (12), crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs (6), crates/services/jackin-isolation/src/materialize/tests/case_01.rs (4), preserved/historical-layout/crates/jackin-diagnostics/src/build_log/tests.rs (3) and 13 more
+# 63 finding(s); rules: private-key (41), generic-credential-uri (12), generic-password (6), jwt (4); files: preserved/historical-layout/crates/jackin-diagnostics/src/redact/tests.rs (13), crates/jackin-diagnostics/src/redact/tests.rs (12), crates/services/jackin-diagnostics/src/redact/tests/case_01.rs (12), crates/jackin-diagnostics/src/build_log/tests.rs (3), crates/jackin-runtime/src/isolation/materialize/tests.rs (3), crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs (3), preserved/historical-layout/crates/jackin-diagnostics/src/build_log/tests.rs (3), preserved/historical-layout/crates/jackin-isolation/src/materialize/tests.rs (3), crates/services/jackin-isolation/src/materialize/tests/case_01.rs (2), crates/jackin-diagnostics/src/observability/config/tests.rs (1), crates/jackin-usage/src/usage/cursor/tests.rs (1), crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs (1), crates/services/jackin-diagnostics/src/redact/tests/case_02.rs (1), crates/services/jackin-isolation/src/materialize/tests/case_03.rs (1), crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs (1), preserved/historical-layout/crates/jackin-diagnostics/src/observability/config/tests.rs (1), preserved/historical-layout/crates/jackin-usage/src/usage/cursor/tests.rs (1), preserved/historical-layout/crates/services/jackin-usage/src/usage/cursor/tests/case_01.rs (1)
 0e56a9eba608748930af939b668d5e474c4d52ba:preserved/historical-layout/crates/jackin-diagnostics/src/build_log/tests.rs:private-key:134
 0e56a9eba608748930af939b668d5e474c4d52ba:preserved/historical-layout/crates/jackin-diagnostics/src/build_log/tests.rs:private-key:147
 0e56a9eba608748930af939b668d5e474c4d52ba:preserved/historical-layout/crates/jackin-diagnostics/src/build_log/tests.rs:private-key:159
@@ -230,27 +207,6 @@ ae3b28eed7fc0276fffc8f5c27fd26ba13605945:plans/jackin-build-split/stop-preservat
 2f4631fd93c224d4328f990ef31397385fb232f9:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:82
 2f4631fd93c224d4328f990ef31397385fb232f9:crates/services/jackin-isolation/src/materialize/tests/case_03.rs:generic-credential-uri:20
 2f4631fd93c224d4328f990ef31397385fb232f9:crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs:jwt:9
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:131
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:144
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:156
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs:generic-credential-uri:184
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:35
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:36
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:106
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:125
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:136
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:244
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:257
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:267
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:358
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:69
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:80
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:97
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-diagnostics/src/redact/tests/case_02.rs:private-key:114
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:112
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:82
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-isolation/src/materialize/tests/case_03.rs:generic-credential-uri:20
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/services/jackin-usage/src/usage/cursor/tests/case_01.rs:jwt:9
 9b6e1d92608fed65579b0ab5bb4b04d2a8dd602b:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:134
 9b6e1d92608fed65579b0ab5bb4b04d2a8dd602b:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:147
 9b6e1d92608fed65579b0ab5bb4b04d2a8dd602b:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:159
@@ -273,10 +229,9 @@ bad43153ba605b53dd4b9d6227ae455f8f903eac:crates/jackin-runtime/src/isolation/mat
 f06d3ee216da93bb848db2402d8b9674306bd37b:crates/jackin-diagnostics/src/observability/config/tests.rs:generic-credential-uri:194
 
 # Reason: documentation/example connection URI with literal USER:PASS placeholders
-# 5 finding(s); rules: generic-credential-uri; files: crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs (2), preserved/historical-layout/crates/jackin-docker/src/shell_runner/tests.rs (1), crates/jackin-docker/src/shell_runner/tests.rs (1), src/docker.rs (1)
+# 4 finding(s); rules: generic-credential-uri; files: crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs (1), crates/jackin-docker/src/shell_runner/tests.rs (1), preserved/historical-layout/crates/jackin-docker/src/shell_runner/tests.rs (1), src/docker.rs (1)
 0e56a9eba608748930af939b668d5e474c4d52ba:preserved/historical-layout/crates/jackin-docker/src/shell_runner/tests.rs:generic-credential-uri:250
 2f4631fd93c224d4328f990ef31397385fb232f9:crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs:generic-credential-uri:248
-32d78964698cdd1d97eb9fcb180e410348e46d70:crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs:generic-credential-uri:248
 bad43153ba605b53dd4b9d6227ae455f8f903eac:crates/jackin-docker/src/shell_runner/tests.rs:generic-credential-uri:158
 c1a9b8c60f49a473a0161f55807dde45c9cd9ac9:src/docker.rs:generic-credential-uri:364
 
@@ -297,196 +252,13 @@ fb64c65df4fe7a87231eda954992d60e6af91a82:src/isolation/materialize.rs:generic-cr
 fb64c65df4fe7a87231eda954992d60e6af91a82:src/isolation/materialize.rs:generic-credential-uri:1184
 fb64c65df4fe7a87231eda954992d60e6af91a82:src/isolation/materialize.rs:generic-credential-uri:1867
 
-# Reason: velnor generated manifest: matrix_key digests (m-<hex>) from commit 2c0f1c2e2 (#1164), merged after the #1165 baseline; not credentials
-# 1 finding(s); rules: generic-api-key; files: .github/velnor/task-execution-manifest-v1.json (1)
-2c0f1c2e28c5bc7a6e1b569826db3a15517d6e9c:.github/velnor/task-execution-manifest-v1.json:generic-api-key:2
+# Reason: fixtures and prose already approved above under their pre-merge commits, re-keyed to the squash-merge commit f683619b5 (the pre-merge commits are not in the main history): the malformed-JSON fixture of the J3 source-check test, the synthetic launch-account names, the fake userinfo URL quoted in the P13.3 reconciliation record, and the quoted plan title in the P9.3 reconciliation note; no credential.
+# 5 finding(s); rules: generic-password (4), generic-credential-uri (1); files: crates/jackin-session/tests/sources/check.rs (1), crates/jackin-tui/tests/launch/account.rs (2), rewrite/reconciliation/P13.3.md (1), rewrite/reconciliation/P9.3.md (1)
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-session/tests/sources/check.rs:generic-password:79
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.rs:generic-password:233
+f683619b5f1607c56b23c400848e8f6a00e09037:crates/jackin-tui/tests/launch/account.rs:generic-password:234
+f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P13.3.md:generic-credential-uri:162
+f683619b5f1607c56b23c400848e8f6a00e09037:rewrite/reconciliation/P9.3.md:generic-password:31
 
-# Reason: collector unit test creates a temporary Git repository with an example.invalid fake remote; checks alias equivalence, report shape, and dirty-work preservation. No external contact.
-# 1 finding; rule: generic-credential-uri; file: docs/consolidation-20261013/plan/goal-references/tools/test_collector.py.
-# Provenance: source commit 8a4d1982ab9776fe840dd3040027ca7b77e6d173; merged PR #1128.
-8a4d1982ab9776fe840dd3040027ca7b77e6d173:docs/consolidation-20261013/plan/goal-references/tools/test_collector.py:generic-credential-uri:43
-
-# Reason: redact_env_args_handles_value_containing_equals passes a synthetic URI with the literal fixture host `host` to the redactor and checks redacted output while retaining equals syntax. Test input only.
-# 2 findings; rule: generic-credential-uri; file: crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs:generic-credential-uri:248
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs:generic-credential-uri:248
-
-# Reason: endpoints_reject_credentials_without_echoing_them uses a synthetic URI with the literal collector host; requires InvalidEndpoint and asserts userinfo is not echoed. Test input only.
-# 2 findings; rule: generic-credential-uri; file: crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs:generic-credential-uri:184
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs:generic-credential-uri:187
-
-# Reason: strip_userinfo_removes_pat_from_https_origin uses a visibly abbreviated placeholder PAT in a URI and asserts userinfo removal. No token validation.
-# 2 findings; rule: generic-credential-uri; file: crates/services/jackin-isolation/src/materialize/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:82
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:82
-
-# Reason: strip_userinfo_handles_authority_only_urls uses a short conventional placeholder password and asserts normalized output excludes userinfo. No network request.
-# 2 findings; rule: generic-credential-uri; file: crates/services/jackin-isolation/src/materialize/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:112
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:112
-
-# Reason: clone_materialization_strips_embedded_credentials_from_host_origin uses a TempDir and FakeRunner canned origin; asserts credential stripping without a live credential-bearing clone.
-# 2 findings; rule: generic-credential-uri; file: crates/services/jackin-isolation/src/materialize/tests/case_03.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-isolation/src/materialize/tests/case_03.rs:generic-credential-uri:20
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-isolation/src/materialize/tests/case_03.rs:generic-credential-uri:20
-
-# Reason: diagnostics and build-log tests use synthetic private-key marker/body text to check nested, mismatched, sequential, multiline, stream, and EOF redaction/suppression. Test inputs only; assertions remain.
-# 40 findings; rule: private-key; files: crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs (6), crates/services/jackin-diagnostics/src/redact/tests/case_01.rs (20), crates/services/jackin-diagnostics/src/redact/tests/case_02.rs (2), crates/jackin-diagnostics/src/build_log/tests.rs (3), crates/jackin-diagnostics/src/redact/tests.rs (9).
-# Provenance: commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40, b72046bbc9314e93cddf4d8252570dc375935f56, c2a80a7dc0618007840533e956b06f4af3458a70, f52557d8ce10c2646d49f12f5de6ff7cbf2a1578, 69b82de1a48cc18add3933e1995028c8aa2722e8, and 08135f1ae010c63cec1bd7ff3a8125036a5c1576; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:131
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:144
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:156
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_02.rs:private-key:114
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:69
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:80
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:97
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:106
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:125
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:136
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:244
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:257
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:267
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:358
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:131
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:144
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:156
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_02.rs:private-key:114
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:69
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:80
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:97
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:106
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:125
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:136
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:244
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:257
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:267
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:358
-f52557d8ce10c2646d49f12f5de6ff7cbf2a1578:crates/jackin-diagnostics/src/redact/tests.rs:private-key:33
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:130
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:143
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/build_log/tests.rs:private-key:155
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:33
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:43
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:62
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:73
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:181
-c2a80a7dc0618007840533e956b06f4af3458a70:crates/jackin-diagnostics/src/redact/tests.rs:private-key:194
-69b82de1a48cc18add3933e1995028c8aa2722e8:crates/jackin-diagnostics/src/redact/tests.rs:private-key:181
-08135f1ae010c63cec1bd7ff3a8125036a5c1576:crates/jackin-diagnostics/src/redact/tests.rs:private-key:137
-
-# Reason: quoted credential-key tests use fixed ordinary words and syntax; redact_text asserts those words are absent and the redaction marker is present. Test inputs only.
-# 4 findings; rule: generic-password; file: crates/services/jackin-diagnostics/src/redact/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:35
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:36
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:35
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:36
-
-# Reason: cursor parser tests use a hand-constructed three-segment synthetic token; assert dummy identifier extraction and malformed-input rejection. Offline parser only; no provider or token validation.
-# 2 findings; rule: jwt; files: crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs, crates/services/jackin-usage/src/usage/cursor/tests/case_01.rs.
-# Provenance: source commits 9e208685c8961f5fa1209d8d97daec7c16b4ad40 and b72046bbc9314e93cddf4d8252570dc375935f56; merged PR #1128.
-9e208685c8961f5fa1209d8d97daec7c16b4ad40:crates/services/jackin-usage-provider-cursor/src/tests/case_01.rs:jwt:9
-b72046bbc9314e93cddf4d8252570dc375935f56:crates/services/jackin-usage/src/usage/cursor/tests/case_01.rs:jwt:9
-
-# Reason: generated Velnor task-report/output namespace digests beside public task IDs; the producer contract derives matrix keys from public task IDs. Not credential or bearer authority.
-# 3 findings; rule: generic-api-key; file: .github/workflows/ci.yml (3).
-# Provenance: workflow regeneration commit 3e1bb814a50e2d6f56692802f6c1e1db9b0dbf84, merged PR #1109; producer v0.1.0 commit c57c700459bbe1549fe7eedcb7d8689585c38986.
-3e1bb814a50e2d6f56692802f6c1e1db9b0dbf84:.github/workflows/ci.yml:generic-api-key:5334
-3e1bb814a50e2d6f56692802f6c1e1db9b0dbf84:.github/workflows/ci.yml:generic-api-key:5421
-3e1bb814a50e2d6f56692802f6c1e1db9b0dbf84:.github/workflows/ci.yml:generic-api-key:5450
-
-# Reason: the restored diagnostics suite contains only the previously reviewed synthetic redaction and credential-rejection fixtures. The config case rejects a credentialed test endpoint without echoing it; the redaction cases assert suppression. The three build-log findings shifted up one line when a comment was removed. No scanner rules or paths are broadly allowed.
-# 17 findings; rules: private-key (14), generic-password (2), generic-credential-uri (1); files: crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs (3), crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs (1), crates/services/jackin-diagnostics/src/redact/tests/case_01.rs (12), crates/services/jackin-diagnostics/src/redact/tests/case_02.rs (1).
-# Provenance: restored test suite commit ec3355a170e68aaeddb6306438e8934f83d1a5eb; same fixture cases are present in the reviewed 2026-10-22 baseline and PR #1128 triage.
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:130
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:143
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/build_log/tests/case_01.rs:private-key:155
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/observability/config/tests/case_01.rs:generic-credential-uri:184
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:69
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:80
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:97
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:106
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:125
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:136
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:244
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:257
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:267
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:private-key:358
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:35
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_01.rs:generic-password:36
-ec3355a170e68aaeddb6306438e8934f83d1a5eb:crates/services/jackin-diagnostics/src/redact/tests/case_02.rs:private-key:114
-# Reason: existing credential-stripping and argument-redaction tests use synthetic fixture inputs; they perform no credential validation or live authenticated operation.
-# 4 findings; rule: generic-credential-uri; files: crates/services/jackin-isolation/src/materialize/tests/case_01.rs (2), crates/services/jackin-isolation/src/materialize/tests/case_03.rs (1), crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs (1).
-# Provenance: source commits e234e5d1fbd6cadaf3cc83597c5fe82d2634ec1c and d84c40a1677e4e190c11f9994492aab893f8ac4b; same fixture scenarios are documented in the reviewed 2026-10-22 baseline.
-e234e5d1fbd6cadaf3cc83597c5fe82d2634ec1c:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:75
-e234e5d1fbd6cadaf3cc83597c5fe82d2634ec1c:crates/services/jackin-isolation/src/materialize/tests/case_01.rs:generic-credential-uri:104
-e234e5d1fbd6cadaf3cc83597c5fe82d2634ec1c:crates/services/jackin-isolation/src/materialize/tests/case_03.rs:generic-credential-uri:18
-d84c40a1677e4e190c11f9994492aab893f8ac4b:crates/adapters/jackin-docker/src/shell_runner/tests/case_01.rs:generic-credential-uri:245
-
-# Reason: test fixture or placeholder, no credential, reviewed 2026-11-03
-# History fingerprints for betterleaks git: the jackin placeholder ID token at its first path, and prose in a deleted reconciliation note
-ddd296b40920dc19887107cca29f9204b4f8ae5e:crates/jackin-session/src/files.rs:jwt:7
-6e96df7af2d32cf9ad22b7e19227a0d1f603a46d:rewrite/reconciliation/P9.3.md:generic-password:31
-
-# Reason: prose, no credential, reviewed 2026-11-04
-# Working-tree fingerprint for betterleaks dir: the match is the quoted plan title in item 1 of the P9.3 reconciliation note ("login (plan 7.3, ...)"), which only names Session::sync_account; the same line is already listed above for betterleaks git at its first commit
-rewrite/reconciliation/P9.3.md:generic-password:31
-
-# Reason: test fixture, no credential, reviewed 2026-11-04
-# The match is the malformed-JSON fixture handed to the test helper that writes a fake Codex login in the J3 source-check test; history fingerprint at its first commit and the working-tree fingerprint
-72437ac56b02c25975b34ae0cb0dd0a7f2755ee2:crates/jackin-session/tests/sources/check.rs:generic-password:79
-crates/jackin-session/tests/sources/check.rs:generic-password:79
-
-# Reason: fake userinfo URLs that the P13.3 C2 test feeds to role add to prove the source is never echoed, and the reconciliation record that quotes them; not credentials
-# 4 finding(s); rules: generic-credential-uri; files: crates/jackin/tests/cli/role_workspace.rs (2), rewrite/reconciliation/P13.3.md (2)
-c8c07a6005841df58db667cda7d8228f1c139715:crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:249
-c8c07a6005841df58db667cda7d8228f1c139715:crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:251
-e33179dba95f4086b3752612f69d360c0d2f8a21:rewrite/reconciliation/P13.3.md:generic-credential-uri:151
-e33179dba95f4086b3752612f69d360c0d2f8a21:rewrite/reconciliation/P13.3.md:generic-credential-uri:162
-
-# Reason: the same fake userinfo URLs of the P13.3 C2 test and its reconciliation record, as directory-scan fingerprints (file:rule:line); not credentials
-# 4 finding(s); rules: generic-credential-uri; files: crates/jackin/tests/cli/role_workspace.rs (2), rewrite/reconciliation/P13.3.md (2)
-crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:293
-crates/jackin/tests/cli/role_workspace.rs:generic-credential-uri:295
-rewrite/reconciliation/P13.3.md:generic-credential-uri:151
-rewrite/reconciliation/P13.3.md:generic-credential-uri:162
-
-# Reason: one historical research output marker in a fenced example command; synthetic response marker, not a credential.
-06b087a580ff79b49fba6b80b02747565924b4eb:rewrite/research/t13-t22-models.md:generic-api-key:118
-
-# Reason: A15 final-review e2e evidence records the synthetic A15_LEAK fixture token (header {"alg":"RS256"}, payload {"sub":"user-a1-access-payload"}, signature segment the base64 of a readable placeholder string) and SHA-256 spec digests; no credential is present.
-# 8 finding(s); rules: jwt (6), generic-api-key (2); files: .audit/a15-final-review-logs/IT4.exclude.access.red.log (1), .audit/a15-final-review-logs/IT4.exclude.id_token.red.log (1), .audit/a15-final-review-prior-results.tsv (4), .audit/a15-final-review-results.tsv (2)
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-logs/IT4.exclude.access.red.log:jwt:28
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-logs/IT4.exclude.id_token.red.log:jwt:28
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-prior-results.tsv:generic-api-key:59
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-prior-results.tsv:generic-api-key:60
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-prior-results.tsv:jwt:42
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-prior-results.tsv:jwt:44
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-results.tsv:jwt:43
-18578a2b8ed24412265368aaa43f7504edb1943e:.audit/a15-final-review-results.tsv:jwt:45
-
-# Reason: launch-account test fixture: the synthetic account names the test registers to prove that an explicit account wins over the default one; no credential.
-# 2 finding(s); rules: generic-password; files: crates/jackin-tui/tests/launch/account.rs (2)
-344472d4a3b78cc24cff00e0a96aac0e52599268:crates/jackin-tui/tests/launch/account.rs:generic-password:233
-344472d4a3b78cc24cff00e0a96aac0e52599268:crates/jackin-tui/tests/launch/account.rs:generic-password:234
-
-# Reason: launch-account test fixture re-indented by a pushed commit of the cancellation work (a7d05033b); the same synthetic account names the 344472d4a entry above covers, no credential. The working tree no longer contains the literal calls, but a pushed commit cannot be rewritten.
-# 2 finding(s); rules: generic-password; files: crates/jackin-tui/tests/launch/account.rs (2)
-a7d05033b5761f543b41501fe2777e89c043ca95:crates/jackin-tui/tests/launch/account.rs:generic-password:238
-a7d05033b5761f543b41501fe2777e89c043ca95:crates/jackin-tui/tests/launch/account.rs:generic-password:239
-
-# Working-tree fingerprints (file:rule:line) for the `betterleaks dir` scan of the indexed tree.
-# Reason: launch-account test fixture: the synthetic account names the test registers to prove that an explicit account wins over the default one; no credential.
-# 2 finding(s); rules: generic-password; files: crates/jackin-tui/tests/launch/account.rs (2)
-crates/jackin-tui/tests/launch/account.rs:generic-password:233
-crates/jackin-tui/tests/launch/account.rs:generic-password:234
-
-# Reason: historical synthetic URI and password fixtures in extension protocol tests.
-470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-credential-uri:28
-470f9c303e13d2eb167c682cc06383f4193f3f07:extensions/jackin-usage/src/protocol.test.ts:generic-password:128
+# Reason: the owner-controlled .gitleaks.toml allowlist regex for /etc/passwd listing lines (a pattern, not a credential), now scanned because the scan no longer inherits the default path allowlist that skipped any path containing gitleaks.toml.
+f683619b5f1607c56b23c400848e8f6a00e09037:.gitleaks.toml:generic-password:54

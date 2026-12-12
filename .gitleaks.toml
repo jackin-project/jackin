@@ -29,11 +29,6 @@ regexes = ['''\.placeholder["']?$''']
 paths = ['''^crates/jackin-core/src/agent\.rs$''']
 
 [[allowlists]]
-description = "e2e world fixture tokens: base64 of readable text as the signature, no key behind them"
-targetRules = ["jwt"]
-paths = ['''^crates/xtask/tests/e2e/scenario/world\.rs$''']
-
-[[allowlists]]
 description = "credential-shaped URLs in session and openshell tests: marker password on a reserved or one-letter test host"
 condition = "AND"
 regexTarget = "match"
