@@ -698,11 +698,12 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         return None;
     }
     let limit = float(&body["extraUsageCap"]["limit"])?;
+    let unit = unit_of(&body["extraUsageCap"]).unwrap_or(Unit::Money(Currency::USD));
     Some(Note::Balance {
         key: "payAsYouGo".to_owned(),
         label: "Extra cap".to_owned(),
         amount: limit,
-        unit: Unit::Money(Currency::USD),
+        unit,
         approx: None,
         expires_at: None,
     })

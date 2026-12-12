@@ -194,6 +194,10 @@ fn wallet_and_cap_readings_get_their_own_labeled_lines() -> Result<()> {
             json!({"plan":"SuperGrok","resources":{},"extraUsageCap":{"unit":"usd","limit":25.0}}),
         ),
         row(
+            UsageProvider::Grok,
+            json!({"plan":"SuperGrok Heavy","resources":{},"extraUsageCap":{"unit":"eur","limit":12.5}}),
+        ),
+        row(
             UsageProvider::Mimo,
             json!({"plan":"max","resources":{
                 "CNY/cash":{"kind":"balance","unit":"minor_currency","exponent":2,"currency":"CNY","available":1_200},
@@ -211,6 +215,7 @@ fn wallet_and_cap_readings_get_their_own_labeled_lines() -> Result<()> {
         "Charged        12.50 USD",
         "Available      25.5 monetary units",
         "Extra cap      25 USD",
+        "Extra cap      12.50 EUR",
         "Available      15 CNY · ≈ 2.07 USD",
         "Cash           12 CNY · ≈ 1.65 USD",
         "Gift           3 CNY · ≈ 0.41 USD",

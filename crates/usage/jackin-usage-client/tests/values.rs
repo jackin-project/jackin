@@ -786,3 +786,63 @@ fn details_optional_and_empty_activity_shapes_decode() -> Result<(), ClientError
     assert_eq!(details[2].key_type, None);
     Ok(())
 }
+
+#[test]
+fn snapshot_extra_usage_cap_decodes_when_present_and_omits_when_absent() -> Result<(), ClientError>
+{
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [
+            {
+                "account": {"id": ID, "provider": "grok", "label": "default"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "plan": "SuperGrok Heavy",
+                    "extraUsageCap": {"limit": 75.5, "unit": "usd"},
+                    "resources": {}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000002", "provider": "grok", "label": "absent"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000003", "provider": "grok", "label": "null"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"extraUsageCap": null, "resources": {}}
+            }
+        ]
+    });
+    let snapshot =
+        decode_snapshot(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    assert_eq!(snapshot.accounts.len(), 3);
+
+    let with_cap = snapshot.accounts[0]
+        .usage
+        .as_ref()
+        .and_then(|u| u.extra_usage_cap.as_ref())
+        .ok_or_else(|| fail("missing snapshot extra_usage_cap"))?;
+    assert_eq!(with_cap.limit.to_bits(), 75.5_f64.to_bits());
+    assert_eq!(with_cap.unit, "usd");
+
+    assert_eq!(
+        snapshot.accounts[1]
+            .usage
+            .as_ref()
+            .and_then(|u| u.extra_usage_cap.as_ref()),
+        None
+    );
+    assert_eq!(
+        snapshot.accounts[2]
+            .usage
+            .as_ref()
+            .and_then(|u| u.extra_usage_cap.as_ref()),
+        None
+    );
+    Ok(())
+}

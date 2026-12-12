@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use jackin_usage_client::{
-    Amount, Balance, ClientError, Consumption, Meter, MoneyText, Number, Offer, ProviderId, Quota,
-    Reading, Snapshot, Status, balance_text, decode_details, decode_snapshot, meter,
-    resource_order, title,
+    Amount, Balance, ClientError, Consumption, ExtraUsageCap, ExtraUsageCapText, Meter, MoneyText,
+    Number, Offer, ProviderId, Quota, Reading, Snapshot, Status, balance_text, decode_details,
+    decode_snapshot, extra_usage_cap_text, meter, resource_order, title,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -1013,4 +1013,75 @@ fn reset_number_equals_the_details_line() -> Result<(), ClientError> {
     }
     assert!(checked >= 10, "only {checked} resets checked");
     Ok(())
+}
+
+#[test]
+fn extra_usage_cap_text_formats_valid_caps_and_rejects_invalid_limits() {
+    let cap = |limit: f64, unit: &str| ExtraUsageCap {
+        limit,
+        unit: unit.to_owned(),
+    };
+    assert_eq!(
+        extra_usage_cap_text(&cap(50.0, "usd")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "50".to_owned(),
+                currency: Some("USD".to_owned()),
+            },
+        })
+    );
+    assert_eq!(
+        extra_usage_cap_text(&cap(0.0, "usd")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "0".to_owned(),
+                currency: Some("USD".to_owned()),
+            },
+        })
+    );
+    assert_eq!(
+        extra_usage_cap_text(&cap(-0.0, "usd")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "0".to_owned(),
+                currency: Some("USD".to_owned()),
+            },
+        })
+    );
+    assert_eq!(
+        extra_usage_cap_text(&cap(75.5, "eur")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "75.50".to_owned(),
+                currency: Some("EUR".to_owned()),
+            },
+        })
+    );
+    assert_eq!(
+        extra_usage_cap_text(&cap(50.0, "credits")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "50".to_owned(),
+                currency: None,
+            },
+        })
+    );
+    assert_eq!(
+        extra_usage_cap_text(&cap(75.5, "credits")),
+        Some(ExtraUsageCapText {
+            label: "Pay-as-you-go cap",
+            value: MoneyText {
+                amount: "75.5".to_owned(),
+                currency: None,
+            },
+        })
+    );
+    for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(extra_usage_cap_text(&cap(invalid, "usd")), None);
+    }
 }

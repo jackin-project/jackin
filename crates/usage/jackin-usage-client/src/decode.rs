@@ -115,7 +115,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
     };
     let usage = wire
         .usage
-        .map(|usage| usage_of(usage.plan, usage.resources));
+        .map(|usage| usage_of(usage.plan, usage.extra_usage_cap, usage.resources));
     Ok(Account {
         id: AccountId::new(wire.account.id),
         provider: ProviderId::parse(&wire.account.provider)?,
@@ -153,12 +153,21 @@ fn outcome(wire: wire::Outcome) -> Outcome {
     }
 }
 
+fn extra_usage_cap_of(cap: wire::ExtraUsageCap) -> ExtraUsageCap {
+    ExtraUsageCap {
+        limit: cap.limit,
+        unit: cap.unit,
+    }
+}
+
 fn usage_of(
     plan: Option<String>,
+    extra_usage_cap: Option<wire::ExtraUsageCap>,
     resources: BTreeMap<String, wire::Reading>,
 ) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
         plan,
+        extra_usage_cap: extra_usage_cap.map(extra_usage_cap_of),
         resources: resources
             .into_iter()
             .map(|(key, reading)| {
@@ -379,10 +388,7 @@ fn details(wire: wire::Account) -> Decoded<AccountDetails> {
         history: history_of.map(history).transpose()?,
         period_spend: period.map(period_spend).transpose()?,
         notice,
-        extra_usage_cap: cap.map(|cap| ExtraUsageCap {
-            limit: cap.limit,
-            unit: cap.unit,
-        }),
+        extra_usage_cap: cap.map(extra_usage_cap_of),
         activity: act.map(activity).transpose()?,
         key_type: key_type.as_deref().map(KeyType::from_wire),
     })

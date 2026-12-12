@@ -27,12 +27,18 @@ struct PeriodSpendInput: Equatable, Sendable {
     var thisMonth: [String: String]?
 }
 
+struct ExtraUsageCapInput: Equatable, Sendable {
+    var limit: Double
+    var unit: String?
+}
+
 struct JackinDetailsInput: Equatable, Sendable {
     var account: UUID
     var lines: [String]
     var resets: [ResetGrantInput]
     var history: HistoryInput?
     var periodSpend: PeriodSpendInput?
+    var extraUsageCap: ExtraUsageCapInput? = nil
 }
 
 struct AccountHistoryRow: Identifiable {
@@ -47,14 +53,24 @@ struct JackinDetails: Equatable, Sendable {
     let lines: [String]
     let resets: [ResetGrantRow]
     let history: UsageHistory?
+    let extraUsageCap: String?
 
     static func make(_ input: JackinDetailsInput, now: Date, calendar: Calendar = .current) -> JackinDetails {
         JackinDetails(
             account: input.account,
             lines: input.lines,
             resets: ResetGrantRow.rows(from: input.resets, now: now),
-            history: JackinHistoryMapper.history(ranges: input.history, periodSpend: input.periodSpend, asOf: now, calendar: calendar)
+            history: JackinHistoryMapper.history(ranges: input.history, periodSpend: input.periodSpend, asOf: now, calendar: calendar),
+            extraUsageCap: input.extraUsageCap.flatMap { formatCapLimit(limit: $0.limit, unit: $0.unit) }
         )
+    }
+
+    static func formatCapLimit(limit: Double, unit: String?) -> String? {
+        guard limit.isFinite, limit >= 0 else { return nil }
+        if let currency = unit.flatMap(JackinMapper.currencyCode) {
+            return MetricFormatter.number(limit, kind: .dollars, style: .row, currencyCode: currency)
+        }
+        return MetricFormatter.number(limit, kind: .count, style: .row)
     }
 }
 
