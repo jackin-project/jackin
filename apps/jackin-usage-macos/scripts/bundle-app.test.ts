@@ -10,7 +10,7 @@ import {
   infoPlistContent,
   readCrateVersion,
   resolveBuildVersion,
-} from "./bundle-app";
+} from "../tools/bundle-lib";
 
 const tempDirs: string[] = [];
 
@@ -135,7 +135,13 @@ describe("resolveBuildVersion", () => {
 
 describe("infoPlistContent", () => {
   test("writes semver and display version keys", () => {
-    const plist = infoPlistContent({ semver: "0.1.0", display: "0.1.0-dev (50a6115a)" });
+    const plist = infoPlistContent({
+      semver: "0.1.0",
+      display: "0.1.0-dev (50a6115a)",
+      buildNumber: "1",
+      commit: "50a6115a".repeat(5),
+      schema: 3,
+    });
     expect(plist).toContain("<key>CFBundleShortVersionString</key>\n  <string>0.1.0</string>");
     expect(plist).toContain("<key>JackinUsageDisplayVersion</key>\n  <string>0.1.0-dev (50a6115a)</string>");
   });
