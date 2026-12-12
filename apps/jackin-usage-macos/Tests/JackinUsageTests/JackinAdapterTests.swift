@@ -109,7 +109,6 @@ final class JackinAdapterTests: XCTestCase {
           "usage": {
             "plan": "Team",
             "notice": "Team accounts have no personal quota",
-            "extraUsageCap": { "limit": 50, "unit": "usd" },
             "resources": {
               "weekly": { "kind": "consumption", "unit": "percent", "utilization": 0.25, "resets_at": 1797500000, "window_seconds": 604800 }
             }
@@ -349,13 +348,15 @@ final class JackinAdapterTests: XCTestCase {
 
         let failedBilling = try XCTUnwrap(mapped.accounts.first { $0.kind == .googleCloudBilling })
         XCTAssertEqual(failedBilling.label, "Billing")
-        switch mapped.snapshot(for: failedBilling) {
-        case .failure(let failure):
-            XCTAssertEqual(failure.message, "the browser did not capture the billing data")
-        case .success:
-            XCTFail("Expected failed outcome to surface as RefreshFailure")
-        }
+        let billingSnap = try XCTUnwrap(mapped.snapshot(for: failedBilling).get())
+        XCTAssertNotNil(billingSnap.line(label: "Cloud credits"))
+        XCTAssertNotNil(billingSnap.line(label: "Free trial"))
         let health = try XCTUnwrap(mapped.healthByCardID[failedBilling.cardID])
+        guard case .failed(let billingFailure, let billingRecovery, _) = health.outcome else {
+            return XCTFail("Expected failed health outcome on google-cloud-billing")
+        }
+        XCTAssertEqual(billingFailure, "the browser did not capture the billing data")
+        XCTAssertEqual(billingRecovery, .retryOrWait)
         XCTAssertTrue(health.dimsReadings)
         XCTAssertEqual(health.acquisition, .browserCapture)
 
@@ -430,6 +431,24 @@ final class JackinAdapterTests: XCTestCase {
                   "session": { "kind": "consumption", "unit": "percent", "used": 10, "limit": 100, "window_seconds": 1e20 }
                 }
               }
+            },
+            {
+              "account": { "id": "20000005-0000-4000-8000-000000000005", "provider": "codex", "label": "failed-cached@example.com" },
+              "acquisition": "polled_api",
+              "freshness": "stale",
+              "stale": true,
+              "outcome": { "state": "failed", "kind": "service", "message": "upstream 503" },
+              "usage": {
+                "plan": "Pro",
+                "resources": {
+                  "weekly": { "kind": "consumption", "unit": "percent", "used": 33, "limit": 100 }
+                }
+              }
+            },
+            {
+              "account": { "id": "20000006-0000-4000-8000-000000000006", "provider": "zai", "label": "failed-empty@example.com" },
+              "outcome": { "state": "failed", "kind": "service", "message": "auth expired" },
+              "usage": null
             }
           ]
         }
@@ -472,6 +491,18 @@ final class JackinAdapterTests: XCTestCase {
             XCTFail("Expected extreme window_seconds to drop periodMs without trapping")
         }
 
+        let failedCached = try XCTUnwrap(mapped.accounts.first { $0.kind == .codex })
+        let failedCachedSnap = try XCTUnwrap(mapped.snapshot(for: failedCached).get())
+        let failedCachedHealth = try XCTUnwrap(mapped.healthByCardID[failedCached.cardID])
+        XCTAssertTrue(failedCachedHealth.dimsReadings)
+
+        let failedEmpty = try XCTUnwrap(mapped.accounts.first { $0.kind == .zai })
+        if case .failure(let emptyFailure) = mapped.snapshot(for: failedEmpty) {
+            XCTAssertEqual(emptyFailure.message, "auth expired")
+        } else {
+            XCTFail("Expected failed outcome with null usage to return RefreshFailure")
+        }
+
         let entOverview = try JSONDecoder().decode(
             JackinWireOverview.self,
             from: Data(json.replacingOccurrences(of: "\"usage\": {", with: "\"usage\": { \"plan\": \"Enterprise\",").utf8)
@@ -482,26 +513,42 @@ final class JackinAdapterTests: XCTestCase {
         let claudeDescriptors = mapped.descriptors(for: claude)
         let mysteryDescriptors = mapped.descriptors(for: mystery)
         let betaDescriptors = mapped.descriptors(for: beta)
+        let failedCachedDescriptors = mapped.descriptors(for: failedCached)
         let claudeEntSnap = try XCTUnwrap(entMapped.snapshot(for: claude).get())
-        let mysterySnap = try XCTUnwrap(mapped.snapshot(for: mystery).get())
 
+        let source = ProcessUsageSource()
         let runtimes = await MainActor.run {
             [
-                StubRuntime(provider: kimi.provider, descriptors: kimiDescriptors, snapshot: kimiSnap),
-                StubRuntime(provider: claude.provider, descriptors: claudeDescriptors, results: [.success(claudeSnap), .success(claudeEntSnap)]),
-                StubRuntime(provider: mystery.provider, descriptors: mysteryDescriptors, snapshot: mysterySnap),
-                StubRuntime(provider: beta.provider, descriptors: betaDescriptors, snapshot: betaSnap),
+                SourceRuntime(account: kimi, descriptors: kimiDescriptors, source: source) { .success(.automatic) },
+                SourceRuntime(account: claude, descriptors: claudeDescriptors, source: source) { .success(.automatic) },
+                SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
+                SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
+                SourceRuntime(account: failedCached, descriptors: failedCachedDescriptors, source: source) { .success(.automatic) },
             ]
         }
         let registry = await MainActor.run { WidgetRegistry.from(runtimes) }
         let store = await MainActor.run {
-            WidgetDataStore(registry: registry, providers: runtimes, defaults: UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!)
+            let s = WidgetDataStore(registry: registry, providers: runtimes, defaults: UserDefaults(suiteName: "JackinAdapterTests-\(UUID().uuidString)")!)
+            s.accountHealth = mapped.healthByCardID
+            s.snapshots = [
+                kimi.cardID: kimiSnap,
+                claude.cardID: claudeSnap,
+                failedCached.cardID: failedCachedSnap,
+            ]
+            return s
         }
-        await store.refresh(providerID: kimi.provider.id, force: true)
-        await store.refresh(providerID: claude.provider.id, force: true)
         let sessionDescriptor = try XCTUnwrap(kimiDescriptors.first { $0.key == "session" })
         let storedData = await MainActor.run { store.concealed.data(for: sessionDescriptor) }
         XCTAssertTrue(storedData.isRolledOver)
+
+        let failedWeeklyDesc = try XCTUnwrap(failedCachedDescriptors.first { $0.key == "weekly" })
+        let (failedData, failedNotice, failedHealthOut) = await MainActor.run {
+            (store.concealed.data(for: failedWeeklyDesc), store.concealed.notice(for: failedCached.cardID), store.concealed.health(for: failedCached.cardID))
+        }
+        XCTAssertTrue(failedData.hasData)
+        XCTAssertEqual(failedData.used, 33)
+        XCTAssertEqual(failedNotice, "upstream 503")
+        XCTAssertEqual(failedHealthOut?.dimsReadings, true)
 
         let orgOne = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/11111111-1111-4111-8111-111111111111" })
         let orgTwo = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/22222222-2222-4222-8222-222222222222" })
@@ -516,7 +563,7 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(proExtraData.title, "Extra usage spent")
         XCTAssertEqual(proExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
 
-        await store.refresh(providerID: claude.provider.id, force: true)
+        await MainActor.run { store.snapshots[claude.cardID] = claudeEntSnap }
         let entExtraData = await MainActor.run { store.concealed.data(for: extraDesc) }
         XCTAssertEqual(entExtraData.title, "Spend")
         XCTAssertEqual(entExtraData.values.first?.number ?? 0, 12.5, accuracy: 0.001)
@@ -532,8 +579,8 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(families.map(\.provider.displayName), ["Mystery AI", "Beta AI"])
         let otherRuntimes = await MainActor.run {
             [
-                StubRuntime(provider: mystery.provider, descriptors: mysteryDescriptors, snapshot: mysterySnap),
-                StubRuntime(provider: beta.provider, descriptors: betaDescriptors, snapshot: betaSnap),
+                SourceRuntime(account: mystery, descriptors: mysteryDescriptors, source: source) { .success(.automatic) },
+                SourceRuntime(account: beta, descriptors: betaDescriptors, source: source) { .success(.automatic) },
             ]
         }
         let layout = await MainActor.run {
@@ -578,6 +625,7 @@ final class JackinAdapterTests: XCTestCase {
             {
               "account": { "id": "20000002-0000-4000-8000-000000000002", "provider": "openrouter", "label": "default" },
               "usage": {
+                "extraUsageCap": { "limit": 50, "unit": "usd" },
                 "activity": {
                   "as_of": "2026-12-12",
                   "observed_days": 9,
@@ -600,6 +648,7 @@ final class JackinAdapterTests: XCTestCase {
         let openrouterDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(openrouterDetailsJSON.utf8))
         let openrouterID = UUID(uuidString: "20000002-0000-4000-8000-000000000002")!
         let openrouterDetails = try JackinMapper.mapDetails(openrouterDoc, for: openrouterID)
+        XCTAssertTrue(openrouterDetails.lines.contains("Pay-as-you-go cap: $50"))
         XCTAssertNil(openrouterDetails.history?.today)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.totals["tokens"], 600)
         XCTAssertEqual(openrouterDetails.history?.yesterday?.byModel["anthropic/claude-sonnet"]?["tokens"], 600)
@@ -609,7 +658,10 @@ final class JackinAdapterTests: XCTestCase {
 
         let staleOpenrouterJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"2026-12-12\"", with: "\"2026-12-11\"")
         let staleDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(staleOpenrouterJSON.utf8))
-        let staleDetails = try JackinMapper.mapDetails(staleDoc, for: openrouterID)
-        XCTAssertNil(staleDetails.history)
+        XCTAssertNil(try JackinMapper.mapDetails(staleDoc, for: openrouterID).history)
+
+        let missingAsOfJSON = openrouterDetailsJSON.replacingOccurrences(of: "\"as_of\": \"2026-12-12\",", with: "")
+        let missingAsOfDoc = try JSONDecoder().decode(JackinWireDetailsDocument.self, from: Data(missingAsOfJSON.utf8))
+        XCTAssertNil(try JackinMapper.mapDetails(missingAsOfDoc, for: openrouterID).history)
     }
 }

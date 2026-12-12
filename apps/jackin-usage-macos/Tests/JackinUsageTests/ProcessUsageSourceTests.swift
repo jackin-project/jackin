@@ -307,13 +307,11 @@ final class ProcessUsageSourceTests: XCTestCase {
     }
 
     func testSkippedAccountHealthSurfacesProcessFailureOnSubsequentError() async throws {
-        let provider = Provider(id: "claude@1", kind: .claude)
+        let account = Account(kind: .claude, label: "skip@example.com")
         let runtime = await MainActor.run {
-            StubRuntime(
-                provider: provider,
-                descriptors: [],
-                failure: RefreshFailure(message: "temporary failure", logMessage: "temporary failure")
-            )
+            SourceRuntime(account: account, descriptors: [], source: ProcessUsageSource()) {
+                .failure(JackinConnectionFailure(message: "temporary failure"))
+            }
         }
         let store = await MainActor.run {
             let s = WidgetDataStore(
@@ -322,16 +320,16 @@ final class ProcessUsageSourceTests: XCTestCase {
                 defaults: UserDefaults(suiteName: "ProcessUsageSourceTests-skipped-\(UUID().uuidString)")!
             )
             s.accountHealth = [
-                provider.id: AccountHealth(
-                    providerID: provider.id,
+                account.cardID: AccountHealth(
+                    providerID: account.cardID,
                     outcome: .skipped(.withinPollCooldown, retryAt: nil),
                     acquisition: .polledApi
                 )
             ]
             return s
         }
-        await store.refresh(providerID: provider.id, force: true)
-        let health = await MainActor.run { store.concealed.health(for: provider.id) }
+        await store.refresh(providerID: account.cardID, force: true)
+        let health = await MainActor.run { store.concealed.health(for: account.cardID) }
         guard case .failed(let message, _, _) = health?.outcome else {
             return XCTFail("Expected skipped account health to surface active process failure")
         }

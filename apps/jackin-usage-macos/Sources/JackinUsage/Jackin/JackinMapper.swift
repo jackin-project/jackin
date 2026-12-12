@@ -164,9 +164,17 @@ enum JackinMapper {
                 last30: historyRange(ranges.last30)
             )
         } ?? activityHistory(entry.usage?.activity, generatedAt: document.generatedAt)
+        var detailsLines = entry.details ?? []
+        if let cap = entry.usage?.extraUsageCap {
+            let formatted = formatCapLimit(cap)
+            let capLine = "Pay-as-you-go cap: \(formatted)"
+            if !detailsLines.contains(where: { $0.localizedCaseInsensitiveContains("Pay-as-you-go cap") }) {
+                detailsLines.append(capLine)
+            }
+        }
         return JackinDetailsInput(
             account: targetID,
-            lines: entry.details ?? [],
+            lines: detailsLines,
             resets: resets,
             history: history,
             periodSpend: periodSpend
@@ -245,19 +253,6 @@ enum JackinMapper {
             }
         }
 
-        if let cap = entry.usage?.extraUsageCap {
-            let capTitle = "Pay-as-you-go cap"
-            let currency = cap.unit.flatMap(currencyCode)
-            let formatted: String = if let currency {
-                MetricFormatter.number(cap.limit.value, kind: .dollars, style: .row, currencyCode: currency)
-            } else {
-                MetricFormatter.number(cap.limit.value, kind: .count, style: .row)
-            }
-            let sample = WidgetData(title: capTitle, kind: .dollars, used: 0)
-            descriptors.append(WidgetDescriptor(provider: provider, key: "extraUsageCap", metricLabel: capTitle, sample: sample))
-            lines.append(.badge(label: capTitle, text: formatted))
-        }
-
         let fetchedAt = entry.fetchedAt.map { Date(timeIntervalSince1970: $0) } ?? fallbackTimestamp
         let outcome = mapOutcome(entry.outcome)
         let health = AccountHealth(
@@ -267,7 +262,7 @@ enum JackinMapper {
             acquisition: mapAcquisition(entry.acquisition)
         )
 
-        if case .failed(let message, _, _) = outcome {
+        if case .failed(let message, _, _) = outcome, entry.usage == nil {
             return (descriptors, .failure(RefreshFailure(message: message, logMessage: message)), health)
         }
 
@@ -626,10 +621,19 @@ enum JackinMapper {
         }
     }
 
+    private static func formatCapLimit(_ cap: WireExtraUsageCap) -> String {
+        if let currency = cap.unit.flatMap(currencyCode) {
+            return MetricFormatter.number(cap.limit.value, kind: .dollars, style: .row, currencyCode: currency)
+        }
+        return MetricFormatter.number(cap.limit.value, kind: .count, style: .row)
+    }
+
     private static func activityHistory(_ activity: WireActivity?, generatedAt: Double?) -> HistoryInput? {
         guard let activity else { return nil }
-        if let asOf = activity.asOf, let generatedAt, generatedAt > 0, asOf != utcDateString(generatedAt) {
-            return nil
+        if let generatedAt, generatedAt > 0 {
+            guard let asOf = activity.asOf, asOf == utcDateString(generatedAt) else {
+                return nil
+            }
         }
         let yesterday = historyRange(activity.yesterday)
         let last30 = activity.prior30Days.map { totals in

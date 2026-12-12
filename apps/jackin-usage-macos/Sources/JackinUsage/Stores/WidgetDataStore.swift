@@ -238,6 +238,7 @@ final class WidgetDataStore {
 
     fileprivate func notice(for providerID: String) -> String? {
         if let failure = failures[providerID] { return failure.message }
+        if case .failed(let message, _, _) = accountHealth[providerID]?.outcome { return message }
         return snapshots[providerID]?.notice?.localized
     }
 
