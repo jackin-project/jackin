@@ -18,6 +18,8 @@ struct ExternalJackinCLI {
     let sleepModeMarker: URL
     let pauseNextReadMarker: URL
     let readPausedMarker: URL
+    let pauseNextRefreshMarker: URL
+    let refreshPausedMarker: URL
     let failureFileURL: URL
 
     init(prefix: String = "jackin-cli") throws {
@@ -33,6 +35,8 @@ struct ExternalJackinCLI {
         sleepModeMarker = stateDir.appending(path: "sleep_mode", directoryHint: .notDirectory)
         pauseNextReadMarker = stateDir.appending(path: "pause_next_read", directoryHint: .notDirectory)
         readPausedMarker = stateDir.appending(path: "read_paused", directoryHint: .notDirectory)
+        pauseNextRefreshMarker = stateDir.appending(path: "pause_next_refresh", directoryHint: .notDirectory)
+        refreshPausedMarker = stateDir.appending(path: "refresh_paused", directoryHint: .notDirectory)
         failureFileURL = stateDir.appending(path: "failure.txt", directoryHint: .notDirectory)
 
         try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
@@ -94,6 +98,20 @@ struct ExternalJackinCLI {
         }
     }
 
+    func setPauseNextRefresh(_ enabled: Bool) throws {
+        if enabled {
+            FileManager.default.createFile(atPath: pauseNextRefreshMarker.path, contents: nil)
+        } else if FileManager.default.fileExists(atPath: pauseNextRefreshMarker.path) {
+            try FileManager.default.removeItem(at: pauseNextRefreshMarker)
+        }
+    }
+
+    func resumeRefresh() throws {
+        if FileManager.default.fileExists(atPath: refreshPausedMarker.path) {
+            try FileManager.default.removeItem(at: refreshPausedMarker)
+        }
+    }
+
     func refreshInvocationCount() -> Int {
         guard let text = try? String(contentsOf: refreshLogURL, encoding: .utf8) else { return 0 }
         return text.split(whereSeparator: \.isNewline).count
@@ -111,6 +129,13 @@ struct ExternalJackinCLI {
           if [ -f "\(sleepModeMarker.path)" ]; then
             touch "\(refreshStartedMarker.path)"
             exec sleep 30
+          fi
+          if [ -f "\(pauseNextRefreshMarker.path)" ]; then
+            rm -f "\(pauseNextRefreshMarker.path)"
+            touch "\(refreshPausedMarker.path)"
+            while [ -f "\(refreshPausedMarker.path)" ]; do
+              sleep 0.02
+            done
           fi
           if [ -f "\(failureFileURL.path)" ]; then
             cat "\(failureFileURL.path)" >&2

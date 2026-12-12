@@ -32,6 +32,7 @@ final class AppContainer {
     @ObservationIgnored private var nextRetryAt: Date?
     @ObservationIgnored private var activeSchedulerTaskID: UUID?
     @ObservationIgnored private var sleepingSchedulerTaskID: UUID?
+    @ObservationIgnored private var connectionGeneration: UInt64 = 0
     @ObservationIgnored private var isObservingWakeAndActive = false
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -89,8 +90,12 @@ final class AppContainer {
             self.details.invalidate(account.id)
         }
         jackin.didCommit = { [weak self] settings in
+            guard let self else { return }
+            self.connectionGeneration &+= 1
+            let generation = self.connectionGeneration
+            self.cancelActiveRefresh()
             Task { @MainActor [weak self] in
-                await self?.connectionSettingsDidChange(settings)
+                await self?.connectionSettingsDidChange(settings, generation: generation)
             }
         }
         jackin.didChangeRefreshInterval = { [weak self] _ in
@@ -131,8 +136,7 @@ final class AppContainer {
         let pass = Task { @MainActor [self] () -> Bool in
             _ = await previous?.value
             guard !isRefreshingNow else { return false }
-            await readUsagePass()
-            return true
+            return await readUsagePass()
         }
         readUsageTail = pass
         let didRead = await pass.value
@@ -258,12 +262,13 @@ final class AppContainer {
         taskID: UUID,
         initialReadPending: Bool
     ) async -> (delay: TimeInterval, initialReadPending: Bool)? {
+        let generation = connectionGeneration
         var pending = initialReadPending
         while !Task.isCancelled {
             if pending {
                 pending = false
-                await readUsagePass()
-                guard !Task.isCancelled else { return nil }
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
                 if needsConnectionRetry || isSchemaMismatch {
                     let after = now()
                     nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
@@ -275,7 +280,7 @@ final class AppContainer {
             let tick = now()
             if let refreshAt = nextRefreshAt, refreshAt <= tick {
                 await refreshPass()
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, generation == connectionGeneration else { return nil }
                 let after = now()
                 nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
                 nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
@@ -283,16 +288,16 @@ final class AppContainer {
                 continue
             }
             if let retryAt = nextRetryAt, retryAt <= tick {
-                await readUsagePass()
-                guard !Task.isCancelled else { return nil }
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
                 let after = now()
                 nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
                 nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
                 continue
             }
             if let readAt = nextReadAt, readAt <= tick {
-                await readUsagePass()
-                guard !Task.isCancelled else { return nil }
+                let didRead = await readUsagePass()
+                guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
                 let after = now()
                 nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
                 nextRetryAt = needsConnectionRetry ? (nextRetryAt ?? after.addingTimeInterval(Self.connectionRetryInterval)) : nil
@@ -352,48 +357,66 @@ final class AppContainer {
     }
 
     private func performActiveRefresh() async -> JackinRefreshSummary? {
+        let generation = connectionGeneration
         await connection.refresh(with: jackin.connection)
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
             outcome = await source.beginRefresh(using: validated, force: true)
         }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         await syncAccounts(refreshAdded: false)
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         await dataStore.refreshAll(force: true)
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         updateConnectionState(from: outcome)
         await evaluateNotifications()
         return outcome?.summary
     }
 
-    private func readUsagePass() async {
+    @discardableResult
+    private func readUsagePass() async -> Bool {
+        let generation = connectionGeneration
         await connection.refresh(with: jackin.connection)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == connectionGeneration else { return false }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
             outcome = await source.beginRefresh(using: validated, force: false)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == connectionGeneration else { return false }
             await syncAccounts(refreshAdded: false)
-            if outcome?.failure == nil, let snapshots = await source.latestSnapshots(using: validated) {
-                dataStore.mergeSnapshots(snapshots)
+            guard !Task.isCancelled, generation == connectionGeneration else { return false }
+            if outcome?.failure == nil {
+                let snapshots = await source.latestSnapshots(using: validated)
+                guard !Task.isCancelled, generation == connectionGeneration else { return false }
+                if let snapshots {
+                    dataStore.mergeSnapshots(snapshots)
+                }
             }
         }
         updateConnectionState(from: outcome)
+        return true
     }
 
-    private func connectionSettingsDidChange(_ settings: JackinConnectionSettings) async {
+    private func connectionSettingsDidChange(_ settings: JackinConnectionSettings, generation: UInt64) async {
+        guard generation == connectionGeneration else { return }
         await connection.refresh(with: settings)
+        guard generation == connectionGeneration else { return }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
             outcome = await source.beginRefresh(using: validated, force: false)
+            guard generation == connectionGeneration else { return }
             await syncAccounts(refreshAdded: false)
-            if outcome?.failure == nil, let snapshots = await source.latestSnapshots(using: validated) {
-                dataStore.mergeSnapshots(snapshots)
+            guard generation == connectionGeneration else { return }
+            if outcome?.failure == nil {
+                let snapshots = await source.latestSnapshots(using: validated)
+                guard generation == connectionGeneration else { return }
+                if let snapshots {
+                    dataStore.mergeSnapshots(snapshots)
+                }
             }
         } else {
             await syncAccounts(refreshAdded: false)
+            guard generation == connectionGeneration else { return }
         }
         updateConnectionState(from: outcome)
         if schedulerTask != nil {

@@ -720,6 +720,51 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         try await waitUntil { weakContainer == nil && clock.waiterCount == 0 }
     }
 
+    func testSupersededConnectionSettingsDiscardInFlightRefreshOutcome() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let cliOld = try makeExternalJackinCLI(
+            prefix: "jackin-superseded-old",
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 10, label: "old@example.invalid"),
+            refreshStdout: Self.overviewJSON(used: 10, label: "old@example.invalid")
+        )
+        let cliNew = try makeExternalJackinCLI(
+            prefix: "jackin-superseded-new",
+            installScript: true,
+            readStdout: Self.overviewJSON(used: 75, label: "new@example.invalid"),
+            refreshStdout: Self.overviewJSON(used: 75, label: "new@example.invalid")
+        )
+        let container = try makeConfiguredProcessContainer(
+            cli: cliOld,
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sourceNow: { clock.now.timeIntervalSince1970 },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        try cliOld.setPauseNextRefresh(true)
+        let refreshTask = Task { await container.refreshNow() }
+        try await waitUntil {
+            FileManager.default.fileExists(atPath: cliOld.refreshPausedMarker.path)
+                && container.isRefreshingNow
+        }
+
+        try container.jackin.commitBinaryPath(cliNew.binaryURL.path)
+        try container.jackin.commitConfigDirectory(cliNew.configDir.path)
+        try await waitUntil {
+            container.connectionState == .ready
+                && container.accounts.map(\.label) == ["new@example.invalid"]
+        }
+
+        try cliOld.resumeRefresh()
+        await refreshTask.value
+        XCTAssertEqual(container.connectionState, .ready)
+        XCTAssertEqual(container.accounts.map(\.label), ["new@example.invalid"])
+        let newAccount = try XCTUnwrap(container.accounts.first)
+        XCTAssertEqual(container.dataStore.snapshots[newAccount.cardID]?.line(label: "Session"),
+                       .progress(label: "Session", used: 75, limit: 100, format: .percent))
+    }
+
     private func renderedLines<V: View>(of view: V) throws -> [String] {
         let renderer = ImageRenderer(
             content: view
