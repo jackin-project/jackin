@@ -21,7 +21,7 @@ Release builds will sign `Jackin Usage.app` on macOS using a Developer ID Applic
 
 1. Sign any nested executables, libraries, or helper bundles inside-out first, then sign the outer `Jackin Usage.app` bundle with `codesign --force --options runtime --timestamp --sign <identity>`. Never pass `--deep` when signing release builds.
 2. Verify the signed bundle with `codesign --verify --deep --strict --verbose=2`.
-3. Enforce two release signature checks derived from the pre-rewrite signing design in `sign_notarize.rs`, deleted before commit `f683619b`:
+3. Enforce two release signature checks derived from the pre-rewrite signing design in `crates/tools/jackin-xtask/src/desktop/sign_notarize.rs` (`desktop/sign_notarize.rs`), deleted in commit `f683619b`:
    - `check_expected_team`: verify in `codesign -dv --verbose=4` output that `TeamIdentifier=` matches the configured Apple Team ID, rejecting empty or unexpected values.
    - `reject_get_task_allow`: inspect `codesign -d --entitlements :-` output and fail the release if the debugging entitlement `get-task-allow` is present.
 4. Archive the signed bundle into a disposable submission zip with `/usr/bin/ditto -c -k --keepParent`.
@@ -50,7 +50,7 @@ Once signed and notarized releases are published, an optional Homebrew cask in `
 
 ### No Sparkle and schema lock
 
-`Jackin Usage.app` will not bundle Sparkle or any in-app auto-updater. Updates are installed through `jackin usage app install`, or by upgrading the Homebrew cask, so the installed app bundle stays locked to the `EXPORT_SCHEMA` emitted by the user's `jackin` binary.
+`Jackin Usage.app` will not bundle Sparkle or any in-app auto-updater. Updates installed through `jackin usage app install` enforce the `EXPORT_SCHEMA` lock at install time so the bundle matches the user's `jackin` binary. Upgrading through the `jackin-project/homebrew-tap` cask relies on installing matching releases instead, while `Jackin Usage.app` still checks for runtime schema mismatches in `ProcessUsageSource`.
 
 ### Gatekeeper quarantine behavior
 
