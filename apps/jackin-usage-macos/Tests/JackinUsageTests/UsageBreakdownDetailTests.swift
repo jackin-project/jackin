@@ -104,32 +104,28 @@ final class UsageBreakdownDetailTests: QuietWindowTestCase {
 
         let defaults = isolatedDefaults()
         let openrouter = Provider(id: "openrouter", kind: .openrouter)
-        func texts(for figure: ModelFigure) async throws -> (width: CGFloat, labels: [String]) {
+        func renderBreakdown(_ breakdown: UsageBreakdown, figure: ModelFigure = .cost) async throws -> (width: CGFloat, labels: [String]) {
             defaults.set(figure.rawValue, forKey: ModelFigure.key)
-            let detail = UsageBreakdownDetail(content: .reported(prior), provider: openrouter, onCopy: { _, _ in false })
+            let detail = UsageBreakdownDetail(content: .reported(breakdown), provider: openrouter, onCopy: { _, _ in false })
                 .defaultAppStorage(defaults)
                 .environment(\.reduceAnimations, true)
-            let (window, host) = show(detail)
-            defer { window.close() }
-            try await waitUntil {
-                accessibilityNodes(in: host).contains { node in
-                    let text = node.value(forKey: "accessibilityValue") as? String ?? node.value(forKey: "accessibilityLabel") as? String
-                    return text == "Prior 30 Days"
+            let (_, host) = show(detail)
+            func labels() -> [String] {
+                accessibilityNodes(in: host).compactMap { node in
+                    node.value(forKey: "accessibilityValue") as? String ?? node.value(forKey: "accessibilityLabel") as? String
                 }
             }
-            let labels = accessibilityNodes(in: host).compactMap { node in
-                node.value(forKey: "accessibilityValue") as? String ?? node.value(forKey: "accessibilityLabel") as? String
-            }
-            return (host.fittingSize.width, labels)
+            try await waitUntil { labels().contains("Prior 30 Days") }
+            return (host.fittingSize.width, labels())
         }
 
-        let costView = try await texts(for: .cost)
+        let costView = try await renderBreakdown(prior, figure: .cost)
         XCTAssertLessThanOrEqual(costView.width, UsageBreakdownDetail.width)
         XCTAssertTrue(costView.labels.contains { $0.contains("$1.50 BYOK") }, "\(costView.labels)")
         XCTAssertTrue(costView.labels.contains { $0.contains("$8.10") }, "\(costView.labels)")
         XCTAssertTrue(costView.labels.contains("Cost") && costView.labels.contains("Tokens"), "\(costView.labels)")
 
-        let tokensView = try await texts(for: .tokens)
+        let tokensView = try await renderBreakdown(prior, figure: .tokens)
         XCTAssertLessThanOrEqual(tokensView.width, UsageBreakdownDetail.width)
         XCTAssertTrue(tokensView.labels.contains { $0.contains("45K") }, "\(tokensView.labels)")
         XCTAssertFalse(tokensView.labels.contains { $0.contains("$8.10") }, "\(tokensView.labels)")
@@ -143,22 +139,8 @@ final class UsageBreakdownDetailTests: QuietWindowTestCase {
                 reportedModels: [.priorDays(30): ["openai/gpt-5.4": UsageTotals(values: [.tokens: 10_000])]]
             )
         )
-        let (singleWindow, singleHost) = show(
-            UsageBreakdownDetail(content: .reported(noByokTokensOnly), provider: openrouter, onCopy: { _, _ in false })
-                .defaultAppStorage(defaults)
-                .environment(\.reduceAnimations, true)
-        )
-        defer { singleWindow.close() }
-        try await waitUntil {
-            accessibilityNodes(in: singleHost).contains { node in
-                let text = node.value(forKey: "accessibilityValue") as? String ?? node.value(forKey: "accessibilityLabel") as? String
-                return text == "Prior 30 Days"
-            }
-        }
-        let singleLabels = accessibilityNodes(in: singleHost).compactMap { node in
-            node.value(forKey: "accessibilityValue") as? String ?? node.value(forKey: "accessibilityLabel") as? String
-        }
-        XCTAssertFalse(singleLabels.contains { $0.contains("BYOK") }, "\(singleLabels)")
-        XCTAssertFalse(singleLabels.contains("Cost"), "\(singleLabels)")
+        let singleView = try await renderBreakdown(noByokTokensOnly, figure: .tokens)
+        XCTAssertFalse(singleView.labels.contains { $0.contains("BYOK") }, "\(singleView.labels)")
+        XCTAssertFalse(singleView.labels.contains("Cost"), "\(singleView.labels)")
     }
 }
