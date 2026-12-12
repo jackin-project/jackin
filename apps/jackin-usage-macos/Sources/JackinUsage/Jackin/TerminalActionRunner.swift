@@ -35,7 +35,10 @@ final class TerminalActionRunner: TerminalActionRunning {
     }
 
     static func live(
-        scripts: any TerminalScriptProviding, connection: @escaping CurrentJackinConnection, accountID: @escaping (String) -> UUID?
+        scripts: any TerminalScriptProviding,
+        connection: @escaping CurrentJackinConnection,
+        accountID: @escaping (String) -> UUID?,
+        pasteboard: NSPasteboard = .general
     ) -> TerminalActionRunner {
         TerminalActionRunner(
             scripts: scripts,
@@ -53,8 +56,8 @@ final class TerminalActionRunner: TerminalActionRunning {
                     }
                 },
                 copy: { text in
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
+                    pasteboard.clearContents()
+                    pasteboard.setString(text, forType: .string)
                 },
                 now: Date.init
             )
@@ -64,7 +67,7 @@ final class TerminalActionRunner: TerminalActionRunning {
     var isAvailable: Bool { scripts.isAvailable }
 
     func run(_ action: TerminalAction) async throws(TerminalActionFailure) {
-        let script = try makeScript(for: action)
+        let script = try await makePreparedScript(for: action)
         let name = try Self.validatedFileName(script.fileName)
         try prepareDirectory()
         let runDirectory = try makeRunDirectory()
@@ -99,6 +102,18 @@ final class TerminalActionRunner: TerminalActionRunning {
                   (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
                   let modified = attributes[.modificationDate] as? Date, modified < cutoff else { continue }
             try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func makePreparedScript(for action: TerminalAction) async throws(TerminalActionFailure) -> TerminalScript {
+        if case .rename(_, let label) = action { AppLog.conceal(labels: [label]) }
+        let scriptRequest = try request(for: action)
+        switch connection() {
+        case .success(let connection):
+            await scripts.prepare(using: connection)
+            return try scripts.script(for: scriptRequest, using: connection)
+        case .failure(let failure):
+            throw .script(failure.message)
         }
     }
 

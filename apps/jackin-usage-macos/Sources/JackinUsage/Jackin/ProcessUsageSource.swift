@@ -5,7 +5,7 @@ import Foundation
 
 actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnectionProviding {
     private let runner: JackinProcessRunner
-    private let locator: JackinLocator
+    let locator: JackinLocator
     private let clock = ContinuousClock()
     private let batchCacheWindow: Duration = .seconds(5)
 
@@ -18,10 +18,11 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
 
     init(
         trust: FileTrust = .current,
-        runner: JackinProcessRunner = JackinProcessRunner()
+        runner: JackinProcessRunner = JackinProcessRunner(),
+        systemDirectories: [String] = JackinLocator.defaultSystemDirectories
     ) {
         self.runner = runner
-        self.locator = JackinLocator(trust: trust, runner: runner)
+        self.locator = JackinLocator(trust: trust, runner: runner, systemDirectories: systemDirectories)
     }
 
     func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
