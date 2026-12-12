@@ -1008,7 +1008,6 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
     func testOpenRouterKeyTypeReachesAccountDetailsStoreAndAccountDetailView() async throws {
         useAccessibilityTree()
 
-        let nowDate = Date(timeIntervalSince1970: 1_797_041_087)
         let accountID = "10000014-0000-4000-8000-000000000014"
 
         func runKeyType(
@@ -1064,56 +1063,24 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
               }]
             }
             """
-            let mappedOverview = JackinMapper.mapOverview(
-                try JSONDecoder().decode(JackinWireOverview.self, from: Data(overviewJSON.utf8))
-            )
-            let detailsData = Data(detailsDocumentJSON.utf8)
-            let source = StubUsageSource(
-                accountList: mappedOverview.accounts,
-                descriptorsByAccount: { mappedOverview.descriptors(for: $0) },
-                snapshotForAccount: { mappedOverview.snapshot(for: $0) }
-            )
-            let defaults = isolatedDefaults()
+            let container = try makeFixtureContainer(prefix: "jackin-key-type", overviewJSON: overviewJSON)
             if hideForScreenShare {
-                defaults.set(true, forKey: HideFromScreenShareSetting.key)
+                container.hideFromScreenShare.isEnabled = true
             }
-            let container = AppContainer(
-                source: source,
-                detailsSource: StubDetails { id in
-                    try ProcessUsageSource.decodeDetailsResult(
-                        JackinProcessResult(status: 0, stdout: detailsData, stderr: Data()),
-                        for: id
-                    )
-                },
-                defaults: defaults,
-                now: { nowDate }
-            )
-            await container.syncAccounts()
             let openrouter = try XCTUnwrap(container.accounts.first { $0.kind == .openrouter })
             XCTAssertNil(container.details.keyType(for: openrouter.id, in: container.dataStore.concealed))
 
-            let view = AccountDetailView(
-                providerID: openrouter.cardID,
-                reorderLift: .constant(nil),
-                frameStore: ReorderFrameStore()
+            let detailsInput = try ProcessUsageSource.decodeDetailsResult(
+                JackinProcessResult(status: 0, stdout: Data(detailsDocumentJSON.utf8), stderr: Data()),
+                for: openrouter.id
             )
-            .frame(width: PanelMetrics.width - 2 * PanelMetrics.margin)
-            .jackinUsageEnvironment(container)
-            .animationReduction(true)
-            let (window, host) = show(view)
-            defer { window.close() }
-            try await waitUntil { container.details.status(for: openrouter.id) == .loaded }
+            container.details.apply(detailsInput)
 
-            func renderedTexts() -> [String] {
-                accessibilityNodes(in: host).compactMap { node in
-                    node.value(forKey: "accessibilityValue") as? String
-                        ?? node.value(forKey: "accessibilityLabel") as? String
-                }
+            let renderedTexts = try await detailAccessibilityTexts(in: container, for: openrouter) {
+                $0.contains("Tier: Pro")
             }
-
-            try await waitUntil { renderedTexts().contains("Tier: Pro") }
             return (
-                renderedTexts(),
+                renderedTexts,
                 container.details.keyType(for: openrouter.id, in: container.dataStore.concealed),
                 container.details.keyType(for: openrouter.id, in: container.dataStore.concealed(under: .off))
             )
