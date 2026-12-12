@@ -40,21 +40,53 @@ Run these tasks from the repository root:
 
    `app:install` builds the release bundle, signs it ad-hoc with `codesign --force --deep --sign -`, copies it atomically with `/usr/bin/ditto` into `~/Applications/Jackin Usage.app`, and verifies the signature with `codesign --verify --strict`.
 
-## Open the app
+   You can also build an archive with `mise run app:ci`, which runs `app:test`, `app:bundle`, and `app:smoke` and writes `dist/jackin-usage-app.zip`.
+
+## Install, open, check, and uninstall with the CLI
+
+On macOS, `jackin usage app` manages `Jackin Usage.app` in `~/Applications`, or in another directory when you pass `--dir`. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
+
+### Install from a bundle or zip archive
+
+Install from `target/macos/Jackin Usage.app` or `dist/jackin-usage-app.zip` and open the app:
+
+```sh
+jackin usage app install --from "target/macos/Jackin Usage.app" --restart
+jackin usage app install --from dist/jackin-usage-app.zip --restart
+```
+
+`install` unpacks with `/usr/bin/ditto`, verifies `CFBundleIdentifier` as `com.jackin-project.usage`, `CFBundleExecutable` as `JackinUsage`, schema parity against `jackin`, and `codesign --verify --strict`, strips `com.apple.quarantine`, swaps the bundle into `~/Applications/Jackin Usage.app`, and opens it. Pass `--restart` to stop a running instance before replacing it.
+
+### Open the app
 
 Open the installed app from `~/Applications`:
 
 ```sh
-open "$HOME/Applications/Jackin Usage.app"
+jackin usage app
 ```
 
-To try a local build without installing it, open the bundle in `target/macos`:
+`jackin usage app open` and `open "$HOME/Applications/Jackin Usage.app"` do the same thing. To try a local build without installing it, open the bundle in `target/macos`:
 
 ```sh
 open "target/macos/Jackin Usage.app"
 ```
 
-The `jackin usage app` subcommands, `install`, `open`, `status`, and `uninstall`, are tracked in [issue #1444](https://github.com/jackin-project/jackin/issues/1444) and are not yet in `main`. Use `mise run app:install` and `open` until that change lands.
+### Check status and remove the app
+
+Check the installed path, version, schema parity, and located `jackin` binary:
+
+```sh
+jackin usage app status
+jackin usage app status --json
+```
+
+Remove the installed bundle from `~/Applications`:
+
+```sh
+jackin usage app uninstall
+```
+
+`uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. If you installed the app outside `~/Applications`, pass `--dir <DIR>`.
 
 ## App version format
 
@@ -96,7 +128,7 @@ Jackin Usage passes that directory as `XDG_CONFIG_HOME` on every `jackin` invoca
 
 ### Ad-hoc signing, Gatekeeper, and permission re-prompts
 
-`mise run app:bundle` and `mise run app:install` sign `Jackin Usage.app` with an ad-hoc signature using `codesign --force --deep --sign -`. Because `app:install` copies the bundle locally with `/usr/bin/ditto`, the installed bundle has no `com.apple.quarantine` attribute and avoids Gatekeeper quarantine prompts.
+`mise run app:bundle`, `mise run app:install`, and `jackin usage app install` handle signing and quarantine on macOS. `app:bundle` and `app:install` sign `Jackin Usage.app` with an ad-hoc signature using `codesign --force --deep --sign -`. Both `app:install` and `jackin usage app install` copy locally with `/usr/bin/ditto`, and `jackin usage app install` strips `com.apple.quarantine`, so a locally installed bundle avoids Gatekeeper quarantine prompts.
 
 If you copied the bundle by another method and macOS blocks launch or reports a signature failure, verify the signature and clear any quarantine attribute:
 
@@ -113,6 +145,8 @@ Jackin Usage pins the JSON wire schema to `3`, recorded as `JackinUsageSchema` i
 
 - If the app reports `Update Jackin Usage (jackin schema <found>, app expects 3)`, rebuild and reinstall the app with `mise run app:install`.
 - If the app reports `Update jackin (found schema <found>, app expects 3)`, rebuild and reinstall the CLI with `mise run install:local`.
+
+You can also check schema parity from the CLI with `jackin usage app status`. `jackin usage app install` refuses a bundle whose `JackinUsageSchema` differs from `jackin` and prints both numbers.
 
 ### Add usage accounts
 
