@@ -848,6 +848,75 @@ fn snapshot_extra_usage_cap_decodes_when_present_and_omits_when_absent() -> Resu
 }
 
 #[test]
+fn snapshot_key_type_decodes_when_present_and_omits_when_absent() -> Result<(), ClientError> {
+    let document = serde_json::json!({
+        "schema": 3,
+        "generated_at": 1,
+        "accounts": [
+            {
+                "account": {"id": ID, "provider": "openrouter", "label": "management"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "plan": "Pay-as-you-go",
+                    "key_type": "management",
+                    "resources": {}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000002", "provider": "openrouter", "label": "standard"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "key_type": "standard",
+                    "resources": {}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000003", "provider": "openrouter", "label": "unknown"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {
+                    "key_type": "enterprise",
+                    "resources": {}
+                }
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000004", "provider": "openrouter", "label": "absent"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"resources": {}}
+            },
+            {
+                "account": {"id": "00000000-0000-4000-8000-000000000005", "provider": "openrouter", "label": "null"},
+                "acquisition": "polled_api", "freshness": "fresh", "stale": false,
+                "outcome": {"state": "ok"},
+                "usage": {"key_type": null, "resources": {}}
+            }
+        ]
+    });
+    let snapshot =
+        decode_snapshot(&serde_json::to_vec(&document).map_err(|e| fail(e.to_string()))?)?;
+    assert_eq!(snapshot.accounts.len(), 5);
+
+    let key_type_of = |index: usize| {
+        snapshot.accounts[index]
+            .usage
+            .as_ref()
+            .and_then(|u| u.key_type.clone())
+    };
+    assert_eq!(key_type_of(0), Some(KeyType::Management));
+    assert_eq!(key_type_of(1), Some(KeyType::Standard));
+    assert_eq!(
+        key_type_of(2),
+        Some(KeyType::Unknown("enterprise".to_owned()))
+    );
+    assert_eq!(key_type_of(3), None);
+    assert_eq!(key_type_of(4), None);
+    Ok(())
+}
+
+#[test]
 fn snapshot_notice_decodes_when_present_and_omits_absent_null_or_blank() -> Result<(), ClientError>
 {
     let document = serde_json::json!({

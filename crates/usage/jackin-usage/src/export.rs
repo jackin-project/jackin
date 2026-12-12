@@ -393,6 +393,9 @@ fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
     if let Some(cap) = public_extra_usage_cap(&snapshot["extraUsageCap"]) {
         usage["extraUsageCap"] = cap;
     }
+    if let Some(key_type @ ("management" | "standard")) = snapshot["key_type"].as_str() {
+        usage["key_type"] = key_type.into();
+    }
     usage
 }
 

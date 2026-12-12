@@ -393,6 +393,103 @@ fn public_usage_and_details_export_and_sanitize_extra_usage_cap() {
     }
 }
 
+#[test]
+fn public_usage_and_details_export_and_sanitize_key_type() {
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    let openrouter = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::OpenRouter,
+        email: None,
+        email_source: None,
+        label: "Router".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+
+    for (raw_key_type, expect_notice) in [("management", false), ("standard", true)] {
+        let snapshot = json!({
+            "plan": "Pay-as-you-go",
+            "resources": {},
+            "key_type": raw_key_type
+        });
+        let public = snapshot_account(&openrouter, Some(20), Some(&snapshot), 620);
+        assert_eq!(public["usage"]["key_type"], raw_key_type);
+
+        let details = serde_json::to_value(details_account(
+            (openrouter.clone(), Some(20), Some(snapshot)),
+            0,
+            &DashboardSettings::default(),
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert_eq!(details["usage"]["key_type"], raw_key_type);
+        let lines: Vec<String> =
+            serde_json::from_value(details["details"].clone()).unwrap_or_default();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == &format!("Key type · {raw_key_type}")),
+            "{lines:?}"
+        );
+        let has_notice = lines
+            .iter()
+            .any(|line| line == "Workspace balance and activity history require a management key.");
+        assert_eq!(has_notice, expect_notice, "{lines:?}");
+    }
+
+    for invalid in [
+        json!({ "resources": {} }),
+        json!({ "resources": {}, "key_type": null }),
+        json!({ "resources": {}, "key_type": 123 }),
+        json!({ "resources": {}, "key_type": "enterprise" }),
+        json!({ "resources": {}, "key_type": "secret@example.com" }),
+    ] {
+        let public = snapshot_account(&openrouter, Some(20), Some(&invalid), 620);
+        assert!(
+            public["usage"].get("key_type").is_none(),
+            "{invalid}: {public}"
+        );
+        let public_serialized = public.to_string();
+        assert!(
+            !public_serialized.contains("secret@example.com")
+                && !public_serialized.contains("enterprise"),
+            "{invalid}: {public_serialized}"
+        );
+        let details = serde_json::to_value(details_account(
+            (openrouter.clone(), Some(20), Some(invalid.clone())),
+            0,
+            &DashboardSettings::default(),
+            None,
+            jackin_core::Timestamp(620),
+        ))
+        .unwrap_or_default();
+        assert!(
+            details["usage"].get("key_type").is_none(),
+            "{invalid}: {details}"
+        );
+        let lines: Vec<String> =
+            serde_json::from_value(details["details"].clone()).unwrap_or_default();
+        assert!(
+            lines.iter().all(|line| {
+                !line.contains("Key type")
+                    && !line.contains("Workspace balance")
+                    && !line.contains("secret@example.com")
+                    && !line.contains("enterprise")
+            }),
+            "{invalid}: {lines:?}"
+        );
+        let serialized = details.to_string();
+        assert!(
+            !serialized.contains("secret@example.com") && !serialized.contains("enterprise"),
+            "{invalid}: {serialized}"
+        );
+    }
+}
+
 fn notice_test_account(provider: UsageProvider, label: &str) -> ConnectedAccount {
     ConnectedAccount {
         id: Uuid::new_v4(),

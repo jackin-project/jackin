@@ -118,6 +118,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
             usage.plan,
             usage.notice,
             usage.extra_usage_cap,
+            usage.key_type,
             usage.resources,
         )
     });
@@ -176,12 +177,14 @@ fn usage_of(
     plan: Option<String>,
     notice: Option<String>,
     extra_usage_cap: Option<wire::ExtraUsageCap>,
+    key_type: Option<String>,
     resources: BTreeMap<String, wire::Reading>,
 ) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
         plan,
         notice: trimmed_non_empty(notice),
         extra_usage_cap: extra_usage_cap.map(extra_usage_cap_of),
+        key_type: key_type.as_deref().map(KeyType::from_wire),
         resources: resources
             .into_iter()
             .map(|(key, reading)| {

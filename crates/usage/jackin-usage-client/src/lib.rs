@@ -22,8 +22,9 @@ pub use locate::{
 };
 pub use model::*;
 pub use present::{
-    ExtraUsageCapText, Meter, MoneyText, balance_text, extra_usage_cap_text,
-    is_fresh_session_window, meter, resource_order, starts_on_first_use, title, visible_reset,
+    ExtraUsageCapText, KeyTypeText, Meter, MoneyText, balance_text, extra_usage_cap_text,
+    is_fresh_session_window, key_type_text, meter, resource_order, starts_on_first_use, title,
+    visible_reset,
 };
 #[doc(hidden)]
 pub use run::ALLOWED_VARIABLES;
