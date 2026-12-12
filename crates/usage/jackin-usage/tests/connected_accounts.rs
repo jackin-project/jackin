@@ -1088,7 +1088,7 @@ fn registry_enables_wal_and_read_only_never_blocks_or_mutates_journal_mode() -> 
     let raw = rusqlite::Connection::open(&delete_path)?;
     raw.execute_batch(
         "PRAGMA journal_mode=DELETE;
-         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
+         CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, email TEXT NULL, email_source TEXT NULL, position INTEGER NOT NULL, preferences TEXT NOT NULL, kind TEXT NOT NULL, fetched_at INTEGER, snapshot TEXT);",
     )?;
     drop(raw);
     #[cfg(unix)]
@@ -1206,6 +1206,43 @@ fn email_precedence_and_nickname_sanitization() -> Result<()> {
     assert_eq!(zai_row.email.as_ref(), Some(&zai_email));
     assert_eq!(zai_row.email_source, Some(EmailSource::Provider));
     assert_eq!(zai_row.label, "");
+
+    let kimi_placeholder_id = reg.add(
+        &w,
+        UsageProvider::Kimi,
+        None,
+        "Kimi Code",
+        &CandidateIdentity::OAuth(Some("kimi-user-placeholder".to_owned())),
+        &bytes("{}"),
+    )?;
+    reg.rename(kimi_placeholder_id, "Kimi Code")?;
+    let placeholder_email: Email = "kimi-placeholder@example.com".parse()?;
+    reg.set_user_email(kimi_placeholder_id, &placeholder_email)?;
+    let placeholder_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_placeholder_id)
+        .ok_or("missing kimi placeholder row")?;
+    assert_eq!(placeholder_row.email.as_ref(), Some(&placeholder_email));
+    assert_eq!(placeholder_row.label, "");
+
+    let kimi_custom_id = reg.add(
+        &w,
+        UsageProvider::Kimi,
+        None,
+        "My Custom Kimi",
+        &CandidateIdentity::OAuth(Some("kimi-user-custom".to_owned())),
+        &bytes("{}"),
+    )?;
+    let custom_email: Email = "kimi-custom@example.com".parse()?;
+    reg.set_user_email(kimi_custom_id, &custom_email)?;
+    let custom_row = reg
+        .list()?
+        .into_iter()
+        .find(|row| row.id == kimi_custom_id)
+        .ok_or("missing kimi custom row")?;
+    assert_eq!(custom_row.email.as_ref(), Some(&custom_email));
+    assert_eq!(custom_row.label, "My Custom Kimi");
     Ok(())
 }
 

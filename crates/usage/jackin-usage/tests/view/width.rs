@@ -625,3 +625,130 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
     }
     Ok(())
 }
+
+#[test]
+fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_short_id()
+-> Result<()> {
+    use std::collections::BTreeMap;
+
+    use jackin_usage::accounts::{
+        AccountPreferences, ConnectedAccount, Email, EmailSource, SnapshotBundle, UsageProvider,
+    };
+    use jackin_usage::view::build_from_bundle;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let alpha_id = Uuid::from_u128(0x1111_0001_0000_4000_8000_0000_0000_0001);
+    let beta_a_id = Uuid::from_u128(0x2222_0001_0000_4000_8000_0000_0000_0002);
+    let beta_b_id = Uuid::from_u128(0x3333_0002_0000_4000_8000_0000_0000_0003);
+
+    let alpha_email =
+        Email::parse("alpha-long-address-one-two@example.com").ok_or("alpha email")?;
+    let beta_email = Email::parse("beta-long-address@example.com").ok_or("beta email")?;
+
+    let mut identities = BTreeMap::new();
+    identities.insert(alpha_id, "org-alpha".to_owned());
+    identities.insert(beta_a_id, "org-beta-dup".to_owned());
+    identities.insert(beta_b_id, "org-beta-dup".to_owned());
+
+    let account = |id, email: &Email, label: &str, position| ConnectedAccount {
+        id,
+        provider: UsageProvider::Claude,
+        email: Some(email.clone()),
+        email_source: Some(EmailSource::Provider),
+        label: label.to_owned(),
+        position,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+    let notice = || json!({"notice": "Usage limit reached"});
+    let bundle = SnapshotBundle {
+        identities,
+        entries: vec![
+            (
+                (
+                    account(alpha_id, &alpha_email, "Alpha", 0),
+                    Some(NOW.0),
+                    Some(notice()),
+                ),
+                None,
+            ),
+            (
+                (
+                    account(beta_a_id, &beta_email, "Beta", 1),
+                    Some(NOW.0),
+                    Some(notice()),
+                ),
+                None,
+            ),
+            (
+                (
+                    account(beta_b_id, &beta_email, "Beta", 2),
+                    Some(NOW.0),
+                    Some(notice()),
+                ),
+                None,
+            ),
+        ],
+        ..SnapshotBundle::default()
+    };
+
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let beta_b_short = jackin_usage::view::short_id(beta_b_id);
+
+    let wide = text(&view, 160, Report::Usage);
+    assert_fits(&wide, 160);
+    assert!(
+        wide.contains("alpha-long-address-one-two@example.com · Alpha"),
+        "{wide}"
+    );
+    assert!(
+        wide.contains(&format!(
+            "beta-long-address@example.com · Beta #{beta_b_short}"
+        )),
+        "{wide}"
+    );
+
+    let table = text(&view, 120, Report::Usage);
+    assert_fits(&table, 120);
+    let table_attention = table
+        .split("\nSubscriptions")
+        .next()
+        .ok_or("missing table attention")?;
+    assert!(
+        table_attention.contains('┌'),
+        "expected 120-col attention table:\n{table_attention}"
+    );
+    assert!(
+        !table_attention.contains("… · Alpha"),
+        "expected email to take priority over nickname:\n{table_attention}"
+    );
+    assert!(
+        table_attention.contains("alpha-long-address-one-two"),
+        "expected untruncated leading email prefix:\n{table_attention}"
+    );
+    assert!(
+        table_attention.contains(&format!("#{beta_b_short}")),
+        "expected duplicate #{beta_b_short} preserved in table:\n{table_attention}"
+    );
+
+    let narrow = text(&view, 60, Report::Usage);
+    assert_fits(&narrow, 60);
+    let narrow_attention = narrow
+        .split("\nSubscriptions")
+        .next()
+        .ok_or("missing narrow attention")?;
+    assert!(
+        !narrow_attention.contains("… · Alpha"),
+        "expected email to take priority over nickname at 60 cols:\n{narrow_attention}"
+    );
+    assert!(
+        narrow_attention.contains("alpha-long-address-one-two"),
+        "expected leading email prefix at 60 cols:\n{narrow_attention}"
+    );
+    assert!(
+        narrow_attention.contains(&format!("#{beta_b_short}")),
+        "expected duplicate #{beta_b_short} preserved at 60 cols:\n{narrow_attention}"
+    );
+    Ok(())
+}

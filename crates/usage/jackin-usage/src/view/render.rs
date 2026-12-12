@@ -146,6 +146,30 @@ impl Cell {
     }
 }
 
+pub(super) fn truncate_account_spans(
+    spans: Vec<Span>,
+    is_duplicate: bool,
+    max_width: usize,
+) -> Vec<Span> {
+    let total_width: usize = spans.iter().map(Span::width).sum();
+    if total_width <= max_width {
+        return spans;
+    }
+    if is_duplicate
+        && spans.len() > 1
+        && let Some(short) = spans.last().cloned()
+        && short.width() < max_width
+    {
+        let mut head = truncate_spans(
+            spans[..spans.len() - 1].to_vec(),
+            max_width.saturating_sub(short.width()),
+        );
+        head.push(short);
+        return head;
+    }
+    truncate_spans(spans, max_width)
+}
+
 pub(super) fn truncate_spans(spans: Vec<Span>, columns: usize) -> Vec<Span> {
     if spans.iter().map(Span::width).sum::<usize>() <= columns {
         return spans;

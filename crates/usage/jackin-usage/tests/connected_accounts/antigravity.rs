@@ -810,3 +810,161 @@ async fn receive_statusline_updates_account_when_fetched_at_is_null_and_skips_ol
     assert_eq!(fetched_after, Some(now + 10));
     Ok(())
 }
+
+fn seed_pre_email_statusline_db(
+    path: &std::path::Path,
+    existing_email: Option<(&str, &str)>,
+    enrolled_email: Option<&str>,
+    now: i64,
+) -> Result<Option<Uuid>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = path.parent().ok_or("missing parent")?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let conn = rusqlite::Connection::open(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    conn.execute_batch(
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, identity TEXT, slot TEXT UNIQUE NOT NULL, position INTEGER NOT NULL,
+            preferences TEXT NOT NULL DEFAULT '{}', fetched_at INTEGER, snapshot TEXT,
+            UNIQUE(provider, kind, identity)
+        );
+        CREATE TABLE antigravity_enrollments (
+            ticket TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
+            fetched_at INTEGER, snapshot TEXT
+        );
+        CREATE TABLE refresh_failures (
+            id TEXT PRIMARY KEY, slot TEXT NOT NULL, kind TEXT NOT NULL, failures INTEGER NOT NULL,
+            retry_at INTEGER NOT NULL, message TEXT NOT NULL, failed_at INTEGER
+        );",
+    )?;
+    let existing_id = if let Some((identity, label)) = existing_email {
+        let id = Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO accounts(id,provider,label,kind,identity,slot,position,fetched_at,snapshot)
+             VALUES (?1,'antigravity',?2,'statusline',?3,?1,0,?4,?5)",
+            rusqlite::params![id.to_string(), label, identity, now - 60, "{}"],
+        )?;
+        Some(id)
+    } else {
+        None
+    };
+    if let Some(email) = enrolled_email {
+        conn.execute(
+            "INSERT INTO antigravity_enrollments(ticket,email,expires) VALUES (?1,?2,?3)",
+            rusqlite::params![Uuid::new_v4().to_string(), email, now + 600],
+        )?;
+    }
+    Ok(existing_id)
+}
+
+#[test]
+fn receive_statusline_migrates_pre_email_database_for_enrollments_and_existing_accounts()
+-> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let now = 1_795_534_620;
+    let vault = MemoryVault::shared();
+
+    let unknown_path = tmp.path().join("unknown/accounts.sqlite3");
+    seed_pre_email_statusline_db(&unknown_path, None, Some("enrolled@example.com"), now)?;
+    let unknown_payload = json!({
+        "product": "antigravity",
+        "email": "unknown@example.com",
+        "quota": {"gemini-5h": {"remaining_fraction": 0.5}},
+    });
+    assert!(!receive_antigravity_statusline(
+        &unknown_path,
+        &serde_json::to_vec(&unknown_payload)?,
+        now,
+        Arc::clone(&vault),
+    )?);
+
+    let enrolled_path = tmp.path().join("enrolled/accounts.sqlite3");
+    let existing_id = seed_pre_email_statusline_db(
+        &enrolled_path,
+        Some(("existing@example.com", "Existing@Example.com")),
+        Some("enrolled@example.com"),
+        now,
+    )?
+    .ok_or("missing existing id")?;
+    let enrolled_payload = json!({
+        "product": "antigravity",
+        "email": "enrolled@example.com",
+        "quota": {"gemini-5h": {"remaining_fraction": 0.8}},
+    });
+    assert!(receive_antigravity_statusline(
+        &enrolled_path,
+        &serde_json::to_vec(&enrolled_payload)?,
+        now,
+        Arc::clone(&vault),
+    )?);
+    assert!(!receive_antigravity_statusline(
+        &enrolled_path,
+        &serde_json::to_vec(&enrolled_payload)?,
+        now - 1,
+        Arc::clone(&vault),
+    )?);
+    let ro = AccountRegistry::open_read_only_with_vault(&enrolled_path, Arc::clone(&vault))?
+        .ok_or("missing migrated db")?;
+    let snaps = ro.snapshots()?;
+    let (migrated, _, _) = snaps
+        .iter()
+        .find(|(row, _, _)| row.id == existing_id)
+        .ok_or("missing existing row")?;
+    assert_eq!(
+        migrated
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("existing@example.com")
+    );
+    assert_eq!(
+        migrated.email_source,
+        Some(jackin_usage::accounts::EmailSource::Provider)
+    );
+    assert_eq!(migrated.label, "");
+
+    let direct_path = tmp.path().join("direct/accounts.sqlite3");
+    let direct_id = seed_pre_email_statusline_db(
+        &direct_path,
+        Some(("direct-hook@example.com", "Direct-Hook@Example.com")),
+        None,
+        now,
+    )?
+    .ok_or("missing direct id")?;
+    let direct_payload = json!({
+        "product": "antigravity",
+        "email": "direct-hook@example.com",
+        "quota": {"gemini-5h": {"remaining_fraction": 0.9}},
+    });
+    assert!(receive_antigravity_statusline(
+        &direct_path,
+        &serde_json::to_vec(&direct_payload)?,
+        now + 10,
+        Arc::clone(&vault),
+    )?);
+    let ro_direct = AccountRegistry::open_read_only_with_vault(&direct_path, vault)?
+        .ok_or("missing direct db")?;
+    let direct_snaps = ro_direct.snapshots()?;
+    let (updated, fetched, snapshot) = direct_snaps
+        .iter()
+        .find(|(row, _, _)| row.id == direct_id)
+        .ok_or("missing updated direct row")?;
+    assert_eq!(
+        updated
+            .email
+            .as_ref()
+            .map(jackin_usage::accounts::Email::as_str),
+        Some("direct-hook@example.com")
+    );
+    assert_eq!(
+        updated.email_source,
+        Some(jackin_usage::accounts::EmailSource::Provider)
+    );
+    assert_eq!(updated.label, "");
+    assert_eq!(*fetched, Some(now + 10));
+    assert!(snapshot.is_some());
+    Ok(())
+}

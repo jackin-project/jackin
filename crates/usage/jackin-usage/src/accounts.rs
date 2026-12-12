@@ -87,7 +87,6 @@ CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE 
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
 const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, accounts.kind, accounts.email, accounts.email_source";
-const LEGACY_JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, accounts.kind, NULL, NULL";
 
 #[derive(Debug, Error)]
 pub enum ConnectionError {
@@ -202,21 +201,25 @@ impl AccountRegistry {
         let Some(existing) = existing else {
             return Ok(None);
         };
-        let outdated: bool = existing.db.query_row(
-            "SELECT (EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures'))
-                AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at'))
-             OR (EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='identity')
-                AND (NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')
-                     OR NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')))",
-            [],
-            |row| row.get(0),
-        )?;
+        let outdated = existing.needs_schema_migration()?;
         if !outdated {
             return Ok(Some(existing));
         }
         drop(existing);
         drop(Self::open_metadata(path, Arc::clone(&vault))?);
         Self::open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY, vault)
+    }
+
+    pub(crate) fn needs_schema_migration(&self) -> Result<bool, ConnectionError> {
+        Ok(self.db.query_row(
+            "SELECT (EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures'))
+                AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at'))
+             OR (EXISTS(SELECT 1 FROM pragma_table_info('accounts'))
+                AND (NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')
+                     OR NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')))",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn open_existing(
@@ -305,9 +308,8 @@ impl AccountRegistry {
     }
 
     pub fn list(&self) -> Result<Vec<ConnectedAccount>, ConnectionError> {
-        let columns = joined_columns(&self.db)?;
         let mut stmt = self.db.prepare(&format!(
-            "SELECT {columns} FROM accounts ORDER BY accounts.position, accounts.id"
+            "SELECT {JOINED_COLUMNS} FROM accounts ORDER BY accounts.position, accounts.id"
         ))?;
         Ok(stmt.query_map([], account)?.collect::<Result<_, _>>()?)
     }
@@ -719,22 +721,19 @@ impl AccountRegistry {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(Option<String>, String)> = tx
+        let row: Option<(String, Option<String>, String)> = tx
             .query_row(
-                "SELECT email_source, label FROM accounts WHERE id=?1",
+                "SELECT provider, email_source, label FROM accounts WHERE id=?1",
                 [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let (source, label) = row.ok_or(ConnectionError::Changed)?;
+        let (provider_str, source, label) = row.ok_or(ConnectionError::Changed)?;
+        let provider: UsageProvider = provider_str.parse()?;
         if source.as_deref() == Some(EmailSource::Provider.as_str()) {
             return Err(ConnectionError::ProviderEmailImmutable);
         }
-        let next_label = if label.trim().eq_ignore_ascii_case(email.as_str()) {
-            ""
-        } else {
-            label.trim()
-        };
+        let next_label = sanitize_label(provider, &label, Some(email));
         changed(tx.execute(
             "UPDATE accounts SET email=?1, email_source=?2, label=?3 WHERE id=?4",
             params![
@@ -980,9 +979,8 @@ impl AccountRegistry {
     }
 
     pub fn snapshots(&self) -> Result<Vec<StoredSnapshot>, ConnectionError> {
-        let columns = joined_columns(&self.db)?;
         let mut stmt = self.db.prepare(&format!(
-            "SELECT {columns}, accounts.fetched_at, accounts.snapshot FROM accounts ORDER BY accounts.position, accounts.id"
+            "SELECT {JOINED_COLUMNS}, accounts.fetched_at, accounts.snapshot FROM accounts ORDER BY accounts.position, accounts.id"
         ))?;
         Ok(stmt
             .query_map([], |r| {
@@ -1181,20 +1179,6 @@ fn apply_candidate_email(
         "UPDATE accounts SET email=?1, email_source=?2, label=?3 WHERE id=?4",
         params![email.as_str(), source.as_str(), next_label, id.to_string()],
     )?)
-}
-
-fn joined_columns(db: &Connection) -> Result<&'static str, ConnectionError> {
-    let has_email: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')
-         AND EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(if has_email {
-        JOINED_COLUMNS
-    } else {
-        LEGACY_JOINED_COLUMNS
-    })
 }
 
 fn backfilled_provider_email(

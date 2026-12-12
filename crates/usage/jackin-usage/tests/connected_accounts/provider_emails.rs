@@ -355,3 +355,142 @@ async fn provider_refresh_backfills_claude_opencode_chatgpt_and_antigravity_emai
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
+
+fn mirrored_claude_api_call(raw: &[u8]) -> Value {
+    let req: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
+    if req["method"] != "GET" {
+        return json!({"status_code": 405, "body": "{}"});
+    }
+    let auth_index = req["auth_index"].as_str().unwrap_or("");
+    let url = req["url"].as_str().unwrap_or("");
+    let (status_code, body) = match (url, auth_index) {
+        ("https://api.anthropic.com/api/oauth/usage", "1" | "2") => {
+            (200, json!({"five_hour": {"utilization": 25}}))
+        }
+        (
+            "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+            | "https://api.anthropic.com/api/oauth/organizations",
+            "1" | "2",
+        ) => (403, json!({})),
+        ("https://api.anthropic.com/api/oauth/profile", "1") => (
+            200,
+            json!({
+                "account": {"uuid": "u-1", "email": "Mirrored.Claude@example.com"},
+                "organization": {"uuid": "org-1"},
+            }),
+        ),
+        ("https://api.anthropic.com/api/oauth/profile", "2") => (
+            200,
+            json!({
+                "account": {"uuid": "u-2", "email": "not-an-email"},
+                "organization": {"uuid": "org-2"},
+            }),
+        ),
+        _ => (404, json!({})),
+    };
+    json!({"status_code": status_code, "body": body.to_string()})
+}
+
+#[tokio::test]
+async fn mirrored_claude_hub_refresh_persists_profile_email_and_strips_snapshot_field() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let registry = db(&path, &vault)?;
+    let clock = Arc::new(FakeClock::new());
+    let now = clock.now().0;
+    let cancel = CancellationToken::new();
+    let server = UsageServer::start().await?;
+
+    server.serve(
+        Provider::Claude,
+        Method::Get,
+        "/v0/management/auth-files",
+        Route::json(
+            200,
+            r#"{"files":[
+                {"id":"mirror-good","provider":"claude","auth_index":"1","account":"WorkMirror"},
+                {"id":"mirror-bad","provider":"claude","auth_index":"2","account":"BadMirror"}
+            ]}"#,
+        )
+        .requires_header("authorization", "Bearer hub-token"),
+    );
+    server.serve(
+        Provider::Claude,
+        Method::Post,
+        "/v0/management/api-call",
+        Route::json(200, "")
+            .requires_header("authorization", "Bearer hub-token")
+            .responding_with(mirrored_claude_api_call),
+    );
+
+    let service = login_service(&path, &server, &clock, &vault);
+    service
+        .connect_hub(
+            &format!("{}/management.html", server.provider_base(Provider::Claude)),
+            &jackin_core::Secret::new("hub-token".into()),
+            None,
+            &cancel,
+        )
+        .await?;
+
+    let rows = registry.list()?;
+    let good_id = rows
+        .iter()
+        .find(|row| row.label == "WorkMirror")
+        .ok_or("missing mirror-good")?
+        .id;
+    let bad_id = rows
+        .iter()
+        .find(|row| row.label == "BadMirror")
+        .ok_or("missing mirror-bad")?
+        .id;
+
+    let good_version = registry.version(good_id)?;
+    registry.put_snapshot(
+        good_id,
+        good_version,
+        now - 10,
+        &json!({"planReadAt": now - 10, "resources": {}}),
+    )?;
+
+    service
+        .refresh(&account_row(&registry, bad_id)?, &cancel)
+        .await?;
+    service
+        .refresh(&account_row(&registry, good_id)?, &cancel)
+        .await?;
+
+    let snapshots = registry.snapshots()?;
+    let (bad_account, _, bad_snapshot) = snapshots
+        .iter()
+        .find(|(row, _, _)| row.id == bad_id)
+        .ok_or("missing bad snapshot")?;
+    assert_eq!(bad_account.email, None);
+    assert_eq!(bad_account.email_source, None);
+    let bad_obj = bad_snapshot
+        .as_ref()
+        .and_then(Value::as_object)
+        .ok_or("bad snapshot object")?;
+    assert!(bad_obj.contains_key("planReadAt"));
+    assert!(!bad_obj.contains_key("accountEmail"));
+
+    let (good_account, _, good_snapshot) = snapshots
+        .iter()
+        .find(|(row, _, _)| row.id == good_id)
+        .ok_or("missing good snapshot")?;
+    assert_eq!(
+        good_account.email.as_ref().map(Email::as_str),
+        Some("mirrored.claude@example.com")
+    );
+    assert_eq!(good_account.email_source, Some(EmailSource::Provider));
+    assert_eq!(good_account.label, "WorkMirror");
+    let good_obj = good_snapshot
+        .as_ref()
+        .and_then(Value::as_object)
+        .ok_or("good snapshot object")?;
+    assert!(!good_obj.contains_key("accountEmail"));
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}

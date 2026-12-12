@@ -474,23 +474,19 @@ pub fn account_identity_spans(group: &ProviderGroup, account: &AccountQuota) -> 
         }
         (Some(email), None) => vec![Span::strong(email)],
         (None, Some(nickname)) => vec![Span::dim(format!("no email · {nickname}"))],
-        (None, None) => {
-            if group.accounts.len() > 1 {
-                if let Some(region) = account_region(account) {
-                    let unique_regions = group
-                        .accounts
-                        .iter()
-                        .filter(|other| other.id != account.id)
-                        .all(|other| account_region(other) != Some(region));
-                    if unique_regions {
-                        return vec![Span::dim(format!("no email · {region}"))];
-                    }
-                }
-                vec![Span::dim(format!("no email · #{}", account.short()))]
-            } else {
-                vec![Span::dim("no email")]
-            }
+        (None, None) if group.accounts.len() > 1 => {
+            let unique_region = account_region(account).filter(|region| {
+                group
+                    .accounts
+                    .iter()
+                    .filter(|other| other.id != account.id)
+                    .all(|other| account_region(other) != Some(*region))
+            });
+            let suffix =
+                unique_region.map_or_else(|| format!("#{}", account.short()), str::to_owned);
+            vec![Span::dim(format!("no email · {suffix}"))]
         }
+        (None, None) => vec![Span::dim("no email")],
     };
     if account.is_duplicate() {
         spans.push(Span::dim(format!(" #{}", account.short())));

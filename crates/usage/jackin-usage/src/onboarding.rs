@@ -1163,7 +1163,8 @@ impl OwnedLogin {
         let manual = trigger != RefreshTrigger::Scheduled;
         let id = account.id;
         if let Some(link) = db.hub_link(id)? {
-            let payload = self.mirror_usage(db, account, link, trigger).await?;
+            let mut payload = self.mirror_usage(db, account, link, trigger).await?;
+            persist_discovered_identity(db, id, account.provider, &mut payload, None, None, None)?;
             return Ok(db.put_snapshot(id, *version, self.clock.now().0, &payload)?);
         }
         let (read_version, bytes) = self.read_credential(id).await?;
