@@ -48,7 +48,7 @@ final class AppContainer {
         let jackin = JackinSettings(defaults: defaults)
         self.jackin = jackin
         let current: CurrentJackinConnection = { jackin.validated }
-        self.details = AccountDetailsStore(source: detailsSource, connection: current)
+        self.details = AccountDetailsStore(source: detailsSource, connection: current, now: now)
         let hideFromScreenShare = HideFromScreenShareSetting(defaults: defaults) { AppNotifications.shared.removeDelivered() }
         self.hideFromScreenShare = hideFromScreenShare
         let registry = WidgetRegistry.from([])

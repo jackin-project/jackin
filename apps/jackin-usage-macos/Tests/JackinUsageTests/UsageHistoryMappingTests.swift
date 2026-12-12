@@ -26,8 +26,13 @@ final class UsageHistoryMappingTests: XCTestCase {
         )
     )
 
-    private func history(_ ranges: HistoryInput? = nil, spend: PeriodSpendInput? = nil) throws -> UsageHistory {
-        try XCTUnwrap(JackinHistoryMapper.history(ranges: ranges, periodSpend: spend, asOf: asOf, calendar: utc))
+    private func history(
+        _ ranges: HistoryInput? = nil, activity: ActivityInput? = nil, spend: PeriodSpendInput? = nil,
+        at date: Date? = nil, calendar: Calendar? = nil
+    ) throws -> UsageHistory {
+        try XCTUnwrap(JackinHistoryMapper.history(
+            ranges: ranges, activity: activity, periodSpend: spend, asOf: date ?? asOf, calendar: calendar ?? utc
+        ))
     }
 
     func testCodexRangesMapToTokensAndTurnsWithoutSpend() throws {
@@ -109,7 +114,101 @@ final class UsageHistoryMappingTests: XCTestCase {
                        ["history/today", "history/yesterday", "history/last30"])
         XCTAssertEqual(JackinHistoryMapper.descriptors(for: openrouter, history: try history(spend: spend)).map(\.key),
                        ["history/spendToday", "history/spendWeek", "history/spendMonth"])
+        let openrouterActivity = ActivityInput(
+            asOf: Calendar.utcDay(from: "2026-12-10"),
+            expectedDays: 30,
+            observedDays: 1,
+            days: [Calendar.utcDay(from: "2026-12-09")!: HistoryRangeInput(totals: ["spend": 0.85, "tokens": 31_000])],
+            yesterday: HistoryRangeInput(observedDays: 1, totals: ["spend": 0.85, "tokens": 31_000]),
+            prior30Days: ["spend": 1.95, "tokens": 73_000]
+        )
+        XCTAssertEqual(
+            JackinHistoryMapper.descriptors(for: openrouter, history: try history(activity: openrouterActivity, spend: spend)).map(\.key),
+            ["history/spendToday", "history/yesterday", "history/spendWeek", "history/spendMonth", "history/prior30"]
+        )
         XCTAssertEqual(JackinHistoryMapper.descriptors(for: codex, history: UsageHistory(calendar: utc, asOf: asOf)), [])
+    }
+
+    func testActivityPreservesSpendAndModelsWhilePeriodSpendDoesNotLeakWeekOrMonthDays() throws {
+        let utcMorning = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-12T02:00:00Z"))
+        var losAngeles = Calendar(identifier: .gregorian)
+        losAngeles.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+
+        let activity = ActivityInput(
+            asOf: Calendar.utcDay(from: "2026-12-12"),
+            expectedDays: 30,
+            observedDays: 2,
+            days: [
+                Calendar.utcDay(from: "2026-12-10")!: HistoryRangeInput(
+                    totals: ["spend": 1.10, "byokSpend": 0.15, "tokens": 42_000],
+                    byModel: ["anthropic/claude-sonnet-4.5": ["spend": 1.10, "byokSpend": 0.15, "tokens": 42_000]]
+                ),
+                Calendar.utcDay(from: "2026-12-11")!: HistoryRangeInput(
+                    totals: ["spend": 0.85, "byokSpend": 0.10, "tokens": 31_000],
+                    byModel: ["openai/gpt-5.4": ["spend": 0.85, "byokSpend": 0.10, "tokens": 31_000]]
+                ),
+                Calendar.utcDay(from: "2026-12-12")!: HistoryRangeInput(
+                    totals: ["spend": 50.0, "tokens": 50_000],
+                    byModel: ["future/today-model": ["spend": 50.0, "tokens": 50_000]]
+                ),
+            ],
+            yesterday: HistoryRangeInput(
+                observedDays: 1,
+                totals: ["spend": 0.85, "byokSpend": 0.10, "tokens": 31_000],
+                byModel: ["openai/gpt-5.4": ["spend": 0.85, "byokSpend": 0.10, "tokens": 31_000]]
+            ),
+            prior30Days: ["spend": 1.95, "byokSpend": 0.25, "tokens": 73_000]
+        )
+        let spend = PeriodSpendInput(
+            today: ["spend": "0.45", "byokSpend": "0"],
+            thisWeek: ["spend": "4.20", "byokSpend": "0"],
+            thisMonth: ["spend": "18.75", "byokSpend": "0.50"]
+        )
+        let mapped = try history(activity: activity, spend: spend, at: utcMorning, calendar: losAngeles)
+
+        XCTAssertEqual(mapped.reported[.yesterday]?[.spend], 0.85)
+        XCTAssertEqual(mapped.reported[.yesterday]?[.byokSpend], 0.10)
+        XCTAssertEqual(mapped.reported[.priorDays(30)]?[.spend], 1.95)
+        XCTAssertEqual(mapped.reported[.priorDays(30)]?[.byokSpend], 0.25)
+
+        let yesterdayBreakdown = UsageBreakdown(.yesterday, in: mapped)
+        XCTAssertNil(yesterdayBreakdown.archivedTitle(at: utcMorning))
+        XCTAssertEqual(yesterdayBreakdown.modelFigures, [.cost, .tokens])
+        XCTAssertEqual(yesterdayBreakdown.figures, ["$0.85", "31K tokens", "$0.10 BYOK"])
+
+        let priorBreakdown = UsageBreakdown(.priorDays(30), in: mapped)
+        XCTAssertNil(priorBreakdown.archivedTitle(at: utcMorning))
+        XCTAssertEqual(priorBreakdown.modelFigures, [.cost, .tokens])
+        XCTAssertEqual(priorBreakdown.figures, ["$1.95", "73K tokens", "$0.25 BYOK"])
+        XCTAssertEqual(priorBreakdown.models(by: .cost).map(\.name), ["anthropic/claude-sonnet-4.5", "openai/gpt-5.4"])
+
+        for window in [UsageWindow.today, .thisWeek, .thisMonth] {
+            let summary = mapped.summary(over: window)
+            XCTAssertNil(summary.usage.totals[.tokens])
+            XCTAssertNil(summary.usage.byModel)
+            let breakdown = UsageBreakdown(window, in: mapped)
+            XCTAssertNil(breakdown.totals[.tokens])
+            XCTAssertTrue(breakdown.tokenParts.isEmpty)
+            XCTAssertTrue(breakdown.modelFigures.isEmpty)
+        }
+
+        let noByok = ActivityInput(
+            asOf: Calendar.utcDay(from: "2026-12-12"),
+            expectedDays: 30,
+            observedDays: 1,
+            days: [Calendar.utcDay(from: "2026-12-11")!: HistoryRangeInput(totals: ["spend": 0.85, "byokSpend": 0, "tokens": 31_000])],
+            prior30Days: ["spend": 0.85, "byokSpend": 0, "tokens": 31_000]
+        )
+        let zeroByokHistory = try history(activity: noByok, at: utcMorning, calendar: utc)
+        XCTAssertFalse(UsageBreakdown(.priorDays(30), in: zeroByokHistory).figures.contains { $0.contains("BYOK") })
+
+        XCTAssertNil(JackinHistoryMapper.history(
+            ranges: nil,
+            activity: ActivityInput(asOf: Calendar.utcDay(from: "2026-12-12"), prior30Days: ["unknown_measure": 42]),
+            periodSpend: nil,
+            asOf: utcMorning,
+            calendar: utc
+        ))
     }
 
     func testRowsCarryTheValuesAndBreakdowns() throws {
