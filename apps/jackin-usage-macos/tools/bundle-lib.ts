@@ -305,9 +305,8 @@ export function serializePlist(entries: Record<string, PlistValue>): string {
     '<plist version="1.0">',
     "<dict>",
   ];
-  for (const key of Object.keys(entries).sort()) {
-    lines.push(`  <key>${escapeXml(key)}</key>`);
-    lines.push(`  ${serializePlistValue(entries[key])}`);
+  for (const key of Object.keys(entries).sort((a, b) => a.localeCompare(b))) {
+    lines.push(`  <key>${escapeXml(key)}</key>`, `  ${serializePlistValue(entries[key])}`);
   }
   lines.push("</dict>", "</plist>", "");
   return lines.join("\n");
@@ -339,19 +338,34 @@ export function compareDotVersions(left: string, right: string): number {
 }
 
 export function parseVtoolBuildOutput(output: string): VtoolBuildInfo {
-  const platformMatch = output.match(/^\s*platform\s+(\S+)/m);
-  const minosMatch = output.match(/^\s*minos\s+(\S+)/m);
-  const sdkMatch = output.match(/^\s*sdk\s+(\S+)/m);
-  if (!platformMatch || !minosMatch || !sdkMatch) {
+  let platform: string | null = null;
+  let minos: string | null = null;
+  let sdk: string | null = null;
+  let ldVersion: string | null = null;
+  let sawToolLd = false;
+
+  for (const rawLine of output.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("platform ")) {
+      platform = trimmed.slice("platform ".length).trim() || null;
+    } else if (trimmed.startsWith("minos ")) {
+      minos = trimmed.slice("minos ".length).trim() || null;
+    } else if (trimmed.startsWith("sdk ")) {
+      sdk = trimmed.slice("sdk ".length).trim() || null;
+    } else if (trimmed === "tool LD") {
+      sawToolLd = true;
+    } else if (sawToolLd && trimmed.startsWith("version ")) {
+      ldVersion = trimmed.slice("version ".length).trim() || null;
+      sawToolLd = false;
+    } else {
+      sawToolLd = false;
+    }
+  }
+
+  if (!platform || !minos || !sdk) {
     throw new Error(`Unable to parse vtool -show-build output:\n${output}`);
   }
-  const toolMatch = output.match(/^\s*tool\s+LD\s*\n\s*version\s+(\S+)/m);
-  return {
-    platform: platformMatch[1],
-    minos: minosMatch[1],
-    sdk: sdkMatch[1],
-    ldVersion: toolMatch ? toolMatch[1] : null,
-  };
+  return { platform, minos, sdk, ldVersion };
 }
 
 export function isSdkAtLeast(sdk: string, minimumSdk: string = TARGET_SDK_VERSION): boolean {

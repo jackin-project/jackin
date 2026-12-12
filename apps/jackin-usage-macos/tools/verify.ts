@@ -65,8 +65,8 @@ function collectBundleFiles(rootDir: string): { paths: string[]; files: string[]
     }
   }
 
-  paths.sort();
-  files.sort();
+  paths.sort((a, b) => a.localeCompare(b));
+  files.sort((a, b) => a.localeCompare(b));
   return { paths, files };
 }
 
@@ -158,6 +158,16 @@ function verifyInfoPlist(plistPath: string, repoRoot: string, failures: string[]
   return plist;
 }
 
+function checkPlistObjectOpenUsage(obj: Record<string, unknown>, path: string, failures: string[]): void {
+  for (const [key, nested] of Object.entries(obj)) {
+    if (OPENUSAGE_PATTERN.test(key)) {
+      failures.push(`Disallowed OpenUsage key in Info.plist: ${key}`);
+    }
+    const nextPath = path.length > 0 ? `${path}.${key}` : key;
+    checkPlistOpenUsageKeys(nested, nextPath, failures);
+  }
+}
+
 function checkPlistOpenUsageKeys(value: unknown, path: string, failures: string[]): void {
   if (typeof value === "string") {
     if (OPENUSAGE_PATTERN.test(value) && path !== "NSHumanReadableCopyright") {
@@ -172,69 +182,76 @@ function checkPlistOpenUsageKeys(value: unknown, path: string, failures: string[
     return;
   }
   if (value && typeof value === "object") {
-    for (const [key, nested] of Object.entries(value)) {
-      if (OPENUSAGE_PATTERN.test(key)) {
-        failures.push(`Disallowed OpenUsage key in Info.plist: ${key}`);
-      }
-      const nextPath = path.length > 0 ? `${path}.${key}` : key;
-      checkPlistOpenUsageKeys(nested, nextPath, failures);
+    checkPlistObjectOpenUsage(value as Record<string, unknown>, path, failures);
+  }
+}
+
+function verifyBinaryArch(binaryPath: string, failures: string[]): void {
+  const lipo = tryCommand(["/usr/bin/lipo", "-archs", binaryPath]);
+  if (lipo.exitCode !== 0 || lipo.stdout !== "arm64") {
+    failures.push(`Expected arm64 binary from lipo -archs, got exit ${lipo.exitCode}: ${lipo.stdout || lipo.stderr}`);
+  }
+}
+
+function verifyBinaryVtool(binaryPath: string, failures: string[]): void {
+  const vtool = tryCommand(["/usr/bin/vtool", "-show-build", binaryPath]);
+  if (vtool.exitCode !== 0) {
+    failures.push(`vtool -show-build failed: ${vtool.stderr || vtool.stdout}`);
+    return;
+  }
+  try {
+    const info = parseVtoolBuildOutput(vtool.stdout);
+    if (info.platform !== "MACOS") {
+      failures.push(`vtool platform expected MACOS, got ${info.platform}`);
+    }
+    if (info.minos !== MIN_DEPLOYMENT_TARGET) {
+      failures.push(`vtool minos expected ${MIN_DEPLOYMENT_TARGET}, got ${info.minos}`);
+    }
+    if (!isSdkAtLeast(info.sdk, TARGET_SDK_VERSION)) {
+      failures.push(`vtool sdk expected >= ${TARGET_SDK_VERSION}, got ${info.sdk}`);
+    }
+  } catch (error) {
+    failures.push(String(error));
+  }
+}
+
+function verifyBinaryLinkedLibs(binaryPath: string, failures: string[]): void {
+  const otool = tryCommand(["/usr/bin/otool", "-L", binaryPath]);
+  if (otool.exitCode !== 0) {
+    failures.push(`otool -L failed: ${otool.stderr || otool.stdout}`);
+    return;
+  }
+  for (const rawLine of otool.stdout.split(/\r?\n/).slice(1)) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      continue;
+    }
+    const compatIndex = line.indexOf(" (compatibility version");
+    const libPath = compatIndex >= 0 ? line.slice(0, compatIndex).trim() : line;
+    if (!libPath.startsWith("/System/Library/") && !libPath.startsWith("/usr/lib/")) {
+      failures.push(`Non-system linked library in otool -L: ${libPath}`);
+    }
+  }
+}
+
+function verifyBinaryNetworkSymbols(binaryPath: string, failures: string[]): void {
+  const nm = tryCommand(["/usr/bin/nm", "-u", binaryPath]);
+  if (nm.exitCode !== 0) {
+    failures.push(`nm -u failed: ${nm.stderr || nm.stdout}`);
+    return;
+  }
+  for (const line of nm.stdout.split(/\r?\n/)) {
+    if (NETWORK_SYMBOL_PATTERN.test(line)) {
+      failures.push(`Disallowed network symbol in nm -u: ${line.trim()}`);
     }
   }
 }
 
 function verifyBinary(binaryPath: string, failures: string[]): void {
-  const lipo = tryCommand(["/usr/bin/lipo", "-archs", binaryPath]);
-  if (lipo.exitCode !== 0 || lipo.stdout !== "arm64") {
-    failures.push(`Expected arm64 binary from lipo -archs, got exit ${lipo.exitCode}: ${lipo.stdout || lipo.stderr}`);
-  }
-
-  const vtool = tryCommand(["/usr/bin/vtool", "-show-build", binaryPath]);
-  if (vtool.exitCode !== 0) {
-    failures.push(`vtool -show-build failed: ${vtool.stderr || vtool.stdout}`);
-  } else {
-    try {
-      const info = parseVtoolBuildOutput(vtool.stdout);
-      if (info.platform !== "MACOS") {
-        failures.push(`vtool platform expected MACOS, got ${info.platform}`);
-      }
-      if (info.minos !== MIN_DEPLOYMENT_TARGET) {
-        failures.push(`vtool minos expected ${MIN_DEPLOYMENT_TARGET}, got ${info.minos}`);
-      }
-      if (!isSdkAtLeast(info.sdk, TARGET_SDK_VERSION)) {
-        failures.push(`vtool sdk expected >= ${TARGET_SDK_VERSION}, got ${info.sdk}`);
-      }
-    } catch (error) {
-      failures.push(String(error));
-    }
-  }
-
-  const otool = tryCommand(["/usr/bin/otool", "-L", binaryPath]);
-  if (otool.exitCode !== 0) {
-    failures.push(`otool -L failed: ${otool.stderr || otool.stdout}`);
-  } else {
-    const lines = otool.stdout.split(/\r?\n/).slice(1);
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (line.length === 0) {
-        continue;
-      }
-      const libPath = line.replace(/\s+\(compatibility version.*$/, "");
-      if (!libPath.startsWith("/System/Library/") && !libPath.startsWith("/usr/lib/")) {
-        failures.push(`Non-system linked library in otool -L: ${libPath}`);
-      }
-    }
-  }
-
-  const nm = tryCommand(["/usr/bin/nm", "-u", binaryPath]);
-  if (nm.exitCode !== 0) {
-    failures.push(`nm -u failed: ${nm.stderr || nm.stdout}`);
-  } else {
-    for (const line of nm.stdout.split(/\r?\n/)) {
-      if (NETWORK_SYMBOL_PATTERN.test(line)) {
-        failures.push(`Disallowed network symbol in nm -u: ${line.trim()}`);
-      }
-    }
-  }
+  verifyBinaryArch(binaryPath, failures);
+  verifyBinaryVtool(binaryPath, failures);
+  verifyBinaryLinkedLibs(binaryPath, failures);
+  verifyBinaryNetworkSymbols(binaryPath, failures);
 }
 
 function verifyCodeSignature(bundlePath: string, failures: string[]): void {
@@ -259,6 +276,27 @@ function verifyCodeSignature(bundlePath: string, failures: string[]): void {
   }
 }
 
+function stripCopyrightXmlEntry(rawText: string, copyright: string | null): string {
+  if (!copyright) {
+    return rawText;
+  }
+  const keyTag = "<key>NSHumanReadableCopyright</key>";
+  const keyIndex = rawText.indexOf(keyTag);
+  if (keyIndex < 0) {
+    return rawText;
+  }
+  const expectedString = `<string>${escapeXml(copyright)}</string>`;
+  const valueIndex = rawText.indexOf(expectedString, keyIndex + keyTag.length);
+  if (valueIndex < 0) {
+    return rawText;
+  }
+  const between = rawText.slice(keyIndex + keyTag.length, valueIndex);
+  if (between.trim().length > 0) {
+    return rawText;
+  }
+  return rawText.slice(0, keyIndex) + keyTag + rawText.slice(valueIndex + expectedString.length);
+}
+
 function verifyPlistRawOpenUsage(fullPath: string, copyright: string | null, failures: string[]): void {
   const rawBuffer = readFileSync(fullPath);
   const rawText = rawBuffer.subarray(0, 6).toString("ascii") === "bplist"
@@ -267,14 +305,53 @@ function verifyPlistRawOpenUsage(fullPath: string, copyright: string | null, fai
   if (FORBIDDEN_BUNDLE_TERMS.test(rawText)) {
     failures.push("Forbidden term in Contents/Info.plist");
   }
-  const stripped = copyright
-    ? rawText.replace(
-        new RegExp(`<key>NSHumanReadableCopyright</key>\\s*<string>${escapeXml(copyright).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</string>`),
-        "<key>NSHumanReadableCopyright</key>",
-      )
-    : rawText;
+  const stripped = stripCopyrightXmlEntry(rawText, copyright);
   if (OPENUSAGE_PATTERN.test(stripped)) {
     failures.push("Disallowed OpenUsage string in Contents/Info.plist outside NSHumanReadableCopyright");
+  }
+}
+
+function readScanLines(fullPath: string, relPath: string): Set<string> | string {
+  const stringsRes = tryCommand(["/usr/bin/strings", "-a", fullPath]);
+  if (stringsRes.exitCode !== 0) {
+    return `strings failed on ${relPath}: ${stringsRes.stderr}`;
+  }
+  const lines = new Set(stringsRes.stdout.split(/\r?\n/));
+  if (/\.(txt|json|strings|xcstrings|xml)$/i.test(relPath)) {
+    const rawBuffer = readFileSync(fullPath);
+    const isUtf16Le = rawBuffer.length >= 2 && rawBuffer[0] === 0xff && rawBuffer[1] === 0xfe;
+    const text = isUtf16Le ? rawBuffer.subarray(2).toString("utf16le") : rawBuffer.toString("utf8");
+    for (const line of text.split(/\r?\n/)) {
+      lines.add(line);
+    }
+  }
+  return lines;
+}
+
+function isAllowedOpenUsageLine(relPath: string, line: string): boolean {
+  if (relPath === "Contents/Resources/NOTICE.txt") {
+    return true;
+  }
+  return relPath === "Contents/MacOS/JackinUsage" && line === ABOUT_DERIVATION_NOTICE;
+}
+
+function scanFileStrings(fullPath: string, relPath: string, failures: string[]): void {
+  const linesOrError = readScanLines(fullPath, relPath);
+  if (typeof linesOrError === "string") {
+    failures.push(linesOrError);
+    return;
+  }
+  for (const rawLine of linesOrError) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      continue;
+    }
+    if (FORBIDDEN_BUNDLE_TERMS.test(line)) {
+      failures.push(`Forbidden term in ${relPath}: ${line}`);
+    }
+    if (OPENUSAGE_PATTERN.test(line) && !isAllowedOpenUsageLine(relPath, line)) {
+      failures.push(`Disallowed OpenUsage string in ${relPath}: ${line}`);
+    }
   }
 }
 
@@ -291,49 +368,14 @@ function scanBundleStrings(bundlePath: string, plist: Record<string, unknown> | 
     checkPlistOpenUsageKeys(plist, "", failures);
   }
 
+  const copyright = typeof plist?.NSHumanReadableCopyright === "string" ? plist.NSHumanReadableCopyright : null;
   for (const relPath of files) {
     const fullPath = join(bundlePath, relPath);
     if (relPath === "Contents/Info.plist") {
-      const copyright = typeof plist?.NSHumanReadableCopyright === "string" ? plist.NSHumanReadableCopyright : null;
       verifyPlistRawOpenUsage(fullPath, copyright, failures);
       continue;
     }
-
-    const stringsRes = tryCommand(["/usr/bin/strings", "-a", fullPath]);
-    if (stringsRes.exitCode !== 0) {
-      failures.push(`strings failed on ${relPath}: ${stringsRes.stderr}`);
-      continue;
-    }
-
-    const lines = new Set(stringsRes.stdout.split(/\r?\n/));
-    if (/\.(txt|json|strings|xcstrings|xml)$/i.test(relPath)) {
-      const rawBuffer = readFileSync(fullPath);
-      const isUtf16Le = rawBuffer.length >= 2 && rawBuffer[0] === 0xff && rawBuffer[1] === 0xfe;
-      const text = isUtf16Le ? rawBuffer.subarray(2).toString("utf16le") : rawBuffer.toString("utf8");
-      for (const line of text.split(/\r?\n/)) {
-        lines.add(line);
-      }
-    }
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (line.length === 0) {
-        continue;
-      }
-      if (FORBIDDEN_BUNDLE_TERMS.test(line)) {
-        failures.push(`Forbidden term in ${relPath}: ${line}`);
-      }
-      if (!OPENUSAGE_PATTERN.test(line)) {
-        continue;
-      }
-      if (relPath === "Contents/Resources/NOTICE.txt") {
-        continue;
-      }
-      if (relPath === "Contents/MacOS/JackinUsage" && line === ABOUT_DERIVATION_NOTICE) {
-        continue;
-      }
-      failures.push(`Disallowed OpenUsage string in ${relPath}: ${line}`);
-    }
+    scanFileStrings(fullPath, relPath, failures);
   }
 }
 
