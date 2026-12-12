@@ -84,20 +84,21 @@ struct ProcessTerminalScripts: TerminalScriptProviding {
         }
         var searched = Set<String>()
         var firstTrustFailure: JackinConnectionFailure?
+        if let cachedBinary {
+            searched.insert(cachedBinary)
+            do throws(JackinConnectionFailure) {
+                return try ValidatedJackinConnection.binaryPath(cachedBinary, trust: trust)
+            } catch {
+                if error != .binaryNotExecutable {
+                    firstTrustFailure = error
+                }
+            }
+        }
         for directory in JackinLocator.searchDirectories(in: environment, systemDirectories: systemDirectories) {
             let candidate = URL(fileURLWithPath: directory).appending(path: "jackin", directoryHint: .notDirectory).path
             guard searched.insert(candidate).inserted else { continue }
             do throws(JackinConnectionFailure) {
                 return try ValidatedJackinConnection.binaryPath(candidate, trust: trust)
-            } catch {
-                if error != .binaryNotExecutable {
-                    firstTrustFailure = firstTrustFailure ?? error
-                }
-            }
-        }
-        if let cachedBinary, searched.insert(cachedBinary).inserted {
-            do throws(JackinConnectionFailure) {
-                return try ValidatedJackinConnection.binaryPath(cachedBinary, trust: trust)
             } catch {
                 if error != .binaryNotExecutable {
                     firstTrustFailure = firstTrustFailure ?? error

@@ -725,6 +725,30 @@ final class TerminalActionRunnerTests: XCTestCase {
             guard case .script = error as? TerminalActionFailure else { return XCTFail("\(error)") }
         }
 
+        let brokenAndWorkingLocator = JackinLocator(trust: trust, systemDirectories: [])
+        let brokenHome = try makeTrustedDirectory("broken-home")
+        let brokenLocalBin = brokenHome.appending(path: ".local/bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: brokenLocalBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: brokenLocalBin.deletingLastPathComponent().path)
+        try FileManager.default.createDirectory(at: brokenLocalBin, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: brokenLocalBin.path)
+        _ = try writeTrustedBinary("#!/bin/sh\nexit 1\n", in: brokenLocalBin)
+        let workingBin = try makeTrustedDirectory("working-bin")
+        let workingJackin = try writeTrustedBinary("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"jackin 1.0.0\"; exit 0; fi\n", in: workingBin)
+        let workingLocated = try await brokenAndWorkingLocator.locate(
+            using: .automatic,
+            baseEnvironment: ["HOME": brokenHome.path, "PATH": workingBin.path, "SHELL": "/nonexistent"]
+        ).get()
+        XCTAssertEqual(workingLocated.executablePath, workingJackin.path)
+        let preferredScripts = ProcessTerminalScripts(
+            trust: trust,
+            locator: brokenAndWorkingLocator,
+            systemDirectories: [],
+            environment: { ["HOME": brokenHome.path, "PATH": workingBin.path] }
+        )
+        let preferredCommand = try preferredScripts.script(for: .connect(provider: "claude"), using: .automatic)
+        XCTAssertTrue(preferredCommand.displayCommand.hasPrefix("'\(workingJackin.path)' "), preferredCommand.displayCommand)
+
         let shellOnlyBin = try makeTrustedDirectory("shell-only-bin")
         let shellOnlyJackin = try writeTrustedBinary("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"jackin 1.0.0\"; exit 0; fi\n", in: shellOnlyBin)
         let shellDir = try makeTrustedDirectory("probe-shell")
@@ -813,36 +837,49 @@ final class DashboardTerminalFailureTests: QuietWindowTestCase {
 
     func testRedeemAndFixFailuresSurfaceThroughPopoverStateAndClearOnReset() async throws {
         useAccessibilityTree()
-        let accountID = UUID(uuidString: "12345678-9abc-def0-1234-56789abcdef0")!
+        let account = Account(kind: .claude, label: "alice@example.com")
+        let accountID = account.id
         let accountDir = root.appending(path: "alice@example.com", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: accountDir, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: accountDir.path)
 
-        let expiry = Date().addingTimeInterval(86_400).timeIntervalSince1970
+        let expiry = Date().addingTimeInterval(86_400)
         let jackin = accountDir.appending(path: "jackin", directoryHint: .notDirectory)
-        let scriptBody = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-            echo "jackin 1.0.0"
-            exit 0
-        fi
-        if [ "$1" = "usage" ] && [ "$2" = "details" ]; then
-            cat <<'JSON'
-        {"schema":3,"generated_at":1797041087,"accounts":[{"account":{"id":"12345678-9abc-def0-1234-56789abcdef0","provider":"claude","label":"alice@example.com"},"usage":{"resources":{},"resets":[{"number":1,"kind":"weekly","expiresAt":\(expiry),"usable":true,"remaining":1,"clears":[],"givesBackWeekly":false}]}}]}
-        JSON
-            exit 0
-        fi
-        cat <<'JSON'
-        {"schema":3,"generated_at":1797041087,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"12345678-9abc-def0-1234-56789abcdef0","provider":"claude","label":"alice@example.com"},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{"state":"failed","kind":"authentication","message":"Session expired","recovery":"reconnect"},"usage":{"plan":"Max","resources":{"rateLimitResets":{"kind":"balance","unit":"resets","available":1,"expires_at":[\(expiry)]}}}}],"spend_priority":[]}
-        JSON
-        """
-        try Data(scriptBody.utf8).write(to: jackin)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: jackin)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: jackin.path)
         let resolvedJackin = jackin.resolvingSymlinksInPath()
 
         let rootPath = root.path
         let trust = FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()])
-        let source = ProcessUsageSource(trust: trust, systemDirectories: [])
+        let source = StubUsageSource(
+            accountList: [account],
+            descriptorsByAccount: { [$0.provider.rateLimitResets] },
+            snapshotForAccount: { item in
+                .success(ProviderSnapshot(
+                    providerID: item.cardID,
+                    displayName: "Claude",
+                    plan: "Max",
+                    lines: [.values(label: "Rate Limit Resets", values: [MetricValue(number: 1, kind: .count, label: "available")], expiriesAt: [expiry])]
+                ))
+            }
+        )
+        let detailsSource = StubDetails { id in
+            JackinDetailsInput(
+                account: id,
+                lines: [],
+                resets: [
+                    ResetGrantInput(
+                        number: 1,
+                        kind: "weekly",
+                        expiresAt: expiry,
+                        usable: true,
+                        remaining: 1,
+                        clears: [],
+                        givesBackWeekly: false
+                    )
+                ]
+            )
+        }
         let scripts = ProcessTerminalScripts(
             trust: trust,
             systemDirectories: [],
@@ -852,8 +889,7 @@ final class DashboardTerminalFailureTests: QuietWindowTestCase {
         let container = AppContainer(
             source: source,
             scripts: scripts,
-            detailsSource: source,
-            connection: source,
+            detailsSource: detailsSource,
             defaults: defaults
         )
         try container.jackin.commitBinaryPath(resolvedJackin.path)
@@ -874,6 +910,11 @@ final class DashboardTerminalFailureTests: QuietWindowTestCase {
         container.popover.terminalRunner = nonLaunchingRunner
 
         await container.refreshNow()
+        container.dataStore.accountHealth[account.cardID] = AccountHealth(
+            providerID: account.cardID,
+            outcome: .failed(message: "Session expired", recovery: .reconnect, retryAt: nil),
+            acquisition: .polledApi
+        )
         XCTAssertEqual(container.accounts.map(\.id), [accountID])
         await container.details.load(accountID)
         XCTAssertEqual(container.details.resets(for: accountID).map(\.number), [1])

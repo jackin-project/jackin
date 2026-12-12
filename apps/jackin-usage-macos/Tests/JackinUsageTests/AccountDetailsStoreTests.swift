@@ -26,7 +26,7 @@ private func input(_ account: UUID, lines: [String] = [], history: HistoryInput?
     JackinDetailsInput(account: account, lines: lines, resets: [], history: history, periodSpend: spend)
 }
 
-private struct StubDetails: AccountDetailsProviding {
+struct StubDetails: AccountDetailsProviding {
     let handler: @Sendable (UUID) async throws -> JackinDetailsInput
 
     func details(for account: UUID, using connection: ValidatedJackinConnection) async throws -> JackinDetailsInput {
