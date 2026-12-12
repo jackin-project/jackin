@@ -174,13 +174,34 @@ final class SettingsTests: XCTestCase {
         for url in [adminOwned, adminBinary] {
             guard chown(url.path, uid_t.max, 80) == 0 else { throw XCTSkip("this user is not in the admin group") }
         }
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: adminBinary.path)), .binaryNotTrusted(at: adminBinary.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adminBinary.path)
         XCTAssertEqual(try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: adminBinary.path)).get().binaryPath, adminBinary.path)
 
         let staffGroup = try directory("staff", mode: 0o775)
         let staffBinary = try executable("jackin", mode: 0o775, in: staffGroup)
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffBinary.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staffBinary.path)
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: staffBinary.path)), .binaryNotTrusted(at: staffGroup.path))
+
+        let openAncestor = try directory("open-ancestor", mode: 0o777)
+        let nestedDir = openAncestor.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+        let nestedBinary = try executable("jackin", mode: 0o755, in: nestedDir)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: nestedBinary.path)), .binaryNotTrusted(at: openAncestor.path))
+
+        let safeDir = try directory("safe", mode: 0o755)
+        let realBinary = try executable("real-jackin", mode: 0o755, in: safeDir)
+        let hopLink = openAncestor.appendingPathComponent("hop")
+        try FileManager.default.createSymbolicLink(at: hopLink, withDestinationURL: realBinary)
+        let chainedLink = safeDir.appendingPathComponent("chained-jackin")
+        try FileManager.default.createSymbolicLink(at: chainedLink, withDestinationURL: hopLink)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: chainedLink.path)), .binaryNotTrusted(at: openAncestor.path))
+
+        let dirLink = safeDir.appendingPathComponent("dir-link")
+        try FileManager.default.createSymbolicLink(at: dirLink, withDestinationURL: openAncestor)
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: dirLink.appendingPathComponent("hop").path)), .binaryNotTrusted(at: openAncestor.path))
     }
 
     func testTheDefaultTrustIsTheCurrentUserAndTheRootAndAdminGroups() {
@@ -192,12 +213,13 @@ final class SettingsTests: XCTestCase {
         let mine = try executable("jackin")
         let theirs = FileTrust(ownerUID: getuid() &+ 1, groups: FileTrust.current.groups)
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: mine.path)))
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: mine.path), trust: theirs), .binaryNotTrusted(at: mine.path))
+        let rejected = failure(JackinConnectionSettings(binaryPath: mine.path), trust: theirs)
+        XCTAssertTrue(rejected?.message.contains("must be owned by you or root") == true)
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: "/bin/sh"), trust: theirs), "root owns /bin/sh and /bin")
         XCTAssertEqual(try ValidatedJackinConnection.binaryPath("/bin/sh", trust: theirs), "/bin/sh")
     }
 
-    func testOnlyAGroupInTheTrustedSetMayWriteTheFileOrItsFolder() throws {
+    func testOnlyAGroupInTheTrustedSetMayWriteTheFolderAndNeverTheExecutableFile() throws {
         let shared = try directory("shared", mode: 0o775)
         let writable = try executable("writable", mode: 0o775, in: shared)
         let sealed = try executable("sealed", mode: 0o755, in: shared)
@@ -207,11 +229,57 @@ final class SettingsTests: XCTestCase {
         let trusting = FileTrust(ownerUID: getuid(), groups: [owning])
         let strangers = FileTrust(ownerUID: getuid(), groups: [owning &+ 1])
 
-        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: trusting), .binaryNotTrusted(at: writable.path))
         XCTAssertNil(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: trusting))
-        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: writable.path))
+        XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: writable.path), trust: strangers), .binaryNotTrusted(at: shared.path))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: strangers), .binaryNotTrusted(at: shared.path))
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: FileTrust(ownerUID: getuid(), groups: [])), .binaryNotTrusted(at: shared.path))
+    }
+
+    func testExtendedACLsGrantingWriteAccessAreRefusedUnlessTrusted() throws {
+        let chmod = "/bin/chmod"
+        let cleanDir = try directory("acl-clean", mode: 0o755)
+        let writeFile = try executable("acl-file", mode: 0o755, in: cleanDir)
+        try applyACL("everyone allow write", to: writeFile, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: writeFile.path)),
+            .binaryNotTrusted(at: writeFile.path)
+        )
+
+        let readOnlyFile = try executable("acl-readonly", mode: 0o755, in: cleanDir)
+        try applyACL("everyone deny write", to: readOnlyFile, chmod: chmod)
+        try applyACL("everyone allow read", to: readOnlyFile, chmod: chmod)
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: readOnlyFile.path)))
+
+        let dirtyDir = try directory("acl-dir", mode: 0o755)
+        let inDirtyDir = try executable("jackin", mode: 0o755, in: dirtyDir)
+        try applyACL("everyone allow add_file", to: dirtyDir, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: inDirtyDir.path)),
+            .binaryNotTrusted(at: dirtyDir.path)
+        )
+
+        let adminACLDir = try directory("acl-admin-dir", mode: 0o755)
+        let inAdminACLDir = try executable("jackin", mode: 0o755, in: adminACLDir)
+        try applyACL("group:admin allow write", to: adminACLDir, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: inAdminACLDir.path), trust: FileTrust(ownerUID: getuid(), groups: [])),
+            .binaryNotTrusted(at: adminACLDir.path)
+        )
+        XCTAssertNil(
+            failure(JackinConnectionSettings(binaryPath: inAdminACLDir.path), trust: FileTrust(ownerUID: getuid(), groups: [80]))
+        )
+    }
+
+    private func applyACL(_ rule: String, to url: URL, chmod: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: chmod)
+        process.arguments = ["+a", rule, url.path]
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw XCTSkip("filesystem does not support extended ACLs")
+        }
     }
 
     func testTheConfigDirectoryMustBeAnExistingFolderAndReachesJackinResolved() throws {
