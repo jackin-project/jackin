@@ -188,6 +188,9 @@ fn docker_name_problem(tokens: &[Token], index: usize) -> Option<String> {
         Some(t) if after_path && t.is_punct('{') && group_names_docker(tokens, index + 3) => {
             Some(outside("a `Program::{..}` group imports Program::Docker"))
         }
+        Some(t) if after_path && t.is_punct('{') && group_aliases_self(tokens, index + 3) => {
+            Some(outside("`Program as` hides Program::Docker"))
+        }
         _ => None,
     }
 }
@@ -228,11 +231,41 @@ fn group_names_docker(tokens: &[Token], open: usize) -> bool {
     false
 }
 
+fn group_aliases_self(tokens: &[Token], open: usize) -> bool {
+    let mut depth = 0usize;
+    for (offset, token) in tokens[open..].iter().enumerate() {
+        if token.is_punct('{') {
+            depth += 1;
+        } else if token.is_punct('}') {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return false;
+            }
+        } else if depth == 1
+            && token.is_ident("self")
+            && tokens
+                .get(open + offset + 1)
+                .is_some_and(|t| t.is_ident("as"))
+            && tokens
+                .get(open + offset + 2)
+                .is_some_and(|t| t.ident().is_some_and(|alias| alias != "_"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn command_problem(tokens: &[Token], argument: usize, scope: Scope) -> Option<String> {
-    if let Some(program) = tokens.get(argument).and_then(Token::string)
-        && let Some(message) = container_program(program)
-    {
-        return Some(message);
+    if let Some(program) = tokens.get(argument).and_then(Token::string) {
+        if let Some(message) = container_program(program) {
+            return Some(message);
+        }
+        if is_shell(program)
+            && let Some(message) = shell_program_problem(tokens, argument)
+        {
+            return Some(message);
+        }
     }
     let single_literal = tokens.get(argument).is_some_and(|t| t.string().is_some())
         && (tokens.get(argument + 1).is_some_and(|t| t.is_punct(')'))
@@ -244,16 +277,85 @@ fn command_problem(tokens: &[Token], argument: usize, scope: Scope) -> Option<St
     })
 }
 
-fn container_program(program: &str) -> Option<String> {
+fn is_shell(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "sh" | "bash" | "zsh"))
+}
+
+fn closing_paren(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, token) in tokens[start..].iter().enumerate() {
+        if token.is_punct('(') {
+            depth += 1;
+        } else if token.is_punct(')') {
+            if depth == 0 {
+                return Some(start + offset);
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+fn shell_program_problem(tokens: &[Token], argument: usize) -> Option<String> {
+    let close = closing_paren(tokens, argument)?;
+    let args_array = tokens.get(close + 1).is_some_and(|t| t.is_punct('.'))
+        && tokens.get(close + 2).is_some_and(|t| t.is_ident("args"))
+        && tokens.get(close + 3).is_some_and(|t| t.is_punct('('))
+        && tokens.get(close + 4).is_some_and(|t| t.is_punct('['));
+    if !args_array {
+        return None;
+    }
+    let mut position = close + 5;
+    let mut dash_c = false;
+    while let Some(token) = tokens.get(position) {
+        if token.is_punct(']') {
+            return None;
+        }
+        if let Some(text) = token.string() {
+            if dash_c {
+                return shell_script_problem(text);
+            }
+            if text == "-c" {
+                dash_c = true;
+            }
+        }
+        position += 1;
+    }
+    None
+}
+
+fn shell_script_problem(script: &str) -> Option<String> {
+    let found = script.split_whitespace().find_map(|word| {
+        let word = word.trim_matches(|c: char| {
+            c.is_ascii_punctuation() && !matches!(c, '/' | '.' | '-' | '_')
+        });
+        container_name(word)
+    })?;
+    Some(format!(
+        "a shell runs {found:?} through -c; a shell can hide a container engine (D01)"
+    ))
+}
+
+fn container_name(program: &str) -> Option<&str> {
     let name = Path::new(program).file_name()?.to_str()?;
     match name {
-        "podman" | "container" => Some(format!(
+        "podman" | "podman-remote" | "container" | "docker" => Some(name),
+        _ => None,
+    }
+}
+
+fn container_program(program: &str) -> Option<String> {
+    let name = container_name(program)?;
+    match name {
+        "podman" | "podman-remote" | "container" => Some(format!(
             "Command::new({name:?}) starts a container engine; jackin never runs podman or container (D01)"
         )),
-        "docker" => Some(
+        _ => Some(
             "Command::new(\"docker\") starts docker directly; use Program::Docker in jackin-image (D01)"
                 .to_owned(),
         ),
-        _ => None,
     }
 }

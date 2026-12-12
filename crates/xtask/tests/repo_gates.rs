@@ -2116,6 +2116,52 @@ mod containers {
     }
 
     #[test]
+    fn braced_program_self_aliases_shell_scripts_and_podman_remote_are_reported() -> TestResult {
+        let braced = text(&[
+            "use jackin_core::Program::{self as P};",
+            "fn f(sub: Sub) { let d = P::Docker(sub); }",
+        ]);
+        let shell = text(&[
+            "fn g() {",
+            "    let a = Command::new(\"sh\").args([\"-c\", \"docker run --rm alpine\"]);",
+            "    let ok = Command::new(\"sh\").args([\"-c\", \"echo hi\"]);",
+            "}",
+        ]);
+        let remote = text(&[
+            "fn h() {",
+            "    let r = Command::new(\"podman-remote\");",
+            "}",
+        ]);
+        let allowed = text(&[
+            "use jackin_core::Program::{self as P};",
+            "fn a(sub: Sub) -> Program { P::Docker(sub) }",
+        ]);
+        let violations = run(&[
+            ("crates/jackin-session/src/a.rs", &braced),
+            ("crates/jackin-session/src/b.rs", &shell),
+            ("crates/jackin-session/src/c.rs", &remote),
+            ("crates/jackin-image/src/d.rs", &allowed),
+        ])?;
+        assert_eq!(
+            summary(&violations),
+            [
+                at(CiStep::Containers, "crates/jackin-session/src/a.rs", 1),
+                at(CiStep::Containers, "crates/jackin-session/src/b.rs", 2),
+                at(CiStep::Containers, "crates/jackin-session/src/c.rs", 2),
+            ]
+        );
+        assert_messages(
+            &violations,
+            &[
+                &["Program as", "Program::Docker"],
+                &["shell", "-c"],
+                &["podman-remote"],
+            ],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn docker_started_outside_jackin_image_is_reported() -> TestResult {
         let core = "fn b() {\n    let c = std::process::Command::new(\"docker\");\n}\n";
         let binary = "fn c() {\n    let a = tokio::process::Command::new(\"docker\");\n    let b = Command::new(\n        \"docker\",\n    );\n    let c = Command::new(\"/usr/local/bin/docker\");\n}\n";
