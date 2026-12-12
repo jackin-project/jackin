@@ -20,7 +20,7 @@ struct PopoverFooter: View {
                     footerIdentity
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if popover.dashboardTab == .allUsage {
-                        if !layout.displayGroups.isEmpty { customizeButton }
+                        if showsDashboardContent { customizeButton }
                     } else if !dataStore.concealed.spendFirst.isEmpty {
                         copyPriorityButton
                     }
@@ -159,10 +159,14 @@ struct PopoverFooter: View {
         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
     }
 
+    private var showsDashboardContent: Bool {
+        !layout.displayGroups.isEmpty && container.connectionState != .noUsageYet
+    }
+
     private var footerIdentity: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Jackin Usage \(AppInfo.version)")
-            if !layout.displayGroups.isEmpty { nextUpdateButton }
+            if showsDashboardContent { nextUpdateButton }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.85)

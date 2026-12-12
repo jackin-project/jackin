@@ -46,7 +46,8 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func cancelRefresh() async {
-        inFlight?.task.cancel()
+        guard let existing = inFlight, existing.isForced else { return }
+        existing.task.cancel()
     }
 
     func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
@@ -174,6 +175,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 return await existing.task.value
             }
             _ = await existing.task.value
+        }
+        if Task.isCancelled {
+            return .failure(JackinConnectionFailure(message: String(localized: "Refresh cancelled.")))
         }
         if let existing = inFlight, existing.connection != connection {
             existing.task.cancel()

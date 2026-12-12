@@ -310,7 +310,7 @@ final class ProcessUsageSourceTests: XCTestCase {
           touch "\(refreshStarted.path)"
           if [ -f "\(refreshHold.path)" ]; then
             i=0
-            while [ ! -f "\(refreshRelease.path)" ] && [ "$i" -lt 200 ]; do
+            while [ ! -f "\(refreshRelease.path)" ] && [ "$i" -lt 600 ]; do
               sleep 0.01
               i=$((i + 1))
             done
@@ -323,7 +323,7 @@ final class ProcessUsageSourceTests: XCTestCase {
           touch "\(readStarted.path)"
           if [ -f "\(readHold.path)" ]; then
             i=0
-            while [ ! -f "\(readRelease.path)" ] && [ "$i" -lt 200 ]; do
+            while [ ! -f "\(readRelease.path)" ] && [ "$i" -lt 600 ]; do
               sleep 0.01
               i=$((i + 1))
             done
@@ -344,8 +344,8 @@ final class ProcessUsageSourceTests: XCTestCase {
         let first = Task { await source.beginRefresh(using: connection, force: true) }
         try await waitForMarker(refreshStarted)
         let second = Task { await source.beginRefresh(using: connection, force: true) }
-        for _ in 0..<20 { await Task.yield() }
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<40 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(60))
         FileManager.default.createFile(atPath: refreshRelease.path, contents: nil)
 
         let firstResult = await first.value
@@ -370,8 +370,8 @@ final class ProcessUsageSourceTests: XCTestCase {
         let readTask = Task { await secondSource.beginRefresh(using: connection, force: false) }
         try await waitForMarker(readStarted)
         let forcedTask = Task { await secondSource.beginRefresh(using: connection, force: true) }
-        for _ in 0..<20 { await Task.yield() }
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<40 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(60))
         FileManager.default.createFile(atPath: readRelease.path, contents: nil)
 
         let readOutcome = await readTask.value
@@ -535,5 +535,42 @@ final class ProcessUsageSourceTests: XCTestCase {
         let preservedSnapshots = await source.latestSnapshots(using: connection)
         XCTAssertEqual(preservedSnapshots?[savedAccount.cardID]?.line(label: "Weekly"),
                        .progress(label: "Weekly", used: 33, limit: 100, format: .percent))
+
+        try? FileManager.default.removeItem(at: failReads)
+        try? FileManager.default.removeItem(at: started)
+        let readHold = dir.appending(path: "read_hold")
+        let readRelease = dir.appending(path: "read_release")
+        let readScript = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          touch "\(started.path)"
+          if [ -f "\(readHold.path)" ]; then
+            i=0
+            while [ ! -f "\(readRelease.path)" ] && [ "$i" -lt 400 ]; do
+              sleep 0.01
+              i=$((i + 1))
+            done
+          fi
+          echo '{"schema":3,"generated_at":1797041095,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041095,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":41,"limit":100}}}}],"spend_priority":[]}'
+          exit 0
+        fi
+        exit 2
+        """
+        let readExec = try writeExecutable(readScript, in: dir, name: "jackin-read")
+        let readConnection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: readExec.path, configDirectory: configDir.path)
+        ).get()
+        let readSource = ProcessUsageSource()
+        FileManager.default.createFile(atPath: readHold.path, contents: nil)
+        let readTask = Task { await readSource.beginRefresh(using: readConnection, force: false) }
+        try await waitForMarker(started)
+        await readSource.cancelRefresh()
+        FileManager.default.createFile(atPath: readRelease.path, contents: nil)
+        let readResult = await readTask.value
+        XCTAssertNil(readResult?.failure)
     }
 }

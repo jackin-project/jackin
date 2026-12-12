@@ -592,6 +592,78 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
         XCTAssertNil(container.popover.upToDateNotice.id)
     }
 
+    func testMergeSnapshotsClearsStaleFailureWhenSnapshotUnchangedAndRefreshNowReschedulesRetry() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 30, clock: clock)
+        source.setFixedTimestamp(baseNow)
+        let connection = ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3))
+
+        let container = AppContainer(
+            source: source,
+            connection: connection,
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.connectionState == .ready && clock.waiterCount == 1 }
+        let cachedSnap = try XCTUnwrap(container.dataStore.snapshots[account.cardID])
+
+        source.setFailure(JackinConnectionFailure(kind: .other, message: "transient error"))
+        await container.refreshNow()
+        try await waitUntil { clock.waiterCount == 1 }
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+        XCTAssertNotNil(container.dataStore.concealed.health(for: account.cardID))
+
+        await container.readUsageNow()
+        try await waitUntil { clock.waiterCount == 1 }
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+        XCTAssertNotNil(container.dataStore.concealed.health(for: account.cardID))
+
+        source.setFailure(nil)
+        clock.advance(by: 29)
+        await Task.yield()
+        XCTAssertEqual(container.connectionState, .failing(message: "transient error"))
+
+        clock.advance(by: 1)
+        try await waitUntil { container.connectionState == .ready && container.dataStore.concealed.health(for: account.cardID) == nil }
+        XCTAssertEqual(container.dataStore.snapshots[account.cardID], cachedSnap)
+        XCTAssertNil(container.dataStore.concealed.health(for: account.cardID))
+    }
+
+    func testReadUsageNowDuringInitialSchedulerReadDoesNotCancelInitialRefresh() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let source = ControlledUsageSource(account: account, descriptors: [descriptor], initialUsed: 12, clock: clock)
+        source.pauseFirstRead()
+
+        let container = AppContainer(
+            source: source,
+            connection: ControlledConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            defaults: isolatedDefaults(),
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { source.isFirstReadPaused }
+
+        let readTask = Task { await container.readUsageNow() }
+        await Task.yield()
+        source.resumeFirstRead()
+
+        await readTask.value
+        try await waitUntil {
+            source.forceRefreshCount >= 1
+                && container.dataStore.lastRefreshAt == baseNow
+                && clock.waiterCount == 1
+        }
+    }
+
     private func renderedLines<V: View>(of view: V) throws -> [String] {
         let renderer = ImageRenderer(
             content: view
@@ -727,6 +799,11 @@ private final class ControlledUsageSource: UsageSource, @unchecked Sendable {
         var failure: JackinConnectionFailure?
         var summary: JackinRefreshSummary?
         var noUsageYet = false
+        var hasSucceeded = false
+        var fixedTimestamp: Date?
+        var shouldPauseFirstRead = false
+        var firstReadWaiter: CheckedContinuation<Void, Never>?
+        var forceRefreshCount = 0
         var latest: [String: ProviderSnapshot] = [:]
     }
 
@@ -761,13 +838,53 @@ private final class ControlledUsageSource: UsageSource, @unchecked Sendable {
         state.withLock { $0.noUsageYet = value }
     }
 
+    func setFixedTimestamp(_ timestamp: Date?) {
+        state.withLock { $0.fixedTimestamp = timestamp }
+    }
+
+    func pauseFirstRead() {
+        state.withLock { $0.shouldPauseFirstRead = true }
+    }
+
+    var isFirstReadPaused: Bool {
+        state.withLock { $0.firstReadWaiter != nil }
+    }
+
+    var forceRefreshCount: Int {
+        state.withLock { $0.forceRefreshCount }
+    }
+
+    func resumeFirstRead() {
+        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            let current = s.firstReadWaiter
+            s.firstReadWaiter = nil
+            return current
+        }
+        waiter?.resume()
+    }
+
     func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
-        state.withLock { s in
-            if let failure = s.failure {
-                return UsageSourceRefresh(hasAccounts: false, hasUsage: false, summary: nil, failure: failure)
+        let shouldPause = !force && state.withLock { s -> Bool in
+            guard s.shouldPauseFirstRead else { return false }
+            s.shouldPauseFirstRead = false
+            return true
+        }
+        if shouldPause {
+            await withCheckedContinuation { continuation in
+                state.withLock { $0.firstReadWaiter = continuation }
             }
+        }
+        return state.withLock { s in
+            if force {
+                s.forceRefreshCount += 1
+            }
+            if let failure = s.failure {
+                return UsageSourceRefresh(hasAccounts: s.hasSucceeded, hasUsage: s.hasSucceeded && !s.noUsageYet, summary: nil, failure: failure)
+            }
+            s.hasSucceeded = true
+            let timestamp = s.fixedTimestamp ?? clock.now
             if s.noUsageYet {
-                s.latest = [account.cardID: ProviderSnapshot(provider: account.provider, plan: nil, lines: [], refreshedAt: clock.now)]
+                s.latest = [account.cardID: ProviderSnapshot(provider: account.provider, plan: nil, lines: [], refreshedAt: timestamp)]
                 return UsageSourceRefresh(hasAccounts: true, hasUsage: false, summary: force ? s.summary : nil, failure: nil)
             }
             let used = force ? s.activeUsed : s.readUsed
@@ -775,7 +892,7 @@ private final class ControlledUsageSource: UsageSource, @unchecked Sendable {
                 provider: account.provider,
                 plan: "Ultra",
                 lines: [.percent("Session", used)],
-                refreshedAt: clock.now
+                refreshedAt: timestamp
             )
             s.latest = [account.cardID: snap]
             return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: force ? s.summary : nil, failure: nil)
@@ -784,19 +901,19 @@ private final class ControlledUsageSource: UsageSource, @unchecked Sendable {
 
     func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
         state.withLock { s in
-            s.failure == nil ? s.latest : nil
+            s.hasSucceeded ? s.latest : nil
         }
     }
 
     func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
         state.withLock { s in
-            s.failure == nil ? [account] : []
+            (s.hasSucceeded || s.failure == nil) ? [account] : []
         }
     }
 
     func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
         state.withLock { s in
-            (s.failure == nil && !s.noUsageYet) ? descriptors : []
+            ((s.hasSucceeded || s.failure == nil) && !s.noUsageYet) ? descriptors : []
         }
     }
 

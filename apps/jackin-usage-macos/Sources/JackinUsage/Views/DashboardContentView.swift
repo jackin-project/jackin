@@ -33,6 +33,9 @@ struct DashboardContentView: View {
             if state == .ready || state == .noUsageYet {
                 binaryPickerError = nil
             }
+            if state == .noUsageYet {
+                popover.isCustomizingMenuBar = false
+            }
         }
     }
 
@@ -63,7 +66,16 @@ struct DashboardContentView: View {
         }
         if layout.displayGroups.isEmpty {
             if bannerState == nil {
-                if layout.registry.providers.isEmpty {
+                if container.connectionState == .locating && layout.registry.providers.isEmpty {
+                    HStack(spacing: 8) {
+                        MotionAwareProgressView(controlSize: .small)
+                        Text("Connecting to jackin…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 26)
+                } else if layout.registry.providers.isEmpty {
                     EmptyDashboardView { popover.showsConnectSheet = true }
                 } else {
                     Text("Every metric is hidden. Turn them back on in Accounts.")

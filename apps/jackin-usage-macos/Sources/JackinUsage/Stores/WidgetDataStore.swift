@@ -122,9 +122,9 @@ final class WidgetDataStore {
     func mergeSnapshots(_ incoming: [String: ProviderSnapshot]) {
         var changed = false
         for (id, snapshot) in incoming where providersByID[id] != nil {
+            failures[id] = nil
             if snapshots[id] != snapshot {
                 snapshots[id] = snapshot
-                failures[id] = nil
                 changed = true
             }
         }

@@ -165,6 +165,40 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
             try await waitUntil { container.connectionState == .ready }
         }
 
+        let noUsageFooterSource = BannerSource(mode: .noUsageYet(account: account, descriptors: [descriptor]))
+        let noUsageFooterContainer = AppContainer(
+            source: noUsageFooterSource,
+            connection: BannerConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
+            defaults: isolatedDefaults()
+        )
+        noUsageFooterContainer.popover.dashboardTab = .allUsage
+        await noUsageFooterContainer.readUsageNow()
+        let footer = PopoverFooter(screen: .dashboard)
+            .frame(width: PanelMetrics.width)
+            .jackinUsageEnvironment(noUsageFooterContainer)
+        let (footerWindow, footerHost) = show(footer)
+        defer { footerWindow.close() }
+        try await waitUntil { self.accessibilityTexts(in: footerHost).contains("Jackin Usage \(AppInfo.version)") }
+        let footerTexts = accessibilityTexts(in: footerHost)
+        XCTAssertFalse(footerTexts.contains("Customize Menu Bar"))
+        XCTAssertFalse(footerTexts.contains { $0.hasPrefix("Next update in") })
+
+        let locatingContainer = AppContainer(
+            source: BannerSource(mode: .emptyReady),
+            connection: BannerConnection(info: nil),
+            defaults: isolatedDefaults()
+        )
+        let locatingView = DashboardContentView(
+            reorderLift: .constant(nil),
+            scrollPosition: .constant(ScrollPosition(edge: .top))
+        )
+        .frame(width: PanelMetrics.width)
+        .jackinUsageEnvironment(locatingContainer)
+        let (locatingWindow, locatingHost) = show(locatingView)
+        defer { locatingWindow.close() }
+        try await waitUntil { self.accessibilityTexts(in: locatingHost).contains("Connecting to jackin…") }
+        XCTAssertFalse(accessibilityTexts(in: locatingHost).contains("No Accounts"))
+
         let emptyContainer = AppContainer(
             source: BannerSource(mode: .emptyReady),
             connection: BannerConnection(info: JackinConnectionInfo(version: "0.1.0", schema: 3)),
