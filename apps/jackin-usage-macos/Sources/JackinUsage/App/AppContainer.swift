@@ -196,8 +196,9 @@ final class AppContainer {
         dataStore.spendFirst = spendFirst ?? .empty
         if let health { dataStore.accountHealth = health }
         if refreshAdded {
-            for runtime in next where previous[runtime.provider.id] !== runtime {
-                Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
+            let addedIDs = next.filter { previous[$0.provider.id] !== $0 }.map(\.provider.id)
+            if !addedIDs.isEmpty {
+                Task { await dataStore.refresh(providerIDs: addedIDs, force: true) }
             }
         }
     }

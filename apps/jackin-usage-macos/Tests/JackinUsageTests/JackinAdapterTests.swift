@@ -401,6 +401,7 @@ final class JackinAdapterTests: XCTestCase {
               "usage": {
                 "resources": {
                   "session": { "kind": "consumption", "unit": "percent", "used": 80, "limit": 100, "rolled_over": true, "starts_at": 1797040000, "resets_at": 1797058000 },
+                  "booster": { "kind": "balance", "unit": "millionths_of_cent", "available": 125000000, "limit": 500000000 },
                   "monthlyChargeUsed": { "kind": "amount", "unit": "minor_currency", "exponent": 2, "currency": "usd", "amount": 1250 }
                 }
               }
@@ -465,6 +466,13 @@ final class JackinAdapterTests: XCTestCase {
             XCTAssertEqual(amountValues.first?.number ?? 0, 12.5, accuracy: 0.001)
         } else {
             XCTFail("Expected amount resource to map as dollars")
+        }
+        if case .values(_, let boosterValues, _)? = kimiSnap.line(label: "Booster") {
+            XCTAssertEqual(boosterValues.first?.kind, .count)
+            XCTAssertEqual(boosterValues.first?.label, "cents")
+            XCTAssertEqual(boosterValues.first?.number ?? 0, 125, accuracy: 0.001)
+        } else {
+            XCTFail("Expected millionths_of_cent booster resource to map as cents")
         }
         if case .progress(_, let used, _, _, _, let periodMs, let rolledOver)? = kimiSnap.line(label: "Session") {
             XCTAssertEqual(used, 0)

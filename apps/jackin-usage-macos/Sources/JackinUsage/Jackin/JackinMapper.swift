@@ -385,6 +385,8 @@ enum JackinMapper {
 
         let format: ProgressFormat = if let code = unit.flatMap(currencyCode) {
             .currency(code: code)
+        } else if unit == "millionths_of_cent" {
+            .count(suffix: "cents")
         } else if unit == nil || unit == "percent" {
             .percent
         } else {
@@ -426,7 +428,8 @@ enum JackinMapper {
             return MappedMeter(used: max(0, 100 - remaining), limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         if let used = resource.used?.value, let limit = resource.limit?.value, used.isFinite, limit.isFinite, limit > 0 {
-            return MappedMeter(used: used, limit: limit, format: format, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
+            let scale = resourceScale(for: resource)
+            return MappedMeter(used: used / scale, limit: limit / scale, format: format, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         let pctUsed: Double? = resource.utilization.map { $0 * 100 }
             ?? resource.remainingPercent.map { 100 - $0 }
@@ -435,6 +438,14 @@ enum JackinMapper {
             return MappedMeter(used: pctUsed, limit: 100, format: .percent, resetsAt: resetsAt, periodMs: periodMs, rolledOver: false)
         }
         return nil
+    }
+
+    private static func resourceScale(for resource: WireResource) -> Double {
+        if resource.unit == "millionths_of_cent" {
+            return 1_000_000
+        }
+        let exponent = min(9, max(0, resource.exponent ?? 0))
+        return pow(10.0, Double(exponent))
     }
 
     private static func mapScalarValue(
@@ -446,8 +457,7 @@ enum JackinMapper {
         provider: Provider,
         expiries: [Date] = []
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?) {
-        let exponent = max(0, resource.exponent ?? 0)
-        let divisor = pow(10.0, Double(exponent))
+        let divisor = resourceScale(for: resource)
         let scaled = divisor > 0 ? rawValue / divisor : rawValue
         if let code = currencyCode(resource.currency ?? resource.unit ?? "") {
             let sample = WidgetData(title: title, kind: .dollars, currencyCode: code, used: 0)
@@ -461,7 +471,7 @@ enum JackinMapper {
             let value = MetricValue(number: scaled, kind: .dollars, englishLabel: nil, currencyCode: code)
             return (descriptor, .values(label: metricLabel, values: [value], expiriesAt: expiries))
         }
-        let word = resource.unit ?? "count"
+        let word = resource.unit == "millionths_of_cent" ? "cents" : (resource.unit ?? "count")
         let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
         let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: metricLabel, sample: sample)
         let value = MetricValue(number: scaled, kind: .count, englishLabel: word)

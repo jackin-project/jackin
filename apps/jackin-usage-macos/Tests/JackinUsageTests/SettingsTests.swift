@@ -236,6 +236,52 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(failure(JackinConnectionSettings(binaryPath: sealed.path), trust: FileTrust(ownerUID: getuid(), groups: [])), .binaryNotTrusted(at: shared.path))
     }
 
+    func testExtendedACLsGrantingWriteAccessAreRefusedUnlessTrusted() throws {
+        let chmod = "/bin/chmod"
+        let cleanDir = try directory("acl-clean", mode: 0o755)
+        let writeFile = try executable("acl-file", mode: 0o755, in: cleanDir)
+        try applyACL("everyone allow write", to: writeFile, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: writeFile.path)),
+            .binaryNotTrusted(at: writeFile.path)
+        )
+
+        let readOnlyFile = try executable("acl-readonly", mode: 0o755, in: cleanDir)
+        try applyACL("everyone deny write", to: readOnlyFile, chmod: chmod)
+        try applyACL("everyone allow read", to: readOnlyFile, chmod: chmod)
+        XCTAssertNil(failure(JackinConnectionSettings(binaryPath: readOnlyFile.path)))
+
+        let dirtyDir = try directory("acl-dir", mode: 0o755)
+        let inDirtyDir = try executable("jackin", mode: 0o755, in: dirtyDir)
+        try applyACL("everyone allow add_file", to: dirtyDir, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: inDirtyDir.path)),
+            .binaryNotTrusted(at: dirtyDir.path)
+        )
+
+        let adminACLDir = try directory("acl-admin-dir", mode: 0o755)
+        let inAdminACLDir = try executable("jackin", mode: 0o755, in: adminACLDir)
+        try applyACL("group:admin allow write", to: adminACLDir, chmod: chmod)
+        XCTAssertEqual(
+            failure(JackinConnectionSettings(binaryPath: inAdminACLDir.path), trust: FileTrust(ownerUID: getuid(), groups: [])),
+            .binaryNotTrusted(at: adminACLDir.path)
+        )
+        XCTAssertNil(
+            failure(JackinConnectionSettings(binaryPath: inAdminACLDir.path), trust: FileTrust(ownerUID: getuid(), groups: [80]))
+        )
+    }
+
+    private func applyACL(_ rule: String, to url: URL, chmod: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: chmod)
+        process.arguments = ["+a", rule, url.path]
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw XCTSkip("filesystem does not support extended ACLs")
+        }
+    }
+
     func testTheConfigDirectoryMustBeAnExistingFolderAndReachesJackinResolved() throws {
         let config = try directory("config")
         let linked = try link("config-link", to: config)

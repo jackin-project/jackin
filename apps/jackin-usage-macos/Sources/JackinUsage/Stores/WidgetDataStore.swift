@@ -294,6 +294,10 @@ final class WidgetDataStore {
         if var reported = accountHealth[providerID] {
             reported.unconnectedSince = browserSkipSince[providerID]
             if let activeFailure = failures[providerID] {
+                if case .failed(let existingMessage, _, _) = reported.outcome,
+                   existingMessage == activeFailure.message {
+                    return reported
+                }
                 reported.outcome = .failed(message: activeFailure.message, recovery: .retryOrWait, retryAt: nil)
             }
             return reported

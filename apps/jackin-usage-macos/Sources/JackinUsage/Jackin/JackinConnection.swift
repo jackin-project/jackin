@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 
 struct JackinConnectionInfo: Equatable, Sendable {
@@ -103,6 +104,7 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         if !isTrustedDirectoryEntry(rootEntry, by: trust) {
             throw .binaryNotTrusted(at: "/")
         }
+        try verifyExtendedACL(at: "/", kind: .directory, trust: trust, allowedGroups: trust.groups)
 
         var current = "/"
         var stack: [String] = []
@@ -137,6 +139,7 @@ struct ValidatedJackinConnection: Equatable, Sendable {
                 guard isTrustedDirectoryEntry(entry, by: trust) else {
                     throw .binaryNotTrusted(at: normalizedPath(next))
                 }
+                try verifyExtendedACL(at: next, kind: .directory, trust: trust, allowedGroups: trust.groups)
                 current = next
             case .file where stack.isEmpty:
                 guard FileManager.default.isExecutableFile(atPath: next) else {
@@ -147,6 +150,7 @@ struct ValidatedJackinConnection: Equatable, Sendable {
                 else {
                     throw .binaryNotTrusted(at: normalizedPath(next))
                 }
+                try verifyExtendedACL(at: next, kind: .file, trust: trust, allowedGroups: [])
                 return normalizedPath(next)
             case .file, .directory, .other:
                 throw .binaryNotExecutable
@@ -194,6 +198,139 @@ struct ValidatedJackinConnection: Equatable, Sendable {
         guard entry.mode & S_IWOTH == 0 else { return false }
         return entry.mode & S_IWGRP == 0 || trust.groups.contains(entry.gid)
     }
+
+    private static let openExec: Int32 = 0x4000_0000
+    private static let mutatingACLRights: UInt64 = UInt64(ACL_WRITE_DATA.rawValue)
+        | UInt64(ACL_DELETE.rawValue)
+        | UInt64(ACL_APPEND_DATA.rawValue)
+        | UInt64(ACL_DELETE_CHILD.rawValue)
+        | UInt64(ACL_WRITE_ATTRIBUTES.rawValue)
+        | UInt64(ACL_WRITE_EXTATTRIBUTES.rawValue)
+        | UInt64(ACL_WRITE_SECURITY.rawValue)
+        | UInt64(ACL_CHANGE_OWNER.rawValue)
+
+    private static func verifyExtendedACL(
+        at path: String,
+        kind: PathEntryKind,
+        trust: FileTrust,
+        allowedGroups: Set<gid_t>
+    ) throws(JackinConnectionFailure) {
+        let access: Int32 = kind == .directory ? (openExec | O_DIRECTORY) : openExec
+        let flags = access | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let fd = open(path, flags)
+        guard fd >= 0 else {
+            if errno == ENOENT || errno == ENOTDIR {
+                throw .binaryNotExecutable
+            }
+            throw .binaryNotTrusted(at: normalizedPath(path))
+        }
+        defer { close(fd) }
+
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
+            if errno == ENOENT {
+                return
+            }
+            throw .binaryNotTrusted(at: normalizedPath(path))
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+
+        guard acl_valid(acl) == 0 else {
+            throw .binaryNotTrusted(at: normalizedPath(path))
+        }
+
+        var index = ACL_FIRST_ENTRY.rawValue
+        var trustedPrincipals: Set<UUID>?
+
+        while true {
+            var entry: acl_entry_t?
+            if acl_get_entry(acl, index, &entry) != 0 {
+                if errno == EINVAL {
+                    return
+                }
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+            index = ACL_NEXT_ENTRY.rawValue
+            guard let entry else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+
+            var tag = acl_tag_t(0)
+            guard acl_get_tag_type(entry, &tag) == 0 else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+            if tag == ACL_EXTENDED_DENY {
+                continue
+            }
+            guard tag == ACL_EXTENDED_ALLOW else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+
+            var mask: acl_permset_mask_t = 0
+            guard acl_get_permset_mask_np(entry, &mask) == 0 else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+            guard UInt64(mask) & mutatingACLRights != 0 else {
+                continue
+            }
+
+            guard let rawQualifier = acl_get_qualifier(entry) else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+            defer { acl_free(rawQualifier) }
+            let qualifier = UUID(uuid: rawQualifier.assumingMemoryBound(to: uuid_t.self).pointee)
+
+            if trustedPrincipals == nil {
+                guard let principals = resolvedPrincipals(user: trust.ownerUID, groups: allowedGroups) else {
+                    throw .binaryNotTrusted(at: normalizedPath(path))
+                }
+                trustedPrincipals = principals
+            }
+            guard trustedPrincipals?.contains(qualifier) == true else {
+                throw .binaryNotTrusted(at: normalizedPath(path))
+            }
+        }
+    }
+
+    private static func resolvedPrincipals(user: uid_t, groups: Set<gid_t>) -> Set<UUID>? {
+        var principals = Set<UUID>()
+        guard let root = principalUUID(id: 0, isGroup: false),
+              let owner = principalUUID(id: user, isGroup: false) else {
+            return nil
+        }
+        principals.insert(root)
+        principals.insert(owner)
+        for group in groups {
+            guard let groupUUID = principalUUID(id: group, isGroup: true) else {
+                return nil
+            }
+            principals.insert(groupUUID)
+        }
+        return principals
+    }
+
+    private static func principalUUID(id: UInt32, isGroup: Bool) -> UUID? {
+        var raw = [UInt8](repeating: 0, count: 16)
+        let status = raw.withUnsafeMutableBufferPointer { buffer in
+            if isGroup {
+                darwinMbrGidToUUID(id, buffer.baseAddress!)
+            } else {
+                darwinMbrUidToUUID(id, buffer.baseAddress!)
+            }
+        }
+        guard status == 0 else { return nil }
+        return UUID(uuid: (
+            raw[0], raw[1], raw[2], raw[3],
+            raw[4], raw[5], raw[6], raw[7],
+            raw[8], raw[9], raw[10], raw[11],
+            raw[12], raw[13], raw[14], raw[15]
+        ))
+    }
+
+    @_silgen_name("mbr_uid_to_uuid")
+    private static func darwinMbrUidToUUID(_ uid: uid_t, _ uu: UnsafeMutablePointer<UInt8>) -> Int32
+
+    @_silgen_name("mbr_gid_to_uuid")
+    private static func darwinMbrGidToUUID(_ gid: gid_t, _ uu: UnsafeMutablePointer<UInt8>) -> Int32
 }
 
 protocol JackinConnectionProviding: Sendable {

@@ -139,26 +139,20 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         using connection: ValidatedJackinConnection,
         force: Bool
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        if let existing = inFlight, existing.connection == connection {
+            return await existing.task.value
+        }
         if force {
-            if let existing = inFlight, existing.connection == connection {
-                existing.task.cancel()
-                inFlight = nil
-            }
             if cachedConnection == connection {
                 cachedConnection = nil
                 cachedAt = nil
                 cachedOutcome = nil
             }
-        } else {
-            if let existing = inFlight, existing.connection == connection {
-                return await existing.task.value
-            }
-            if cachedConnection == connection,
-               let cachedOutcome,
-               let cachedAt,
-               clock.now - cachedAt < batchCacheWindow {
-                return cachedOutcome
-            }
+        } else if cachedConnection == connection,
+                  let cachedOutcome,
+                  let cachedAt,
+                  clock.now - cachedAt < batchCacheWindow {
+            return cachedOutcome
         }
 
         nextFlightID += 1

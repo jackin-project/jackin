@@ -158,18 +158,42 @@ final class ProcessUsageSourceTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: badShell.path)
 
         let locator = JackinLocator(trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]))
-        let result = await locator.locate(
+        let located = try? await locator.locate(
             using: .automatic,
             baseEnvironment: [
                 "HOME": root.path,
                 "PATH": binDir.path,
                 "SHELL": badShell.path,
             ]
-        )
-        if case .success = result {
-            XCTFail("Expected no jackin binary to be located without a valid binary")
-        }
+        ).get()
+        XCTAssertNotEqual(located?.executablePath.hasPrefix(binDir.resolvingSymlinksInPath().path), true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
+    }
+
+    func testConcurrentForcedRefreshesCoalesceWithoutCancelling() async throws {
+        let dir = try makeScriptDirectory()
+        let slowExecutable = try writeExecutable("""
+        #!/bin/sh
+        sleep 0.2
+        exit 2
+        """, in: dir, name: "jackin")
+        let connection = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: slowExecutable.path)).get()
+        let source = ProcessUsageSource()
+        let first = Account(kind: .claude, label: "first@example.com")
+        let second = Account(kind: .codex, label: "second@example.com")
+
+        let firstTask = Task { await source.snapshot(for: first, using: connection, force: true) }
+        try await Task.sleep(for: .milliseconds(40))
+        let secondTask = Task { await source.snapshot(for: second, using: connection, force: true) }
+
+        let (firstResult, secondResult) = await (firstTask.value, secondTask.value)
+        guard case .failure(let firstFailure) = firstResult,
+              case .failure(let secondFailure) = secondResult else {
+            return XCTFail("Expected both concurrent refreshes to observe the process failure")
+        }
+        XCTAssertEqual(firstFailure, secondFailure)
+        XCTAssertTrue(firstFailure.message.contains("did not report a valid jackin version"))
+        XCTAssertTrue(secondFailure.message.contains("did not report a valid jackin version"))
     }
 
     func testRunnerDrainsStderrPastRetentionCapWithoutBlocking() async throws {
@@ -220,14 +244,30 @@ final class ProcessUsageSourceTests: XCTestCase {
 
         store.accountHealth[account.cardID] = AccountHealth(
             providerID: account.cardID,
-            outcome: .failed(message: "stale failure", recovery: .retryOrWait, retryAt: nil),
+            outcome: .failed(message: "stale failure", recovery: .reconnect, retryAt: Date(timeIntervalSince1970: 1_797_041_500)),
             acquisition: .polledApi
         )
         await store.refresh(providerID: account.cardID, force: true)
         let replacedHealth = store.concealed.health(for: account.cardID)
-        guard case .failed(let replacedMessage, _, _) = replacedHealth?.outcome else {
+        guard case .failed(let replacedMessage, let replacedRecovery, let replacedRetryAt) = replacedHealth?.outcome else {
             return XCTFail("Expected newer process failure to replace stale failed health message")
         }
         XCTAssertEqual(replacedMessage, "temporary failure")
+        XCTAssertEqual(replacedRecovery, .retryOrWait)
+        XCTAssertNil(replacedRetryAt)
+
+        let expectedRetryAt = Date(timeIntervalSince1970: 1_797_042_000)
+        store.accountHealth[account.cardID] = AccountHealth(
+            providerID: account.cardID,
+            outcome: .failed(message: "temporary failure", recovery: .reconnect, retryAt: expectedRetryAt),
+            acquisition: .polledApi
+        )
+        let preservedHealth = store.concealed.health(for: account.cardID)
+        guard case .failed(let preservedMessage, let preservedRecovery, let preservedRetryAt) = preservedHealth?.outcome else {
+            return XCTFail("Expected matching failure message to preserve account recovery metadata")
+        }
+        XCTAssertEqual(preservedMessage, "temporary failure")
+        XCTAssertEqual(preservedRecovery, .reconnect)
+        XCTAssertEqual(preservedRetryAt, expectedRetryAt)
     }
 }
