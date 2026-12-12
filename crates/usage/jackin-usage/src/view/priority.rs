@@ -2140,11 +2140,15 @@ fn narrow_lines(
         Span::plain(text::truncate(cells[0], widths[0])),
         Span::plain(" · "),
     ];
-    header.extend(render::truncate_account_spans(
-        candidate.account_spans.clone(),
-        candidate.is_duplicate,
-        widths[1],
-    ));
+    header.extend(
+        render::truncate_account_spans(
+            candidate.account_spans.clone(),
+            candidate.is_duplicate,
+            widths[1],
+        )
+        .into_iter()
+        .map(|span| Span::plain(span.text)),
+    );
     header.push(Span::plain(" · "));
     header.push(Span::plain(text::truncate(cells[2], widths[2])));
     let deadline = Deadline::new(view, first);

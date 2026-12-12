@@ -1213,6 +1213,16 @@ fn email_precedence_and_nickname_sanitization() -> Result<()> {
     assert_eq!(zai_row.email.as_ref(), Some(&zai_email));
     assert_eq!(zai_row.email_source, Some(EmailSource::Provider));
     assert_eq!(zai_row.label, "");
+    Ok(())
+}
+
+#[test]
+fn rename_and_email_validation_sanitize_placeholders_and_invisible_characters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut reg = db(&path, &vault)?;
+    let w = jackin_core::CriticalWrite::begin();
 
     let kimi_placeholder_id = reg.add(
         &w,
