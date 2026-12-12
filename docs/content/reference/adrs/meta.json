@@ -12,6 +12,7 @@
     "adr-008-launch-never-reconnects-live-instance",
     "adr-009-role-hooks-authors-domain",
     "adr-010-cleanup-explicit-operator-approval",
-    "adr-011-native-macos-usage-menu-bar"
+    "adr-011-native-macos-usage-menu-bar",
+    "adr-012-usage-app-release-distribution"
   ]
 }
