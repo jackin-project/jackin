@@ -5,7 +5,10 @@
 use jackin_usage_provider_core::{Auth, Decimal, Exact, Http, ProviderError};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use time::{Date, Duration, OffsetDateTime, PlainDateTime, macros::format_description};
+use time::{
+    Date, Duration, OffsetDateTime, PlainDateTime, UtcOffset,
+    format_description::well_known::Rfc3339, macros::format_description,
+};
 
 const INVALID: ProviderError = ProviderError::Decode("invalid OpenRouter usage response");
 pub(super) async fn read(
@@ -102,19 +105,37 @@ pub(super) async fn read(
     } else {
         None
     };
-    for (name, interval) in [
-        ("freeRequests", Some("daily")),
-        ("keyLimit", data["limit_reset"].as_str()),
+    for (name, interval, reset_at) in [
+        ("freeRequests", Some("daily"), None),
+        ("keyLimit", data["limit_reset"].as_str(), None),
         (
             "budget",
             data["effective_budget"]["reset_interval"].as_str(),
+            data["effective_budget"]["resets_at"].as_str(),
         ),
     ] {
-        if let Some(res) = resources.get_mut(name)
-            && let Some((start, end)) = interval.and_then(|i| bounds(today, i))
-        {
-            res["resets_at"] = json!(end);
-            res["window_seconds"] = json!(end - start);
+        if let Some(res) = resources.get_mut(name) {
+            if let Some(instant) = reset_at.and_then(|text| {
+                let text = text.trim();
+                matches!(text.as_bytes().get(10), Some(b'T' | b't' | b' '))
+                    .then(|| OffsetDateTime::parse(text, &Rfc3339).ok())
+                    .flatten()
+            }) {
+                let end = instant.unix_timestamp();
+                res["resets_at"] = json!(end);
+                if instant.nanosecond() == 0
+                    && let Some((start, boundary)) = instant
+                        .checked_to_offset(UtcOffset::UTC)
+                        .and_then(|utc| utc.checked_sub(Duration::seconds(1)))
+                        .and_then(|previous| interval.and_then(|i| bounds(previous.date(), i)))
+                        .filter(|(_, boundary)| *boundary == end)
+                {
+                    res["window_seconds"] = json!(boundary - start);
+                }
+            } else if let Some((start, end)) = interval.and_then(|i| bounds(today, i)) {
+                res["resets_at"] = json!(end);
+                res["window_seconds"] = json!(end - start);
+            }
         }
     }
     let mut out = json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":history});
