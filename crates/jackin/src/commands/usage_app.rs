@@ -46,14 +46,6 @@ fn target_dir(app: &App, dir: Option<PathBuf>) -> Result<PathBuf, CommandError> 
     }
 }
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
-) -> Result<T, CommandError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| CommandError::Session(e.to_string()))?
-}
-
 fn run_tool(mut command: Command, program: &str, args: &[&OsStr]) -> Result<Output, CommandError> {
     let failed =
         |e: std::io::Error| CommandError::Environment(format!("cannot run {program}: {e}"));
@@ -77,15 +69,19 @@ struct Bundle {
     schema: u32,
 }
 
-fn ensure_bundle_plist(bundle: &Path) -> Result<PathBuf, String> {
-    let meta = fs::symlink_metadata(bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
+fn ensure_non_symlink_dir(path: &Path, label: &str) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "{} is not an app bundle directory",
-            bundle.display()
-        ));
+        return Err(format!("{} is not {label}", path.display()));
     }
-    let plist = bundle.join("Contents/Info.plist");
+    Ok(())
+}
+
+fn ensure_bundle_plist(bundle: &Path) -> Result<PathBuf, String> {
+    ensure_non_symlink_dir(bundle, "an app bundle directory")?;
+    let contents = bundle.join("Contents");
+    ensure_non_symlink_dir(&contents, "a directory")?;
+    let plist = contents.join("Info.plist");
     let plist_meta =
         fs::symlink_metadata(&plist).map_err(|e| format!("{}: {e}", plist.display()))?;
     if plist_meta.file_type().is_symlink() || !plist_meta.is_file() {

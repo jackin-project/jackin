@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use jackin_core::plain;
 use jackin_usage::export::EXPORT_SCHEMA;
+use rustix::fs::{self as unix_fs, FlockOperation, Mode, OFlags};
+use rustix::io::Errno;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
@@ -17,13 +20,15 @@ use crate::cli::UsageAppInstallArgs;
 use crate::error::CommandError;
 use crate::paths::absolutize;
 
-use super::launch::{open_bundle, running};
-use super::{BUNDLE_NAME, Bundle, EXECUTABLE, blocking, run_tool, stderr_text, target_dir};
+use super::{
+    BUNDLE_NAME, Bundle, EXECUTABLE, ensure_non_symlink_dir, run_tool, stderr_text, target_dir,
+};
 
 const STAGING_PREFIX: &str = ".Jackin Usage.installing-";
 const PREVIOUS_NAME: &str = ".Jackin Usage.previous";
+const LOCK_NAME: &str = ".Jackin Usage.install.lock";
 const EXIT_POLLS: u32 = 50;
-const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 enum Source {
     Bundle(PathBuf),
@@ -44,18 +49,96 @@ impl Source {
     }
 }
 
-struct Staging(PathBuf);
+struct SyncStaging(Option<PathBuf>);
 
-impl Drop for Staging {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.0));
+impl SyncStaging {
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
+    fn disarm(&mut self) -> Option<PathBuf> {
+        self.0.take()
     }
 }
 
-struct Staged {
-    _staging: Staging,
+impl Drop for SyncStaging {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            drop(fs::remove_dir_all(dir));
+        }
+    }
+}
+
+struct InstallLock {
+    path: PathBuf,
+    file: File,
+}
+
+impl InstallLock {
+    fn release(self) {
+        if let (Ok(fd_meta), Ok(path_meta)) =
+            (self.file.metadata(), fs::symlink_metadata(&self.path))
+            && (fd_meta.dev(), fd_meta.ino()) == (path_meta.dev(), path_meta.ino())
+        {
+            drop(fs::remove_file(&self.path));
+        }
+        drop(self.file);
+    }
+}
+
+struct InstallSession {
+    lock: Option<InstallLock>,
+    staging: Option<PathBuf>,
+}
+
+impl InstallSession {
+    fn new(lock: InstallLock) -> Self {
+        Self {
+            lock: Some(lock),
+            staging: None,
+        }
+    }
+
+    fn set_staging(&mut self, dir: PathBuf) {
+        self.staging = Some(dir);
+    }
+
+    async fn finish(mut self) {
+        let lock = self.lock.take();
+        let staging = self.staging.take();
+        drop(tokio::task::spawn_blocking(move || cleanup_session(staging, lock)).await);
+    }
+}
+
+impl Drop for InstallSession {
+    fn drop(&mut self) {
+        let lock = self.lock.take();
+        let staging = self.staging.take();
+        if lock.is_none() && staging.is_none() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn_blocking(move || cleanup_session(staging, lock)));
+        } else {
+            cleanup_session(staging, lock);
+        }
+    }
+}
+
+fn cleanup_session(staging: Option<PathBuf>, lock: Option<InstallLock>) {
+    if let Some(dir) = staging {
+        drop(fs::remove_dir_all(dir));
+    }
+    if let Some(lock) = lock {
+        lock.release();
+    }
+}
+
+struct PreparedInstall {
+    staging_dir: PathBuf,
     bundle: PathBuf,
-    info: Bundle,
+    version: String,
+    unchanged: bool,
 }
 
 fn fs_error(action: &str, path: &Path, e: &std::io::Error) -> CommandError {
@@ -80,6 +163,80 @@ fn remove_entry(path: &Path) -> Result<(), CommandError> {
         fs::remove_file(path).map_err(|e| fs_error("remove", path, &e))
     } else {
         fs::remove_dir_all(path).map_err(|e| fs_error("remove", path, &e))
+    }
+}
+
+fn try_acquire_lock(dir: &Path) -> Result<Option<InstallLock>, CommandError> {
+    fs::create_dir_all(dir).map_err(|e| fs_error("create", dir, &e))?;
+    let lock_path = dir.join(LOCK_NAME);
+    loop {
+        let fd = unix_fs::open(
+            &lock_path,
+            OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|e| {
+            let io_err = std::io::Error::from(e);
+            CommandError::Environment(format!("cannot lock {}: {io_err}", lock_path.display()))
+        })?;
+        let file = File::from(fd);
+        let meta = file
+            .metadata()
+            .map_err(|e| fs_error("inspect", &lock_path, &e))?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(CommandError::Environment(format!(
+                "{} must be a regular unlinked lock file",
+                lock_path.display()
+            )));
+        }
+        match rustix::io::retry_on_intr(|| {
+            unix_fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
+        }) {
+            Ok(()) => {}
+            Err(Errno::WOULDBLOCK) => return Ok(None),
+            Err(e) => {
+                let io_err = std::io::Error::from(e);
+                return Err(CommandError::Environment(format!(
+                    "cannot lock {}: {io_err}",
+                    lock_path.display()
+                )));
+            }
+        }
+        let path_meta = match fs::symlink_metadata(&lock_path) {
+            Ok(path_meta) => path_meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(fs_error("inspect", &lock_path, &e)),
+        };
+        if (path_meta.dev(), path_meta.ino()) == (meta.dev(), meta.ino()) {
+            return Ok(Some(InstallLock {
+                path: lock_path,
+                file,
+            }));
+        }
+    }
+}
+
+async fn acquire_install_lock(
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<InstallLock, CommandError> {
+    loop {
+        let lock_dir = dir.to_owned();
+        if let Some(lock) = tokio::task::spawn_blocking(move || try_acquire_lock(&lock_dir))
+            .await
+            .map_err(|e| CommandError::Session(e.to_string()))??
+        {
+            return Ok(lock);
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                return Err(CommandError::Cancelled(
+                    "cancelled while waiting for install lock".into(),
+                ));
+            }
+            () = tokio::time::sleep(LOCK_POLL_INTERVAL) => {}
+        }
     }
 }
 
@@ -172,7 +329,9 @@ fn validate(bundle: &Path) -> Result<Bundle, CommandError> {
             info.schema
         )));
     }
-    let executable = bundle.join("Contents/MacOS").join(EXECUTABLE);
+    let macos_dir = bundle.join("Contents/MacOS");
+    ensure_non_symlink_dir(&macos_dir, "a directory").map_err(refuse)?;
+    let executable = macos_dir.join(EXECUTABLE);
     let exe_meta = fs::symlink_metadata(&executable)
         .map_err(|e| refuse(format!("missing executable {}: {e}", executable.display())))?;
     if exe_meta.file_type().is_symlink()
@@ -202,11 +361,14 @@ fn validate(bundle: &Path) -> Result<Bundle, CommandError> {
     Ok(info)
 }
 
-fn stage(source: &Source, dir: &Path) -> Result<Staged, CommandError> {
+fn prepare_install(
+    source: &Source,
+    dir: &Path,
+    target: &Path,
+) -> Result<PreparedInstall, CommandError> {
     settle(dir)?;
-    let target = dir.join(BUNDLE_NAME);
-    if entry_exists(&target)? {
-        Bundle::verify_ownership(&target).map_err(|e| {
+    if entry_exists(target)? {
+        Bundle::verify_ownership(target).map_err(|e| {
             CommandError::Environment(format!(
                 "{} exists and is not Jackin Usage: {e}",
                 target.display()
@@ -218,8 +380,12 @@ fn stage(source: &Source, dir: &Path) -> Result<Staged, CommandError> {
         .mode(0o700)
         .create(&path)
         .map_err(|e| fs_error("create", &path, &e))?;
-    let staging = Staging(path);
-    let bundle = extract(source, &staging.0)?;
+    let mut staging = SyncStaging(Some(path));
+    let staging_path = staging
+        .path()
+        .ok_or_else(|| CommandError::Session("staging directory missing".into()))?
+        .to_owned();
+    let bundle = extract(source, &staging_path)?;
     let info = validate(&bundle)?;
     let cleared = run_tool(
         Command::new("/usr/bin/xattr"),
@@ -236,10 +402,15 @@ fn stage(source: &Source, dir: &Path) -> Result<Staged, CommandError> {
             stderr_text(&cleared)
         )));
     }
-    Ok(Staged {
-        _staging: staging,
+    let unchanged = identical(&bundle, target)?;
+    let staging_dir = staging
+        .disarm()
+        .ok_or_else(|| CommandError::Session("staging directory missing".into()))?;
+    Ok(PreparedInstall {
+        staging_dir,
         bundle,
-        info,
+        version: info.version,
+        unchanged,
     })
 }
 
@@ -303,39 +474,90 @@ fn swap(dir: &Path, staged: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
-async fn stop_running(cancel: &CancellationToken) -> Result<(), CommandError> {
-    blocking(|| {
-        let output = run_tool(
-            Command::new("/usr/bin/pkill"),
-            "/usr/bin/pkill",
-            &[
-                OsStr::new("-TERM"),
-                OsStr::new("-x"),
-                OsStr::new(EXECUTABLE),
-            ],
-        )?;
-        match output.status.code() {
-            Some(0 | 1) => Ok(()),
-            _ => Err(CommandError::Environment(format!(
-                "cannot stop Jackin Usage: {}",
-                stderr_text(&output)
-            ))),
-        }
-    })
-    .await?;
+async fn stop_running(app: &App) -> Result<(), CommandError> {
+    app.deps
+        .app_launcher
+        .send_term()
+        .await
+        .map_err(CommandError::Environment)?;
+    let poll = app.deps.app_launcher.poll_interval();
     for _ in 0..EXIT_POLLS {
-        if !blocking(running).await? {
+        let running = app
+            .deps
+            .app_launcher
+            .is_running()
+            .await
+            .map_err(CommandError::Environment)?;
+        if !running {
             return Ok(());
         }
         tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(CommandError::Cancelled("cancelled while stopping Jackin Usage".into())),
-            () = tokio::time::sleep(EXIT_POLL_INTERVAL) => {}
+            () = app.cancel.cancelled() => {
+                return Err(CommandError::Cancelled(
+                    "cancelled while stopping Jackin Usage".into(),
+                ));
+            }
+            () = tokio::time::sleep(poll) => {}
         }
     }
     Err(CommandError::Environment(
         "Jackin Usage did not stop after SIGTERM; quit it and retry".into(),
     ))
+}
+
+async fn run_locked(
+    app: &mut App,
+    session: &mut InstallSession,
+    source: Source,
+    dir: &Path,
+    target: &Path,
+    restart: bool,
+) -> Result<(), CommandError> {
+    let stage_dir = dir.to_owned();
+    let stage_target = target.to_owned();
+    let prepared =
+        tokio::task::spawn_blocking(move || prepare_install(&source, &stage_dir, &stage_target))
+            .await
+            .map_err(|e| CommandError::Session(e.to_string()))??;
+    session.set_staging(prepared.staging_dir);
+    let running = app
+        .deps
+        .app_launcher
+        .is_running()
+        .await
+        .map_err(CommandError::Environment)?;
+    if prepared.unchanged {
+        app.io.note(&format!(
+            "Jackin Usage {} is already installed in {}",
+            plain(&prepared.version),
+            plain(dir.display())
+        ));
+        if restart && running {
+            stop_running(app).await?;
+        }
+        return Ok(());
+    }
+    if running {
+        if restart {
+            stop_running(app).await?;
+        } else {
+            app.io.note(
+                "Jackin Usage is running and keeps its previous version until it restarts; use --restart to restart it",
+            );
+        }
+    }
+    let bundle = prepared.bundle;
+    let swap_dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || swap(&swap_dir, &bundle))
+        .await
+        .map_err(|e| CommandError::Session(e.to_string()))??;
+    app.io.note(&format!(
+        "Installed Jackin Usage {} in {}",
+        plain(&prepared.version),
+        plain(target.display())
+    ));
+    Ok(())
 }
 
 pub(super) async fn run(app: &mut App, args: UsageAppInstallArgs) -> Result<(), CommandError> {
@@ -345,73 +567,58 @@ pub(super) async fn run(app: &mut App, args: UsageAppInstallArgs) -> Result<(), 
     let from = absolutize(&args.from, &app.cwd)?.as_path().to_owned();
     let dir = target_dir(app, args.dir)?;
     let target = dir.join(BUNDLE_NAME);
-    let (staged, unchanged) = {
-        let dir = dir.clone();
-        let target = target.clone();
-        blocking(move || {
-            let source = Source::classify(&from)?;
-            let staged = stage(&source, &dir)?;
-            let unchanged = identical(&staged.bundle, &target)?;
-            Ok((staged, unchanged))
-        })
-        .await?
-    };
-    if unchanged {
-        app.io.note(&format!(
-            "Jackin Usage {} is already installed in {}",
-            staged.info.version,
-            dir.display()
-        ));
-        if args.restart && blocking(running).await? {
-            stop_running(&app.cancel).await?;
-        }
-    } else {
-        if blocking(running).await? {
-            if args.restart {
-                stop_running(&app.cancel).await?;
-            } else {
-                app.io.note(
-                    "Jackin Usage is running and keeps its previous version until it restarts; use --restart to restart it",
-                );
-            }
-        }
-        let bundle = staged.bundle.clone();
-        let dir = dir.clone();
-        blocking(move || swap(&dir, &bundle)).await?;
-        app.io.note(&format!(
-            "Installed Jackin Usage {} in {}",
-            staged.info.version,
-            target.display()
-        ));
+    let source = tokio::task::spawn_blocking(move || Source::classify(&from))
+        .await
+        .map_err(|e| CommandError::Session(e.to_string()))??;
+    let lock = acquire_install_lock(&dir, &app.cancel).await?;
+    let mut session = InstallSession::new(lock);
+    let outcome = run_locked(app, &mut session, source, &dir, &target, args.restart).await;
+    session.finish().await;
+    outcome?;
+    app.deps
+        .app_launcher
+        .open(&target)
+        .await
+        .map_err(CommandError::Environment)
+}
+
+fn remove_installed(target: &Path) -> Result<bool, CommandError> {
+    if !entry_exists(target)? {
+        return Ok(false);
     }
-    drop(staged);
-    blocking(move || open_bundle(&target)).await
+    Bundle::verify_ownership(target).map_err(|e| {
+        CommandError::Environment(format!(
+            "{} is not Jackin Usage and is left in place: {e}",
+            target.display()
+        ))
+    })?;
+    remove_entry(target)?;
+    Ok(true)
 }
 
 pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(), CommandError> {
     let dir = target_dir(app, dir)?;
+    let check_dir = dir.clone();
+    let dir_exists = tokio::task::spawn_blocking(move || entry_exists(&check_dir))
+        .await
+        .map_err(|e| CommandError::Session(e.to_string()))??;
     let target = dir.join(BUNDLE_NAME);
-    let removed = {
-        let target = target.clone();
-        blocking(move || {
-            if !entry_exists(&target)? {
-                return Ok(false);
-            }
-            Bundle::verify_ownership(&target).map_err(|e| {
-                CommandError::Environment(format!(
-                    "{} is not Jackin Usage and is left in place: {e}",
-                    target.display()
-                ))
-            })?;
-            remove_entry(&target)?;
-            Ok(true)
-        })
-        .await?
+    let removed = if dir_exists {
+        let lock = acquire_install_lock(&dir, &app.cancel).await?;
+        let session = InstallSession::new(lock);
+        let remove_target = target.clone();
+        let result = tokio::task::spawn_blocking(move || remove_installed(&remove_target))
+            .await
+            .map_err(|e| CommandError::Session(e.to_string()))?;
+        session.finish().await;
+        result?
+    } else {
+        false
     };
     app.io.note(&if removed {
-        format!("Removed {}", target.display())
+        format!("Removed {}", plain(target.display()))
     } else {
-        format!("Jackin Usage is not installed in {}", dir.display())
+        format!("Jackin Usage is not installed in {}", plain(dir.display()))
     });
     Ok(())
 }

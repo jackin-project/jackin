@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use jackin::{
-    AppEnv, Deps, ExitClass, GrpcConnector, Signals, SystemTerminal, Terminal, launch_limits,
-    locations,
+    AppEnv, Deps, ExitClass, GrpcConnector, Signals, SystemAppLauncher, SystemTerminal, Terminal,
+    launch_limits, locations,
 };
 use jackin_core::{EnvSnapshot, HostPath, StdFileSystem};
 use jackin_image::BuildxEngine;
@@ -76,6 +76,7 @@ async fn start() -> ExitClass {
         usage_endpoints: ProviderEndpoints::real(),
         usage_vault: jackin_usage::accounts::system_vault(),
         console: Arc::new(TerminalConsole),
+        app_launcher: Arc::new(SystemAppLauncher),
     };
     let run = jackin::run(
         AppEnv {

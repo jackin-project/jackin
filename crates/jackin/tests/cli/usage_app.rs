@@ -4,16 +4,19 @@
 #[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::OsStr;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs::{self, File};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
+    use std::time::Duration;
 
     use jackin::ExitClass;
     use jackin_core::HostPath;
     use jackin_testkit::{TestResult, World, guard};
     use jackin_usage::export::EXPORT_SCHEMA;
+    use rustix::fs::{self as unix_fs, FlockOperation, Mode, OFlags};
     use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
 
     use super::super::support::{Failure, Harness, failed, keys, names};
 
@@ -163,8 +166,14 @@ mod macos {
             );
             let installed = dst.path().join(BUNDLE_NAME);
             assert!(installed.join("Contents/Info.plist").is_file());
+            assert!(!dst.path().join(".Jackin Usage.install.lock").exists());
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(installed.clone())
+            );
             verify_signature(&installed)?;
 
+            harness.app_launcher.clear_launched();
             let second = harness
                 .run(&["usage", "app", "install", "--from", &from, "--dir", &dir])
                 .await?;
@@ -174,6 +183,10 @@ mod macos {
                 second.stderr.contains("already installed"),
                 "{}",
                 second.stderr
+            );
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(installed.clone())
             );
             verify_signature(&installed)?;
 
@@ -193,6 +206,8 @@ mod macos {
                 "{}",
                 rel_ran.stderr
             );
+            assert_eq!(relative.app_launcher.launched_bundle(), Some(installed));
+            assert!(!dst.path().join(".Jackin Usage.install.lock").exists());
             Ok(())
         })
         .await
@@ -619,6 +634,7 @@ mod macos {
                     ExitClass::Failure,
                     &["not installed", "jackin usage app install"],
                 )?;
+                assert_eq!(harness.app_launcher.launched_bundle(), None);
             }
 
             let src = TempDir::new()?;
@@ -634,18 +650,30 @@ mod macos {
                 .await?
                 .ok()?;
 
-            for args in [&["usage", "app", "open"][..], &["usage", "app"][..]] {
-                let opened = harness.run(args).await?;
-                opened.ok()?;
-                assert!(opened.stdout.is_empty(), "{}", opened.stdout);
-                assert!(opened.stderr.is_empty(), "{}", opened.stderr);
-            }
-
             let installed = world
                 .home()
                 .as_path()
                 .join("Applications")
                 .join(BUNDLE_NAME);
+            for args in [&["usage", "app", "open"][..], &["usage", "app"][..]] {
+                harness.app_launcher.clear_launched();
+                let opened = harness.run(args).await?;
+                opened.ok()?;
+                assert!(opened.stdout.is_empty(), "{}", opened.stdout);
+                assert!(opened.stderr.is_empty(), "{}", opened.stderr);
+                assert_eq!(
+                    harness.app_launcher.launched_bundle(),
+                    Some(installed.clone())
+                );
+            }
+
+            harness.app_launcher.clear_launched();
+            harness.app_launcher.set_open_error(Some("desktop error"));
+            let launch_failed = harness.run(&["usage", "app", "open"]).await?;
+            failed(&launch_failed, ExitClass::Failure, &["desktop error"])?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
+            harness.app_launcher.set_open_error(None);
+
             write_plist(
                 &installed,
                 &BundleSpec {
@@ -655,6 +683,7 @@ mod macos {
             )?;
             let alien = harness.run(&["usage", "app", "open"]).await?;
             failed(&alien, ExitClass::Failure, &["not Jackin Usage"])?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
             Ok(())
         })
         .await
@@ -718,12 +747,297 @@ mod macos {
         })
         .await
     }
+
+    #[tokio::test]
+    async fn install_with_running_app_honors_restart_timeout_and_cancel() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let apps = world.home().as_path().join("Applications");
+            let installed = apps.join(BUNDLE_NAME);
+
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            harness
+                .run(&["usage", "app", "install", "--from", &v1.to_string_lossy()])
+                .await?
+                .ok()?;
+
+            let v2 = build_bundle(&src.path().join("v2"), &BundleSpec::valid("1.1.0"))?;
+            harness.app_launcher.set_running(true);
+            harness.app_launcher.clear_launched();
+            let kept = harness
+                .run(&["usage", "app", "install", "--from", &v2.to_string_lossy()])
+                .await?;
+            kept.ok()?;
+            assert!(
+                kept.stderr.contains("use --restart to restart it"),
+                "{}",
+                kept.stderr
+            );
+            assert!(harness.app_launcher.is_running_state());
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(installed.clone())
+            );
+
+            let v3 = build_bundle(&src.path().join("v3"), &BundleSpec::valid("1.2.0"))?;
+            harness.app_launcher.set_running(true);
+            harness.app_launcher.set_polls_to_exit(2);
+            harness.app_launcher.clear_launched();
+            let restarted = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &v3.to_string_lossy(),
+                    "--restart",
+                ])
+                .await?;
+            restarted.ok()?;
+            assert!(!harness.app_launcher.is_running_state());
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(installed.clone())
+            );
+            let status_v3 = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status_v3.ok()?;
+            assert_eq!(status_v3.value()?["version"], "1.2.0");
+
+            harness.app_launcher.set_running(true);
+            harness.app_launcher.clear_launched();
+            let same_restart = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &v3.to_string_lossy(),
+                    "--restart",
+                ])
+                .await?;
+            same_restart.ok()?;
+            assert!(
+                same_restart.stderr.contains("already installed"),
+                "{}",
+                same_restart.stderr
+            );
+            assert!(!harness.app_launcher.is_running_state());
+            assert_eq!(harness.app_launcher.launched_bundle(), Some(installed));
+
+            let v4 = build_bundle(&src.path().join("v4"), &BundleSpec::valid("1.3.0"))?;
+            harness.app_launcher.set_running(true);
+            harness.app_launcher.set_stays_running();
+            harness.app_launcher.clear_launched();
+            let timed_out = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &v4.to_string_lossy(),
+                    "--restart",
+                ])
+                .await?;
+            failed(
+                &timed_out,
+                ExitClass::Failure,
+                &["did not stop after SIGTERM"],
+            )?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
+            let still_v3 = harness.run(&["usage", "app", "status", "--json"]).await?;
+            still_v3.ok()?;
+            assert_eq!(still_v3.value()?["version"], "1.2.0");
+
+            let cancel = CancellationToken::new();
+            let stopper = cancel.clone();
+            let (cancelled, ()) = tokio::join!(
+                harness
+                    .command(&[
+                        "usage",
+                        "app",
+                        "install",
+                        "--from",
+                        &v4.to_string_lossy(),
+                        "--restart",
+                    ])
+                    .cancel(cancel)
+                    .run(),
+                async move {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    stopper.cancel();
+                }
+            );
+            let cancelled = cancelled?;
+            assert_eq!(cancelled.exit, ExitClass::Cancelled);
+            let still_v3 = harness.run(&["usage", "app", "status", "--json"]).await?;
+            still_v3.ok()?;
+            assert_eq!(still_v3.value()?["version"], "1.2.0");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn install_serializes_concurrent_runs_and_waits_on_install_lock() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let dst = TempDir::new()?;
+            let dir = dst.path().to_string_lossy().into_owned();
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let v2_bundle = build_bundle(&src.path().join("v2"), &BundleSpec::valid("1.0.1"))?;
+            let v2_zip = src.path().join("v2.zip");
+            run_spawned(
+                Command::new("/usr/bin/ditto"),
+                &[
+                    OsStr::new("-c"),
+                    OsStr::new("-k"),
+                    OsStr::new("--keepParent"),
+                    v2_bundle.as_os_str(),
+                    v2_zip.as_os_str(),
+                ],
+                "ditto zip",
+            )?;
+
+            let active = dst.path().join(".Jackin Usage.installing-active");
+            fs::create_dir_all(&active)?;
+            let marker = active.join("marker.txt");
+            fs::write(&marker, "active")?;
+
+            let lock_path = dst.path().join(".Jackin Usage.install.lock");
+            let lock_file = File::from(unix_fs::open(
+                &lock_path,
+                OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            unix_fs::flock(&lock_file, FlockOperation::NonBlockingLockExclusive)?;
+
+            let cancel = CancellationToken::new();
+            let stopper = cancel.clone();
+            let (blocked, ()) = tokio::join!(
+                harness
+                    .command(&[
+                        "usage",
+                        "app",
+                        "install",
+                        "--from",
+                        &v1.to_string_lossy(),
+                        "--dir",
+                        &dir,
+                    ])
+                    .cancel(cancel)
+                    .run(),
+                async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    assert!(
+                        marker.is_file(),
+                        "active staging dir was deleted under lock"
+                    );
+                    stopper.cancel();
+                }
+            );
+            assert_eq!(blocked?.exit, ExitClass::Cancelled);
+            assert!(marker.is_file());
+            drop(lock_file);
+
+            let v1_from = v1.to_string_lossy().into_owned();
+            let v2_from = v2_zip.to_string_lossy().into_owned();
+            let first_args = ["usage", "app", "install", "--from", &v1_from, "--dir", &dir];
+            let second_args = ["usage", "app", "install", "--from", &v2_from, "--dir", &dir];
+            let (first, second) =
+                tokio::join!(harness.run(&first_args), harness.run(&second_args),);
+            first?.ok()?;
+            second?.ok()?;
+            assert!(!active.exists());
+            assert!(!lock_path.exists());
+            let installed = dst.path().join(BUNDLE_NAME);
+            verify_signature(&installed)?;
+            for entry in fs::read_dir(dst.path())? {
+                let name = entry?.file_name();
+                let text = name.to_string_lossy();
+                assert!(
+                    !text.starts_with(".Jackin Usage."),
+                    "leftover installer state {text}"
+                );
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn symlinked_contents_and_macos_dirs_are_refused() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let dst = TempDir::new()?;
+            let dir = dst.path().to_string_lossy().into_owned();
+
+            let real = build_bundle(&src.path().join("real"), &BundleSpec::valid("1.0.0"))?;
+            let symlink_contents = src.path().join("sym-contents").join(BUNDLE_NAME);
+            fs::create_dir_all(&symlink_contents)?;
+            symlink(real.join("Contents"), symlink_contents.join("Contents"))?;
+            let ran_contents = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &symlink_contents.to_string_lossy(),
+                    "--dir",
+                    &dir,
+                ])
+                .await?;
+            failed(&ran_contents, ExitClass::Usage, &["not a Jackin Usage app"])?;
+
+            let symlink_macos = src.path().join("sym-macos").join(BUNDLE_NAME);
+            fs::create_dir_all(symlink_macos.join("Contents"))?;
+            fs::copy(
+                real.join("Contents/Info.plist"),
+                symlink_macos.join("Contents/Info.plist"),
+            )?;
+            symlink(
+                real.join("Contents/MacOS"),
+                symlink_macos.join("Contents/MacOS"),
+            )?;
+            let ran_macos = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &symlink_macos.to_string_lossy(),
+                    "--dir",
+                    &dir,
+                ])
+                .await?;
+            failed(&ran_macos, ExitClass::Usage, &["not a Jackin Usage app"])?;
+
+            let apps = world.home().as_path().join("Applications");
+            fs::create_dir_all(apps.join(BUNDLE_NAME))?;
+            symlink(
+                real.join("Contents"),
+                apps.join(BUNDLE_NAME).join("Contents"),
+            )?;
+            let bad_status = harness.run(&["usage", "app", "status"]).await?;
+            failed(&bad_status, ExitClass::Failure, &["not Jackin Usage"])?;
+            let bad_open = harness.run(&["usage", "app", "open"]).await?;
+            failed(&bad_open, ExitClass::Failure, &["not Jackin Usage"])?;
+            let bad_uninstall = harness.run(&["usage", "app", "uninstall"]).await?;
+            failed(&bad_uninstall, ExitClass::Failure, &["left in place"])?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod non_macos {
     use jackin::ExitClass;
-    use jackin_core::HostPath;
     use jackin_testkit::{TestResult, World, guard};
 
     use super::super::support::{Harness, failed};
@@ -744,6 +1058,8 @@ mod non_macos {
                 let ran = harness.run(args).await?;
                 failed(&ran, ExitClass::Failure, &["Jackin Usage is a macOS app"])?;
             }
+            assert!(harness.app_launcher.launched_bundle().is_none());
+            assert!(!harness.app_launcher.is_running_state());
             Ok(())
         })
         .await
