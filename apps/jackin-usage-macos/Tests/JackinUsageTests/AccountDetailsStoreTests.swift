@@ -480,11 +480,12 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             try await waitUntil { labels().contains("Plan · Pay-as-you-go") }
             let renderer = ImageRenderer(
                 content: view
+                    .padding(8)
                     .background(Color.white)
                     .environment(\.colorScheme, .light)
             )
-            renderer.scale = 2
-            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage), usesLanguageCorrection: false)
+            renderer.scale = 3
+            let ocrLines = try recognizedLines(in: try XCTUnwrap(renderer.cgImage))
             return (labels() + ocrLines, container.details.historyRows(for: openrouter.id, provider: openrouter.provider))
         }
 
@@ -499,31 +500,31 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
               "by_model": { "anthropic/claude-sonnet-4.5": { "spend": "1.10", "tokens": 42000 } }
             },
             "\(yesterdayKey)": {
-              "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 31000 },
-              "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 31000 } }
+              "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 36000 },
+              "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 36000 } }
             }
           },
           "yesterday": {
             "observedDays": 1,
             "expectedDays": 1,
-            "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 31000 },
-            "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 31000 } }
+            "totals": { "spend": "0.85", "byokSpend": "0.05", "tokens": 36000 },
+            "by_model": { "openai/gpt-5.4": { "spend": "0.85", "tokens": 36000 } }
           },
-          "prior30Days": { "spend": "1.95", "byokSpend": "0.15", "tokens": 73000 }
+          "prior30Days": { "spend": "1.95", "byokSpend": "0.15", "tokens": 78000 }
         }
         """
         let management = try await runOpenRouter(activityJSON: managementActivity, keyType: "management")
         XCTAssertEqual(management.rows.map(\.line.descriptor.key), [
             "history/spendToday", "history/yesterday", "history/spendWeek", "history/spendMonth", "history/prior30",
         ])
-        XCTAssertEqual(management.rows[1].line.data.values.map(\.number), [0.85, 31_000])
-        XCTAssertEqual(management.rows[4].line.data.values.map(\.number), [1.95, 73_000])
+        XCTAssertEqual(management.rows[1].line.data.values.map(\.number), [0.85, 36_000])
+        XCTAssertEqual(management.rows[4].line.data.values.map(\.number), [1.95, 78_000])
         XCTAssertTrue(management.rows.allSatisfy { $0.breakdown != nil })
         XCTAssertEqual(management.rows[4].breakdown?.modelFigures, [.cost, .tokens])
         XCTAssertTrue(management.texts.contains { $0.contains("Yesterday") }, "\(management.texts)")
         XCTAssertTrue(management.texts.contains { $0.contains("Prior 30 Days") }, "\(management.texts)")
-        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("31K") }, "\(management.texts)")
-        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("73K") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$0.85") && $0.contains("36K") }, "\(management.texts)")
+        XCTAssertTrue(management.texts.contains { $0.contains("$1.95") && $0.contains("78K") }, "\(management.texts)")
 
         let standard = try await runOpenRouter(activityJSON: "null", keyType: "standard")
         XCTAssertEqual(standard.rows.map(\.line.descriptor.key), [
