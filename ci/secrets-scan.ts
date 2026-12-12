@@ -502,7 +502,7 @@ export function withoutGlobalPathAllowlist(text: string): string {
   return stripped;
 }
 
-export const KINGFISHER_ONLY_PATHS: readonly string[] = ["(?:^|/)@octokit/auth-token/README\\.md$"];
+export const KINGFISHER_ONLY_PATHS: readonly string[] = [String.raw`(?:^|/)@octokit/auth-token/README\.md$`];
 
 export function ruleLevelPathPatterns(rules: string): string[] {
   const parsed = Bun.TOML.parse(rules) as { rules?: { allowlist?: { paths?: string[] }; allowlists?: { paths?: string[] }[] }[] };
@@ -514,12 +514,12 @@ export function ruleLevelPathPatterns(rules: string): string[] {
       }
     }
   }
-  return [...found].sort();
+  return [...found].sort((a, b) => a.localeCompare(b));
 }
 
 export function rejectedPaths(paths: readonly string[], patterns: readonly string[]): string[] {
   const compiled = patterns.map((pattern) => (pattern.startsWith("(?i)") ? new RegExp(pattern.slice(4), "i") : new RegExp(pattern)));
-  return [...new Set(paths.filter((path) => compiled.some((regex) => regex.test(path))))].sort();
+  return [...new Set(paths.filter((path) => compiled.some((regex) => regex.test(path))))].sort((a, b) => a.localeCompare(b));
 }
 
 function sha256(text: string): string {
