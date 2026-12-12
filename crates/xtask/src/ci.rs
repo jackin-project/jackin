@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::checks::{
     BaselineCheck, Check, CommentsCheck, ContainersCheck, DemoGateCheck, ErrorsCheck, LayersCheck,
-    PinsCheck, ScreenCheck,
+    PinsCheck, ScreenCheck, SecretIgnoresCheck,
 };
 use crate::repo::{Repo, cargo_program, without_git_env};
 use crate::text::plain;
@@ -39,6 +39,12 @@ pub struct CiArgs {
         help = "Run only the named steps, once each in plan order; repeatable and comma-delimited"
     )]
     pub only: Vec<CiStep>,
+    #[arg(
+        long,
+        value_name = "COMMIT",
+        help = "The commit the secret-ignores step measures ancestry against, as `ci/secrets-scan.ts prepare` prints it; without it the step uses the remote default branch"
+    )]
+    pub secrets_base: Option<String>,
 }
 
 impl CiArgs {
@@ -87,16 +93,13 @@ pub enum CiStep {
     Baseline,
     Screen,
     DemoGate,
+    SecretIgnores,
     Reuse,
     Docs,
 }
 
-static SCREEN: ScreenCheck = ScreenCheck::production();
-
-static DEMO_GATE: DemoGateCheck = DemoGateCheck::production();
-
 impl CiStep {
-    pub const ALL: [CiStep; 15] = [
+    pub const ALL: [CiStep; 16] = [
         CiStep::Fmt,
         CiStep::Clippy,
         CiStep::Nextest,
@@ -110,6 +113,7 @@ impl CiStep {
         CiStep::Baseline,
         CiStep::Screen,
         CiStep::DemoGate,
+        CiStep::SecretIgnores,
         CiStep::Reuse,
         CiStep::Docs,
     ];
@@ -119,7 +123,7 @@ impl CiStep {
         !matches!((self, profile), (CiStep::Docs, CiProfile::SkipDocs))
     }
 
-    fn action(self) -> Action {
+    fn action(self, secrets_base: Option<&str>) -> Action {
         match self {
             CiStep::Fmt => Action::Tools(vec![ToolCall::cargo(&["fmt", "--all", "--check"])]),
             CiStep::Clippy => Action::Tools(vec![ToolCall::cargo(&[
@@ -141,14 +145,18 @@ impl CiStep {
             ])]),
             CiStep::Deny => Action::Tools(vec![ToolCall::cargo(&["deny", "--locked", "check"])]),
             CiStep::Shear => Action::Tools(vec![ToolCall::cargo(&["shear", "--deny-warnings"])]),
-            CiStep::Comments => Action::Check(&CommentsCheck),
-            CiStep::Layers => Action::Check(&LayersCheck),
-            CiStep::Pins => Action::Check(&PinsCheck),
-            CiStep::Containers => Action::Check(&ContainersCheck),
-            CiStep::Errors => Action::Check(&ErrorsCheck),
-            CiStep::Baseline => Action::Check(&BaselineCheck),
-            CiStep::Screen => Action::Check(&SCREEN),
-            CiStep::DemoGate => Action::Check(&DEMO_GATE),
+            CiStep::Comments => Action::Check(Box::new(CommentsCheck)),
+            CiStep::Layers => Action::Check(Box::new(LayersCheck)),
+            CiStep::Pins => Action::Check(Box::new(PinsCheck)),
+            CiStep::Containers => Action::Check(Box::new(ContainersCheck)),
+            CiStep::Errors => Action::Check(Box::new(ErrorsCheck)),
+            CiStep::Baseline => Action::Check(Box::new(BaselineCheck)),
+            CiStep::Screen => Action::Check(Box::new(ScreenCheck::production())),
+            CiStep::DemoGate => Action::Check(Box::new(DemoGateCheck::production())),
+            CiStep::SecretIgnores => Action::Check(Box::new(secrets_base.map_or_else(
+                SecretIgnoresCheck::default_branch,
+                SecretIgnoresCheck::against,
+            ))),
             CiStep::Reuse => Action::Tools(vec![ToolCall::named("reuse", &["lint"])]),
             CiStep::Docs => Action::Tools(vec![
                 ToolCall::named("bun", &["install", "--frozen-lockfile"]).in_dir("docs"),
@@ -174,6 +182,7 @@ impl fmt::Display for CiStep {
             CiStep::Baseline => "baseline",
             CiStep::Screen => "screen",
             CiStep::DemoGate => "demo-gate",
+            CiStep::SecretIgnores => "secret-ignores",
             CiStep::Reuse => "reuse",
             CiStep::Docs => "docs",
         })
@@ -182,7 +191,7 @@ impl fmt::Display for CiStep {
 
 enum Action {
     Tools(Vec<ToolCall>),
-    Check(&'static dyn Check),
+    Check(Box<dyn Check>),
 }
 
 struct ToolCall {
@@ -247,11 +256,11 @@ pub enum CiError {
     Io(#[from] io::Error),
 }
 
-pub fn run_ci(steps: &[CiStep], repo: &Repo) -> Result<(), CiFailure> {
+pub fn run_ci(steps: &[CiStep], repo: &Repo, secrets_base: Option<&str>) -> Result<(), CiFailure> {
     let mut stderr = io::stderr().lock();
     for &step in steps {
         writeln!(stderr, "xtask: {step}").map_err(CiError::from)?;
-        match step.action() {
+        match step.action(secrets_base) {
             Action::Tools(calls) => {
                 for call in &calls {
                     run_tool(step, call, repo)?;

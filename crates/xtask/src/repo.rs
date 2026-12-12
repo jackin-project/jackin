@@ -92,6 +92,7 @@ impl RepoFile {
     #[must_use]
     pub fn is_third_party_source(&self) -> bool {
         self.path.starts_with("vendor/sqlx-sqlite/")
+            || self.path == Path::new("ci/gitleaks-default-8.30.1.toml")
     }
 
     #[must_use]

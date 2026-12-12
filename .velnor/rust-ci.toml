@@ -27,7 +27,7 @@ kind = "mise-task"
 id = "secrets-scan"
 name = "Secrets scan"
 task = "check:secrets-scan"
-tools = ["betterleaks", "gitleaks", "kingfisher"]
+tools = ["betterleaks", "bun", "gitleaks", "kingfisher"]
 timeout_minutes = 20
 
 [[lint]]

@@ -128,7 +128,7 @@ struct AccountDetailView: View {
 
     private func metricRow(_ metric: WidgetDescriptor) -> some View {
         AccountMetricRow(
-            title: usage.scrub(metric.title),
+            title: usage.scrub(usage.data(for: metric).title),
             isShown: Binding(
                 get: { layout.isMetricShown(metric.id) },
                 set: { layout.setMetric(metric.id, shown: $0) }
@@ -146,7 +146,7 @@ struct AccountDetailView: View {
             lift: $reorderLift,
             preview: {
                 AccountMetricRow(
-                    title: usage.scrub(metric.title),
+                    title: usage.scrub(usage.data(for: metric).title),
                     isShown: .constant(layout.isMetricShown(metric.id))
                 ) { ReorderGrip() }
                     .liftedRowSurface()

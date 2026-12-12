@@ -43,7 +43,7 @@ extension LayoutStore {
         var families: [String] = []
         var members: [String: [String]] = [:]
         for provider in orderedProviders() {
-            let family = provider.kind.rawValue
+            let family = provider.familyID
             if members[family] == nil { families.append(family) }
             members[family, default: []].append(provider.id)
         }

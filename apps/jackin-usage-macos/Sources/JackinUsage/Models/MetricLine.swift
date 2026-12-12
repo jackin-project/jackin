@@ -35,13 +35,14 @@ enum MetricLine: Hashable, Sendable, Codable {
         limit: Double,
         format: ProgressFormat,
         resetsAt: Date? = nil,
-        periodDurationMs: Int? = nil
+        periodDurationMs: Int? = nil,
+        isRolledOver: Bool = false
     )
     case badge(label: String, text: String)
 
     var label: String {
         switch self {
-        case .progress(let label, _, _, _, _, _),
+        case .progress(let label, _, _, _, _, _, _),
              .values(let label, _, _),
              .badge(let label, _):
             return label
