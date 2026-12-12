@@ -360,8 +360,14 @@ struct ConcealedUsage {
 
     func scrub(_ text: String) -> String { scrubber.scrub(text) }
 
-    func actionFailure(_ message: String, naming typed: [String] = []) -> String {
-        scrubber.adding(typed).scrub(message)
+    func actionFailure(
+        _ message: String,
+        naming typed: [String] = [],
+        home: String = NSHomeDirectory(),
+        identity: UserIdentity = .current
+    ) -> String {
+        guard scrubber.concealment != .off else { return message }
+        return scrubber.adding(identity.labels + typed).scrub(HomeDirectoryMask.masked(message, home: home))
     }
 
     func data(for descriptor: WidgetDescriptor) -> WidgetData {

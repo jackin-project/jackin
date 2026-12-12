@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+import os
 
 struct LocatedJackin: Equatable, Sendable {
     let executablePath: String
@@ -18,6 +19,12 @@ struct LoginShellProbe: Equatable, Sendable {
 actor JackinLocator {
     private static let unsupportedShells: Set<String> = ["csh", "tcsh"]
     private static let endMarker = "jackin_probe=end"
+    static let defaultSystemDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    private struct CachedLocation: Sendable {
+        var probe: LoginShellProbe?
+        var binaryPath: String?
+    }
 
     private struct ProbeCacheKey: Hashable {
         let shell: String
@@ -28,11 +35,22 @@ actor JackinLocator {
 
     let trust: FileTrust
     let runner: JackinProcessRunner
+    let systemDirectories: [String]
     private var cachedProbe: [ProbeCacheKey: LoginShellProbe] = [:]
+    private let cachedLocationStorage = OSAllocatedUnfairLock<CachedLocation>(initialState: CachedLocation())
 
-    init(trust: FileTrust = .current, runner: JackinProcessRunner = JackinProcessRunner()) {
+    init(
+        trust: FileTrust = .current,
+        runner: JackinProcessRunner = JackinProcessRunner(),
+        systemDirectories: [String] = defaultSystemDirectories
+    ) {
         self.trust = trust
         self.runner = runner
+        self.systemDirectories = systemDirectories
+    }
+
+    nonisolated func cachedLocation() -> (probe: LoginShellProbe?, binaryPath: String?) {
+        cachedLocationStorage.withLock { ($0.probe, $0.binaryPath) }
     }
 
     static func parseLoginProbe(_ stdout: String) -> LoginShellProbe? {
@@ -90,11 +108,12 @@ actor JackinLocator {
         }
 
         var searched = Set<String>()
-        for dir in Self.searchDirectories(in: env) {
+        for dir in Self.searchDirectories(in: env, systemDirectories: systemDirectories) {
             let candidate = URL(fileURLWithPath: dir).appending(path: "jackin", directoryHint: .notDirectory).path
             guard searched.insert(candidate).inserted else { continue }
             guard let trusted = try? ValidatedJackinConnection.binaryPath(candidate, trust: trust) else { continue }
             if let version = try? await probeVersion(at: trusted, environment: env) {
+                cachedLocationStorage.withLock { $0.binaryPath = trusted }
                 return .success(LocatedJackin(executablePath: trusted, version: version, environment: env))
             }
         }
@@ -108,9 +127,13 @@ actor JackinLocator {
         if let path = probeResult?.binaryPath,
            let trusted = try? ValidatedJackinConnection.binaryPath(path, trust: trust),
            let version = try? await probeVersion(at: trusted, environment: env) {
+            cachedLocationStorage.withLock { $0.binaryPath = trusted }
             return .success(LocatedJackin(executablePath: trusted, version: version, environment: env))
         }
 
+        if connection.binaryPath == nil {
+            cachedLocationStorage.withLock { $0.binaryPath = nil }
+        }
         return .failure(JackinConnectionFailure(message: String(localized: "jackin binary not found.")))
     }
 
@@ -120,13 +143,15 @@ actor JackinLocator {
         return trimmed
     }
 
-    private static func searchDirectories(in env: [String: String]) -> [String] {
+    static func searchDirectories(
+        in env: [String: String],
+        systemDirectories: [String] = defaultSystemDirectories
+    ) -> [String] {
         var dirs: [String] = []
         let home = env["HOME"] ?? NSHomeDirectory()
         dirs.append("\(home)/.local/bin")
         dirs.append("\(home)/.cargo/bin")
-        dirs.append("/opt/homebrew/bin")
-        dirs.append("/usr/local/bin")
+        dirs.append(contentsOf: systemDirectories)
         if let pathEnv = env["PATH"] {
             for entry in pathEnv.split(separator: ":").map(String.init) where entry.hasPrefix("/") {
                 dirs.append(entry)
@@ -193,6 +218,7 @@ actor JackinLocator {
             xdgCache: env["XDG_CACHE_HOME"]
         )
         if let cached = cachedProbe[key] {
+            cachedLocationStorage.withLock { $0.probe = cached }
             return cached
         }
         let script = #"echo "jackin_path=$(command -v jackin 2>/dev/null || true)"; echo "xdg_config=${XDG_CONFIG_HOME:-}"; echo "xdg_cache=${XDG_CACHE_HOME:-}"; echo jackin_probe=end"#
@@ -207,6 +233,7 @@ actor JackinLocator {
         let text = String(decoding: output.stdout, as: UTF8.self)
         guard let parsed = Self.parseLoginProbe(text) else { return nil }
         cachedProbe[key] = parsed
+        cachedLocationStorage.withLock { $0.probe = parsed }
         return parsed
     }
 }
