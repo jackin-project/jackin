@@ -44,7 +44,7 @@ Run these tasks from the repository root:
 
 ## Install, open, check, and uninstall with the CLI
 
-On macOS, `jackin usage app` manages `Jackin Usage.app` in `~/Applications`, or in another directory when you pass `--dir`. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
+On macOS, `jackin usage app` manages `Jackin Usage.app` in `~/Applications`. `install` and `uninstall` accept `--dir <DIR>` to use another folder, while `open`, bare `jackin usage app`, and `status` always target `~/Applications/Jackin Usage.app`. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
 
 ### Install from a bundle or zip archive
 
@@ -86,25 +86,25 @@ Remove the installed bundle from `~/Applications`:
 jackin usage app uninstall
 ```
 
-`uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. If you installed the app outside `~/Applications`, pass `--dir <DIR>`.
+`uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target a folder outside `~/Applications`; `open` and `status` always check `~/Applications/Jackin Usage.app`.
 
 ## App version format
 
 Jackin Usage uses the same version rule as `jackin --version`. Both `crates/jackin/build.rs` and `apps/jackin-usage-macos/scripts/bundle-app.ts` read the semantic version from `crates/jackin/Cargo.toml`, which inherits `[workspace.package].version` in `Cargo.toml`, and inspect `HEAD` in git:
 
-| Build state | App display version | `jackin --version` |
-|---|---|---|
-| Exact release tag `v<version>` at `HEAD` | `Jackin Usage <version> (<short_sha>)` | `jackin <version> (<short_sha>)` |
-| Any other git commit | `Jackin Usage <version>-dev (<short_sha>)` | `jackin <version>-dev (<short_sha>)` |
-| No git metadata | `Jackin Usage <version>` | `jackin <version>` |
+| Build state | `JackinUsageDisplayVersion` | App UI display | `jackin --version` |
+|---|---|---|---|
+| Exact release tag `v<version>` at `HEAD` | `<version> (<short_sha>)` | `Jackin Usage <version> (<short_sha>)` | `jackin <version> (<short_sha>)` |
+| Any other git commit | `<version>-dev (<short_sha>)` | `Jackin Usage <version>-dev (<short_sha>)` | `jackin <version>-dev (<short_sha>)` |
+| No git metadata | `<version>` | `Jackin Usage <version>` | `jackin <version>` |
 
-`<short_sha>` is the first 8 hexadecimal characters of the `HEAD` commit SHA. `bundle-app.ts` writes `<version>` to `CFBundleShortVersionString` and the formatted string to `JackinUsageDisplayVersion` in `Info.plist`. The popover footer and **About Jackin Usage** display that string.
+`<short_sha>` is the first 8 hexadecimal characters of the `HEAD` commit SHA. `bundle-app.ts` writes `<version>` to `CFBundleShortVersionString` and the formatted version string to `JackinUsageDisplayVersion` in `Info.plist`. The popover footer and **About Jackin Usage** panel display `Jackin Usage <JackinUsageDisplayVersion>`.
 
 ## Troubleshooting
 
 ### `jackin` binary not found or untrusted
 
-In **Automatic** mode, Jackin Usage checks `$HOME/.local/bin`, `$HOME/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, and absolute entries in `PATH`, then falls back to `$SHELL -lc` if needed. Both the `jackin` binary and its parent directory must be owned by your user or `root`, and must not be writable by other users or non-admin groups.
+In **Automatic** mode, Jackin Usage checks `$HOME/.local/bin`, `$HOME/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, and absolute entries in `PATH`, then falls back to `$SHELL -lc` if needed. The `jackin` binary file itself must be owned by you or `root` and must not be writable by any group or other users, such as mode `0755` with no non-owner write ACL grants. Every directory and symlink along the resolved path from `/`, up to 40 symlink hops, must be owned by you or `root`. Each directory on that path must not be writable by other users or non-admin groups unless the sticky bit is set, and any extended ACL on it may grant write rights only to trusted owners or admin groups.
 
 If `jackin` is in another path or fails detection:
 
@@ -116,7 +116,7 @@ Use **Reveal** to show the selected binary in Finder, or click **Automatic** to 
 
 ### Custom `XDG_CONFIG_HOME` directory
 
-An app launched from Finder or `open` does not always inherit shell environment variables. When automatic discovery finds `jackin` in a standard directory such as `~/.local/bin`, it skips probing your login shell.
+An app launched from Finder or `open` does not always inherit shell environment variables. Whenever `XDG_CONFIG_HOME` is unset with no **Config Directory** override, or `XDG_CACHE_HOME` is unset, automatic discovery probes `$SHELL -lc` upfront before checking binary directories; finding `jackin` in `~/.local/bin` does not skip that probe. `XDG_CONFIG_HOME` stays unset when it is defined only in interactive shell startup such as `~/.zshrc` rather than a login profile such as `~/.zprofile`, or when `$SHELL` is `csh` or `tcsh`, fails, times out after 3 seconds, or fails the path trust check.
 
 If your `jackin` configuration lives outside `~/.config/jackin`:
 
