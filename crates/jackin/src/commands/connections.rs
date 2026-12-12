@@ -450,6 +450,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
                 "Jackin · waiting for a connected Google account"
             })
         }
+        UsageCommand::App(args) => super::usage_app::run(app, args).await,
         UsageCommand::BrowserBridge(args) => browser_bridge(app, args).await,
         UsageCommand::Capture { account } => capture(app, account).await,
         UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,

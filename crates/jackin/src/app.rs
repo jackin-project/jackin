@@ -4,8 +4,11 @@
 use std::ffi::OsString;
 use std::fmt::{self, Debug};
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use async_trait::async_trait;
 use jackin_core::{Config, ConfigStore, EnvSnapshot, GatewayName, HostPath};
 use jackin_image::ImageEngine;
 use jackin_openshell::Gateway;
@@ -21,6 +24,16 @@ use crate::error::CommandError;
 use crate::output::Io;
 use crate::terminal::Terminal;
 
+#[async_trait]
+pub trait AppLauncher: Send + Sync + Debug {
+    async fn open(&self, bundle: &Path) -> Result<(), String>;
+    async fn is_running(&self) -> Result<bool, String>;
+    async fn send_term(&self) -> Result<(), String>;
+    fn poll_interval(&self) -> Duration {
+        Duration::from_millis(100)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Deps {
     pub host: HostPorts,
@@ -30,6 +43,7 @@ pub struct Deps {
     pub usage_endpoints: ProviderEndpoints,
     pub usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
     pub console: Arc<dyn ConsoleHost>,
+    pub app_launcher: Arc<dyn AppLauncher>,
 }
 
 pub struct AppEnv {

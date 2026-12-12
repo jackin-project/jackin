@@ -19,6 +19,7 @@ mod purge;
 mod role;
 mod shell;
 pub(crate) mod usage;
+mod usage_app;
 mod workspace;
 
 use crate::app::App;

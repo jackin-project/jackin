@@ -6,13 +6,15 @@ use std::ffi::OsString;
 use std::fmt::Debug;
 use std::io::{self, Write};
 use std::num::NonZeroU16;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use jackin::{AppEnv, Deps, ExitClass, GrpcConnector, RawMode, Terminal, TerminalInput};
+use jackin::{
+    AppEnv, AppLauncher, Deps, ExitClass, GrpcConnector, RawMode, Terminal, TerminalInput,
+};
 use jackin_core::{
     Clock, Config, ConfigStore, EnvSnapshot, FileSystem, GatewayEntry, GatewayName, HostPath,
     ProcessRunner,
@@ -325,6 +327,131 @@ pub(crate) async fn until(mut done: impl FnMut() -> bool) -> Result<(), Failure>
     Err("the condition never held".into())
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct FakeAppLauncher {
+    running: AtomicBool,
+    polls_to_exit: AtomicUsize,
+    term_count: AtomicUsize,
+    launched_bundle: Mutex<Option<PathBuf>>,
+    open_error: Mutex<Option<String>>,
+    cancel_on_check: Mutex<Option<CancellationToken>>,
+}
+
+impl FakeAppLauncher {
+    pub(crate) fn launched_bundle(&self) -> Option<PathBuf> {
+        self.launched_bundle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn is_running_state(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn clear_launched(&self) {
+        *self
+            .launched_bundle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_running(&self, running: bool) {
+        self.running.store(running, Ordering::SeqCst);
+        self.term_count.store(0, Ordering::SeqCst);
+        self.polls_to_exit.store(0, Ordering::SeqCst);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_polls_to_exit(&self, polls: usize) {
+        self.polls_to_exit.store(polls, Ordering::SeqCst);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_stays_running(&self) {
+        self.polls_to_exit.store(usize::MAX, Ordering::SeqCst);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_open_error(&self, error: Option<&str>) {
+        *self
+            .open_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error.map(str::to_owned);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn cancel_on_running_check(&self, cancel: CancellationToken) {
+        *self
+            .cancel_on_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn term_count(&self) -> usize {
+        self.term_count.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl AppLauncher for FakeAppLauncher {
+    async fn open(&self, bundle: &Path) -> Result<(), String> {
+        if let Some(error) = self
+            .open_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Err(error);
+        }
+        *self
+            .launched_bundle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bundle.to_path_buf());
+        Ok(())
+    }
+
+    async fn is_running(&self) -> Result<bool, String> {
+        if let Some(cancel) = self
+            .cancel_on_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            cancel.cancel();
+        }
+        let running = self.running.load(Ordering::SeqCst);
+        if running && self.term_count.load(Ordering::SeqCst) > 0 {
+            let remaining = self.polls_to_exit.load(Ordering::SeqCst);
+            if remaining == usize::MAX {
+                return Ok(true);
+            }
+            if remaining <= 1 {
+                self.polls_to_exit.store(0, Ordering::SeqCst);
+                self.running.store(false, Ordering::SeqCst);
+                return Ok(false);
+            }
+            self.polls_to_exit.store(remaining - 1, Ordering::SeqCst);
+        }
+        Ok(running)
+    }
+
+    async fn send_term(&self) -> Result<(), String> {
+        self.term_count.fetch_add(1, Ordering::SeqCst);
+        if self.polls_to_exit.load(Ordering::SeqCst) == 0 {
+            self.running.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn poll_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) connector: FixedConnector,
     pub(crate) custom: Option<Arc<dyn GatewayConnector>>,
@@ -335,6 +462,7 @@ pub(crate) struct Harness {
     pub(crate) usage_endpoints: ProviderEndpoints,
     pub(crate) usage_vault: Arc<dyn jackin_usage::accounts::CredentialVault>,
     pub(crate) console: Arc<ScriptedConsole>,
+    pub(crate) app_launcher: Arc<FakeAppLauncher>,
     host: HostPorts,
     engine: Arc<dyn ImageEngine>,
 }
@@ -367,6 +495,7 @@ impl Harness {
             usage_endpoints: closed_endpoints(),
             usage_vault: Arc::new(jackin_testkit::MemoryVault::default()),
             console: Arc::new(ScriptedConsole::default()),
+            app_launcher: Arc::new(FakeAppLauncher::default()),
             host: HostPorts {
                 clock,
                 fs: Arc::clone(&world.fs),
@@ -388,6 +517,7 @@ impl Harness {
             usage_endpoints: self.usage_endpoints.clone(),
             usage_vault: Arc::clone(&self.usage_vault),
             console: Arc::clone(&self.console),
+            app_launcher: Arc::clone(&self.app_launcher),
             host: HostPorts {
                 clock: Arc::clone(&self.host.clock),
                 fs,
@@ -409,6 +539,7 @@ impl Harness {
             usage_endpoints: self.usage_endpoints.clone(),
             usage_vault: Arc::clone(&self.usage_vault),
             console: Arc::clone(&self.console),
+            app_launcher: Arc::clone(&self.app_launcher),
             host: HostPorts {
                 clock: Arc::clone(&self.host.clock),
                 fs: Arc::clone(&self.host.fs),
@@ -558,6 +689,7 @@ impl Invocation<'_> {
             usage_endpoints: harness.usage_endpoints.clone(),
             usage_vault: Arc::clone(&harness.usage_vault),
             console: Arc::<ScriptedConsole>::clone(&harness.console),
+            app_launcher: Arc::<FakeAppLauncher>::clone(&harness.app_launcher),
         };
         let exit = jackin::run(env, deps).await;
         Ok(Ran {
