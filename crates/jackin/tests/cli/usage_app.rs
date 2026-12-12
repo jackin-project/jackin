@@ -1264,6 +1264,217 @@ mod macos {
         })
         .await
     }
+
+    #[tokio::test]
+    async fn install_restart_cancelled_during_running_check_skips_send_term() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let v2 = build_bundle(&src.path().join("v2"), &BundleSpec::valid("2.0.0"))?;
+            let apps = world.home().as_path().join("Applications");
+
+            harness
+                .run(&["usage", "app", "install", "--from", &v1.to_string_lossy()])
+                .await?
+                .ok()?;
+            harness.app_launcher.clear_launched();
+
+            for candidate in [&v2, &v1] {
+                let cancel = CancellationToken::new();
+                harness.app_launcher.set_running(true);
+                harness.app_launcher.cancel_on_running_check(cancel.clone());
+                let outcome = harness
+                    .command(&[
+                        "usage",
+                        "app",
+                        "install",
+                        "--from",
+                        &candidate.to_string_lossy(),
+                        "--restart",
+                    ])
+                    .cancel(cancel)
+                    .run()
+                    .await?;
+                failed(&outcome, ExitClass::Cancelled, &["cancelled"])?;
+                assert_eq!(harness.app_launcher.term_count(), 0);
+                assert_eq!(harness.app_launcher.launched_bundle(), None);
+                assert!(!has_installer_prefix(&apps, ".Jackin Usage.").await);
+            }
+
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            assert_eq!(status.value()?["version"], "1.0.0");
+            Ok(())
+        })
+        .await
+    }
+
+    fn release_test_lock(path: &Path, file: File) {
+        drop(fs::remove_file(path));
+        drop(file);
+    }
+
+    #[tokio::test]
+    async fn uninstall_cancelled_during_lock_wait_leaves_installed_bundle_intact() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let apps = world.home().as_path().join("Applications");
+            let lock_path = apps.join(".Jackin Usage.install.lock");
+
+            harness
+                .run(&["usage", "app", "install", "--from", &v1.to_string_lossy()])
+                .await?
+                .ok()?;
+
+            for drop_before_cancel in [false, true] {
+                let lock_file = File::from(unix_fs::open(
+                    &lock_path,
+                    OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::RUSR | Mode::WUSR,
+                )?);
+                unix_fs::flock(&lock_file, FlockOperation::NonBlockingLockExclusive)?;
+
+                let cancel = CancellationToken::new();
+                let trigger = cancel.clone();
+                let (ran, ()) = tokio::join!(
+                    harness
+                        .command(&["usage", "app", "uninstall"])
+                        .cancel(cancel)
+                        .run(),
+                    async {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        if drop_before_cancel {
+                            release_test_lock(&lock_path, lock_file);
+                            trigger.cancel();
+                        } else {
+                            trigger.cancel();
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            release_test_lock(&lock_path, lock_file);
+                        }
+                    }
+                );
+                failed(&ran?, ExitClass::Cancelled, &["cancelled"])?;
+                assert!(apps.join(BUNDLE_NAME).is_dir());
+                assert!(wait_for_installer_cleanup(&apps).await);
+            }
+
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            assert_eq!(status.value()?["installed"], true);
+            assert_eq!(status.value()?["version"], "1.0.0");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn install_handles_unlinked_lock_release_race_and_rejects_hard_linked_lock() -> TestResult
+    {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let src = TempDir::new()?;
+            let dst = TempDir::new()?;
+            let dir = dst.path().to_string_lossy().into_owned();
+            let v1 = build_bundle(&src.path().join("v1"), &BundleSpec::valid("1.0.0"))?;
+            let v2 = build_bundle(&src.path().join("v2"), &BundleSpec::valid("2.0.0"))?;
+            let lock_path = dst.path().join(".Jackin Usage.install.lock");
+            let alias_path = dst.path().join("alias.lock");
+
+            fs::write(&lock_path, b"")?;
+            fs::hard_link(&lock_path, &alias_path)?;
+            let hard_linked = harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &v1.to_string_lossy(),
+                    "--dir",
+                    &dir,
+                ])
+                .await?;
+            failed(
+                &hard_linked,
+                ExitClass::Failure,
+                &["must be a regular single-link lock file"],
+            )?;
+            fs::remove_file(&alias_path)?;
+            fs::remove_file(&lock_path)?;
+
+            let v1_from = v1.to_string_lossy().into_owned();
+            let v2_from = v2.to_string_lossy().into_owned();
+            let a = ["usage", "app", "install", "--from", &v1_from, "--dir", &dir];
+            let b = ["usage", "app", "install", "--from", &v2_from, "--dir", &dir];
+            let c = ["usage", "app", "install", "--from", &v1_from, "--dir", &dir];
+            let d = ["usage", "app", "install", "--from", &v2_from, "--dir", &dir];
+
+            let lock_file = File::from(unix_fs::open(
+                &lock_path,
+                OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            unix_fs::flock(&lock_file, FlockOperation::NonBlockingLockExclusive)?;
+            let (after_unlink, removed) = tokio::join!(harness.run(&a), async {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                let res = fs::remove_file(&lock_path);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                drop(lock_file);
+                res
+            });
+            removed?;
+            after_unlink?.ok()?;
+
+            let (r1, r2, r3, r4) = tokio::join!(
+                Box::pin(harness.run(&a)),
+                Box::pin(harness.run(&b)),
+                Box::pin(harness.run(&c)),
+                Box::pin(harness.run(&d)),
+            );
+            for ran in [r1, r2, r3, r4] {
+                ran?.ok()?;
+            }
+            verify_signature(&dst.path().join(BUNDLE_NAME))?;
+            assert!(!has_installer_prefix(dst.path(), ".Jackin Usage.").await);
+
+            let abandon = CancellationToken::new();
+            let trigger = abandon.clone();
+            let lock_file = File::from(unix_fs::open(
+                &lock_path,
+                OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            unix_fs::flock(&lock_file, FlockOperation::NonBlockingLockExclusive)?;
+            let (abandoned, ()) = tokio::join!(harness.command(&a).abandon(abandon).run(), async {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                release_test_lock(&lock_path, lock_file);
+                trigger.cancel();
+            });
+            assert!(matches!(
+                abandoned?.exit,
+                ExitClass::Ok | ExitClass::Cancelled
+            ));
+            assert!(wait_for_installer_cleanup(dst.path()).await);
+
+            for delay_ms in [0, 1, 3, 8] {
+                let abandon = CancellationToken::new();
+                let trigger = abandon.clone();
+                let (ran, ()) = tokio::join!(harness.command(&a).abandon(abandon).run(), async {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    trigger.cancel();
+                });
+                assert!(matches!(ran?.exit, ExitClass::Ok | ExitClass::Cancelled));
+                assert!(wait_for_installer_cleanup(dst.path()).await);
+            }
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -74,15 +74,14 @@ struct InstallLock {
     file: File,
 }
 
-impl InstallLock {
-    fn release(self) {
+impl Drop for InstallLock {
+    fn drop(&mut self) {
         if let (Ok(fd_meta), Ok(path_meta)) =
             (self.file.metadata(), fs::symlink_metadata(&self.path))
             && (fd_meta.dev(), fd_meta.ino()) == (path_meta.dev(), path_meta.ino())
         {
             drop(fs::remove_file(&self.path));
         }
-        drop(self.file);
     }
 }
 
@@ -142,9 +141,7 @@ fn cleanup_session(staging: Option<PathBuf>, lock: Option<InstallLock>) {
     if let Some(dir) = staging {
         drop(fs::remove_dir_all(dir));
     }
-    if let Some(lock) = lock {
-        lock.release();
-    }
+    drop(lock);
 }
 
 struct PreparedInstall {
@@ -196,11 +193,14 @@ fn try_acquire_lock(dir: &Path) -> Result<Option<InstallLock>, CommandError> {
         let meta = file
             .metadata()
             .map_err(|e| fs_error("inspect", &lock_path, &e))?;
-        if !meta.is_file() || meta.nlink() != 1 {
+        if !meta.is_file() || meta.nlink() > 1 {
             return Err(CommandError::Environment(format!(
-                "{} must be a regular unlinked lock file",
+                "{} must be a regular single-link lock file",
                 lock_path.display()
             )));
+        }
+        if meta.nlink() == 0 {
+            continue;
         }
         match rustix::io::retry_on_intr(|| {
             unix_fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
@@ -247,6 +247,12 @@ async fn acquire_install_lock(
             .await
             .map_err(|e| CommandError::Session(e.to_string()))??
         {
+            if let Err(cancelled) =
+                check_cancelled(cancel, "cancelled while waiting for install lock")
+            {
+                drop(tokio::task::spawn_blocking(move || drop(lock)).await);
+                return Err(cancelled);
+            }
             return Ok(lock);
         }
         tokio::select! {
@@ -496,11 +502,13 @@ fn swap(dir: &Path, staged: &Path) -> Result<(), CommandError> {
 }
 
 async fn stop_running(app: &App) -> Result<(), CommandError> {
+    check_cancelled(&app.cancel, "cancelled while stopping Jackin Usage")?;
     app.deps
         .app_launcher
         .send_term()
         .await
         .map_err(CommandError::Environment)?;
+    check_cancelled(&app.cancel, "cancelled while stopping Jackin Usage")?;
     let poll = app.deps.app_launcher.poll_interval();
     for _ in 0..EXIT_POLLS {
         let running = app
@@ -509,6 +517,7 @@ async fn stop_running(app: &App) -> Result<(), CommandError> {
             .is_running()
             .await
             .map_err(CommandError::Environment)?;
+        check_cancelled(&app.cancel, "cancelled while stopping Jackin Usage")?;
         if !running {
             return Ok(());
         }
@@ -535,6 +544,7 @@ async fn run_locked(
     target: &Path,
     restart: bool,
 ) -> Result<(), CommandError> {
+    check_cancelled(&app.cancel, "cancelled before preparing Jackin Usage")?;
     let stage_dir = dir.to_owned();
     let stage_target = target.to_owned();
     let mut resources = session.take_resources()?;
@@ -556,6 +566,7 @@ async fn run_locked(
         .is_running()
         .await
         .map_err(CommandError::Environment)?;
+    check_cancelled(&app.cancel, "cancelled before updating Jackin Usage")?;
     if prepared.unchanged {
         app.io.note(&format!(
             "Jackin Usage {} is already installed in {}",
@@ -636,6 +647,7 @@ fn remove_installed(dir: &Path, target: &Path) -> Result<bool, CommandError> {
 }
 
 pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(), CommandError> {
+    check_cancelled(&app.cancel, "cancelled before uninstalling Jackin Usage")?;
     let dir = target_dir(app, dir)?;
     let check_dir = dir.clone();
     let dir_exists = tokio::task::spawn_blocking(move || entry_exists(&check_dir))
@@ -645,6 +657,12 @@ pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(),
     let removed = if dir_exists {
         let lock = acquire_install_lock(&dir, &app.cancel).await?;
         let mut session = InstallSession::new(lock);
+        if let Err(cancelled) =
+            check_cancelled(&app.cancel, "cancelled before uninstalling Jackin Usage")
+        {
+            session.finish().await;
+            return Err(cancelled);
+        }
         let remove_dir = dir.clone();
         let remove_target = target.clone();
         let resources = session.take_resources()?;

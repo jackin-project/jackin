@@ -389,6 +389,11 @@ impl FakeAppLauncher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel);
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn term_count(&self) -> usize {
+        self.term_count.load(Ordering::SeqCst)
+    }
 }
 
 #[async_trait]
