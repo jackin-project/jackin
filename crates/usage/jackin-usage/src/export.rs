@@ -377,7 +377,24 @@ fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
     if let Some(plan) = snapshot["plan"].as_str() {
         usage["plan"] = plan.into();
     }
+    if let Some(cap) = public_extra_usage_cap(&snapshot["extraUsageCap"]) {
+        usage["extraUsageCap"] = cap;
+    }
     usage
+}
+
+fn public_extra_usage_cap(cap: &Value) -> Option<Value> {
+    let limit = cap["limit"]
+        .as_f64()
+        .filter(|limit| limit.is_finite() && *limit >= 0.0)?;
+    let unit = match &cap["unit"] {
+        Value::Null => "usd".to_owned(),
+        Value::String(raw) if raw.len() == 3 && raw.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            raw.to_ascii_lowercase()
+        }
+        _ => return None,
+    };
+    Some(json!({"limit": limit, "unit": unit}))
 }
 
 fn public_resource(resource: &Value, fetched_at: Option<i64>, now: i64) -> Option<Value> {

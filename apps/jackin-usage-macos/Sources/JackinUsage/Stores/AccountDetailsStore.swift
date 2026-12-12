@@ -60,6 +60,10 @@ final class AccountDetailsStore {
         details(for: account)?.lines.map(usage.scrub) ?? []
     }
 
+    func extraUsageCap(for account: UUID, in usage: ConcealedUsage) -> String? {
+        details(for: account)?.extraUsageCap.map(usage.scrub)
+    }
+
     func historyRows(for account: UUID, provider: Provider) -> [AccountHistoryRow] {
         details(for: account)?.history.map { JackinHistoryMapper.rows(for: provider, history: $0) } ?? []
     }
