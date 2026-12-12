@@ -38,15 +38,13 @@ actor JackinLocator {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             if line == endMarker {
                 complete = true
-            } else if let value = line.stripPrefix("xdg_config=") {
-                if let valid = absolutePath(value) { xdgConfig = valid }
-            } else if let value = line.stripPrefix("xdg_cache=") {
-                if let valid = absolutePath(value) { xdgCache = valid }
-            } else if let value = line.stripPrefix("jackin_path=") {
-                if binaryPath == nil, let valid = absolutePath(value),
-                   URL(fileURLWithPath: valid).lastPathComponent == "jackin" {
-                    binaryPath = valid
-                }
+            } else if let value = line.stripPrefix("xdg_config="), let valid = absolutePath(value) {
+                xdgConfig = valid
+            } else if let value = line.stripPrefix("xdg_cache="), let valid = absolutePath(value) {
+                xdgCache = valid
+            } else if let value = line.stripPrefix("jackin_path="), binaryPath == nil,
+                      let valid = absolutePath(value), URL(fileURLWithPath: valid).lastPathComponent == "jackin" {
+                binaryPath = valid
             }
         }
         guard complete else { return nil }
@@ -54,16 +52,17 @@ actor JackinLocator {
     }
 
     func locate(using connection: ValidatedJackinConnection) async -> Result<LocatedJackin, JackinConnectionFailure> {
-        var env = ProcessInfo.processInfo.environment
+        let baseEnv = ProcessInfo.processInfo.environment
+        var env = baseEnv
         if let configDir = connection.configDirectory {
             env["XDG_CONFIG_HOME"] = configDir
         }
 
-        let needsXDGConfig = connection.configDirectory == nil && isUnset(env["XDG_CONFIG_HOME"])
-        let needsXDGCache = isUnset(env["XDG_CACHE_HOME"])
+        let needsXDGConfig = connection.configDirectory == nil && isUnset(baseEnv["XDG_CONFIG_HOME"])
+        let needsXDGCache = isUnset(baseEnv["XDG_CACHE_HOME"])
         var probeResult: LoginShellProbe?
         if needsXDGConfig || needsXDGCache {
-            probeResult = await probeLoginShell(in: env)
+            probeResult = await probeLoginShell(in: baseEnv)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }
@@ -90,7 +89,7 @@ actor JackinLocator {
         }
 
         if probeResult == nil {
-            probeResult = await probeLoginShell(in: env)
+            probeResult = await probeLoginShell(in: baseEnv)
             if let probeResult {
                 env = Self.merging(probe: probeResult, into: env, connection: connection)
             }

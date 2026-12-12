@@ -304,7 +304,9 @@ final class JackinAdapterTests: XCTestCase {
         let ultraSnap = try XCTUnwrap(mapped.snapshot(for: claudeUltra).get())
         XCTAssertEqual(ultraSnap.plan, "Ultra")
         XCTAssertEqual(ultraSnap.refreshedAt, Date(timeIntervalSince1970: 1797040000))
-        if case .values(_, _, let prepaidExpiries)? = ultraSnap.line(label: "Prepaid credits (organization)") {
+        let orgKey = "prepaidCredits/11111111-1111-4111-8111-111111111111"
+        XCTAssertEqual(ultraSnap.lineTitles?[orgKey], "Prepaid credits (organization)")
+        if case .values(_, _, let prepaidExpiries)? = ultraSnap.line(label: orgKey) {
             XCTAssertEqual(prepaidExpiries, [Date(timeIntervalSince1970: 1797267600)])
         } else {
             XCTFail("Expected scalar expires_at to decode on Prepaid credits (organization)")
@@ -409,6 +411,8 @@ final class JackinAdapterTests: XCTestCase {
               "outcome": { "state": "ok" },
               "usage": {
                 "resources": {
+                  "prepaidCredits/11111111-1111-4111-8111-111111111111": { "kind": "balance", "unit": "usd", "available": 10000, "exponent": 2, "currency": "usd" },
+                  "prepaidCredits/22222222-2222-4222-8222-222222222222": { "kind": "balance", "unit": "usd", "available": 25000, "exponent": 2, "currency": "usd" },
                   "extraUsage": { "kind": "consumption", "unit": "usd", "used": 12.5 }
                 }
               }
@@ -471,8 +475,28 @@ final class JackinAdapterTests: XCTestCase {
             XCTFail("Expected unbounded currency consumption to map as dollars")
         }
 
+        let claudeDescriptors = mapped.descriptors(for: claude)
+        let claudeRuntime = await MainActor.run {
+            SourceRuntime(account: claude, descriptors: claudeDescriptors, source: StaticSnapshotUsageSource(snapshot: claudeSnap)) { .success(.automatic) }
+        }
+        let claudeStore = await MainActor.run {
+            WidgetDataStore(registry: WidgetRegistry.from([claudeRuntime]), providers: [claudeRuntime], defaults: UserDefaults(suiteName: "JackinAdapterTests-org-\(UUID().uuidString)")!)
+        }
+        await claudeStore.refresh(providerID: claude.provider.id, force: true)
+        let orgOne = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/11111111-1111-4111-8111-111111111111" })
+        let orgTwo = try XCTUnwrap(claudeDescriptors.first { $0.key == "prepaidCredits/22222222-2222-4222-8222-222222222222" })
+        let (oneData, twoData) = await MainActor.run {
+            (claudeStore.concealed.data(for: orgOne), claudeStore.concealed.data(for: orgTwo))
+        }
+        XCTAssertEqual(oneData.title, "Prepaid credits (organization)")
+        XCTAssertEqual(twoData.title, "Prepaid credits (organization)")
+        XCTAssertEqual(oneData.values.first?.number ?? 0, 100, accuracy: 0.001)
+        XCTAssertEqual(twoData.values.first?.number ?? 0, 250, accuracy: 0.001)
+
         let mystery = try XCTUnwrap(mapped.accounts.first { $0.label == "One" })
         let beta = try XCTUnwrap(mapped.accounts.first { $0.label == "Two" })
+        let mysteryDesc = WidgetDescriptor(provider: mystery.provider, key: "k", metricLabel: "K", sample: WidgetData(title: "K", kind: .count, used: 0))
+        let betaDesc = WidgetDescriptor(provider: beta.provider, key: "k", metricLabel: "K", sample: WidgetData(title: "K", kind: .count, used: 0))
         let families = DashboardFamily.make(
             groups: [
                 ProviderMetrics(provider: mystery.provider, metrics: mapped.descriptors(for: mystery)),
@@ -482,6 +506,19 @@ final class JackinAdapterTests: XCTestCase {
         )
         XCTAssertEqual(families.count, 2)
         XCTAssertEqual(families.map(\.provider.displayName), ["Mystery AI", "Beta AI"])
+        let otherRuntimes = await MainActor.run {
+            [
+                SourceRuntime(account: mystery, descriptors: [mysteryDesc], source: StaticSnapshotUsageSource(snapshot: ProviderSnapshot(provider: mystery.provider, plan: nil, lines: []))) { .success(.automatic) },
+                SourceRuntime(account: beta, descriptors: [betaDesc], source: StaticSnapshotUsageSource(snapshot: ProviderSnapshot(provider: beta.provider, plan: nil, lines: []))) { .success(.automatic) },
+            ]
+        }
+        let layout = await MainActor.run {
+            LayoutStore(registry: WidgetRegistry.from(otherRuntimes), defaults: UserDefaults(suiteName: "JackinAdapterTests-layout-\(UUID().uuidString)")!)
+        }
+        let reordered = await MainActor.run { layout.reorderFamily(dragged: mystery.provider.familyID, target: beta.provider.familyID) }
+        let orderedNames = await MainActor.run { layout.orderedProviders().map(\.displayName) }
+        XCTAssertTrue(reordered)
+        XCTAssertEqual(orderedNames, ["Beta AI", "Mystery AI"])
 
         let detailsJSON = """
         {
@@ -513,7 +550,7 @@ final class JackinAdapterTests: XCTestCase {
 
 private struct StaticSnapshotUsageSource: UsageSource {
     let snapshot: ProviderSnapshot
-    func accounts(using connection: ValidatedJackinConnection) async -> [Account] { [] }
-    func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
-    func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> { .success(snapshot) }
+    func accounts(using _: ValidatedJackinConnection) async -> [Account] { [] }
+    func descriptors(for _: Account, using _: ValidatedJackinConnection) async -> [WidgetDescriptor] { [] }
+    func snapshot(for _: Account, using _: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> { .success(snapshot) }
 }

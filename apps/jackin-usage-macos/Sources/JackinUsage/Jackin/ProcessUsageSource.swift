@@ -12,6 +12,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     private var cachedConnection: ValidatedJackinConnection?
     private var cachedAt: ContinuousClock.Instant?
     private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
+    private var lastSuccess: (connection: ValidatedJackinConnection, overview: JackinMappedOverview)?
     private var nextFlightID: UInt64 = 0
     private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
 
@@ -28,13 +29,21 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func accounts(using connection: ValidatedJackinConnection) async -> [Account] {
-        guard case .success(let mapped) = await currentOverview(using: connection) else { return [] }
-        return mapped.accounts
+        switch await currentOverview(using: connection) {
+        case .success(let mapped):
+            return mapped.accounts
+        case .failure:
+            return lastSuccess?.connection == connection ? lastSuccess?.overview.accounts ?? [] : []
+        }
     }
 
     func descriptors(for account: Account, using connection: ValidatedJackinConnection) async -> [WidgetDescriptor] {
-        guard case .success(let mapped) = await currentOverview(using: connection) else { return [] }
-        return mapped.descriptors(for: account)
+        switch await currentOverview(using: connection) {
+        case .success(let mapped):
+            return mapped.descriptors(for: account)
+        case .failure:
+            return lastSuccess?.connection == connection ? lastSuccess?.overview.descriptors(for: account) ?? [] : []
+        }
     }
 
     func snapshot(for account: Account, using connection: ValidatedJackinConnection) async -> Result<ProviderSnapshot, RefreshFailure> {
@@ -47,13 +56,21 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func spendFirst(using connection: ValidatedJackinConnection) async -> SpendFirst? {
-        guard case .success(let mapped) = await currentOverview(using: connection) else { return nil }
-        return mapped.spendFirst
+        switch await currentOverview(using: connection) {
+        case .success(let mapped):
+            return mapped.spendFirst
+        case .failure:
+            return lastSuccess?.connection == connection ? lastSuccess?.overview.spendFirst : nil
+        }
     }
 
     func accountHealth(using connection: ValidatedJackinConnection) async -> [String: AccountHealth]? {
-        guard case .success(let mapped) = await currentOverview(using: connection) else { return nil }
-        return mapped.healthByCardID
+        switch await currentOverview(using: connection) {
+        case .success(let mapped):
+            return mapped.healthByCardID
+        case .failure:
+            return lastSuccess?.connection == connection ? lastSuccess?.overview.healthByCardID : nil
+        }
     }
 
     func detected(_ connection: ValidatedJackinConnection) async -> JackinConnectionInfo? {
@@ -155,7 +172,10 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             return result
         }
         inFlight = nil
-        if case .failure(let failure) = result {
+        switch result {
+        case .success(let mapped):
+            lastSuccess = (connection, mapped)
+        case .failure(let failure):
             AppLog.error(.refresh, "jackin usage fetch failed: \(failure.message)")
         }
         cachedConnection = connection

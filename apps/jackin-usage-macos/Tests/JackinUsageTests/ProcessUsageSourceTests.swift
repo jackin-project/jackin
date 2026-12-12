@@ -138,6 +138,7 @@ final class ProcessUsageSourceTests: XCTestCase {
             _ = try await cancelledTask.value
             XCTFail("Expected CancellationError")
         } catch is CancellationError {
+            XCTAssertTrue(cancelledTask.isCancelled)
         }
 
         let inherited = try writeExecutable("""
@@ -164,5 +165,44 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(parsed?.xdgConfigHome, "/Users/example/.config")
         XCTAssertNil(parsed?.xdgCacheHome)
         XCTAssertNil(JackinLocator.parseLoginProbe("jackin_path=/usr/local/bin/jackin\n"))
+    }
+
+    func testTransientOverviewFailurePreservesInventoryAndSurfacesFailure() async throws {
+        let dir = try makeScriptDirectory()
+        let modeFile = dir.appending(path: "mode")
+        try "ok".write(to: modeFile, atomically: true, encoding: .utf8)
+        let binary = try writeExecutable("""
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0-dev (abc1234)"
+          exit 0
+        fi
+        mode=$(cat "\(modeFile.path)")
+        if [ "$mode" = "ok" ]; then
+          echo '{"schema":3,"generated_at":1797041087,"providers":[{"id":"codex","name":"OpenAI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"00000000-0000-4000-8000-000000000033","provider":"codex","label":"work@example.com"},"outcome":{"state":"ok"},"usage":{"plan":"Pro","resources":{"weekly":{"kind":"consumption","unit":"percent","used":20,"limit":100}}}}],"spend_priority":[]}'
+          exit 0
+        fi
+        echo "temporary database busy" >&2
+        exit 2
+        """, in: dir, name: "jackin-transient")
+
+        let conn = try ValidatedJackinConnection.validate(JackinConnectionSettings(binaryPath: binary.path)).get()
+        let source = ProcessUsageSource(trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]))
+
+        await source.beginRefresh(using: conn, force: true)
+        let initial = await source.accounts(using: conn)
+        XCTAssertEqual(initial.count, 1)
+
+        try "fail".write(to: modeFile, atomically: true, encoding: .utf8)
+        await source.beginRefresh(using: conn, force: true)
+        let preserved = await source.accounts(using: conn)
+        XCTAssertEqual(preserved, initial)
+        let descriptors = await source.descriptors(for: initial[0], using: conn)
+        XCTAssertEqual(descriptors.count, 1)
+        let snap = await source.snapshot(for: initial[0], using: conn)
+        guard case .failure(let failure) = snap else {
+            return XCTFail("Expected failure snapshot while preserving account inventory")
+        }
+        XCTAssertTrue(failure.message.contains("temporary database busy"))
     }
 }

@@ -94,7 +94,7 @@ final class AppContainer {
         if case .success(let validated) = jackin.validated {
             await source.beginRefresh(using: validated, force: true)
         }
-        await syncAccounts()
+        await syncAccounts(refreshAdded: false)
         await dataStore.refreshAll(force: true)
     }
 
@@ -136,7 +136,7 @@ final class AppContainer {
         if case .success(let validated) = jackin.validated {
             await source.beginRefresh(using: validated, force: false)
         }
-        await syncAccounts()
+        await syncAccounts(refreshAdded: false)
         await dataStore.refreshAll()
         await quotaNotifications.evaluate(
             layout.visibleDescriptors,
@@ -151,17 +151,17 @@ final class AppContainer {
         )
     }
 
-    func syncAccounts() async {
+    func syncAccounts(refreshAdded: Bool = true) async {
         let previous = syncTail
         let pass = Task { [self] in
             await previous?.value
-            await applyAccounts()
+            await applyAccounts(refreshAdded: refreshAdded)
         }
         syncTail = pass
         await pass.value
     }
 
-    private func applyAccounts() async {
+    private func applyAccounts(refreshAdded: Bool) async {
         guard case .success(let validated) = jackin.validated else { return }
         let current = await source.accounts(using: validated)
         let spendFirst = await source.spendFirst(using: validated)
@@ -195,8 +195,10 @@ final class AppContainer {
         dataStore.apply(providers: next, registry: registry)
         dataStore.spendFirst = spendFirst ?? .empty
         if let health { dataStore.accountHealth = health }
-        for runtime in next where previous[runtime.provider.id] !== runtime {
-            Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
+        if refreshAdded {
+            for runtime in next where previous[runtime.provider.id] !== runtime {
+                Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
+            }
         }
     }
 }

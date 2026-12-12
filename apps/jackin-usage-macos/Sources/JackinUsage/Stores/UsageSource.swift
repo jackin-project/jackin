@@ -13,9 +13,12 @@ protocol UsageSource: Sendable {
 }
 
 extension UsageSource {
-    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {}
-    func spendFirst(using connection: ValidatedJackinConnection) async -> SpendFirst? { nil }
-    func accountHealth(using connection: ValidatedJackinConnection) async -> [String: AccountHealth]? { nil }
+    func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async {
+        _ = connection
+        _ = force
+    }
+    func spendFirst(using _: ValidatedJackinConnection) async -> SpendFirst? { nil }
+    func accountHealth(using _: ValidatedJackinConnection) async -> [String: AccountHealth]? { nil }
 }
 
 struct EmptyUsageSource: UsageSource {

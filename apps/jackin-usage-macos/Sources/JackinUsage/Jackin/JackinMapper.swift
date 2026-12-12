@@ -225,6 +225,7 @@ enum JackinMapper {
         let plan = entry.usage?.plan
         var descriptors: [WidgetDescriptor] = []
         var lines: [MetricLine] = []
+        var lineTitles: [String: String] = [:]
 
         for (key, resource) in sortedResources {
             if resource.status == "not_in_plan" { continue }
@@ -236,6 +237,9 @@ enum JackinMapper {
                 provider: provider
             ) else { continue }
             descriptors.append(mapped.descriptor)
+            if mapped.descriptor.metricLabel != mapped.descriptor.title {
+                lineTitles[mapped.descriptor.metricLabel] = mapped.descriptor.title
+            }
             if let line = mapped.line {
                 lines.append(line)
             }
@@ -267,13 +271,16 @@ enum JackinMapper {
             return (descriptors, .failure(RefreshFailure(message: message, logMessage: message)), health)
         }
 
-        let snapshot = ProviderSnapshot(
+        var snapshot = ProviderSnapshot(
             provider: provider,
             plan: plan,
             lines: lines,
             notice: entry.usage?.notice,
             refreshedAt: fetchedAt
         )
+        if !lineTitles.isEmpty {
+            snapshot.lineTitles = lineTitles
+        }
         return (descriptors, .success(snapshot), health)
     }
 
@@ -285,19 +292,20 @@ enum JackinMapper {
         provider: Provider
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
         let title = resourceTitle(key: key, rawProvider: rawProvider, plan: plan)
+        let lookupLabel = isOrgPrepaid(key) ? key : title
         let startsOnFirstUse = startsOnFirstUseKeys.contains("\(rawProvider):\(key)")
 
         switch resource.kind {
         case "consumption", "quota":
             if resource.status == "unreported" {
                 let sample = WidgetData(title: title, kind: .percent, used: 0, limit: 100, startsOnFirstUse: startsOnFirstUse)
-                return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), nil)
+                return (WidgetDescriptor(provider: provider, key: key, metricLabel: lookupLabel, sample: sample), nil)
             }
             if resource.status == "unlimited" {
                 let sample = WidgetData(title: title, kind: .percent, used: 0)
                 return (
-                    WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample),
-                    .badge(label: title, text: String(localized: "Unlimited"))
+                    WidgetDescriptor(provider: provider, key: key, metricLabel: lookupLabel, sample: sample),
+                    .badge(label: lookupLabel, text: String(localized: "Unlimited"))
                 )
             }
             if let meter = meterReading(for: resource, unit: resource.unit) {
@@ -315,12 +323,12 @@ enum JackinMapper {
                 let descriptor = WidgetDescriptor(
                     provider: provider,
                     key: key,
-                    metricLabel: title,
+                    metricLabel: lookupLabel,
                     sample: sample,
                     limitResource: LimitResourceDescriptor(key, kind: exportKind, unit: resource.unit ?? "percent")
                 )
                 let line: MetricLine = .progress(
-                    label: title,
+                    label: lookupLabel,
                     used: meter.used,
                     limit: meter.limit,
                     format: meter.format,
@@ -331,31 +339,31 @@ enum JackinMapper {
                 return (descriptor, line)
             }
             if let rawValue = resource.available?.value ?? resource.used?.value ?? resource.remaining?.value ?? resource.value?.value {
-                return mapScalarValue(key: key, title: title, rawValue: rawValue, resource: resource, provider: provider)
+                return mapScalarValue(key: key, title: title, metricLabel: lookupLabel, rawValue: rawValue, resource: resource, provider: provider)
             }
             return nil
 
         case "balance":
-            return mapBalance(key: key, title: title, resource: resource, provider: provider)
+            return mapBalance(key: key, title: title, metricLabel: lookupLabel, resource: resource, provider: provider)
 
         case "amount":
             let expiries = (resource.expiresAt ?? []).filter { $0 > 0 }.map { Date(timeIntervalSince1970: $0) }
             if let rawAmount = resource.amount?.value ?? resource.value?.value ?? resource.remaining?.value {
-                return mapScalarValue(key: key, title: title, rawValue: rawAmount, resource: resource, provider: provider, expiries: expiries)
+                return mapScalarValue(key: key, title: title, metricLabel: lookupLabel, rawValue: rawAmount, resource: resource, provider: provider, expiries: expiries)
             }
             let text = resource.label ?? resource.detail ?? resource.state ?? "Amount"
             let sample = WidgetData(title: title, kind: .count, used: 0)
-            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: lookupLabel, sample: sample), .badge(label: lookupLabel, text: text))
 
         case "offer":
             let text = resource.label ?? resource.state ?? "Offer"
             let sample = WidgetData(title: title, kind: .count, used: 0)
-            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: lookupLabel, sample: sample), .badge(label: lookupLabel, text: text))
 
         default:
             let text = resource.label ?? resource.detail ?? resource.state ?? resource.status ?? resource.kind
             let sample = WidgetData(title: title, kind: .count, used: 0)
-            return (WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample), .badge(label: title, text: text))
+            return (WidgetDescriptor(provider: provider, key: key, metricLabel: lookupLabel, sample: sample), .badge(label: lookupLabel, text: text))
         }
     }
 
@@ -437,6 +445,7 @@ enum JackinMapper {
     private static func mapScalarValue(
         key: String,
         title: String,
+        metricLabel: String,
         rawValue: Double,
         resource: WireResource,
         provider: Provider,
@@ -450,23 +459,24 @@ enum JackinMapper {
             let descriptor = WidgetDescriptor(
                 provider: provider,
                 key: key,
-                metricLabel: title,
+                metricLabel: metricLabel,
                 sample: sample,
                 limitResource: LimitResourceDescriptor(key, kind: .balance, unit: code.lowercased(), source: .value(kind: .dollars))
             )
             let value = MetricValue(number: scaled, kind: .dollars, englishLabel: nil, currencyCode: code)
-            return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+            return (descriptor, .values(label: metricLabel, values: [value], expiriesAt: expiries))
         }
         let word = resource.unit ?? "count"
         let sample = WidgetData(title: title, kind: .count, used: 0, unboundedValueWord: word)
-        let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: title, sample: sample)
+        let descriptor = WidgetDescriptor(provider: provider, key: key, metricLabel: metricLabel, sample: sample)
         let value = MetricValue(number: scaled, kind: .count, englishLabel: word)
-        return (descriptor, .values(label: title, values: [value], expiriesAt: expiries))
+        return (descriptor, .values(label: metricLabel, values: [value], expiriesAt: expiries))
     }
 
     private static func mapBalance(
         key: String,
         title: String,
+        metricLabel: String,
         resource: WireResource,
         provider: Provider
     ) -> (descriptor: WidgetDescriptor, line: MetricLine?)? {
@@ -477,12 +487,12 @@ enum JackinMapper {
             let descriptor = WidgetDescriptor(
                 provider: provider,
                 key: key,
-                metricLabel: title,
+                metricLabel: metricLabel,
                 sample: sample,
                 limitResource: LimitResourceDescriptor(key, kind: .balance, unit: "resets", source: .value(kind: .count, label: "available"))
             )
             let values = [MetricValue(number: count, kind: .count, englishLabel: "available")]
-            return (descriptor, .values(label: title, values: values, expiriesAt: expiries))
+            return (descriptor, .values(label: metricLabel, values: values, expiriesAt: expiries))
         }
 
         if let usd = resource.usd?.value {
@@ -494,17 +504,29 @@ enum JackinMapper {
             let descriptor = WidgetDescriptor(
                 provider: provider,
                 key: key,
-                metricLabel: title,
+                metricLabel: metricLabel,
                 sample: sample,
                 limitResource: LimitResourceDescriptor(key, kind: .balance, unit: "usd", source: .value(kind: .dollars))
             )
-            return (descriptor, .values(label: title, values: values, expiriesAt: expiries))
+            return (descriptor, .values(label: metricLabel, values: values, expiriesAt: expiries))
         }
 
         if let available = resource.available?.value {
-            return mapScalarValue(key: key, title: title, rawValue: available, resource: resource, provider: provider, expiries: expiries)
+            return mapScalarValue(
+                key: key,
+                title: title,
+                metricLabel: metricLabel,
+                rawValue: available,
+                resource: resource,
+                provider: provider,
+                expiries: expiries
+            )
         }
         return nil
+    }
+
+    private static func isOrgPrepaid(_ key: String) -> Bool {
+        key.hasPrefix(prepaidPrefix) && key.count > prepaidPrefix.count
     }
 
     private static func resourceTitle(key: String, rawProvider: String, plan: String?) -> String {

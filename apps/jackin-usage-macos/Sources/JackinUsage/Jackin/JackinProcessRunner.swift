@@ -72,8 +72,6 @@ struct JackinProcessRunner: Sendable {
 
         let readOutHandle = stdoutPipe.fileHandleForReading
         let readErrHandle = stderrPipe.fileHandleForReading
-        let outFD = readOutHandle.fileDescriptor
-        let errFD = readErrHandle.fileDescriptor
 
         process.terminationHandler = { terminated in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -82,33 +80,25 @@ struct JackinProcessRunner: Sendable {
             }
         }
 
+        ioGroup.enter()
+        ioGroup.enter()
+
         do {
             try process.run()
         } catch {
             process.terminationHandler = nil
+            ioGroup.leave()
+            ioGroup.leave()
             throw JackinProcessError.launchFailed(error.localizedDescription)
         }
 
-        ioGroup.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            withExtendedLifetime(readOutHandle) {
-                Self.drainPipe(fd: outFD) { chunk in
-                    state.appendStdout(chunk, cap: maxOut) {
-                        Self.terminateAndEscalate(process)
-                    }
-                }
+        Self.startPipeReader(handle: readOutHandle, group: ioGroup) { chunk in
+            state.appendStdout(chunk, cap: maxOut) {
+                Self.terminateAndEscalate(process)
             }
-            ioGroup.leave()
         }
-
-        ioGroup.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            withExtendedLifetime(readErrHandle) {
-                Self.drainPipe(fd: errFD) { chunk in
-                    state.appendStderr(chunk, cap: maxErr)
-                }
-            }
-            ioGroup.leave()
+        Self.startPipeReader(handle: readErrHandle, group: ioGroup) { chunk in
+            state.appendStderr(chunk, cap: maxErr)
         }
 
         let timeoutTask = Task {
@@ -128,6 +118,20 @@ struct JackinProcessRunner: Sendable {
         }
         timeoutTask.cancel()
         return try outcome.get()
+    }
+
+    private static func startPipeReader(
+        handle: FileHandle,
+        group: DispatchGroup,
+        onChunk: @escaping @Sendable (Data) -> Bool
+    ) {
+        let fd = handle.fileDescriptor
+        DispatchQueue.global(qos: .userInitiated).async {
+            withExtendedLifetime(handle) {
+                drainPipe(fd: fd, onChunk: onChunk)
+            }
+            group.leave()
+        }
     }
 
     private static func drainPipe(fd: Int32, onChunk: (Data) -> Bool) {

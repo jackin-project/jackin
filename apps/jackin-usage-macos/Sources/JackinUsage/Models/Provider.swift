@@ -18,6 +18,7 @@ struct Provider: Identifiable, Hashable {
     var customDisplayName: String? = nil
 
     var displayName: String { customDisplayName ?? kind.displayName }
+    var familyID: String { kind == .other ? "other:\(displayName)" : kind.rawValue }
     var icon: String { kind.rawValue }
 
     var accountName: String {

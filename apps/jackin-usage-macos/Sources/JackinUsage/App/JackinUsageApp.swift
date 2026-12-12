@@ -72,7 +72,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         AppLog.info(.lifecycle, "launch to status item ready: \(launchDurationMS) ms")
     }
 
-    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    public func applicationShouldHandleReopen(_ _: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         statusItemController?.presentPanel()
         return true
     }

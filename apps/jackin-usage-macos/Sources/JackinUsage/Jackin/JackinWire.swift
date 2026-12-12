@@ -7,17 +7,9 @@ import Foundation
 enum JackinWire {
     static let supportedSchema: UInt32 = 3
 
-    private static let uuidNamespaceBytes: [UInt8] = [
-        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
-        0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
-    ]
-
     static func deterministicID(provider: String, id: String) -> UUID {
-        var hasher = Insecure.SHA1()
-        hasher.update(data: uuidNamespaceBytes)
-        hasher.update(data: Data("\(provider):\(id)".utf8))
-        var bytes = Array(hasher.finalize().prefix(16))
-        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        var bytes = Array(SHA256.hash(data: Data("\(provider):\(id)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
         bytes[8] = (bytes[8] & 0x3f) | 0x80
         return UUID(uuid: (
             bytes[0], bytes[1], bytes[2], bytes[3],
