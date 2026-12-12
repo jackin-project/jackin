@@ -11,15 +11,6 @@ import {
   smokeTestBundle,
 } from "../tools/bundle-lib";
 
-export type { BuildVersion, GitVersionInfo } from "../tools/bundle-lib";
-export {
-  formatDisplayVersion,
-  infoPlistContent,
-  readCrateVersion,
-  readGitVersionInfo,
-  resolveBuildVersion,
-} from "../tools/bundle-lib";
-
 interface Options {
   configuration: "debug" | "release";
   installDir: string | null;

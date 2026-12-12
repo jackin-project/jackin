@@ -276,15 +276,15 @@ export function loadInfoPlistTemplate(templatePath: string): InfoPlistTemplate {
 
 export function buildInfoPlistEntries(
   template: InfoPlistTemplate,
-  version: BuildVersion & Partial<BuildMetadata>,
+  version: BuildMetadata,
 ): Record<string, PlistValue> {
   return {
     ...template,
     CFBundleShortVersionString: version.semver,
-    CFBundleVersion: version.buildNumber ?? "1",
-    JackinUsageCommit: version.commit ?? "unknown",
+    CFBundleVersion: version.buildNumber,
+    JackinUsageCommit: version.commit,
     JackinUsageDisplayVersion: version.display,
-    JackinUsageSchema: version.schema ?? 3,
+    JackinUsageSchema: version.schema,
   };
 }
 
@@ -313,7 +313,7 @@ export function serializePlist(entries: Record<string, PlistValue>): string {
 }
 
 export function infoPlistContent(
-  version: BuildVersion & Partial<BuildMetadata>,
+  version: BuildMetadata,
   templatePath: string = resolveBundlePaths().plistTemplateFile,
 ): string {
   const template = loadInfoPlistTemplate(templatePath);
