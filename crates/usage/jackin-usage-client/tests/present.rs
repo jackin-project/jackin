@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
-use std::os::unix::fs::PermissionsExt;
 
 use jackin_usage_client::{
-    Amount, Balance, CancellationToken, ClientConfig, ClientError, Consumption, Environment,
-    Install, Meter, MoneyText, Number, Offer, ProviderId, Quota, Reading, Snapshot, Status,
-    TerminalAction, balance_text, decode_details, decode_snapshot, locate_in, meter,
-    resource_order, terminal_script, title,
+    Amount, Balance, ClientError, Consumption, Meter, MoneyText, Number, Offer, ProviderId, Quota,
+    Reading, Snapshot, Status, balance_text, decode_details, decode_snapshot, meter,
+    resource_order, title,
 };
-use tempfile::TempDir;
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
 const SNAPSHOT: &[u8] = include_bytes!("fixtures/snapshot.json");
@@ -190,15 +186,54 @@ fn meter_prefers_used_and_limit_and_falls_back_in_order() -> Result<(), ClientEr
     expect_fraction(&boosted, 20.0, 100.0, 0.2)?;
 
     let unboosted_thousand = consumption(Consumption {
-        used: Some(num(60.0)),
-        limit: Some(num(100.0)),
+        used: Some(num(30.0)),
+        limit: Some(num(50.0)),
         utilization: Some(0.6),
-        remaining_percent: Some(40.0),
-        base_remaining_percent: Some(40.0),
+        remaining_percent: Some(10.0),
+        base_remaining_percent: Some(10.0),
         boost_permille: Some(1000),
         ..Consumption::default()
     });
-    expect_fraction(&unboosted_thousand, 60.0, 100.0, 0.6)
+    expect_fraction(&unboosted_thousand, 30.0, 50.0, 0.6)?;
+
+    let boosted_quota = Reading::Quota(Quota {
+        used: Some(num(60.0)),
+        limit: Some(num(100.0)),
+        remaining_percent: Some(80.0),
+        boost_permille: Some(2000),
+        ..Quota::default()
+    });
+    expect_fraction(&boosted_quota, 20.0, 100.0, 0.2)?;
+
+    let boosted_non_finite_rem = consumption(Consumption {
+        used: Some(num(30.0)),
+        limit: Some(num(50.0)),
+        remaining_percent: Some(f64::NAN),
+        boost_permille: Some(2000),
+        ..Consumption::default()
+    });
+    expect_fraction(&boosted_non_finite_rem, 30.0, 50.0, 0.6)?;
+
+    let boosted_exhausted = consumption(Consumption {
+        remaining_percent: Some(80.0),
+        boost_permille: Some(2000),
+        status: Some(Status::Exhausted),
+        ..Consumption::default()
+    });
+    expect_fraction(&boosted_exhausted, 100.0, 100.0, 1.0)?;
+
+    let boosted_rolled_over = consumption(Consumption {
+        remaining_percent: Some(80.0),
+        boost_permille: Some(2000),
+        rolled_over: true,
+        ..Consumption::default()
+    });
+    let found = expect_meter(&boosted_rolled_over)?;
+    assert!(close(found.used, 0.0));
+    assert!(close(found.limit, 100.0));
+    assert!(close(found.fraction_used, 0.0));
+    assert!(found.stale);
+    Ok(())
 }
 
 #[test]
@@ -775,7 +810,7 @@ fn balance_text_renders_minor_units_with_exponent_decimals() {
         (-5.0, 2, "-0.05"),
         (-12345.0, 2, "-123.45"),
         (1.0, 18, "0.000000000000000001"),
-        (9_007_199_254_740_992.0, 2, "90071992547409.92"),
+        (9_007_199_254_740_991.0, 2, "90071992547409.91"),
     ];
     for (available, exponent, expected) in table {
         let balance = money(Some(num(available)), Some(exponent));
@@ -821,6 +856,10 @@ fn balance_text_refuses_what_it_cannot_render_exactly() {
     assert_eq!(balance_text(&money(Some(num(1e-16)), Some(2))), None);
     assert_eq!(balance_text(&money(Some(num(-1e-16)), Some(2))), None);
     assert_eq!(balance_text(&money(Some(num(1e25)), Some(2))), None);
+    assert_eq!(
+        balance_text(&money(Some(num(9_007_199_254_740_992.0)), Some(2))),
+        None
+    );
     assert_eq!(
         balance_text(&money(Some(num(9_007_199_254_740_994.0)), Some(2))),
         None
@@ -958,35 +997,8 @@ fn reset_lines(lines: &[String]) -> Vec<(u32, String)> {
         .collect()
 }
 
-async fn hermetic_install() -> Result<(TempDir, Install, ClientConfig), ClientError> {
-    let dir = TempDir::new().map_err(|e| fail(e.to_string()))?;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| fail(e.to_string()))?;
-    let bin = dir.path().join("jackin");
-    std::fs::write(&bin, "#!/bin/sh\necho 'jackin 0.1.0-dev'\n")
-        .map_err(|e| fail(e.to_string()))?;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| fail(e.to_string()))?;
-    let xdg_config = dir.path().join("config");
-    let xdg_cache = dir.path().join("cache");
-    let config = ClientConfig {
-        binary_override: Some(bin),
-        xdg_config_home: Some(xdg_config),
-        xdg_cache_home: Some(xdg_cache),
-        credential_variables: Vec::new(),
-    };
-    let env = Environment {
-        known_dirs: Vec::new(),
-        path_dirs: Vec::new(),
-        login_shell: None,
-    };
-    let install = locate_in(&env, &config, &CancellationToken::new()).await?;
-    Ok((dir, install, config))
-}
-
-#[tokio::test]
-async fn reset_number_equals_the_details_line_and_the_redeem_argument() -> Result<(), ClientError> {
-    let (_dir, install, config) = hermetic_install().await?;
+#[test]
+fn reset_number_equals_the_details_line() -> Result<(), ClientError> {
     let details = decode_details(DETAILS)?;
     let mut checked = 0_usize;
     for account in &details {
@@ -997,28 +1009,7 @@ async fn reset_number_equals_the_details_line_and_the_redeem_argument() -> Resul
             .map(|grant| (grant.number, grant.kind.clone()))
             .collect();
         assert_eq!(from_grants, from_lines, "{:?}", account.account);
-        for (grant, (line_number, _)) in account.resets.iter().zip(&from_lines) {
-            let reset = NonZeroU32::new(grant.number).ok_or_else(|| fail("reset number 0"))?;
-            let script = terminal_script(
-                &install,
-                &config,
-                &TerminalAction::Redeem {
-                    account: account.account,
-                    reset,
-                },
-            )?;
-            let expected_suffix = format!(
-                "usage redeem {} {line_number}",
-                account.account.as_uuid().hyphenated()
-            );
-            assert!(
-                script.display_command.ends_with(&expected_suffix),
-                "{}",
-                script.display_command
-            );
-            assert!(script.body.contains(&expected_suffix), "{}", script.body);
-            checked += 1;
-        }
+        checked += account.resets.len();
     }
     assert!(checked >= 10, "only {checked} resets checked");
     Ok(())

@@ -74,7 +74,7 @@ macro_rules! shape_of {
                     utilization: measure.utilization,
                     remaining_percent: measure.remaining_percent,
                     remaining_fraction: measure.remaining_fraction,
-                    boost_permille: None,
+                    boost_permille: measure.boost_permille,
                     status: measure.status.as_ref(),
                     rolled_over: measure.rolled_over,
                 }
@@ -158,10 +158,7 @@ fn shaped(shape: &Shape<'_>) -> Option<Meter> {
 #[must_use]
 pub fn meter(reading: &Reading) -> Option<Meter> {
     match reading {
-        Reading::Consumption(measure) => shaped(&Shape {
-            boost_permille: measure.boost_permille,
-            ..Shape::from(measure)
-        }),
+        Reading::Consumption(measure) => shaped(&Shape::from(measure)),
         Reading::Quota(measure) => shaped(&Shape::from(measure)),
         Reading::Balance(_) | Reading::Amount(_) | Reading::Offer(_) | Reading::Unknown { .. } => {
             None
@@ -240,7 +237,7 @@ fn minor_units(amount: &Number) -> Option<String> {
         }
         None if amount.value.is_finite()
             && amount.value.fract() == 0.0
-            && amount.value.abs() <= MAX_EXACT_F64_INTEGER =>
+            && amount.value.abs() < MAX_EXACT_F64_INTEGER =>
         {
             format!("{:.0}", amount.value)
         }

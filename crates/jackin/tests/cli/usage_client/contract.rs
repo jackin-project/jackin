@@ -155,7 +155,10 @@ fn a_provider_id_that_the_cli_would_read_as_a_flag_never_reaches_it() {
     }
 }
 
-async fn run_script(config: &ClientConfig, action: &TerminalAction) -> (Option<i32>, String) {
+async fn run_script(
+    config: &ClientConfig,
+    action: &TerminalAction,
+) -> (Option<i32>, String, jackin_usage_client::TerminalScript) {
     let install = installed(config).await;
     let script = terminal_script(&install, config, action).expect("script");
     let root = tempfile::tempdir().expect("tempdir");
@@ -177,6 +180,7 @@ async fn run_script(config: &ClientConfig, action: &TerminalAction) -> (Option<i
     (
         status.code(),
         std::fs::read_to_string(&out).expect("stderr"),
+        script,
     )
 }
 
@@ -202,7 +206,16 @@ async fn every_terminal_action_is_a_command_the_real_cli_parses() {
         },
     ];
     for action in actions {
-        let (code, stderr) = run_script(&config, &action).await;
+        let (code, stderr, script) = run_script(&config, &action).await;
+        if let TerminalAction::Redeem { account, reset } = &action {
+            let expected = format!("usage redeem {} {reset}", account.as_uuid().hyphenated());
+            assert!(
+                script.display_command.ends_with(&expected),
+                "{}",
+                script.display_command
+            );
+            assert!(script.body.contains(&expected), "{}", script.body);
+        }
         assert_ne!(code, Some(0), "{action:?}");
         assert!(
             stderr.starts_with("error: ") && !stderr.contains("Usage:"),
