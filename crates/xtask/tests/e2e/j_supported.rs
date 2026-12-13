@@ -222,6 +222,42 @@ fn expect_full_success(id: &str, ran: &Ran) {
     assert!(ran.stdout.contains("CLEAN PASS"), "{id}");
 }
 
+#[tokio::test]
+async fn a_short_selected_credential_leak_fails_the_run() {
+    let short = "zai-short-key";
+    assert_eq!(short.len(), 13);
+    let scenario = zai_scenario("T09").await;
+    scenario.knobs().leak_in_load_stderr = Some(short.to_owned());
+    let ran = scenario.run_with_env(&[("ZAI_API_KEY", short)]).await;
+    assert_eq!(ran.status_of("J08"), "FAIL", "{}", ran.stdout);
+    assert!(
+        ran.reason_of("J08").contains("needle found"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stdout.contains(short),
+        "the raw secret is scrubbed from the report"
+    );
+}
+
+#[tokio::test]
+async fn a_too_short_selected_credential_is_a_setup_error() {
+    let scenario = zai_scenario("T09").await;
+    let ran = scenario.run_with_env(&[("ZAI_API_KEY", "abc")]).await;
+    assert_eq!(ran.status.code(), 2, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("shorter than 4 bytes"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("RESULT PASS"),
+        "a setup error reports no passing run: {}",
+        ran.stdout
+    );
+}
+
 #[test]
 fn supported_target_resolution_matches_catalog_and_selection_defaults() {
     let default = E2eTarget::resolve(&E2eArgs::default(), Some(Path::new("/home/test")))

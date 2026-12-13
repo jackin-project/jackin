@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use jackin_core::Secret;
 
+pub(crate) const VALUE_MIN: usize = 4;
 const NEEDLE_MIN: usize = 16;
 
 #[derive(Clone, Debug)]
@@ -23,7 +24,7 @@ impl Redactor {
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Redactor {
         let mut texts: Vec<String> = Vec::new();
         for value in values {
-            if value.len() >= NEEDLE_MIN {
+            if value.len() >= VALUE_MIN {
                 texts.push(value.to_owned());
             }
             if value.matches('.').count() == 2 {

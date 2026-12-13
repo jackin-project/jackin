@@ -183,10 +183,10 @@ impl GatewayError {
             | GatewayError::OutputTooLarge { .. }
             | GatewayError::HostKeyMismatch
             | GatewayError::TerminalRefused { .. }
-            | GatewayError::TerminalCleanupUnconfirmed
             | GatewayError::WriteUnconfirmed { .. }
             | GatewayError::WriteNotDurable { .. }
             | GatewayError::Protocol { .. } => true,
+            GatewayError::CleanupUnconfirmed { cause } => cause.outcome_unknown(),
             GatewayError::Unauthenticated
             | GatewayError::PermissionDenied { .. }
             | GatewayError::NotFound { .. }
