@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
+
 use crate::Region;
 use jackin_usage_provider_core::{
     Auth, Bucket, BucketKind, Http, Money, ProviderError, Remaining, json_integer,
@@ -44,6 +46,7 @@ pub async fn fetch_reset_cards(
 ) -> Result<Vec<ResetCard>, ProviderError> {
     let url = reset_cards_url(region);
     let mut cards = Vec::new();
+    let mut seen = HashSet::new();
     for page in 1..=MAX_PAGES {
         let target = format!("{url}?page={page}&size={PAGE_SIZE}");
         let body = http.get(&target, Auth::Bearer(token), &[]).await?;
@@ -59,17 +62,20 @@ pub async fn fetch_reset_cards(
             .and_then(json_integer)
             .and_then(|total| usize::try_from(total).ok())
             .ok_or(ProviderError::Decode(REJECTED))?;
-        let mut read = 0;
+        let mut added = 0;
         for card in body
             .get("cards")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
-            cards.push(parse_card(card)?);
-            read += 1;
+            let parsed = parse_card(card)?;
+            if seen.insert(parsed.id.clone()) {
+                cards.push(parsed);
+                added += 1;
+            }
         }
-        if read == 0 || cards.len() >= listed {
+        if added == 0 || cards.len() >= listed {
             break;
         }
     }

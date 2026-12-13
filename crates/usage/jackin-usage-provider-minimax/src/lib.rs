@@ -20,14 +20,17 @@ pub async fn fetch(
     credential: Credential<'_>,
     now: i64,
 ) -> Result<Vec<Bucket>, ProviderError> {
-    let (url, token) = match credential {
+    let (url, token, cards_region) = match credential {
         Credential::Token(token) => {
             if token.starts_with(PAY_AS_YOU_GO_PREFIX) {
                 return Err(ProviderError::Unsupported(PAY_AS_YOU_GO_REASON));
             }
-            (REMAINS_URL, token.to_owned())
+            (REMAINS_URL, token.to_owned(), None)
         }
-        Credential::Login(login) => (CODING_PLAN_URL, login_token(login, now)?),
+        Credential::Login(login) => {
+            let (token, region) = login_token(login, now)?;
+            (CODING_PLAN_URL, token, region)
+        }
     };
     let body = http.get(url, Auth::Bearer(&token), &[]).await?;
     if body
@@ -46,15 +49,29 @@ pub async fn fetch(
     {
         out.extend(model_windows(model, now)?);
     }
-    if let Credential::Login(_) = credential
-        && let Ok(cards) = fetch_reset_cards(http, Region::Global, &token, now).await
-    {
-        out.extend(reset_bucket(&cards));
+    if let Some(region) = cards_region {
+        match fetch_reset_cards(http, region, &token, now).await {
+            Ok(cards) => out.extend(reset_bucket(&cards)),
+            Err(error @ ProviderError::RateLimited { .. }) => return Err(error),
+            Err(_) => {}
+        }
     }
     Ok(out)
 }
 
-fn login_token(login: &str, now: i64) -> Result<String, ProviderError> {
+#[must_use]
+pub fn login_region(record_key: &str) -> Option<Region> {
+    let name = record_key.split('\0').next()?;
+    if name.ends_with("oauth.prod.en") {
+        Some(Region::Global)
+    } else if name.ends_with("oauth.prod.cn") {
+        Some(Region::China)
+    } else {
+        None
+    }
+}
+
+fn login_token(login: &str, now: i64) -> Result<(String, Option<Region>), ProviderError> {
     let value: Value = serde_json::from_str(login)
         .map_err(|_| ProviderError::Decode("the MiniMax login file is not valid JSON"))?;
     let records = value
@@ -63,13 +80,13 @@ fn login_token(login: &str, now: i64) -> Result<String, ProviderError> {
         .ok_or(ProviderError::Decode(
             "the MiniMax login file has no records map",
         ))?;
-    let mut usable = records.values().filter(|record| {
+    let mut usable = records.iter().filter(|(_, record)| {
         record
             .get("accessToken")
             .and_then(json_text)
             .is_some_and(|token| !token.is_empty())
     });
-    let Some(record) = usable.next() else {
+    let Some((key, record)) = usable.next() else {
         return Err(ProviderError::Decode(
             "the MiniMax login file has no usable credential",
         ));
@@ -89,13 +106,14 @@ fn login_token(login: &str, now: i64) -> Result<String, ProviderError> {
     if expires <= 1000.0 * now as f64 {
         return Err(ProviderError::Unauthorized);
     }
-    record
+    let token = record
         .get("accessToken")
         .and_then(json_text)
         .map(str::to_owned)
         .ok_or(ProviderError::Decode(
             "the MiniMax credential has no access token",
-        ))
+        ))?;
+    Ok((token, login_region(key)))
 }
 
 fn model_windows(model: &Value, now: i64) -> Result<Vec<Bucket>, ProviderError> {

@@ -175,6 +175,9 @@ impl ResetSelection {
                     .into(),
             },
             UsageProvider::MiniMax => {
+                if kind != "Full" {
+                    return Err(ResetError::Ineligible);
+                }
                 let region = match row["region"].as_str() {
                     Some("global") => jackin_usage_provider_minimax::Region::Global,
                     Some("cn") => jackin_usage_provider_minimax::Region::China,
@@ -273,6 +276,13 @@ impl ResetSelection {
     pub(crate) fn pending_scope(&self) -> Option<String> {
         match &self.target {
             Target::Claude { grant, .. } => Some(format!("claude/{grant}/")),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn minimax_region(&self) -> Option<jackin_usage_provider_minimax::Region> {
+        match &self.target {
+            Target::MiniMax { region, .. } => Some(*region),
             _ => None,
         }
     }

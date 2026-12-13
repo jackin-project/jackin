@@ -154,6 +154,10 @@ impl Credential {
         self.access
     }
 
+    pub(super) fn region(&self) -> Region {
+        self.region
+    }
+
     pub(super) async fn snapshot(
         &self,
         http: &Http,

@@ -434,6 +434,14 @@ struct MinimaxClaim {
 }
 
 async fn minimax_claim(card_id: &str, listing: &str) -> Result<MinimaxClaim> {
+    minimax_claim_in("global", card_id, listing).await
+}
+
+async fn minimax_claim_in(
+    credential_region: &str,
+    card_id: &str,
+    listing: &str,
+) -> Result<MinimaxClaim> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let vault = Arc::new(Vault::default());
@@ -445,7 +453,7 @@ async fn minimax_claim(card_id: &str, listing: &str) -> Result<MinimaxClaim> {
     let p = Provider::Minimax;
     let expiry = now.0 + 86_400;
     let credential = SecretBytes::new(serde_json::to_vec(&json!({
-        "region":"global","client":"registered-client","access":"card-access",
+        "region":credential_region,"client":"registered-client","access":"card-access",
         "refresh":"renew","expires_at_ms":1893456000000_i64
     }))?);
     let row = json!({"id":card_id,"kind":"full","region":"global","remaining":1,"usable":true,
@@ -504,18 +512,31 @@ async fn minimax_claim_sends_the_card_and_settles_success_as_spent() -> Result<(
             .requires_header("authorization", "Bearer card-access")
             .matching_json(minimax_use_body),
     );
+    let held = f.server.hold(Provider::Minimax, Method::Post, MINIMAX_USE);
+    let swap = async {
+        held.arrived().await;
+        f.server.replace(
+            Provider::Minimax,
+            Method::Get,
+            MINIMAX_CARDS,
+            Route::json(
+                200,
+                r#"{"cards":[],"total":0,"base_resp":{"status_code":0}}"#,
+            )
+            .requires_header("authorization", "Bearer card-access"),
+        );
+        held.release();
+    };
     let cancel = CancellationToken::new();
-    assert_eq!(
-        f.login.redeem_reset(selection, &cancel).await?,
-        ClaimOutcome::Spent
-    );
+    let (outcome, ()) = tokio::join!(f.login.redeem_reset(selection, &cancel), swap);
+    assert_eq!(outcome?, ClaimOutcome::Spent);
     let snap =
         f.db.snapshots()?
             .into_iter()
             .find(|(row, _, _)| row.id == f.id)
             .and_then(|(_, _, v)| v)
             .ok_or("missing refreshed snapshot")?;
-    assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
     assert!(
         f.server.mismatches().is_empty(),
         "{:?}",
@@ -565,8 +586,7 @@ async fn minimax_not_found_is_no_credit_and_lock_busy_is_unavailable_now() -> Re
 }
 
 #[tokio::test]
-async fn an_unknown_minimax_outcome_stays_unconfirmed_and_a_retry_sends_the_same_card() -> Result<()>
-{
+async fn an_unknown_minimax_outcome_stays_unconfirmed_and_a_retry_settles_as_spent() -> Result<()> {
     let now = FakeClock::new().now();
     let expiry = now.0 + 86_400;
     let f = minimax_claim("3176743", &minimax_card("3176743", expiry)).await?;
@@ -586,17 +606,108 @@ async fn an_unknown_minimax_outcome_stays_unconfirmed_and_a_retry_sends_the_same
         f.login.redeem_reset(selection.clone(), &cancel).await?,
         ClaimOutcome::Unconfirmed
     );
-    f.server
-        .replace(Provider::Minimax, Method::Post, MINIMAX_USE, pending);
+    f.server.replace(
+        Provider::Minimax,
+        Method::Post,
+        MINIMAX_USE,
+        Route::json(200, r#"{"outcome":"SUCCESS"}"#)
+            .requires_header("authorization", "Bearer card-access")
+            .matching_json(minimax_use_body),
+    );
     assert_eq!(
         f.login.redeem_reset(selection, &cancel).await?,
-        ClaimOutcome::Unconfirmed
+        ClaimOutcome::Spent
     );
     assert!(
         f.server.mismatches().is_empty(),
         "{:?}",
         f.server.mismatches()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_minimax_claim_settles_through_a_replay_when_the_card_is_gone() -> Result<()> {
+    let now = FakeClock::new().now();
+    let expiry = now.0 + 86_400;
+    let f = minimax_claim("3176743", &minimax_card("3176743", expiry)).await?;
+    let selection =
+        ResetSelection::from_snapshot(f.id, UsageProvider::MiniMax, &f.snapshot, 0, now)?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Post,
+        MINIMAX_USE,
+        Route::json(200, r#"{"outcome":"SURPRISE"}"#)
+            .requires_header("authorization", "Bearer card-access")
+            .matching_json(minimax_use_body),
+    );
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        f.login.redeem_reset(selection.clone(), &cancel).await?,
+        ClaimOutcome::Unconfirmed
+    );
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        MINIMAX_CARDS,
+        Route::json(
+            200,
+            r#"{"cards":[],"total":0,"base_resp":{"status_code":0}}"#,
+        )
+        .requires_header("authorization", "Bearer card-access"),
+    );
+    f.server.replace(
+        Provider::Minimax,
+        Method::Post,
+        MINIMAX_USE,
+        Route::json(200, r#"{"outcome":"REPLAYED"}"#)
+            .requires_header("authorization", "Bearer card-access")
+            .matching_json(minimax_use_body),
+    );
+    assert_eq!(
+        f.login.redeem_reset(selection, &cancel).await?,
+        ClaimOutcome::Spent
+    );
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_for_a_row_in_another_region_than_the_credential_is_changed_without_a_request()
+-> Result<()> {
+    let now = FakeClock::new().now();
+    let expiry = now.0 + 86_400;
+    let f = minimax_claim_in("cn", "3176743", &minimax_card("3176743", expiry)).await?;
+    let selection =
+        ResetSelection::from_snapshot(f.id, UsageProvider::MiniMax, &f.snapshot, 0, now)?;
+    assert!(matches!(
+        f.login
+            .redeem_reset(selection, &CancellationToken::new())
+            .await,
+        Err(LoginError::Reset(ResetError::Changed))
+    ));
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_minimax_row_that_is_not_a_full_reset_is_not_selectable() -> Result<()> {
+    let now = FakeClock::new().now();
+    let row = json!({"id":"3176743","kind":"weekly","region":"global","remaining":1,"usable":true,
+        "expiresAt":now.0 + 86_400,"sourceType":MINIMAX_SOURCE,"outBizNo":MINIMAX_OUT_BIZ_NO});
+    let snapshot = json!({"resets":[row]});
+    assert!(matches!(
+        ResetSelection::from_snapshot(Uuid::nil(), UsageProvider::MiniMax, &snapshot, 0, now),
+        Err(ResetError::Ineligible)
+    ));
     Ok(())
 }
 

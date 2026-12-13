@@ -267,7 +267,37 @@ async fn a_key_connection_never_requests_the_card_list() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_failing_card_list_keeps_the_earlier_row() -> Result<()> {
+async fn a_failing_card_list_keeps_the_earlier_row_and_its_read_time() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    let before = snapshot(&f.db, id)?;
+    assert_eq!(before["resets"][0]["id"], "3176743");
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::status(500).requires_header("authorization", "Bearer card-access"),
+    );
+    f.clock.advance(Duration::from_secs(400));
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert_eq!(snap["secondaryReadAt"], before["secondaryReadAt"]);
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_list_rejected_with_400_keeps_the_row_and_stamps_the_read() -> Result<()> {
     let f = fixture().await?;
     let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
     serve_device_flow(&f.server, &cards);
@@ -277,14 +307,54 @@ async fn a_failing_card_list_keeps_the_earlier_row() -> Result<()> {
         Provider::Minimax,
         Method::Get,
         CARDS_PATH,
-        Route::status(500).requires_header("authorization", "Bearer card-access"),
+        Route::status(400).requires_header("authorization", "Bearer card-access"),
     );
+    f.clock.advance(Duration::from_secs(400));
     f.login
         .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
         .await?;
     let snap = snapshot(&f.db, id)?;
     assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert_eq!(snap["secondaryReadAt"].as_i64(), Some(NOW + 400));
     assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rejected_card_list_never_writes_a_resets_key() -> Result<()> {
+    let f = fixture().await?;
+    let p = Provider::Minimax;
+    f.server.serve(
+        p,
+        Method::Post,
+        "/oauth2/device/code",
+        Route::status(200).responding_with(device_code),
+    );
+    f.server
+        .serve(p, Method::Post, "/oauth2/token", Route::json(200, GRANTED));
+    f.server.serve(
+        p,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer card-access"),
+    );
+    f.server.serve(
+        p,
+        Method::Get,
+        CARDS_PATH,
+        Route::status(400).requires_header("authorization", "Bearer card-access"),
+    );
+    let id = drive_device(&f.login).await?;
+    assert!(snapshot(&f.db, id)?.get("resets").is_none());
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    assert!(snapshot(&f.db, id)?.get("resets").is_none());
     assert!(
         f.server.mismatches().is_empty(),
         "{:?}",

@@ -57,6 +57,15 @@ impl OwnedLogin {
         selection: &ResetSelection,
         lease: &std::fs::File,
     ) -> Result<ClaimOutcome, LoginError> {
+        if selection.provider == UsageProvider::MiniMax {
+            let target = selection.minimax_region().ok_or(ResetError::Ineligible)?;
+            let (_, bytes) = self.read_credential(account.id).await?;
+            let credential =
+                minimax_connection::Credential::decode(&bytes).ok_or(ResetError::Ineligible)?;
+            if credential.region() != target {
+                return Err(ResetError::Changed.into());
+            }
+        }
         if let Some(link) = db.hub_link(account.id)? {
             let hub = self.mirror_session(db, account, link).await?;
             let access = Secret::new("$TOKEN$".into());
@@ -143,10 +152,7 @@ impl OwnedLogin {
                 return Err(ResetError::Unconfirmed.into());
             }
             Some((original, request, false)) if selection.provider == UsageProvider::MiniMax => {
-                let confirmed = selection
-                    .recheck(http, access, org, self.clock.now())
-                    .await?;
-                (original, request, confirmed)
+                (original, request, selection.clone())
             }
             Some((original, request, false)) => {
                 let confirmed = selection.bind_replay(&original)?;

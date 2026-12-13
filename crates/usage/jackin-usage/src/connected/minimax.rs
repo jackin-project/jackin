@@ -35,7 +35,7 @@ pub(crate) async fn read(
                 out["resets"] = json!(rows(&cards, region));
                 out["secondaryReadAt"] = json!(now.0);
             }
-            Err(ProviderError::Network(_) | ProviderError::RateLimited { .. }) => {
+            Err(error) if keeps_previous(&error) => {
                 for field in ["resets", "secondaryReadAt"] {
                     if let Some(value) = previous.get(field) {
                         out[field] = value.clone();
@@ -56,7 +56,7 @@ pub(crate) async fn read(
             }
         }
     }
-    if let Some(rows) = out["resets"].as_array_mut() {
+    if let Some(rows) = out.get_mut("resets").and_then(Value::as_array_mut) {
         rows.retain(|row| row["expiresAt"].as_i64().is_some_and(|at| at > now.0));
     }
     if let Some(rows) = out["resets"].as_array()
@@ -66,6 +66,14 @@ pub(crate) async fn read(
             json!({"kind":"balance","unit":"resets","available":rows.len()});
     }
     Ok(out)
+}
+
+fn keeps_previous(error: &ProviderError) -> bool {
+    match error {
+        ProviderError::Network(_) | ProviderError::RateLimited { .. } => true,
+        ProviderError::Status(status) => (500..600).contains(status),
+        _ => false,
+    }
 }
 
 pub(crate) fn rows(cards: &[ResetCard], region: Region) -> Vec<Value> {
