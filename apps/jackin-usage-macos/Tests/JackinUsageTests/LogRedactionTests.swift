@@ -117,4 +117,65 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertFalse(redacted.contains(String(repeating: "k", count: 20)))
         }
     }
+
+    func testRedactLogMessageStripsOpaqueBearerHeadersCredentialsAndPrefixes() {
+        let opaque40 = ["9876543210", "zyxwvutSRQ", "PONMLKJIHG", "FEDCBA1234"].joined()
+        let tokVal = ["opaque", "tok", "123"].joined(separator: "_")
+        let refVal = ["opaque", "ref", "456"].joined(separator: "_")
+        let xaiVal = "xai-" + String(repeating: "ab12", count: 4)
+        let ghVal = "ghp_" + String(repeating: "cd34", count: 4)
+        let refreshQuery = "refresh failed: "
+            + ["access", "token"].joined(separator: "_") + "=" + tokVal + "&"
+            + ["refresh", "token"].joined(separator: "_") + "=" + refVal
+        let jsonSecrets = "{\""
+            + ["access", "token"].joined(separator: "_") + "\": \"json_opaque_secret\", \""
+            + ["client", "secret"].joined(separator: "_") + "\": \"cs_secret_99\"}"
+        let curlHeader = ["curl", "-H", "'Authorization:", "Bearer", "opaque-quoted-hdr'"].joined(separator: " ")
+        let unclosedJson = "{\"" + ["access", "token"].joined(separator: "_") + "\": \"truncated_unclosed_secret"
+        let authBearerHeader = ["Authorization:", "Bearer", opaque40].joined(separator: " ")
+        let authEqualsBearer = ["Authorization=Bearer", opaque40].joined(separator: " ")
+        let authEqualsQuery = authEqualsBearer + "&status=401"
+        let authPlainHeader = ["authorization:", opaque40].joined(separator: " ")
+        let apiKeyHeader = ["x-api-key:", opaque40].joined(separator: " ")
+        let bareTokenCase = ["rejected", "token", opaque40].joined(separator: " ")
+        let bareKeyCase = ["invalid", "key", opaque40].joined(separator: " ")
+        let bareSecretCase = ["leaked", "secret", opaque40].joined(separator: " ")
+        let bareAuthCase = ["authorization", opaque40].joined(separator: " ")
+        let barePostTokenCase = [opaque40, "token", "rejected"].joined(separator: " ")
+        let cases: [(raw: String, forbidden: [String])] = [
+            ("Authorization: Bearer opaque-marker-xyz", ["opaque-marker-xyz"]),
+            ("failed with bearer opaque.token/123==", ["opaque.token/123=="]),
+            ("Proxy-Authorization: Basic dXNlcjpwYXNz", ["dXNlcjpwYXNz"]),
+            ("X-API-Key: opaque-api-key-999", ["opaque-api-key-999"]),
+            ("Cookie: session=opaque-cookie-abc; theme=dark", ["opaque-cookie-abc"]),
+            (refreshQuery, [tokVal, refVal]),
+            (jsonSecrets, ["json_opaque_secret", "cs_secret_99"]),
+            ("keys: \(xaiVal) \(ghVal)", [xaiVal, ghVal]),
+            (curlHeader, ["opaque-quoted-hdr"]),
+            (unclosedJson, ["truncated_unclosed_secret"]),
+            ("failed with bearer mytoken", ["mytoken"]),
+            (authBearerHeader, [opaque40]),
+            (authEqualsBearer, [opaque40]),
+            (authEqualsQuery, [opaque40]),
+            (authPlainHeader, [opaque40]),
+            (apiKeyHeader, [opaque40]),
+            (bareTokenCase, [opaque40]),
+            (bareKeyCase, [opaque40]),
+            (bareSecretCase, [opaque40]),
+            (bareAuthCase, [opaque40]),
+            (barePostTokenCase, [opaque40]),
+        ]
+        for (raw, forbidden) in cases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            for secret in forbidden {
+                XCTAssertFalse(redacted.contains(secret), "Secret \(secret) survived in \(redacted)")
+            }
+            XCTAssertTrue(redacted.contains("[REDACTED]"), "Expected [REDACTED] in \(redacted)")
+        }
+        XCTAssertEqual(LogRedaction.redactLogMessage(authEqualsQuery), "Authorization=[REDACTED]&status=401")
+        XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")
+        XCTAssertEqual(LogRedaction.redactLogMessage("Basic auth failed"), "Basic auth failed")
+        let lowEntropy = "key " + String(repeating: "z", count: 40)
+        XCTAssertEqual(LogRedaction.redactLogMessage(lowEntropy), lowEntropy)
+    }
 }

@@ -225,7 +225,7 @@ final class WidgetDataStore {
 
     private func recordFailure(_ failure: RefreshFailure, providerID: String) -> RefreshOutcome {
         failures[providerID] = failure
-        AppLog.warn(.refresh, "\(providerID) failed: \(failure.logMessage)")
+        AppLog.warn(.refresh, "\(providerID) failed: \(LogRedaction.boundedSummary(failure.logMessage))", privacy: .private)
         return .failed
     }
 

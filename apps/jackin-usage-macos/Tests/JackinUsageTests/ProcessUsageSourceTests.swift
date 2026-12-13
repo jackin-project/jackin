@@ -69,6 +69,7 @@ final class ProcessUsageSourceTests: XCTestCase {
         let mappedNeverRead = try ProcessUsageSource.decodeOverviewResult(neverReadExitFour).get()
         XCTAssertFalse(mappedNeverRead.accounts.isEmpty)
         XCTAssertFalse(mappedNeverRead.hasUsage)
+        XCTAssertFalse(mappedNeverRead.hasFailures)
 
         let emptyStderrExitOne = JackinProcessResult(status: 1, stdout: Data(), stderr: Data("database locked\n".utf8))
         guard case .failure(let stderrFailure) = ProcessUsageSource.decodeOverviewResult(emptyStderrExitOne) else {
@@ -81,6 +82,30 @@ final class ProcessUsageSourceTests: XCTestCase {
             return XCTFail("Expected quiet exit 1 failure")
         }
         XCTAssertEqual(quietFailure.message, "jackin exited with code 1.")
+
+        let noisySecretStderr = JackinProcessResult(
+            status: 2,
+            stdout: Data(),
+            stderr: Data(("HTTP 401 Authorization: Bearer opaque-secret-marker-999\n" + String(repeating: "z", count: 2000)).utf8)
+        )
+        guard case .failure(let secretFailure) = ProcessUsageSource.decodeOverviewResult(noisySecretStderr) else {
+            return XCTFail("Expected redacted stderr failure")
+        }
+        XCTAssertFalse(secretFailure.message.contains("opaque-secret-marker-999"))
+        XCTAssertTrue(secretFailure.message.contains("[REDACTED]"))
+        XCTAssertLessThanOrEqual(secretFailure.message.unicodeScalars.count, 260)
+
+        let opaque40 = ["9876543210", "zyxwvutSRQ", "PONMLKJIHG", "FEDCBA1234"].joined()
+        let authEqualsStderr = JackinProcessResult(
+            status: 2,
+            stdout: Data(),
+            stderr: Data("HTTP 401 Authorization=Bearer \(opaque40)\n".utf8)
+        )
+        guard case .failure(let authEqualsFailure) = ProcessUsageSource.decodeOverviewResult(authEqualsStderr) else {
+            return XCTFail("Expected redacted Authorization= failure")
+        }
+        XCTAssertFalse(authEqualsFailure.message.contains(opaque40))
+        XCTAssertEqual(authEqualsFailure.message, "HTTP 401 Authorization=[REDACTED]")
     }
 
     func testRejectsOversizedOutput() async throws {
@@ -565,9 +590,11 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertNil(readResult?.failure)
         XCTAssertEqual(readResult?.hasAccounts, true)
         XCTAssertEqual(readResult?.hasUsage, true)
+        XCTAssertEqual(readResult?.hasFailures, false)
 
         let refreshResult = await source.beginRefresh(using: connection, force: true)
         XCTAssertNil(refreshResult?.failure)
+        XCTAssertEqual(refreshResult?.hasFailures, true)
         XCTAssertEqual(refreshResult?.summary, JackinRefreshSummary(total: 3, refreshed: 1, skipped: 1, failed: 1, hubsFailed: 2))
         let accounts = await source.accounts(using: connection)
         XCTAssertEqual(accounts.first?.customProviderName, "Mystery AI")
@@ -713,5 +740,39 @@ final class ProcessUsageSourceTests: XCTestCase {
         cancelState.releaseRead()
         let readResult = await readTask.value
         XCTAssertNil(readResult?.failure)
+    }
+
+    func testFailedFetchLogsBoundedRedactedStderrWithPrivatePrivacy() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dummyBinary = try writeExecutable("", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
+        ).get()
+
+        let rawStderr = "Authorization: Bearer opaque-log-secret-777\n" + String(repeating: "q", count: 600)
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data(rawStderr.utf8))
+        }
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+
+        var refresh: UsageSourceRefresh?
+        let logs = await AppLog.captureLogs {
+            refresh = await source.beginRefresh(using: connection, force: true)
+        }
+        XCTAssertNotNil(refresh?.failure)
+        let entry = try XCTUnwrap(logs.first { $0.tag == LogTag.refresh.rawValue && $0.text.contains("jackin usage fetch failed:") })
+        XCTAssertEqual(entry.privacy, .private)
+        XCTAssertFalse(entry.text.contains("opaque-log-secret-777"))
+        XCTAssertTrue(entry.text.contains("[REDACTED]"))
+        XCTAssertLessThanOrEqual(entry.text.unicodeScalars.count, 320)
     }
 }

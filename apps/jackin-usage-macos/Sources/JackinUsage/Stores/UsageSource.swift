@@ -6,8 +6,23 @@ import Foundation
 struct UsageSourceRefresh: Equatable, Sendable {
     let hasAccounts: Bool
     let hasUsage: Bool
+    let hasFailures: Bool
     let summary: JackinRefreshSummary?
     let failure: JackinConnectionFailure?
+
+    init(
+        hasAccounts: Bool,
+        hasUsage: Bool,
+        hasFailures: Bool = false,
+        summary: JackinRefreshSummary?,
+        failure: JackinConnectionFailure?
+    ) {
+        self.hasAccounts = hasAccounts
+        self.hasUsage = hasUsage
+        self.hasFailures = hasFailures
+        self.summary = summary
+        self.failure = failure
+    }
 }
 
 protocol UsageSource: Sendable {
