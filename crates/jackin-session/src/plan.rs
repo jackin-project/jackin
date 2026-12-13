@@ -37,11 +37,43 @@ pub struct LaunchRequest {
     agent: Agent,
     provider: Provider,
     model: Option<String>,
+    native_codex_model: NativeCodexModel,
     instances: Option<jackin_core::AgentInstances>,
     task: Option<String>,
     rebuild: Rebuild,
     env: BTreeMap<EnvName, PlainEnvValue>,
     prompting: Prompting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeCodexModel {
+    RoleOrAccount,
+    ExplicitInstance,
+}
+
+impl NativeCodexModel {
+    fn selected_name(
+        self,
+        instances: Option<&jackin_core::AgentInstances>,
+    ) -> Result<Option<ModelName>, PlanError> {
+        if self == Self::RoleOrAccount {
+            return Ok(None);
+        }
+        let Some(instance) = instances.and_then(|instances| {
+            instances.iter().find(|instance| {
+                instance.agent == Agent::Codex && instance.provider == Provider::Codex
+            })
+        }) else {
+            return Ok(None);
+        };
+        ModelName::parse(&instance.model)
+            .map(Some)
+            .map_err(|error| PlanError::TupleNotSupported {
+                agent: instance.agent,
+                provider: instance.provider,
+                reason: error.to_string(),
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +240,7 @@ impl LaunchRequest {
             agent: Agent::Codex,
             provider: Provider::Codex,
             model: None,
+            native_codex_model: NativeCodexModel::RoleOrAccount,
             instances: None,
             task: None,
             rebuild: Rebuild::No,
@@ -252,6 +285,12 @@ impl LaunchRequest {
     #[must_use]
     pub fn model(mut self, model: Option<String>) -> LaunchRequest {
         self.model = model;
+        self
+    }
+
+    #[must_use]
+    pub fn native_codex_model(mut self, model: NativeCodexModel) -> LaunchRequest {
+        self.native_codex_model = model;
         self
     }
 
@@ -843,11 +882,15 @@ pub fn plan_launch(
         request.task.as_deref(),
         crate::multi::HeadState::Born,
     )?;
-    let codex_model = role
-        .manifest()
-        .agents
-        .get(&Agent::Codex)
-        .and_then(|section| section.model.as_ref());
+    let selected_native_model = request
+        .native_codex_model
+        .selected_name(request.instances.as_ref())?;
+    let codex_model = selected_native_model.as_ref().or_else(|| {
+        role.manifest()
+            .agents
+            .get(&Agent::Codex)
+            .and_then(|section| section.model.as_ref())
+    });
     let mut static_files = Vec::new();
     for (index, (instance, exec)) in instances.iter().zip(&layout.exec).enumerate() {
         let home = if index == 0 {
@@ -872,7 +915,7 @@ pub fn plan_launch(
             text: EnvFile::new(values)?.render(),
         },
     };
-    let image_request = plan_image_for(
+    let mut image_request = plan_image_for(
         config,
         role,
         gateway,
@@ -880,7 +923,6 @@ pub fn plan_launch(
         request.rebuild,
         agent,
     )?;
-    let mut image_request = image_request;
     image_request.agents = instances.iter().map(|i| i.agent).collect();
     let name = SandboxName::new(
         &workspace_name.slug(),
