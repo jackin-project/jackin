@@ -42,7 +42,15 @@ final class LaunchAtLoginSetting {
         do {
             try setSystemEnabled(enabled)
             isEnabled = currentStatus()
-            errorMessage = nil
+            if isEnabled == enabled {
+                errorMessage = nil
+            } else {
+                AppLog.error(
+                    .config,
+                    "Launch at Login \(enabled ? "register" : "unregister") did not take effect"
+                )
+                errorMessage = Self.failureMessage
+            }
         } catch {
             AppLog.error(
                 .config,

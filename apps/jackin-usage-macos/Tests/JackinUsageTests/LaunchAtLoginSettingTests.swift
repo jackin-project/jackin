@@ -45,6 +45,64 @@ final class LaunchAtLoginSettingTests: XCTestCase {
         XCTAssertEqual(setting.errorMessage, LaunchAtLoginSetting.failureMessage)
     }
 
+    func testNonThrowingStatusMismatchSetsFailureMessage() {
+        let registerSetting = LaunchAtLoginSetting(
+            currentStatus: { false },
+            setEnabled: { _ in }
+        )
+
+        XCTAssertNil(registerSetting.errorMessage)
+        registerSetting.update(to: true)
+
+        XCTAssertFalse(registerSetting.isEnabled)
+        XCTAssertEqual(registerSetting.errorMessage, LaunchAtLoginSetting.failureMessage)
+
+        let unregisterSetting = LaunchAtLoginSetting(
+            currentStatus: { true },
+            setEnabled: { _ in }
+        )
+        unregisterSetting.refreshStatus()
+
+        XCTAssertTrue(unregisterSetting.isEnabled)
+        XCTAssertNil(unregisterSetting.errorMessage)
+        unregisterSetting.update(to: false)
+
+        XCTAssertTrue(unregisterSetting.isEnabled)
+        XCTAssertEqual(unregisterSetting.errorMessage, LaunchAtLoginSetting.failureMessage)
+    }
+
+    func testMatchingStatusClearsErrorMessage() {
+        var systemEnabled = false
+        var shouldApply = false
+        let setting = LaunchAtLoginSetting(
+            currentStatus: { systemEnabled },
+            setEnabled: { enabled in
+                if shouldApply {
+                    systemEnabled = enabled
+                }
+            }
+        )
+
+        setting.update(to: true)
+        XCTAssertFalse(setting.isEnabled)
+        XCTAssertEqual(setting.errorMessage, LaunchAtLoginSetting.failureMessage)
+
+        shouldApply = true
+        setting.update(to: true)
+        XCTAssertTrue(setting.isEnabled)
+        XCTAssertNil(setting.errorMessage)
+
+        shouldApply = false
+        setting.update(to: false)
+        XCTAssertTrue(setting.isEnabled)
+        XCTAssertEqual(setting.errorMessage, LaunchAtLoginSetting.failureMessage)
+
+        shouldApply = true
+        setting.update(to: false)
+        XCTAssertFalse(setting.isEnabled)
+        XCTAssertNil(setting.errorMessage)
+    }
+
     func testLaterSuccessUpdatesTheSwitchAndClearsTheError() {
         var systemEnabled = false
         var shouldFail = true
