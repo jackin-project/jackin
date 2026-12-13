@@ -145,7 +145,7 @@ To import a saved browser-capture payload, pipe its JSON to `jackin usage captur
 cat capture.json | jackin usage capture "$account_id"
 ```
 
-Use `jackin usage redeem` to redeem an eligible account reset. Select the displayed reset and confirm the prompt. Jackin checks eligibility again before submitting the request. A Z.AI reset the provider has not unlocked yet shows as queued, is left out of the ready count and cannot be redeemed until it becomes the next one. Reading, refreshing and exporting usage never redeems a reset.
+Use `jackin usage redeem` to redeem an eligible account reset. Select the displayed reset and confirm the prompt. Jackin checks eligibility again before submitting the request. A Z.AI reset the provider has not unlocked yet shows as queued, is left out of the ready count and cannot be redeemed until it becomes the next one. A MiniMax device account lists each unexpired reset card as a full reset. Redeeming a reset spends one card. A MiniMax key account lists no resets, because the card endpoint accepts a login token only. Reading, refreshing and exporting usage never redeems a reset.
 
 ## Connect a hub
 

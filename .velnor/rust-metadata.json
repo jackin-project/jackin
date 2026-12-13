@@ -2462,6 +2462,16 @@
               "requires_features": false
             },
             {
+              "name": "minimax_resets",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage/tests/minimax_resets.rs",
+              "requires_features": false
+            },
+            {
               "name": "openrouter_connection",
               "kinds": [
                 "test"
@@ -2944,6 +2954,16 @@
               "tests": true,
               "doctest": true,
               "source": "crates/usage/jackin-usage-provider-minimax/src/lib.rs",
+              "requires_features": false
+            },
+            {
+              "name": "cards",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-provider-minimax/tests/cards.rs",
               "requires_features": false
             },
             {
@@ -3437,5 +3457,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "aa0742c204436495221fa7111624ac243e748fd9d0db4d4fb9c654fea6d72795",
     "crates/xtask/Cargo.toml": "8a80645825f1a28861ca030bcc830651a97e2ec12f9528d47c9f8dbc46ef8048"
   },
-  "layout": "4357b4afecda39d20e9ca166e6952ef5edecd4e05e1869b760deb285302fddff"
+  "layout": "6c3750124c189b326766539dfbc5965a4a0f86f94c838d616c27c9f49a22b68e"
 }
