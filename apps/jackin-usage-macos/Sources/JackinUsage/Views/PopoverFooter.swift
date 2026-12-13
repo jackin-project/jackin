@@ -160,7 +160,7 @@ struct PopoverFooter: View {
     }
 
     private var showsDashboardContent: Bool {
-        !layout.displayGroups.isEmpty && container.connectionState != .noUsageYet
+        !layout.displayGroups.isEmpty && (container.connectionState != .noUsageYet || container.hasAccountProblems)
     }
 
     private var footerIdentity: some View {
