@@ -1172,6 +1172,39 @@ async fn usage_console() -> Result<(World, ConsoleRig), Box<dyn std::error::Erro
     Ok((world, console))
 }
 
+async fn begin_openrouter_key_prompt(
+    usage: &dyn jackin_console::usage_connections::UsageConnections,
+    console: &mut ConsoleRig,
+    ticket: Ticket,
+) -> TestResult {
+    usage.request(ticket, UsageAction::Begin(openrouter_login()));
+    assert_eq!(
+        next_usage_message(console).await?,
+        Msg::UsageConnection {
+            ticket,
+            update: UsageUpdate::Field {
+                label: "Account email".to_owned(),
+                optional: false,
+                masked: false,
+            },
+        }
+    );
+    usage.request(
+        ticket,
+        UsageAction::Submit(PlainKey::new("openrouter@example.com").expect("test email")),
+    );
+    assert_eq!(
+        next_usage_message(console).await?,
+        Msg::UsageConnection {
+            ticket,
+            update: UsageUpdate::Key {
+                url: OPENROUTER_KEY_URL.to_owned(),
+            },
+        }
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn account_actions_leave_an_in_flight_sign_in_alive() -> TestResult {
     guard(async {
@@ -1180,16 +1213,7 @@ async fn account_actions_leave_an_in_flight_sign_in_alive() -> TestResult {
         let (world, mut console) = usage_console().await?;
         let backend = Arc::clone(&console.console().app().world.backend);
         let usage = backend.usage_connections().ok_or("usage connections")?;
-        usage.request(A, UsageAction::Begin(openrouter_login()));
-        assert_eq!(
-            next_usage_message(&mut console).await?,
-            Msg::UsageConnection {
-                ticket: A,
-                update: UsageUpdate::Key {
-                    url: OPENROUTER_KEY_URL.to_owned(),
-                },
-            }
-        );
+        begin_openrouter_key_prompt(usage, &mut console, A).await?;
         usage.request(
             B,
             UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
@@ -1232,7 +1256,7 @@ async fn account_actions_leave_an_in_flight_sign_in_alive() -> TestResult {
             } => {
                 assert_eq!(ticket, A);
                 assert_eq!(entry.provider, "openrouter");
-                assert_eq!(entry.label, "OpenRouter Account");
+                assert_eq!(entry.label, "openrouter@example.com");
                 assert!(
                     entry
                         .summary
@@ -1258,16 +1282,7 @@ async fn a_submit_without_a_live_sign_in_reports_an_interruption() -> TestResult
         let (world, mut console) = usage_console().await?;
         let backend = Arc::clone(&console.console().app().world.backend);
         let usage = backend.usage_connections().ok_or("usage connections")?;
-        usage.request(A, UsageAction::Begin(openrouter_login()));
-        assert_eq!(
-            next_usage_message(&mut console).await?,
-            Msg::UsageConnection {
-                ticket: A,
-                update: UsageUpdate::Key {
-                    url: OPENROUTER_KEY_URL.to_owned(),
-                },
-            }
-        );
+        begin_openrouter_key_prompt(usage, &mut console, A).await?;
         usage.request(
             A,
             UsageAction::Submit(PlainKey::new(TEST_INPUT).expect("test input")),
