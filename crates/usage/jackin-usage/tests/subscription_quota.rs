@@ -1993,11 +1993,11 @@ async fn opencode_and_grok_honor_scheduled_and_manual_cache_ttls() -> Result<()>
 
 #[tokio::test]
 async fn http_post_fields_guards_claude_oauth_token_with_budget() -> Result<()> {
+    use jackin_usage_provider_core::{ClaudeRequestBudget, PostFields, ProviderError};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use jackin_usage_provider_core::{ClaudeRequestBudget, PostFields, ProviderError};
 
     struct TestBudget {
         before_calls: AtomicUsize,

@@ -103,11 +103,7 @@ impl HostUsage {
             }
         }
         let mut accounts = Vec::with_capacity(request.accounts.len());
-        for (account, done) in request
-            .accounts
-            .iter()
-            .zip(ordered.into_iter().flatten())
-        {
+        for (account, done) in request.accounts.iter().zip(ordered.into_iter().flatten()) {
             match done.update {
                 Update::Keep => {}
                 Update::Set(entry) => cache.put(account, entry),
@@ -133,19 +129,21 @@ impl HostUsage {
         let mut live_fetches = 0usize;
         let mut rate_limited_until: Option<i64> = None;
         for (index, account, entry) in claude {
-            let (material, entry, print, established) =
-                match self.prepare_settle(account, entry, refresh, now, cancel).await {
-                    SettleState::Done(done) => {
-                        out.push((index, done));
-                        continue;
-                    }
-                    SettleState::Fetch {
-                        material,
-                        entry,
-                        print,
-                        established,
-                    } => (material, entry, print, established),
-                };
+            let (material, entry, print, established) = match self
+                .prepare_settle(account, entry, refresh, now, cancel)
+                .await
+            {
+                SettleState::Done(done) => {
+                    out.push((index, done));
+                    continue;
+                }
+                SettleState::Fetch {
+                    material,
+                    entry,
+                    print,
+                    established,
+                } => (material, entry, print, established),
+            };
             if let Some(until) = rate_limited_until {
                 let done = failed(
                     account,
@@ -314,7 +312,8 @@ impl HostUsage {
             Err(failure) => {
                 let limited_until = match &failure.reason {
                     UnavailableReason::RateLimited { retry_at } if failure.transient => Some(
-                        retry_at.map_or_else(|| now.saturating_add(ttl(account.provider)), |at| at.0),
+                        retry_at
+                            .map_or_else(|| now.saturating_add(ttl(account.provider)), |at| at.0),
                     ),
                     _ => None,
                 };

@@ -291,12 +291,9 @@ fn iso_epochs_accept_provider_separators_and_signed_offsets() {
 async fn host_usage_rate_limited_without_retry_after_persists_fallback_hold() -> TestResult {
     guard(async {
         let (harness, account) = UsageHarness::with_codex(&codex_body(10)).await?;
-        harness.server.replace(
-            Provider::Codex,
-            Method::Get,
-            CODEX_PATH,
-            Route::status(429),
-        );
+        harness
+            .server
+            .replace(Provider::Codex, Method::Get, CODEX_PATH, Route::status(429));
         let first = harness.one(&account, Refresh::Cached).await?;
         assert_eq!(
             unavailable(&first.outcome),
@@ -310,10 +307,7 @@ async fn host_usage_rate_limited_without_retry_after_persists_fallback_hold() ->
         );
         harness.advance(60);
         let cached = harness.one(&account, Refresh::Cached).await?;
-        assert_eq!(
-            unavailable(&cached.outcome),
-            &limited_until(T0 + 120)
-        );
+        assert_eq!(unavailable(&cached.outcome), &limited_until(T0 + 120));
         Ok(())
     })
     .await
