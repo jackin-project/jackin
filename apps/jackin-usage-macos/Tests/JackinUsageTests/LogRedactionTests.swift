@@ -166,6 +166,9 @@ final class LogRedactionTests: XCTestCase {
         let jsonEscapedSingleBearer = "{\"error\":\"invalid " + ["bearer", "\\'secret-xyz-123\\'"].joined(separator: " ") + "\"}"
         let jsonEscapedBasic = "{\"error\":\"invalid " + ["basic", "\\\"dXNlcjpwYXNz\\\""].joined(separator: " ") + "\"}"
         let jsonEscapedDigest = "{\"error\":\"invalid " + ["digest", "\\\"opaque-digest-resp\\\""].joined(separator: " ") + "\"}"
+        let doubleEscapedBearer = "{\"log\":\"{\\\"error\\\":\\\"invalid " + ["bearer", "\\\\\\\"opaque-bearer-tok\\\\\\\""].joined(separator: " ") + "\\\"}\"}"
+        let nestedJsonHeader = "{\"log\":\"{\\\"error\\\":\\\"" + ["Authorization:", "Bearer", "secret-xyz"].joined(separator: " ") + "\\\",\\\"next\\\":\\\"ok\\\"}\"}"
+        let escapedCurlHeader = "{\"cmd\":\"" + ["curl", "-H", "\\\"Authorization:", "Bearer", "secret-xyz\\\""].joined(separator: " ") + " https://example.com\"}"
         let bareKeyParam = "https://api.example.com/v1/models?key=" + opaque40
         let slashToken = "token/" + opaque40
         let dotToken = "token." + opaque40
@@ -222,6 +225,9 @@ final class LogRedactionTests: XCTestCase {
             (jsonEscapedSingleBearer, ["secret-xyz-123"]),
             (jsonEscapedBasic, ["dXNlcjpwYXNz"]),
             (jsonEscapedDigest, ["opaque-digest-resp"]),
+            (doubleEscapedBearer, ["opaque-bearer-tok"]),
+            (nestedJsonHeader, ["secret-xyz"]),
+            (escapedCurlHeader, ["secret-xyz"]),
             (bareKeyParam, [opaque40]),
             (slashToken, [opaque40]),
             (dotToken, [opaque40]),
@@ -242,6 +248,14 @@ final class LogRedactionTests: XCTestCase {
         }
         XCTAssertEqual(LogRedaction.redactLogMessage(authEqualsQuery), "Authorization=[REDACTED]&status=401")
         XCTAssertEqual(LogRedaction.redactLogMessage(evenBackslashJson), "{\"log\":\"{\\\"access_token\\\":\\\"[REDACTED]\",\"next\":\"ok\"}")
+        XCTAssertEqual(
+            LogRedaction.redactLogMessage(nestedJsonHeader),
+            "{\"log\":\"{\\\"error\\\":\\\"Authorization: [REDACTED]\\\",\\\"next\\\":\\\"ok\\\"}\"}"
+        )
+        XCTAssertEqual(
+            LogRedaction.redactLogMessage(escapedCurlHeader),
+            "{\"cmd\":\"curl -H \\\"Authorization: [REDACTED]\\\" https://example.com\"}"
+        )
         XCTAssertEqual(LogRedaction.redactLogMessage("[Authorization: Bearer secret-xyz-123]"), "[Authorization: [REDACTED]]")
         XCTAssertEqual(LogRedaction.redactLogMessage("key=weekly"), "key=weekly")
         XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")
@@ -263,9 +277,11 @@ final class LogRedactionTests: XCTestCase {
         let cappedDots = LogRedaction.redactLogMessage(millionDots)
         let trailingDots = "abcdef " + String(repeating: "x", count: 32) + String(repeating: ".", count: 100_000)
         let summary = LogRedaction.boundedSummary(trailingDots)
+        let repeatedTokenPrefixes = LogRedaction.redactLogMessage(String(repeating: "token.", count: 100_000))
         let elapsed = start.duration(to: .now)
         XCTAssertTrue(cappedDots.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertEqual(cappedDots.unicodeScalars.count, AccountScrubber.maxLength + 1)
+        XCTAssertTrue(repeatedTokenPrefixes.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertLessThanOrEqual(summary.unicodeScalars.count, 257)
         XCTAssertLessThan(elapsed, .seconds(45))
     }

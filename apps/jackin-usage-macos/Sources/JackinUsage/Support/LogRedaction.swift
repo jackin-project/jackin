@@ -151,6 +151,15 @@ enum LogRedaction {
         }
         guard let matchedKey else { return nil }
         var cursor = index + matchedKey.count
+        var probe = cursor
+        if probe < scalars.count, scalars[probe] == "\"" || scalars[probe] == "'" {
+            probe += 1
+        } else if probe + 1 < scalars.count, scalars[probe] == "\\",
+                  (scalars[probe + 1] == "\"" || scalars[probe + 1] == "'") {
+            probe += 2
+        }
+        probe = skipHorizontalWhitespace(in: scalars, from: probe)
+        guard probe < scalars.count, scalars[probe] == ":" || scalars[probe] == "=" else { return nil }
         let keyStart = resolveKeyStart(in: scalars, from: index, isHeader: headerKey != nil)
         let enclosingQuote: Unicode.Scalar? =
             (keyStart > 0 && (scalars[keyStart - 1] == "\"" || scalars[keyStart - 1] == "'")) ? scalars[keyStart - 1] : nil
@@ -189,17 +198,41 @@ enum LogRedaction {
             while end < scalars.count {
                 let current = scalars[end]
                 if current == "\r" || current == "\n" { break }
-                if escaped {
-                    escaped = false
-                    end += 1
-                    continue
+                if !hasClosingKeyQuote, isEscapedKeyQuote, let quote = enclosingQuote {
+                    if current == "\\" {
+                        var bs = 0
+                        while end + bs < scalars.count, scalars[end + bs] == "\\" {
+                            bs += 1
+                        }
+                        if end + bs < scalars.count, scalars[end + bs] == quote {
+                            if bs % 2 == 0 {
+                                end += bs
+                                break
+                            }
+                            if (bs - 1) % 4 == 0 {
+                                end += bs - 1
+                                break
+                            }
+                            end += bs + 1
+                            continue
+                        }
+                        end += bs
+                        continue
+                    }
+                    if current == quote { break }
+                } else {
+                    if escaped {
+                        escaped = false
+                        end += 1
+                        continue
+                    }
+                    if current == "\\" {
+                        escaped = true
+                        end += 1
+                        continue
+                    }
+                    if !hasClosingKeyQuote, current == enclosingQuote || current == enclosingBracket { break }
                 }
-                if current == "\\" {
-                    escaped = true
-                    end += 1
-                    continue
-                }
-                if !hasClosingKeyQuote, current == enclosingQuote || current == enclosingBracket { break }
                 if separator == "=" || hasClosingKeyQuote, isHeaderEqualsDelimiter(current) { break }
                 end += 1
             }
@@ -263,11 +296,12 @@ enum LogRedaction {
     }
 
     private static func resolveKeyStart(in scalars: [Unicode.Scalar], from index: Int, isHeader: Bool) -> Int {
+        let minStart = max(0, index - 256)
         var keyStart = index
         if !isHeader {
-            while keyStart > 0 {
+            while keyStart > minStart {
                 let prev = scalars[keyStart - 1]
-                if isKeyChar(prev) || (prev == "." && keyStart >= 2 && isKeyChar(scalars[keyStart - 2])) {
+                if isKeyChar(prev) || (prev == "." && keyStart >= minStart + 2 && isKeyChar(scalars[keyStart - 2])) {
                     keyStart -= 1
                 } else {
                     break
@@ -275,9 +309,9 @@ enum LogRedaction {
             }
             return keyStart
         }
-        while keyStart >= 2, scalars[keyStart - 1] == ".", isKeyChar(scalars[keyStart - 2]) {
+        while keyStart >= minStart + 2, scalars[keyStart - 1] == ".", isKeyChar(scalars[keyStart - 2]) {
             keyStart -= 1
-            while keyStart > 0, isKeyChar(scalars[keyStart - 1]) {
+            while keyStart > minStart, isKeyChar(scalars[keyStart - 1]) {
                 keyStart -= 1
             }
         }
@@ -289,16 +323,27 @@ enum LogRedaction {
             let start = cursor + 1
             return (start, quotedValueEnd(in: scalars, quote: scalars[cursor], from: start))
         }
-        if cursor + 1 < scalars.count, scalars[cursor] == "\\",
-           (scalars[cursor + 1] == "\"" || scalars[cursor + 1] == "'") {
-            let escapedQuote = scalars[cursor + 1]
-            let start = cursor + 2
-            return (start, escapedQuotedValueEnd(in: scalars, quote: escapedQuote, from: start))
+        guard scalars[cursor] == "\\" else { return nil }
+        var bs = 0
+        while cursor + bs < scalars.count, scalars[cursor + bs] == "\\" {
+            bs += 1
         }
-        return nil
+        guard (bs == 1 || bs == 3),
+              cursor + bs < scalars.count,
+              (scalars[cursor + bs] == "\"" || scalars[cursor + bs] == "'") else {
+            return nil
+        }
+        let escapedQuote = scalars[cursor + bs]
+        let start = cursor + bs + 1
+        return (start, escapedQuotedValueEnd(in: scalars, quote: escapedQuote, escapeDepth: bs, from: start))
     }
 
-    private static func escapedQuotedValueEnd(in scalars: [Unicode.Scalar], quote: Unicode.Scalar, from start: Int) -> Int {
+    private static func escapedQuotedValueEnd(
+        in scalars: [Unicode.Scalar],
+        quote: Unicode.Scalar,
+        escapeDepth: Int,
+        from start: Int
+    ) -> Int {
         var end = start
         while end < scalars.count {
             if scalars[end] == "\r" || scalars[end] == "\n" { break }
@@ -312,8 +357,13 @@ enum LogRedaction {
                         end += bs
                         break
                     }
-                    if (bs - 1) % 4 == 0 {
-                        end += bs - 1
+                    let isClosing: Bool = if escapeDepth == 3 {
+                        bs == 1 || (bs >= 3 && (bs - 3) % 4 == 0)
+                    } else {
+                        (bs - 1) % 4 == 0
+                    }
+                    if isClosing {
+                        end += max(0, bs - escapeDepth)
                         break
                     }
                     end += bs + 1
@@ -437,16 +487,23 @@ enum LogRedaction {
 
     private static func highEntropyMatch(in scalars: [Unicode.Scalar], start: Int, end: Int) -> Range<Int>? {
         guard end - start >= 32, !matchesExactRedacted(in: scalars, range: start..<end) else { return nil }
-        if end - start > 32 {
-            for sep in start..<(end - 32) where scalars[sep] == "." {
-                guard endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: sep) else { continue }
-                let candidate = (sep + 1)..<end
-                if isHighEntropySecret(in: scalars, range: candidate) {
-                    return candidate
-                }
+        var tracker = EntropyTracker()
+        var bestSplit: Int?
+        var pos = end - 1
+        while pos >= start {
+            let scalar = scalars[pos]
+            if pos < end - 32, scalar == ".",
+               tracker.isHighEntropy,
+               endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: pos) {
+                bestSplit = pos + 1
             }
+            tracker.add(scalar)
+            pos -= 1
         }
-        guard isHighEntropySecret(in: scalars, range: start..<end),
+        if let bestSplit {
+            return bestSplit..<end
+        }
+        guard tracker.isHighEntropy,
               hasNeighborKeyword(in: scalars, before: start, after: end) else {
             return nil
         }
@@ -470,15 +527,16 @@ enum LogRedaction {
         return false
     }
 
-    private static func isHighEntropySecret(in scalars: [Unicode.Scalar], range: Range<Int>) -> Bool {
-        var lo: UInt64 = 0
-        var hi: UInt64 = 0
-        var hasUpper = false
-        var hasLower = false
-        var hasDigit = false
-        var hasSymbol = false
-        for offset in range {
-            let v = scalars[offset].value
+    private struct EntropyTracker {
+        private var lo: UInt64 = 0
+        private var hi: UInt64 = 0
+        private var hasUpper = false
+        private var hasLower = false
+        private var hasDigit = false
+        private var hasSymbol = false
+
+        mutating func add(_ scalar: Unicode.Scalar) {
+            let v = scalar.value
             if v < 64 {
                 lo |= UInt64(1) << v
             } else if v < 128 {
@@ -494,9 +552,12 @@ enum LogRedaction {
                 hasSymbol = true
             }
         }
-        let classCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0)
-        let distinctCount = lo.nonzeroBitCount + hi.nonzeroBitCount
-        return (classCount >= 2 && distinctCount >= 10) || distinctCount >= 16
+
+        var isHighEntropy: Bool {
+            let classCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0)
+            let distinctCount = lo.nonzeroBitCount + hi.nonzeroBitCount
+            return (classCount >= 2 && distinctCount >= 10) || distinctCount >= 16
+        }
     }
 
     private static func hasNeighborKeyword(in scalars: [Unicode.Scalar], before start: Int, after end: Int) -> Bool {
