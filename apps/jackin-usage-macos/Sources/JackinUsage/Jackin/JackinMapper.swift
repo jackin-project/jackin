@@ -18,6 +18,7 @@ struct JackinRefreshSummary: Equatable, Sendable {
 struct JackinMappedOverview: Sendable {
     let generatedAt: Date
     let hasUsage: Bool
+    let hasFailures: Bool
     let accounts: [Account]
     let descriptorsByCardID: [String: [WidgetDescriptor]]
     let snapshotsByCardID: [String: Result<ProviderSnapshot, RefreshFailure>]
@@ -90,6 +91,7 @@ enum JackinMapper {
         }
         let generatedAt = overview.generatedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
         let hasUsage = overview.accounts.contains { $0.usage != nil }
+        let hasFailures = overview.accounts.contains { $0.outcome?.state == "failed" }
 
         var accounts: [Account] = []
         var descriptorsByCardID: [String: [WidgetDescriptor]] = [:]
@@ -158,6 +160,7 @@ enum JackinMapper {
         return JackinMappedOverview(
             generatedAt: generatedAt,
             hasUsage: hasUsage,
+            hasFailures: hasFailures,
             accounts: accounts,
             descriptorsByCardID: descriptorsByCardID,
             snapshotsByCardID: snapshotsByCardID,

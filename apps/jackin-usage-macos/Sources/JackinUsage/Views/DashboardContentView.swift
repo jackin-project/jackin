@@ -86,7 +86,7 @@ struct DashboardContentView: View {
                         .padding(.vertical, 22)
                 }
             }
-        } else if bannerState != .noUsageYet {
+        } else if bannerState != .noUsageYet || container.hasAccountProblems {
             switch popover.dashboardTab {
             case .priority:
                 PriorityDashboardView()

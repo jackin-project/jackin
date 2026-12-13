@@ -108,10 +108,10 @@ struct WidgetGroupedListView: View {
             if editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty {
                 Text("No readings yet.").foregroundStyle(.secondary)
             } else if !editingMenuBar, account.lines.isEmpty, account.waitingMetricIDs.isEmpty,
-                      accountStatus.isInformational, let notice = accountStatus.notice {
+                      let notice = accountStatus.notice {
                 Text(notice)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(accountStatus.isInformational ? AnyShapeStyle(.secondary) : Theme.notice)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 4)
             }

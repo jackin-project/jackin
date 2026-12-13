@@ -137,7 +137,17 @@ struct ProcessTerminalScripts: TerminalScriptProviding {
     }
 
     private static func quote(_ text: String) -> String {
-        "'\(text.replacingOccurrences(of: "'", with: "'\\''"))'"
+        var result = String.UnicodeScalarView()
+        result.append("'")
+        for scalar in text.unicodeScalars {
+            if scalar == "'" {
+                result.append(contentsOf: "'\\''".unicodeScalars)
+            } else {
+                result.append(scalar)
+            }
+        }
+        result.append("'")
+        return String(result)
     }
 
     private static func absoluteCandidate(_ raw: String?) -> String? {

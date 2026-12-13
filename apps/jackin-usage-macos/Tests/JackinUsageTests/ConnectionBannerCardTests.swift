@@ -262,6 +262,94 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         errorWindow.close()
     }
 
+    func testFailedOnlyAccountWithNullUsageRendersFailureInsteadOfNothingFetchedYet() async throws {
+        useAccessibilityTree()
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "claude", "name": "Claude", "status": "connected", "account_count": 1 }
+          ],
+          "accounts": [
+            {
+              "account": {
+                "id": "10000001-0000-4000-8000-000000000001",
+                "provider": "claude",
+                "email": "failed-only@example.invalid",
+                "email_source": "provider",
+                "label": ""
+              },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "fetched_at": null,
+              "expires_at": null,
+              "outcome": {
+                "state": "failed",
+                "kind": "auth_required",
+                "message": "Sign in expired",
+                "recovery": "reconnect"
+              },
+              "usage": null
+            }
+          ],
+          "spend_priority": []
+        }
+        """
+        let dir = FileManager.default.temporaryDirectory.appending(
+            path: "jackin-banner-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let payloadFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
+        try Data(overviewJSON.utf8).write(to: payloadFile)
+        let binaryURL = dir.appending(path: "jackin", directoryHint: .notDirectory)
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ]; then
+          /bin/cat '\(payloadFile.path)'
+          exit 0
+        fi
+        exit 2
+        """
+        try Data(script.utf8).write(to: binaryURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binaryURL.path)
+
+        let source = ProcessUsageSource(
+            runner: JackinProcessRunner(),
+            systemDirectories: [],
+            baseEnvironment: ["PATH": dir.path, "XDG_CONFIG_HOME": configDir.path]
+        )
+
+        for tab in [DashboardTab.priority, DashboardTab.allUsage] {
+            let defaults = isolatedDefaults()
+            defaults.set(binaryURL.path, forKey: JackinSettings.binaryPathKey)
+            defaults.set(configDir.path, forKey: JackinSettings.configDirectoryKey)
+            let container = AppContainer(
+                source: source,
+                connection: source,
+                defaults: defaults
+            )
+            container.popover.dashboardTab = tab
+            await container.readUsageNow()
+
+            XCTAssertEqual(container.connectionState, .ready, "Failed-only accounts must not trigger .noUsageYet")
+            let (window, host) = showDashboard(container)
+            try await waitUntil { self.accessibilityTexts(in: host).contains { $0.contains("Sign in expired") } }
+            let texts = accessibilityTexts(in: host)
+            XCTAssertFalse(texts.contains("Nothing fetched yet"))
+            XCTAssertTrue(texts.contains { $0.contains("Sign in expired") })
+            window.close()
+        }
+    }
+
     private func showDashboard(_ container: AppContainer) -> (NSWindow, NSView) {
         let view = DashboardContentView(
             reorderLift: .constant(nil),

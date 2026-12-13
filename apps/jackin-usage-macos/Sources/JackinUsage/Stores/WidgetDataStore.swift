@@ -231,7 +231,7 @@ final class WidgetDataStore {
 
     private func recordFailure(_ failure: RefreshFailure, providerID: String) -> RefreshOutcome {
         failures[providerID] = failure
-        AppLog.warn(.refresh, "\(providerID) failed: \(failure.logMessage)")
+        AppLog.warn(.refresh, "\(providerID) failed: \(LogRedaction.boundedSummary(failure.logMessage))", privacy: .private)
         return .failed
     }
 
@@ -337,6 +337,12 @@ final class WidgetDataStore {
             return AccountHealth(providerID: providerID, outcome: .ok, notice: snapshotNotice)
         }
         return nil
+    }
+
+    func hasAccountProblem(for providerID: String, now currentNow: Date) -> Bool {
+        if problem(for: providerID) != nil { return true }
+        guard let reported = health(for: providerID) else { return false }
+        return AccountAttention.make(reported, now: currentNow)?.countsAsAttention == true
     }
 
     private func trackBrowserSkips() {

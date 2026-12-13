@@ -586,6 +586,59 @@ final class TerminalActionRunnerTests: XCTestCase {
         }
     }
 
+    func testProcessTerminalScriptsEscapesApostrophesBeforeCombiningAndJoinerScalars() async throws {
+        let binDir = try makeTrustedDirectory("combining-bin")
+        let argvLog = root.appending(path: "combining-argv.txt")
+        let envLog = root.appending(path: "combining-env.txt")
+        let recorder = try writeTrustedBinary("""
+        #!/bin/sh
+        : > '\(argvLog.path)'
+        for a in "$@"; do printf '[%s]\\n' "$a" >> '\(argvLog.path)'; done
+        printf 'XDG_CONFIG_HOME=%s\\n' "$XDG_CONFIG_HOME" > '\(envLog.path)'
+        """, in: binDir)
+        let cfgDir = try makeTrustedDirectory("cfg'\u{0301};echo BAD;").resolvingSymlinksInPath()
+        let rootPath = root.path
+        let account = UUID(uuidString: "12345678-9abc-def0-1234-56789abcdef0")!
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: recorder.path, configDirectory: cfgDir.path)
+        ).get()
+        let scripts = ProcessTerminalScripts(
+            trust: FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()]),
+            systemDirectories: [],
+            environment: { ["HOME": rootPath, "PATH": ""] }
+        )
+        let injectedPayloads = [
+            "x'\u{0301}; printf INJECTED; #",
+            "x'\u{FE0F}; printf INJECTED; #",
+            "x'\u{200D}; printf INJECTED; #",
+            "x'\u{20E3}; printf INJECTED; #",
+        ]
+        for (index, payload) in injectedPayloads.enumerated() {
+            let script = try scripts.script(for: .rename(account: account, label: payload), using: connection)
+            let scriptURL = root.appending(path: "run-\(index).command", directoryHint: .notDirectory)
+            try Data(script.contents.utf8).write(to: scriptURL)
+            let process = Process()
+            let stdoutPipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = [scriptURL.path]
+            process.currentDirectoryURL = root
+            process.environment = ["PATH": "/bin:/usr/bin"]
+            process.standardOutput = stdoutPipe
+            try process.run()
+            process.waitUntilExit()
+            let stdoutText = String(decoding: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            XCTAssertEqual(process.terminationStatus, 0, payload)
+            XCTAssertFalse(stdoutText.contains("INJECTED"), "Shell injection via \(payload.debugDescription): \(stdoutText)")
+            XCTAssertFalse(stdoutText.contains("BAD"), "Shell injection via XDG dir: \(stdoutText)")
+            let argvLines = try String(contentsOf: argvLog, encoding: .utf8)
+                .split(whereSeparator: \.isNewline)
+                .map(String.init)
+            XCTAssertEqual(argvLines, ["[account]", "[usage]", "[rename]", "[\(account.uuidString.lowercased())]", "[--]", "[\(payload)]"])
+            let envText = try String(contentsOf: envLog, encoding: .utf8)
+            XCTAssertEqual(envText.trimmingCharacters(in: .whitespacesAndNewlines), "XDG_CONFIG_HOME=\(cfgDir.path)")
+        }
+    }
+
     func testProcessTerminalScriptsQuotesXdgConfigHomeAndUsesLoginProbeFallback() async throws {
         let trust = FileTrust(ownerUID: getuid(), groups: [0, 80, getgid()])
         let binDir = try makeTrustedDirectory("bin")

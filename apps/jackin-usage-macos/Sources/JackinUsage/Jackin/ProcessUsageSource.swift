@@ -47,6 +47,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             return UsageSourceRefresh(
                 hasAccounts: !mapped.accounts.isEmpty,
                 hasUsage: mapped.hasUsage,
+                hasFailures: mapped.hasFailures,
                 summary: mapped.summary,
                 failure: nil
             )
@@ -54,6 +55,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             return UsageSourceRefresh(
                 hasAccounts: lastSuccess?.connection == connection && !(lastSuccess?.overview.accounts.isEmpty ?? true),
                 hasUsage: lastSuccess?.connection == connection && (lastSuccess?.overview.hasUsage ?? false),
+                hasFailures: lastSuccess?.connection == connection && (lastSuccess?.overview.hasFailures ?? false),
                 summary: nil,
                 failure: failure
             )
@@ -167,7 +169,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         guard result.status == 0 || result.status == 4 else {
             throw JackinProcessError.nonZeroExit(
                 status: result.status,
-                stderr: String(decoding: result.stderr, as: UTF8.self)
+                stderr: LogRedaction.redactLogMessage(String(decoding: result.stderr, as: UTF8.self))
             )
         }
         let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
@@ -280,7 +282,11 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         case .success(let mapped):
             lastSuccess = (connection, mapped)
         case .failure(let failure):
-            AppLog.error(.refresh, "jackin usage fetch failed: \(failure.message)")
+            AppLog.error(
+                .refresh,
+                "jackin usage fetch failed: \(LogRedaction.boundedSummary(failure.message))",
+                privacy: .private
+            )
         }
         cachedConnection = connection
         cachedAt = now()
@@ -308,9 +314,12 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         let snapshots = existing.snapshotsByCardID.merging(scoped.snapshotsByCardID) { _, new in new }
         let health = existing.healthByCardID.merging(scoped.healthByCardID) { _, new in new }
         let providerNames = existing.providerNames.merging(scoped.providerNames) { _, new in new }
+        let hasUsage = snapshots.values.contains { if case .success = $0 { return true }; return false }
+        let hasFailures = health.values.contains { if case .failed = $0.outcome { return true }; return false }
         return JackinMappedOverview(
             generatedAt: scoped.generatedAt,
-            hasUsage: existing.hasUsage || scoped.hasUsage,
+            hasUsage: hasUsage,
+            hasFailures: hasFailures,
             accounts: accounts,
             descriptorsByCardID: descriptors,
             snapshotsByCardID: snapshots,
@@ -357,12 +366,10 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                     return .failure(error)
                 }
             }
-            let msg = stderr.isEmpty ? String(localized: "jackin exited with code \(result.status).") : stderr
-            return .failure(JackinConnectionFailure(message: msg))
+            return .failure(sanitizedStderrFailure(status: result.status, stderr: stderr))
         }
         if result.stdout.isEmpty, result.status != 0 {
-            let msg = stderr.isEmpty ? String(localized: "jackin exited with code \(result.status).") : stderr
-            return .failure(JackinConnectionFailure(message: msg))
+            return .failure(sanitizedStderrFailure(status: result.status, stderr: stderr))
         }
         do {
             let probe = try JSONDecoder().decode(WireSchemaProbe.self, from: result.stdout)
@@ -372,11 +379,18 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         } catch let failure as JackinConnectionFailure {
             return .failure(failure)
         } catch {
-            if result.status == 1, !stderr.isEmpty {
-                return .failure(JackinConnectionFailure(message: stderr))
+            let summary = LogRedaction.boundedSummary(stderr)
+            if result.status == 1, !summary.isEmpty {
+                return .failure(JackinConnectionFailure(message: summary))
             }
-            return .failure(JackinConnectionFailure(message: error.localizedDescription))
+            return .failure(JackinConnectionFailure(message: LogRedaction.boundedSummary(error.localizedDescription)))
         }
+    }
+
+    private static func sanitizedStderrFailure(status: Int32, stderr: String) -> JackinConnectionFailure {
+        let summary = LogRedaction.boundedSummary(stderr)
+        let message = summary.isEmpty ? String(localized: "jackin exited with code \(status).") : summary
+        return JackinConnectionFailure(message: message)
     }
 
     private static func validateSchema(_ found: UInt32) throws(JackinConnectionFailure) {
