@@ -132,19 +132,7 @@ pub(super) async fn read(
         if !resets_read && let Some(resets) = previous.get("resets") {
             out["resets"] = resets.clone();
         }
-        let pack = match http.get(BOOSTER, Auth::Bearer(key), &[]).await {
-            Ok(body) => Some(booster(&body)),
-            Err(_) => None,
-        };
-        match pack {
-            Some(Ok(Some(pack))) => out["resources"]["boosterPack"] = pack,
-            Some(Ok(None)) => {
-                if let Some(resources) = out["resources"].as_object_mut() {
-                    resources.remove("boosterPack");
-                }
-            }
-            _ => {}
-        }
+        store_booster(&http.get(BOOSTER, Auth::Bearer(key), &[]).await, &mut out);
         if subscription.is_ok() && resets_read {
             out["secondaryReadAt"] = json!(now);
         } else if let Some(read_at) = previous.get("secondaryReadAt") {
@@ -162,6 +150,13 @@ pub(super) async fn read(
         mark_earliest(rows);
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":rows.len()});
+    }
+    if out["resources"]["boosterPack"]["resets_at"]
+        .as_i64()
+        .is_some_and(|at| at <= now)
+        && let Some(resources) = out["resources"].as_object_mut()
+    {
+        resources.remove("boosterPack");
     }
     Ok(out)
 }
@@ -204,6 +199,21 @@ pub(crate) fn inventory(v: &Value, now: i64) -> Result<Vec<Value>, ProviderError
     Ok(rows)
 }
 
+fn store_booster(read: &Result<Value, ProviderError>, out: &mut Value) {
+    let Some(pack) = read.as_ref().ok().map(booster) else {
+        return;
+    };
+    match pack {
+        Ok(Some(pack)) => out["resources"]["boosterPack"] = pack,
+        Ok(None) => {
+            if let Some(resources) = out["resources"].as_object_mut() {
+                resources.remove("boosterPack");
+            }
+        }
+        Err(_) => {}
+    }
+}
+
 fn naive_utc8(date: &str) -> Option<i64> {
     let format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     let expiry = PlainDateTime::parse(date, format).ok()?;
@@ -223,9 +233,10 @@ fn booster(body: &Value) -> Result<Option<Value>, ProviderError> {
     if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
         return Err(INVALID);
     }
-    let expiry = match data["nearestExpireTime"].as_str() {
-        Some(date) => Some(naive_utc8(date).ok_or(INVALID)?),
-        None => None,
+    let expiry = match data.get("nearestExpireTime") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(date)) => Some(naive_utc8(date).ok_or(INVALID)?),
+        Some(_) => return Err(INVALID),
     };
     Ok(Some(
         json!({"kind":"consumption","unit":"percent","limit":100,

@@ -201,3 +201,33 @@ async fn a_booster_answer_within_the_hour_keeps_the_cached_pack() -> Result<()> 
     assert_eq!(cached["resources"]["boosterPack"]["remaining"], 62.5);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_pack_whose_expiry_passed_is_dropped_even_when_the_reread_fails() -> Result<()> {
+    let server = served(Route::json(
+        200,
+        r#"{"success":true,"data":{"nearestExpireTime":"1970-01-01 09:00:00","remainingPercent":40,"unusedPackCount":1}}"#,
+    ))
+    .await?;
+    let key = Secret::new("booster".into());
+    let first = read_at(&server, &key, 1000, None).await?;
+    assert_eq!(first["resources"]["boosterPack"]["remaining"], 40.0);
+    server.replace(Provider::Zai, Method::Get, BOOSTER, Route::status(500));
+    let later = read_at(&server, &key, 1000 + 3601, Some(&first)).await?;
+    assert!(later["resources"].get("boosterPack").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_numeric_booster_expiry_is_rejected_without_failing_the_read() -> Result<()> {
+    let server = served(Route::json(
+        200,
+        r#"{"success":true,"data":{"nearestExpireTime":1797830400,"remainingPercent":40}}"#,
+    ))
+    .await?;
+    let key = Secret::new("booster".into());
+    let snapshot = read_at(&server, &key, 1000, None).await?;
+    assert!(snapshot["resources"].get("boosterPack").is_none());
+    assert!(server.mismatches().is_empty());
+    Ok(())
+}
