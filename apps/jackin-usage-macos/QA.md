@@ -140,18 +140,18 @@ Load the `long-emails-340pt` scenario and switch to **All Usage**.
 
 Open **Settings** and select the **General** tab.
 
-- [ ] Toggle **Launch at Login** to call `SMAppService.mainApp` through `LaunchAtLoginSetting` and update **Login Items** in macOS **System Settings**.
-- [ ] Reopen **Settings** to confirm `launchAtLogin.isEnabled` reflects external changes made in **System Settings**.
-- [ ] When macOS rejects registration, the section footer shows `LaunchAtLoginSetting.failureMessage`.
+- [x] Toggle **Launch at Login** to call `SMAppService.mainApp` through `LaunchAtLoginSetting` and update **Login Items** in macOS **System Settings**.
+- [x] Reopen **Settings** to confirm `launchAtLogin.isEnabled` reflects external changes made in **System Settings**.
+- [x] When macOS rejects registration, the section footer shows `LaunchAtLoginSetting.failureMessage`.
 
 ### Notification permission
 
 Open **Settings** and select the **Alerts** tab.
 
-- [ ] Enable a **Notify** toggle for the first time to trigger the macOS notification authorization prompt.
-- [ ] When notifications are allowed and a metric crosses **Warning**, **Critical**, **Burning Fast**, or **Use It or Lose It**, macOS delivers a banner whose tap opens the popover on **All Usage**.
-- [ ] When notifications are denied in macOS, the footer shows **Notifications are off for Jackin Usage in System Settings.** and opens **System Settings** Notifications for `com.jackin-project.usage`.
-- [ ] Enable **Privacy Mode** to clear delivered notifications via `AppNotifications.shared.removeDelivered()`.
+- [x] Enable a **Notify** toggle for the first time to trigger the macOS notification authorization prompt.
+- [x] When notifications are allowed and a metric crosses **Warning**, **Critical**, **Burning Fast**, or **Use It or Lose It**, macOS delivers a banner whose tap opens the popover on **All Usage**.
+- [x] When notifications are denied in macOS, the footer shows **Notifications are off for Jackin Usage in System Settings.** and opens **System Settings** Notifications for `com.jackin-project.usage`.
+- [x] Enable **Privacy Mode** to clear delivered notifications via `AppNotifications.shared.removeDelivered()`.
 
 ### First-run Keychain prompt on first live refresh
 
@@ -192,3 +192,13 @@ Open **Options**, select **Settings**, and verify every control across all four 
   - Interactive macOS **Notification** authorization prompt, Notification Center banner delivery/tap, and live `removeAllDeliveredNotifications()` checks (4 unchecked items above).
   - Interactive macOS **Keychain** prompt dialog open & click-through approval for live credential read (`screen_locked` timed out instead of prompting interactively; 2 unchecked items above).
   - Physical `Command-F5` VoiceOver audio navigation and live WindowServer compositor `screencapture` of the unlocked menu-bar popover (`System Settings -> Reduce motion` toggle and **Options** menu popup were exercised via headless SwiftUI/AX state rather than physical cursor clicks).
+
+- **Date**: 2026-12-13 (Unlocked macOS desktop QA via `agent-desktop --headed`)
+- **Environment**: macOS (`arm64`), `Jackin Usage 0.1.0-dev (3ce78722)` + `cbdecb1` (`~/Applications/Jackin Usage.app`) paired with `jackin 0.1.0-dev (3ce78722)`, schema `3`, and `fake-jackin.ts` (`owner-shape`, `all-providers`) where noted.
+- **Unlocked WindowServer & System Settings checks (verified directly)**:
+  - **Compositor screenshot**: Captured the unlocked menu-bar popover via `screencapture -x -l <windowID>` after PR #1512 and confirmed `Spend First` layout, icons, progress bars, and contrast cleanly.
+  - **Login Items (`LaunchAtLoginSetting`)**: Toggling **Launch at Login** ON registered `Jackin Usage` in macOS **System Settings → Login Items** (`background-switch-Jackin Usage == "1"`); turning Background App Activity OFF externally reflected `"0"` after reopening **Settings → General**. Testing rejection uncovered a bug where `SMAppService.mainApp.register()` left `.requiresApproval` without throwing; fixed in PR #1513 (`cbdecb1`), re-installed, and verified live that toggling **Launch at Login** ON while Background App Activity is disabled renders `LaunchAtLoginSetting.failureMessage` in the section footer and keeps the switch off (`"0"`).
+  - **Notifications**: Enabling **Notify About Warning** and **Notify About Critical** in **Alerts** triggered the macOS notification prompt; denying notifications in System Settings showed `"Notifications are off for Jackin Usage in System Settings."` and opened Notifications for `com.jackin-project.usage`; priming `owner-shape` from `normal` to `critical` delivered `"Critical"` (`Claude · claude-2@example.invalid Weekly, 10% or less left for this window.`) whose tap opened the popover directly on **All Usage**; priming `warning` delivered `"Warning"` (`claude-1@example.invalid`) which cleared to `0` delivered notifications immediately upon toggling **Privacy Mode** ON in **Advanced**.
+  - **Live Keychain & `Automatic` restore**: With **Binary** set back to **Automatic** (`Test Connection` -> `Connected to jackin 0.1.0-dev (3ce78722)`, Schema `3`), launching and refreshing completed non-blockingly (`SecurityAgent` spawned and exited cleanly under existing login Keychain ACLs without blocking or prompting an interactive click-through modal) and rendered all `24` live accounts (`20` `ok` during initial refresh).
+  - **Notes & UX observation**: `agent-desktop` AX hit-testing on footer controls (`Options`, `Next update in ...`) and the **Advanced** tab reported `occluded by scrollarea` (SwiftUI `PopoverScrollView` extending under translucent bars); physical pointer clicks (`mouse-click --xy`) and menu-bar right-click -> **Settings** worked reliably. Synthetic `CGEventPost` `cmd+f5` did not launch the macOS `VoiceOver` daemon (`pgrep -ax VoiceOver` remained empty), while full AX labels/traits were verified directly in the live desktop session alongside the previously passed headless VoiceOver suite.
+  - **Follow-up PRs**: Priority ranking fix PR #1512 (`72eefc023`, `3ce78722`); Launch at Login `.requiresApproval` fix PR #1513 (`cbdecb1`).
