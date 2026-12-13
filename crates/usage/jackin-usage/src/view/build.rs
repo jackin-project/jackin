@@ -53,6 +53,7 @@ const TABLE: &[(&str, &str, Role)] = &[
     ("extraUsage", "Extra usage", Role::Addon),
     ("webSearches", "Web searches", Role::Addon),
     ("booster", "Booster", Role::Addon),
+    ("boosterPack", "Booster pack", Role::Addon),
     ("keyLimit", "Key limit", Role::Addon),
     ("budget", "Budget", Role::Addon),
     ("payAsYouGo", "Extra usage cap", Role::Addon),

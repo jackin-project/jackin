@@ -2046,6 +2046,12 @@ async fn codex_and_zai_honor_scheduled_and_manual_cache_ttls() -> Result<()> {
         "/api/biz/customer-package-reset/list?targetType=PERSONAL",
         ok(json!({"success":true,"data":{}})),
     );
+    server.serve(
+        p_zai,
+        Method::Get,
+        "/api/biz/boosterPack/usage/remaining",
+        ok(json!({"success":true,"data":{}})),
+    );
     let zai = jackin_usage::connected::KeyConnection::Zai;
     let secret = Secret::new("fixture-access".to_owned());
     let zai_first = zai

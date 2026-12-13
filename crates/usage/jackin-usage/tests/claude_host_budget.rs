@@ -272,6 +272,12 @@ async fn single_flight_coalescing_honors_manual_30s_and_scheduled_300s_cooldowns
         "/api/biz/customer-package-reset/list?targetType=PERSONAL",
         Route::json(200, r#"{"data":{}}"#),
     );
+    server.serve(
+        Provider::Zai,
+        Method::Get,
+        "/api/biz/boosterPack/usage/remaining",
+        Route::json(200, r#"{"success":true,"data":{}}"#),
+    );
     let raw_key = jackin_core::Secret::new("zai-key".into());
     let key = KeyConnection::Zai.encode(&raw_key)?;
     let id = db.add(

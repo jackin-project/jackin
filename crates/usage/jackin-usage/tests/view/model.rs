@@ -1985,3 +1985,38 @@ fn quota_compacts_individual_org_using_email_and_conceal_names() -> Result<()> {
     assert_eq!(find(&concealed, bob_id)?.plan.as_deref(), Some("Prepaid"));
     Ok(())
 }
+
+#[test]
+fn a_zai_booster_pack_resource_is_labelled_booster_pack() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4001);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Zai,
+                    email: None,
+                    email_source: None,
+                    label: String::new(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(
+                    json!({"resources":{"boosterPack":{"kind":"consumption","unit":"percent","limit":100,"used":37.5,"remaining":62.5,"resets_at":NOW.0 + 3600,"unused_packs":2}}}),
+                ),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    let names: Vec<&str> = account.meters().map(|meter| meter.name.as_str()).collect();
+    assert!(names.contains(&"Booster pack"), "{names:?}");
+    Ok(())
+}
