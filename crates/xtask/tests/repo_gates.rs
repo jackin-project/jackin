@@ -1883,6 +1883,40 @@ mod layers {
     }
 
     #[test]
+    fn aliased_uses_and_extern_crates_outside_the_owner_are_reported() -> TestResult {
+        let gateway_alias = "use openshell_sdk as sdk;\n";
+        let gateway_extern = "extern crate openshell_sdk;\n";
+        let reqwest_alias = "use reqwest as r;\n";
+        let reqwest_extern = "extern crate reqwest;\n";
+        let violations = run(
+            &d14(),
+            &[
+                ("crates/jackin-session/src/a.rs", gateway_alias),
+                ("crates/jackin-image/src/b.rs", gateway_extern),
+                ("crates/jackin-core/src/c.rs", reqwest_alias),
+                ("crates/jackin-tui/src/d.rs", reqwest_extern),
+            ],
+        )?;
+        let expected = vec![
+            at(CiStep::Layers, "crates/jackin-core/src/c.rs", 1),
+            at(CiStep::Layers, "crates/jackin-image/src/b.rs", 1),
+            at(CiStep::Layers, "crates/jackin-session/src/a.rs", 1),
+            at(CiStep::Layers, "crates/jackin-tui/src/d.rs", 1),
+        ];
+        assert_eq!(summary(&violations), expected);
+        assert_messages(
+            &violations,
+            &[
+                &["jackin-core", "reqwest"],
+                &["jackin-image", "openshell"],
+                &["jackin-session", "openshell"],
+                &["jackin-tui", "reqwest"],
+            ],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn member_without_a_row_is_reported() -> TestResult {
         let mut specs = d14();
         specs.push(("jackin-newcrate", vec![Dep::Normal("serde")]));
@@ -2111,6 +2145,52 @@ mod containers {
             (1..=5)
                 .map(|line| at(CiStep::Containers, "crates/jackin-session/src/gw.rs", line))
                 .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn braced_program_self_aliases_shell_scripts_and_podman_remote_are_reported() -> TestResult {
+        let braced = text(&[
+            "use jackin_core::Program::{self as P};",
+            "fn f(sub: Sub) { let d = P::Docker(sub); }",
+        ]);
+        let shell = text(&[
+            "fn g() {",
+            "    let a = Command::new(\"sh\").args([\"-c\", \"docker run --rm alpine\"]);",
+            "    let ok = Command::new(\"sh\").args([\"-c\", \"echo hi\"]);",
+            "}",
+        ]);
+        let remote = text(&[
+            "fn h() {",
+            "    let r = Command::new(\"podman-remote\");",
+            "}",
+        ]);
+        let allowed = text(&[
+            "use jackin_core::Program::{self as P};",
+            "fn a(sub: Sub) -> Program { P::Docker(sub) }",
+        ]);
+        let violations = run(&[
+            ("crates/jackin-session/src/a.rs", &braced),
+            ("crates/jackin-session/src/b.rs", &shell),
+            ("crates/jackin-session/src/c.rs", &remote),
+            ("crates/jackin-image/src/d.rs", &allowed),
+        ])?;
+        assert_eq!(
+            summary(&violations),
+            [
+                at(CiStep::Containers, "crates/jackin-session/src/a.rs", 1),
+                at(CiStep::Containers, "crates/jackin-session/src/b.rs", 2),
+                at(CiStep::Containers, "crates/jackin-session/src/c.rs", 2),
+            ]
+        );
+        assert_messages(
+            &violations,
+            &[
+                &["Program as", "Program::Docker"],
+                &["shell", "-c"],
+                &["podman-remote"],
+            ],
         );
         Ok(())
     }

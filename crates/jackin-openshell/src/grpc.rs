@@ -28,7 +28,7 @@ use crate::policy::ProviderProfile;
 use crate::terminal::{TerminalRequest, TerminalSession};
 
 mod connect;
-mod main_pty;
+pub(crate) mod main_pty;
 mod program;
 mod provider;
 mod sandbox;

@@ -107,26 +107,37 @@ async fn no_output_channel_carries_a_secret() {
 }
 
 #[test]
-fn short_strings_are_not_needles() {
-    let short = "eyJhbGciOiJSUzI";
-    let long = "eyJhbGciOiJSUzI1";
-    assert_eq!(short.len(), 15);
-    assert_eq!(long.len(), 16);
-    let redactor = Redactor::new([short, long, "Bearer"]);
-    assert_eq!(redactor.scrub("a Bearer b"), "a Bearer b");
-    assert_eq!(
-        redactor.scrub(&format!("x {short} y")),
-        format!("x {short} y")
-    );
-    assert!(!redactor.scrub(&format!("x {long} y")).contains(long));
+fn short_secrets_are_scrubbed_and_scanned() {
+    let short = "short-secret";
+    let fifteen = "eyJhbGciOiJSUzI";
+    assert_eq!(short.len(), 12);
+    assert_eq!(fifteen.len(), 15);
+    let redactor = Redactor::new([short, fifteen, "Bearer"]);
+    assert_eq!(redactor.scrub("a Bearer b"), "a <redacted> b");
+    assert!(!redactor.scrub(&format!("x {short} y")).contains(short));
+    assert!(!redactor.scrub(&format!("x {fifteen} y")).contains(fifteen));
+    let leak = format!("debug {short}\n");
+    assert_eq!(redactor.scan(leak.as_bytes()), Some(6));
+    assert_eq!(redactor.scan(fifteen.as_bytes()), Some(0));
+    assert_eq!(redactor.scan(b"clean bytes only"), None);
+}
+
+#[test]
+fn tiny_strings_and_short_segments_are_not_needles() {
+    let redactor = Redactor::new(["a", "ab", "abc", "a.b.c", ""]);
+    assert_eq!(redactor.scrub("a ab abc a.b.c"), "a ab abc <redacted>");
+    assert_eq!(redactor.scan(b"a ab abc"), None);
+    assert_eq!(redactor.scan(b"a.b.c"), Some(0));
+    let header = "eyJhbGciOiJSUzI";
     let jwt =
-        Redactor::new([format!("{short}.AAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB").as_str()]);
+        Redactor::new([format!("{header}.AAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB").as_str()]);
     assert_eq!(
-        jwt.scrub(short),
-        short,
-        "the short header part alone survives"
+        jwt.scrub(header),
+        header,
+        "the 15-byte header segment alone survives"
     );
     assert!(!jwt.scrub("AAAAAAAAAAAAAAAAAAAA").contains("AAAA"));
+    assert!(!jwt.scrub("BBBBBBBBBBBBBBBBBBBB").contains("BBBB"));
 }
 
 fn codex_home(dir: &Path, text: &str) {

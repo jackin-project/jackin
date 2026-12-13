@@ -395,13 +395,14 @@ impl Terminal {
 }
 
 fn gateway_down(error: &GatewayError) -> bool {
-    matches!(
-        error,
+    match error {
         GatewayError::Unreachable { .. }
-            | GatewayError::SandboxUnreachable { .. }
-            | GatewayError::Tls { .. }
-            | GatewayError::Unauthenticated
-    )
+        | GatewayError::SandboxUnreachable { .. }
+        | GatewayError::Tls { .. }
+        | GatewayError::Unauthenticated => true,
+        GatewayError::CleanupUnconfirmed { cause } => gateway_down(cause),
+        _ => false,
+    }
 }
 
 fn fault(error: &dyn std::error::Error, gateway: Option<&GatewayError>) -> LinkFault {

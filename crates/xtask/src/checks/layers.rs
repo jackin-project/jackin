@@ -341,13 +341,8 @@ fn import_violations(repo: &Repo, member: &Member, allowed: &[&str]) -> Vec<Viol
     violations
 }
 
-fn gateway_import(tokens: &[Token], index: usize) -> Option<(&'static str, String)> {
+fn crate_reference(tokens: &[Token], index: usize) -> Option<&str> {
     let ident = tokens[index].ident()?;
-    let family = GATEWAY_FAMILIES.iter().copied().find(|family| {
-        ident
-            .strip_prefix(family)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
-    })?;
     let followed_by_path = tokens.get(index + 1).is_some_and(|t| t.is_punct(':'))
         && tokens.get(index + 2).is_some_and(|t| t.is_punct(':'));
     let nested = index >= 3
@@ -356,7 +351,29 @@ fn gateway_import(tokens: &[Token], index: usize) -> Option<(&'static str, Strin
         && tokens[index - 3]
             .ident()
             .is_some_and(|previous| previous != "use");
-    (followed_by_path && !nested).then(|| (family, ident.replace('_', "-")))
+    let extern_crate = index >= 2
+        && tokens[index - 1].ident() == Some("crate")
+        && tokens[index - 2].ident() == Some("extern");
+    let mut start = index;
+    while start >= 2 && tokens[start - 1].is_punct(':') && tokens[start - 2].is_punct(':') {
+        start -= 2;
+    }
+    let direct_use = start >= 1
+        && tokens[start - 1].is_ident("use")
+        && tokens
+            .get(index + 1)
+            .is_some_and(|t| t.is_ident("as") || t.is_punct(';'));
+    (extern_crate || direct_use || (followed_by_path && !nested)).then_some(ident)
+}
+
+fn gateway_import(tokens: &[Token], index: usize) -> Option<(&'static str, String)> {
+    let ident = crate_reference(tokens, index)?;
+    let family = GATEWAY_FAMILIES.iter().copied().find(|family| {
+        ident
+            .strip_prefix(family)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    })?;
+    Some((family, ident.replace('_', "-")))
 }
 
 fn http_client_violations(repo: &Repo, member: &Member) -> Vec<Violation> {
@@ -388,21 +405,7 @@ fn http_client_violations(repo: &Repo, member: &Member) -> Vec<Violation> {
 }
 
 fn names_http_client(tokens: &[Token], index: usize) -> bool {
-    if tokens[index].ident() != Some(HTTP_CLIENT_CRATE) {
-        return false;
-    }
-    let followed_by_path = tokens.get(index + 1).is_some_and(|t| t.is_punct(':'))
-        && tokens.get(index + 2).is_some_and(|t| t.is_punct(':'));
-    let nested = index >= 3
-        && tokens[index - 1].is_punct(':')
-        && tokens[index - 2].is_punct(':')
-        && tokens[index - 3]
-            .ident()
-            .is_some_and(|previous| previous != "use");
-    let extern_crate = index >= 2
-        && tokens[index - 1].ident() == Some("crate")
-        && tokens[index - 2].ident() == Some("extern");
-    (followed_by_path && !nested) || extern_crate
+    crate_reference(tokens, index) == Some(HTTP_CLIENT_CRATE)
 }
 
 fn expose_violations(repo: &Repo) -> Vec<Violation> {

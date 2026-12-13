@@ -335,6 +335,11 @@ async fn zai_token_limit_and_search_allowance_are_distinct() -> TestResult {
                 "/api/biz/customer-package-reset/list?targetType=PERSONAL",
                 json!({"data": {}}),
             ),
+            (
+                Method::Get,
+                "/api/biz/boosterPack/usage/remaining",
+                json!({"success": true, "data": {}}),
+            ),
         ],
         Expected {
             account: &["GLM Pro", "Web searches", "3 of 100 searches used"],
