@@ -3,7 +3,8 @@
 
 mod board;
 
-use futures::{StreamExt, stream};
+use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -11,12 +12,13 @@ use jackin_console::backend::Ticket;
 use jackin_console::usage_connections::{UsageAction, UsageConnections, UsageEntry, UsageUpdate};
 use jackin_console::world::Msg;
 use jackin_core::Secret;
-use jackin_usage::accounts::{ConnectedAccount, ConnectionError};
+use jackin_usage::accounts::{ConnectedAccount, ConnectionError, UsageProvider};
 use jackin_usage::local::LocalInventory;
-use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
+use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
 use jackin_usage::presentation as display;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
@@ -529,12 +531,87 @@ async fn refresh_accounts(
     let _outcomes = service
         .refresh_browser_accounts(&browser_accounts, trigger, cancel)
         .await;
-    stream::iter(accounts)
-        .for_each_concurrent(4, |account| async move {
-            let _settled = service.refresh_if_due(&account, manual, cancel).await;
-        })
-        .await;
+    poll_provider_accounts(service, accounts, manual, cancel).await;
     Ok(())
+}
+
+async fn poll_provider_accounts(
+    service: &OwnedLogin,
+    accounts: Vec<ConnectedAccount>,
+    manual: bool,
+    cancel: &CancellationToken,
+) {
+    let (mut claude, mut non_claude): (VecDeque<_>, VecDeque<_>) = accounts
+        .into_iter()
+        .partition(|account| account.provider == UsageProvider::Claude);
+    let mut tasks: JoinSet<(UsageProvider, bool)> = JoinSet::new();
+    let mut claude_in_flight = false;
+    let mut claude_step = 0_usize;
+    let mut claude_cooldown: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
+
+    loop {
+        if !claude.is_empty()
+            && !claude_in_flight
+            && claude_cooldown.is_none()
+            && service.claude_host_hold().ok().flatten().is_some()
+        {
+            claude.clear();
+        }
+        while tasks.len() < 4 {
+            let spawn_claude = !claude_in_flight && claude_cooldown.is_none() && !claude.is_empty();
+            let account = if spawn_claude {
+                claude_in_flight = true;
+                claude.pop_front()
+            } else {
+                non_claude.pop_front()
+            };
+            let Some(account) = account else {
+                break;
+            };
+            let provider = account.provider;
+            let service = service.clone();
+            let cancel = cancel.clone();
+            tasks.spawn(async move {
+                let outcome = service.refresh_outcome(&account, manual, &cancel).await;
+                let attempted = !matches!(outcome, Ok(Some(_)) | Err(LoginError::Wait(_)));
+                (provider, attempted)
+            });
+        }
+        if tasks.is_empty() && claude_cooldown.is_none() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                tasks.abort_all();
+                break;
+            }
+            next = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Ok((UsageProvider::Claude, attempted))) = next {
+                    claude_in_flight = false;
+                    if attempted && !claude.is_empty() {
+                        if service.claude_host_hold().ok().flatten().is_some() {
+                            claude.clear();
+                        } else {
+                            let delay = jackin_usage::claude_inter_account_delay(
+                                service.now().0,
+                                claude_step,
+                            );
+                            claude_step += 1;
+                            claude_cooldown = Some(Box::pin(service.sleep(delay)));
+                        }
+                    }
+                }
+            }
+            () = async {
+                if let Some(fut) = claude_cooldown.as_mut() {
+                    fut.await;
+                }
+            }, if claude_cooldown.is_some() => {
+                claude_cooldown = None;
+            }
+        }
+    }
 }
 
 pub async fn reload_usage_board(

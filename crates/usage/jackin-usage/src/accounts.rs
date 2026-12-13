@@ -5,6 +5,7 @@ mod antigravity;
 pub(crate) use antigravity::EnrollmentTarget;
 mod claims;
 pub(crate) mod claude_budget;
+pub use claude_budget::claude_inter_account_delay;
 pub mod hubs;
 mod preferences;
 pub(crate) mod private;
@@ -380,6 +381,28 @@ impl AccountRegistry {
         private::file(&self.directory.join(format!("renew-{id}.lock")))
     }
 
+    pub fn hub_sync_due(&self, now: i64) -> Result<bool, ConnectionError> {
+        let mut file = private::file(&self.directory.join("hub-sync.stamp"))?;
+        file.lock()?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text)?;
+        let due = match text.trim().parse::<i64>() {
+            Ok(last) => now >= last.saturating_add(3600),
+            Err(_) => true,
+        };
+        Ok(due)
+    }
+
+    pub fn mark_hub_synced(&self, now: i64) -> Result<(), ConnectionError> {
+        let mut file = private::file(&self.directory.join("hub-sync.stamp"))?;
+        file.lock()?;
+        file.set_len(0)?;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0))?;
+        std::io::Write::write_all(&mut file, now.to_string().as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    }
+
     pub fn add(
         &mut self,
         write: &CriticalWrite,
@@ -478,6 +501,7 @@ impl AccountRegistry {
                     at,
                     kind,
                     retry_after,
+                    false,
                     &message,
                 )?,
             }
@@ -654,6 +678,7 @@ impl AccountRegistry {
                 grant.now,
                 grant.kind,
                 grant.retry_after,
+                false,
                 grant.message,
             )?;
             Ok(())

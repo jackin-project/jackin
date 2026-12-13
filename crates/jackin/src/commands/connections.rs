@@ -12,7 +12,7 @@ pub(super) use overview::overview;
 pub(super) use providers::show as providers;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io::{IsTerminal, Stdin};
 use std::path::PathBuf;
@@ -453,7 +453,11 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         UsageCommand::App(args) => super::usage_app::run(app, args).await,
         UsageCommand::BrowserBridge(args) => browser_bridge(app, args).await,
         UsageCommand::Capture { account } => capture(app, account).await,
-        UsageCommand::Refresh { filter, json } => refresh(app, filter, json).await,
+        UsageCommand::Refresh {
+            filter,
+            json,
+            scheduled,
+        } => refresh(app, filter, json, scheduled).await,
         UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
         UsageCommand::Plan { filter, json } => overview::plan(app, &filter, json),
         UsageCommand::Details { filter, json } => details::show(app, &filter, json).await,
@@ -595,14 +599,20 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     app.io.line(CAPTURED)
 }
 
-async fn refresh(app: &mut App, filter: UsageFilter, json: bool) -> Result<(), CommandError> {
+async fn refresh(
+    app: &mut App,
+    filter: UsageFilter,
+    json: bool,
+    scheduled: bool,
+) -> Result<(), CommandError> {
     let provider = filter
         .provider
         .as_deref()
         .map(providers::connector)
         .transpose()?;
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
-    let (outcome, streamed) = refresh_selected(app, &db, &filter, provider, json).await?;
+    let (outcome, streamed) =
+        refresh_selected(app, &db, &filter, provider, json, scheduled).await?;
     if json {
         return overview::emit(app, Some(&db), &filter, provider, Some(&outcome));
     }
@@ -683,7 +693,15 @@ async fn refresh_selected(
     filter: &UsageFilter,
     provider: Option<UsageProvider>,
     json: bool,
+    scheduled: bool,
 ) -> Result<(RefreshOutcome, bool), CommandError> {
+    let manual = !scheduled;
+    let trigger = if scheduled {
+        RefreshTrigger::Scheduled
+    } else {
+        RefreshTrigger::Manual
+    };
+    let now = app.deps.host.clock.now().0;
     let owned = service(app)?;
     let use_live =
         !json && app.io.color() && app.terminal.as_ref().is_some_and(|t| t.live_progress());
@@ -701,6 +719,7 @@ async fn refresh_selected(
     } else {
         Vec::new()
     };
+    let should_sync_hubs = !hubs.is_empty() && (manual || db.hub_sync_due(now).map_err(failure)?);
     let mut run = RefreshRun {
         owned,
         db,
@@ -716,10 +735,13 @@ async fn refresh_selected(
         provider_width: 12,
         account_width: 0,
     };
-    if use_live && !hubs.is_empty() {
+    if use_live && should_sync_hubs {
         run.output = run.output.start()?;
     }
-    run.sync_hubs(&hubs).await?;
+    if should_sync_hubs {
+        run.sync_hubs(&hubs).await?;
+        db.mark_hub_synced(now).map_err(failure)?;
+    }
     let accounts = matching_accounts()?;
     let total = accounts.len();
     run.outcome.total = total;
@@ -743,8 +765,8 @@ async fn refresh_selected(
     let (browser, polled): (Vec<_>, Vec<_>) = accounts
         .into_iter()
         .partition(|account| account.acquisition == AcquisitionMode::BrowserCapture);
-    run.poll_accounts(polled).await?;
-    run.capture_accounts(&browser).await?;
+    run.poll_accounts(polled, manual).await?;
+    run.capture_accounts(&browser, trigger).await?;
     let streamed = if let Some(live) = run.output.live().filter(|_| total > 0) {
         live.settle()?;
         true
@@ -943,12 +965,55 @@ impl RefreshRun<'_> {
         Ok(())
     }
 
-    async fn poll_accounts(&mut self, accounts: Vec<ConnectedAccount>) -> Result<(), CommandError> {
-        let mut accounts = accounts.into_iter();
+    fn drain_held_claude(
+        &mut self,
+        claude: &mut VecDeque<ConnectedAccount>,
+        manual: bool,
+        retry_at: i64,
+    ) -> Result<(), CommandError> {
+        while let Some(account) = claude.pop_front() {
+            let outcome = if manual {
+                Err(LoginError::Wait(retry_at))
+            } else {
+                Ok(Some(SkipReason::RateLimitHold { retry_at }))
+            };
+            self.record_account(account.id, outcome, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
+    async fn poll_accounts(
+        &mut self,
+        accounts: Vec<ConnectedAccount>,
+        manual: bool,
+    ) -> Result<(), CommandError> {
+        let (mut claude, mut non_claude): (VecDeque<_>, VecDeque<_>) = accounts
+            .into_iter()
+            .partition(|account| account.provider == UsageProvider::Claude);
         let mut tasks = JoinSet::new();
+        let mut claude_in_flight = false;
+        let mut claude_step = 0_usize;
+        let mut claude_cooldown: Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>> =
+            None;
+
         loop {
+            if !claude.is_empty()
+                && !claude_in_flight
+                && claude_cooldown.is_none()
+                && let Some(retry_at) = self.owned.claude_host_hold().map_err(failure)?
+            {
+                self.drain_held_claude(&mut claude, manual, retry_at)?;
+            }
             while tasks.len() < 4 {
-                let Some(account) = accounts.next() else {
+                let spawn_claude =
+                    !claude_in_flight && claude_cooldown.is_none() && !claude.is_empty();
+                let account = if spawn_claude {
+                    claude_in_flight = true;
+                    claude.pop_front()
+                } else {
+                    non_claude.pop_front()
+                };
+                let Some(account) = account else {
                     break;
                 };
                 if let Some(live) = self.output.live() {
@@ -959,12 +1024,17 @@ impl RefreshRun<'_> {
                 }
                 let service = self.owned.clone();
                 let cancel = self.cancel.clone();
+                let provider = account.provider;
                 tasks.spawn(async move {
                     (
                         account.id,
-                        service.refresh_outcome(&account, true, &cancel).await,
+                        provider,
+                        service.refresh_outcome(&account, manual, &cancel).await,
                     )
                 });
+            }
+            if tasks.is_empty() && claude_cooldown.is_none() {
+                break;
             }
             if let Some(live) = self.output.live() {
                 live.redraw()?;
@@ -976,17 +1046,43 @@ impl RefreshRun<'_> {
                         tasks.abort_all();
                         return Err(self.output.interrupted());
                     }
-                    next = tasks.join_next() => break next,
+                    next = tasks.join_next(), if !tasks.is_empty() => break Some(next),
+                    () = async {
+                        if let Some(fut) = claude_cooldown.as_mut() {
+                            fut.await;
+                        }
+                    }, if claude_cooldown.is_some() => {
+                        claude_cooldown = None;
+                        break None;
+                    }
                     result = self.output.tick() => result?,
                 }
             };
-            let Some(result) = next else { break };
-            let (id, result) = result.map_err(|_| failure(LoginError::Worker))?;
+            let Some(Some(result)) = next else {
+                continue;
+            };
+            let (id, provider, result) = result.map_err(|_| failure(LoginError::Worker))?;
+            let attempted = !matches!(&result, Ok(Some(_)) | Err(LoginError::Wait(_)));
             let elapsed = self
                 .output
                 .live()
                 .map_or(Duration::ZERO, |live| live.worker_elapsed(id));
             self.record_account(id, result, elapsed)?;
+            if provider != UsageProvider::Claude {
+                continue;
+            }
+            claude_in_flight = false;
+            if !attempted || claude.is_empty() {
+                continue;
+            }
+            if let Some(retry_at) = self.owned.claude_host_hold().map_err(failure)? {
+                self.drain_held_claude(&mut claude, manual, retry_at)?;
+            } else {
+                let delay =
+                    jackin_usage::claude_inter_account_delay(self.clock.now().0, claude_step);
+                claude_step += 1;
+                claude_cooldown = Some(Box::pin(self.clock.sleep(delay)));
+            }
         }
         Ok(())
     }
@@ -994,11 +1090,22 @@ impl RefreshRun<'_> {
     async fn capture_accounts(
         &mut self,
         accounts: &[ConnectedAccount],
+        trigger: RefreshTrigger,
     ) -> Result<(), CommandError> {
         if self.cancel.is_cancelled() {
             return Err(self.output.interrupted());
         }
         if accounts.is_empty() {
+            return Ok(());
+        }
+        if trigger == RefreshTrigger::Scheduled {
+            let results = self
+                .owned
+                .refresh_browser_accounts(accounts, RefreshTrigger::Scheduled, self.cancel)
+                .await;
+            for (id, result) in results {
+                self.record_account(id, result, Duration::ZERO)?;
+            }
             return Ok(());
         }
         let before = browser_snapshot_state(self.db, &browser_ids(accounts)).map_err(failure)?;
