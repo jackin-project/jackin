@@ -122,7 +122,7 @@ enum LogRedaction {
         )
         let withoutNormalized = masking(paths, in: masking(accounts, in: withoutEmails, with: redacted), with: "[PATH]")
         var current = withoutNormalized
-        for pass in 0..<3 {
+        for pass in 0..<64 {
             let afterHighEntropy = ScrubbedText.masking(
                 current,
                 highEntropyNeighborRanges(in: current),
@@ -131,21 +131,20 @@ enum LogRedaction {
             if pass == 0, afterHighEntropy == withoutCredentials {
                 return afterHighEntropy
             }
+            if pass > 0, afterHighEntropy == current {
+                return current
+            }
             let afterCredentials = ScrubbedText.masking(
                 afterHighEntropy,
                 credentialRanges(in: afterHighEntropy),
                 with: redacted
             )
-            if afterCredentials == afterHighEntropy || afterCredentials == current {
-                return afterCredentials
+            if afterCredentials == current {
+                return current
             }
             current = afterCredentials
         }
-        return ScrubbedText.masking(
-            current,
-            highEntropyNeighborRanges(in: current),
-            with: redacted
-        )
+        return current
     }
 
     private static func isEmailLocal(_ scalar: Unicode.Scalar) -> Bool {
@@ -598,6 +597,14 @@ enum LogRedaction {
            isWordContraction(in: scalars, at: index, minBefore: 0, limit: limit) {
             return index + 1
         }
+        if scalars[index] == "'",
+           index + 1 < limit,
+           ScrubbedText.isWord(scalars[index + 1]),
+           !closesOpenQuote("'", depth: 0, in: openQuotes),
+           ((afterMaskedSpan && index > 0 && ScrubbedText.isWord(scalars[index - 1]))
+               || endsWithPlaceholder(in: scalars, before: index)) {
+            return index + 1
+        }
         applyQuoteEvent(quote: scalars[index], depth: 0, openQuotes: &openQuotes)
         return index + 1
     }
@@ -1022,7 +1029,12 @@ enum LogRedaction {
            pos == range.lowerBound + redactedLength,
            scalars[pos] == ".",
            pos + 1 < range.upperBound {
-            let tail = (pos + 1)..<range.upperBound
+            let hasTerminalEllipsis = range.upperBound == scalars.count && scalars[range.upperBound - 1] == ellipsisScalar
+            let tailEnd = hasTerminalEllipsis ? range.upperBound - 1 : range.upperBound
+            let tail = (pos + 1)..<tailEnd
+            if !hasTerminalEllipsis, tail.isEmpty {
+                return false
+            }
             return tail.count <= 16 && scalars[tail].allSatisfy {
                 ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z")
             }
@@ -1030,16 +1042,25 @@ enum LogRedaction {
         return false
     }
 
+    private static func matchesPlaceholder(_ token: [Unicode.Scalar], in scalars: [Unicode.Scalar], at index: Int) -> Bool {
+        let end = index + token.count
+        guard end <= scalars.count else { return false }
+        for offset in 0..<token.count where scalars[index + offset] != token[offset] {
+            return false
+        }
+        return true
+    }
+
+    private static func endsWithPlaceholder(in scalars: [Unicode.Scalar], before index: Int) -> Bool {
+        placeholderTokens.contains { token in
+            let start = index - token.count
+            return start >= 0 && matchesPlaceholder(token, in: scalars, at: start)
+        }
+    }
+
     private static func matchingPlaceholderLength(in scalars: [Unicode.Scalar], at index: Int) -> Int? {
-        for token in placeholderTokens {
-            let end = index + token.count
-            guard end <= scalars.count else { continue }
-            var matched = true
-            for offset in 0..<token.count where scalars[index + offset] != token[offset] {
-                matched = false
-                break
-            }
-            if matched { return token.count }
+        for token in placeholderTokens where matchesPlaceholder(token, in: scalars, at: index) {
+            return token.count
         }
         return nil
     }

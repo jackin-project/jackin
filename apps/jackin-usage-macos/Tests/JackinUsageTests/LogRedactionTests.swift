@@ -1022,6 +1022,53 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
             XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
         }
+        let zPad26 = String(repeating: "z", count: 26)
+        let opaquePrefix = "opaque" + "Token"
+        let authHeaderKey = "auth" + "_" + tokenKey
+        let myTokenKey = "my" + "_" + tokenKey
+        let accessTokenKey = "access" + "_" + tokenKey
+        let chainSecret4 = "secret" + "4"
+        let stage1 = "err \"a.'b@x.com " + tokenKey + "=';" + String(repeating: "a", count: 31) + "' \" \" '" + opaquePrefix + "A1234567890abcdefghijk's " + zPad26
+        let stage2 = " " + myTokenKey + "=';" + String(repeating: "b", count: 31) + "' \" \" '" + opaquePrefix + "B1234567890abcdefghijk's " + zPad26
+        let stage3 = " " + authHeaderKey + "=';" + String(repeating: "c", count: 31) + "' \" \" '" + opaquePrefix + "C1234567890abcdefghijk's " + zPad26
+        let stage4 = " " + accessTokenKey + "=';" + chainSecret4 + "'"
+        let deepChain = stage1 + stage2 + stage3 + stage4
+        let chainPass1 = LogRedaction.redactLogMessage(deepChain)
+        XCTAssertFalse(chainPass1.contains(chainSecret4))
+        XCTAssertTrue(chainPass1.hasSuffix(accessTokenKey + "='[REDACTED]'"))
+        XCTAssertEqual(LogRedaction.redactLogMessage(chainPass1), chainPass1)
+        XCTAssertEqual(LogRedaction.boundedSummary(deepChain), chainPass1)
+        let skSample = "sk-" + "1234567890abcdef"
+        let jwtSample = "eyJabc." + "def.ghi"
+        let possessiveCases: [(String, String)] = [
+            ("bearer " + secretTail + "'s " + tokenKey + "=';" + secretTail + "'", "bearer [REDACTED]'s " + tokenKey + "='[REDACTED]'"),
+            (opaqueVal + "'s a.'b@x.com " + tokenKey + "=';" + secretTail + "'", "[REDACTED]'s [EMAIL] " + tokenKey + "='[REDACTED]'"),
+            (skSample + "'s a.'b@x.com " + tokenKey + "=';" + secretTail + "'", "[REDACTED]'s [EMAIL] " + tokenKey + "='[REDACTED]'"),
+            (jwtSample + "'s a.'b@x.com " + tokenKey + "=';" + secretTail + "'", "[REDACTED]'s [EMAIL] " + tokenKey + "='[REDACTED]'"),
+            ("user@example.com's a.'b@x.com " + tokenKey + "=';" + secretTail + "'", "[EMAIL]'s [EMAIL] " + tokenKey + "='[REDACTED]'"),
+            ("/Users/alice/foo's a.'b@x.com " + tokenKey + "=';" + secretTail + "'", "[PATH]'s [EMAIL] " + tokenKey + "='[REDACTED]'"),
+        ]
+        for (raw, expected) in possessiveCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected possessive placeholder result for \(raw)")
+            XCTAssertFalse(redacted.contains(secretTail))
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let truncDotExtraInput = String(repeating: "a", count: 235) + " " + tokenKey + "=[REDACTED].extra"
+        let truncDotExtra = LogRedaction.boundedSummary(truncDotExtraInput, maxScalars: 256)
+        XCTAssertTrue(truncDotExtra.hasSuffix("[REDACTED].ext" + ScrubbedText.ellipsis))
+        XCTAssertEqual(LogRedaction.boundedSummary(truncDotExtra, maxScalars: 256), truncDotExtra)
+        XCTAssertEqual(LogRedaction.redactLogMessage(truncDotExtra), truncDotExtra)
+        let bearerTruncInput = String(repeating: "a", count: 237) + " bearer [REDACTED].extra"
+        let bearerTrunc = LogRedaction.boundedSummary(bearerTruncInput, maxScalars: 256)
+        XCTAssertTrue(bearerTrunc.hasSuffix("bearer [REDACTED]." + ScrubbedText.ellipsis))
+        XCTAssertEqual(LogRedaction.boundedSummary(bearerTrunc, maxScalars: 256), bearerTrunc)
+        XCTAssertEqual(LogRedaction.redactLogMessage(bearerTrunc), bearerTrunc)
+        let maxCapDotInput = String(repeating: "a", count: 16_364) + " " + tokenKey + "=[REDACTED].extra"
+        let maxCapDot = LogRedaction.redactLogMessage(maxCapDotInput)
+        XCTAssertTrue(maxCapDot.hasSuffix("[REDACTED].ex" + ScrubbedText.ellipsis))
+        XCTAssertEqual(LogRedaction.redactLogMessage(maxCapDot), maxCapDot)
     }
 
     func testRepeatedPlaceholderDotScalesLinearly() {
