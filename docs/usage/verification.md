@@ -27,7 +27,7 @@ These checks start with provider-format HTTP responses on a loopback test server
 | OpenCode | Organization plan and windows, including an observed zero |
 | OpenRouter | Period spend, activity and model details for management keys, restricted history and zero spend for standard keys |
 | Kimi | Five-hour quota and a fractional-cent booster balance with its monthly charge setting |
-| MiniMax | Model-specific windows and a fractional metered balance in the provider’s own units |
+| MiniMax | Model-specific windows and a fractional metered balance in the provider’s own units. The reset-card fixtures also record a full resets row for a device account. [MiniMax reset fixtures](../../crates/usage/jackin-usage/tests/minimax_resets.rs) |
 | MiMo | Regional plan, remaining credits, renewal setting, currency-specific cash and history when the separate bills request fails |
 
 The account view and dashboard show the same primary quantity. Usage amounts are always shown as the percentage used. The CLI overview groups accounts by provider, shows a bar with a relative and a local reset time, and marks stale values. Machine-readable snapshots retain the fields documented in the [CLI guide](cli.md).

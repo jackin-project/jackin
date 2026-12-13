@@ -265,6 +265,24 @@ async fn minimax_device_checks_pkce_and_uses_grant_product_and_renewal() -> Resu
         "/v1/token_plan/remains",
         usage.requires_header("authorization", "Bearer rotated"),
     );
+    let empty_cards = Route::json(
+        200,
+        r#"{"cards":[],"total":0,"base_resp":{"status_code":0}}"#,
+    );
+    s.serve(
+        p,
+        Method::Get,
+        "/backend/account/reset_card/list?page=1&size=20",
+        empty_cards
+            .clone()
+            .requires_header("authorization", "Bearer sk-api-oauth"),
+    );
+    s.serve(
+        p,
+        Method::Get,
+        "/backend/account/reset_card/list?page=1&size=20",
+        empty_cards.requires_header("authorization", "Bearer rotated"),
+    );
     let id = drive(&login, UsageProvider::MiniMax, None, true).await??;
     clock.advance(Duration::from_secs(30));
     let row = db.list()?.pop().ok_or("missing")?;

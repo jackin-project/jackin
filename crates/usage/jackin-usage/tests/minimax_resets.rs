@@ -1,0 +1,441 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jackin_core::{Provider, Secret};
+use jackin_testkit::{FakeClock, MemoryVault, Method, Route, UsageServer};
+use jackin_usage::accounts::{AccountRegistry, UsageProvider};
+use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, UsageAuth};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const NOW: i64 = 1_767_225_600;
+const PLAN_PATH: &str = "/v1/token_plan/remains";
+const CARDS_PATH: &str = "/backend/account/reset_card/list?page=1&size=20";
+const PLAN_BODY: &str = r#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_remaining_percent":50,"end_time":1767243600000}]}"#;
+const GRANTED: &str = r#"{"status":"success","access_token":"card-access","refresh_token":"renew","expired_in":1893456000000}"#;
+
+fn card(id: &str, expiry_ms: i64) -> String {
+    format!(
+        r#"{{"card_id":"{id}","source_type":"mcode_inner_privilege","expire_time":{expiry_ms},"out_biz_no":"biz-{id}"}}"#
+    )
+}
+
+fn card_list(cards: &[String], total: usize) -> String {
+    format!(
+        r#"{{"cards":[{}],"total":{total},"base_resp":{{"status_code":0}}}}"#,
+        cards.join(",")
+    )
+}
+
+fn listed(body: &str) -> Route {
+    Route::json(200, body).requires_header("authorization", "Bearer card-access")
+}
+
+fn device_code(bytes: &[u8]) -> Value {
+    let fields: HashMap<String, String> = url::form_urlencoded::parse(bytes).into_owned().collect();
+    if fields["scope"] != "openid profile coding_plan" || fields["client_id"] != "registered-client"
+    {
+        return json!({});
+    }
+    json!({"state":fields["state"],"user_code":"USER","verification_uri":"https://account.minimax.io/confirm","expired_in":1893456000000_i64,"interval":1})
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    server: UsageServer,
+    clock: Arc<FakeClock>,
+    db: AccountRegistry,
+    login: OwnedLogin,
+}
+
+async fn fixture() -> Result<Fixture> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage/accounts.db");
+    let vault = MemoryVault::shared();
+    let db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
+    let server = UsageServer::start().await?;
+    let clock = Arc::new(FakeClock::new());
+    let login = OwnedLogin::new(
+        path,
+        server.endpoints(),
+        Arc::<FakeClock>::clone(&clock),
+        vault,
+    );
+    Ok(Fixture {
+        _dir: dir,
+        server,
+        clock,
+        db,
+        login,
+    })
+}
+
+fn serve_device_flow(server: &UsageServer, cards: &str) {
+    let p = Provider::Minimax;
+    server.serve(
+        p,
+        Method::Post,
+        "/oauth2/device/code",
+        Route::status(200).responding_with(device_code),
+    );
+    server.serve(p, Method::Post, "/oauth2/token", Route::json(200, GRANTED));
+    server.serve(
+        p,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer card-access"),
+    );
+    server.serve(p, Method::Get, CARDS_PATH, listed(cards));
+}
+
+async fn drive_device(login: &OwnedLogin) -> Result<Uuid> {
+    let (tx, mut rx) = mpsc::channel(4);
+    let cancel = CancellationToken::new();
+    let prompts = async {
+        for answer in ["user@example.com", "registered-client"] {
+            let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await else {
+                return Err("expected a field prompt");
+            };
+            reply
+                .send(Secret::new(answer.into()))
+                .map_err(|_| "closed")?;
+        }
+        let Some(LoginPrompt::Device { code, .. }) = rx.recv().await else {
+            return Err("expected device code");
+        };
+        if code.expose() != "USER" {
+            return Err("wrong code");
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
+        Ok(())
+    };
+    let (result, ui) = tokio::join!(
+        login.connect_with_auth(
+            UsageProvider::MiniMax,
+            Some(UsageAuth::Device),
+            Some("global"),
+            None,
+            tx,
+            &cancel
+        ),
+        prompts
+    );
+    ui?;
+    Ok(result?)
+}
+
+async fn drive_key(login: &OwnedLogin) -> Result<Uuid> {
+    let (tx, mut rx) = mpsc::channel(4);
+    let cancel = CancellationToken::new();
+    let prompts = async {
+        let Some(LoginPrompt::Field { reply, .. }) = rx.recv().await else {
+            return Err("expected email prompt");
+        };
+        reply
+            .send(Secret::new("user@example.com".into()))
+            .map_err(|_| "closed")?;
+        let Some(LoginPrompt::Key { reply, .. }) = rx.recv().await else {
+            return Err("expected key prompt");
+        };
+        reply
+            .send(Secret::new("plan-key".into()))
+            .map_err(|_| "closed")?;
+        Ok(())
+    };
+    let (result, ui) = tokio::join!(
+        login.connect_with_auth(
+            UsageProvider::MiniMax,
+            None,
+            Some("global"),
+            None,
+            tx,
+            &cancel
+        ),
+        prompts
+    );
+    ui?;
+    Ok(result?)
+}
+
+fn snapshot(db: &AccountRegistry, id: Uuid) -> Result<Value> {
+    db.snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .and_then(|(_, _, payload)| payload)
+        .ok_or_else(|| "missing snapshot".into())
+}
+
+fn account_row(db: &AccountRegistry, id: Uuid) -> Result<jackin_usage::accounts::ConnectedAccount> {
+    db.list()?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| "missing account".into())
+}
+
+#[tokio::test]
+async fn a_device_account_records_one_unexpired_card_as_a_full_reset_row() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    let row = &snap["resets"][0];
+    assert_eq!(row["id"], "3176743");
+    assert_eq!(row["kind"], "full");
+    assert_eq!(row["region"], "global");
+    assert_eq!(row["remaining"], 1);
+    assert_eq!(row["usable"], true);
+    assert_eq!(row["expiresAt"], NOW + 86_400);
+    assert_eq!(row["sourceType"], "mcode_inner_privilege");
+    assert_eq!(row["outBizNo"], "biz-3176743");
+    assert_eq!(snap["secondaryReadAt"].as_i64(), Some(NOW));
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_within_the_hour_keeps_the_row_until_a_manual_refresh() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    let before = snapshot(&f.db, id)?;
+    let replaced = card_list(&[card("9999", (NOW + 172_800) * 1000)], 1);
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        listed(&replaced),
+    );
+    f.clock.advance(Duration::from_secs(400));
+    let row = account_row(&f.db, id)?;
+    let outcome = f
+        .login
+        .refresh_outcome(&row, false, &CancellationToken::new())
+        .await?;
+    assert!(outcome.is_none(), "the scheduled refresh was skipped");
+    let after = snapshot(&f.db, id)?;
+    assert_eq!(after["resets"], before["resets"]);
+    assert_eq!(after["secondaryReadAt"], before["secondaryReadAt"]);
+    f.clock.advance(Duration::from_secs(31));
+    f.login.refresh(&row, &CancellationToken::new()).await?;
+    let manual = snapshot(&f.db, id)?;
+    assert_eq!(manual["resets"][0]["id"], "9999");
+    assert_eq!(manual["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_connection_never_requests_the_card_list() -> Result<()> {
+    let f = fixture().await?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap.get("resets").is_none());
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_card_list_keeps_the_earlier_row_and_its_read_time() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    let before = snapshot(&f.db, id)?;
+    assert_eq!(before["resets"][0]["id"], "3176743");
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::status(500).requires_header("authorization", "Bearer card-access"),
+    );
+    f.clock.advance(Duration::from_secs(400));
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert_eq!(snap["secondaryReadAt"], before["secondaryReadAt"]);
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_list_rejected_with_400_keeps_the_row_and_stamps_the_read() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    assert_eq!(snapshot(&f.db, id)?["resets"][0]["id"], "3176743");
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::status(400).requires_header("authorization", "Bearer card-access"),
+    );
+    f.clock.advance(Duration::from_secs(400));
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert_eq!(snap["secondaryReadAt"].as_i64(), Some(NOW + 400));
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rejected_card_list_never_writes_a_resets_key() -> Result<()> {
+    let f = fixture().await?;
+    let p = Provider::Minimax;
+    f.server.serve(
+        p,
+        Method::Post,
+        "/oauth2/device/code",
+        Route::status(200).responding_with(device_code),
+    );
+    f.server
+        .serve(p, Method::Post, "/oauth2/token", Route::json(200, GRANTED));
+    f.server.serve(
+        p,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer card-access"),
+    );
+    f.server.serve(
+        p,
+        Method::Get,
+        CARDS_PATH,
+        Route::status(400).requires_header("authorization", "Bearer card-access"),
+    );
+    let id = drive_device(&f.login).await?;
+    assert!(snapshot(&f.db, id)?.get("resets").is_none());
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    assert!(snapshot(&f.db, id)?.get("resets").is_none());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_card_produces_no_row_and_no_resets_resource() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176740", (NOW - 3_600) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_emptied_card_list_clears_the_row_and_its_resource() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    assert_eq!(snapshot(&f.db, id)?["resets"][0]["id"], "3176743");
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        listed(&card_list(&[], 0)),
+    );
+    f.clock.advance(Duration::from_secs(31));
+    f.login
+        .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
+        .await?;
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kept_row_that_expires_between_reads_is_dropped_before_it_is_counted() -> Result<()> {
+    let f = fixture().await?;
+    let cards = card_list(&[card("3176743", (NOW + 1_800) * 1000)], 1);
+    serve_device_flow(&f.server, &cards);
+    let id = drive_device(&f.login).await?;
+    assert_eq!(snapshot(&f.db, id)?["resets"][0]["id"], "3176743");
+    let replaced = card_list(&[card("9999", (NOW + 172_800) * 1000)], 1);
+    f.server.replace(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        listed(&replaced),
+    );
+    f.clock.advance(Duration::from_secs(2_000));
+    let outcome = f
+        .login
+        .refresh_outcome(&account_row(&f.db, id)?, false, &CancellationToken::new())
+        .await?;
+    assert!(outcome.is_none(), "the scheduled refresh was skipped");
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}

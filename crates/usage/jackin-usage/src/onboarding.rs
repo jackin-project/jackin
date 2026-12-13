@@ -1314,7 +1314,10 @@ impl OwnedLogin {
             if let Some(rotated) = credential.renew(&http, self.clock.now()).await? {
                 *version = self.rotate(id, *version, rotated, lease).await?;
             }
-            credential.snapshot(&http).await?
+            let previous = trigger.previous(db, id)?;
+            credential
+                .snapshot(&http, self.clock.now(), previous.as_ref(), manual)
+                .await?
         } else if account.provider == U::Kimi
             && let Some(mut credential) = kimi_connection::Credential::decode(&bytes)
         {
