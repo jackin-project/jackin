@@ -391,6 +391,51 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(poolB.id, poolBTick.id)
     }
 
+    func testResetFirstRowsForDistinctPoolsHaveDistinctAndStableIds() {
+        let account = UUID(uuidString: "00000000-0000-4000-8000-000000000037")!
+        let deadline = now.addingTimeInterval(3600)
+        func row(deadlineText: String = "soon", recommendation: String = "1. Burn", steps: [SpendFirstRow.Step]) -> SpendFirstRow {
+            SpendFirstRow(
+                rank: 2, parallelCount: 2, account: account, providerName: "Antigravity",
+                accountLabel: "user37@example.com", spendable: "1 ready full reset", deadline: deadlineText,
+                deadlineAt: deadline, run: "parallel (2)", recommendation: recommendation, steps: steps
+            )
+        }
+        let resetStep = SpendFirstRow.Step(
+            spendable: "1 ready full reset", deadline: "soon", deadlineAt: deadline, recommendation: "Redeem at cap"
+        )
+        let weeklyRow = row(steps: [
+            resetStep,
+            SpendFirstRow.Step(
+                spendable: "Weekly 100% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Wait"
+            ),
+        ])
+        let claudeWeeklyRow = row(steps: [
+            resetStep,
+            SpendFirstRow.Step(
+                spendable: "Claude Weekly 100% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Wait"
+            ),
+        ])
+        let weeklyTickedRow = row(
+            deadlineText: "in 59m",
+            recommendation: "2. Burn",
+            steps: [
+                resetStep,
+                SpendFirstRow.Step(
+                    spendable: "Weekly 21% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Burn"
+                ),
+            ]
+        )
+        let unbackedRow = row(steps: [])
+        let unbackedChangedTextRow = row(deadlineText: "in 59m", recommendation: "2. Burn", steps: [])
+
+        XCTAssertNotEqual(weeklyRow.id, claudeWeeklyRow.id)
+        XCTAssertEqual(weeklyRow.id, weeklyTickedRow.id)
+        XCTAssertNotEqual(unbackedRow.id, weeklyRow.id)
+        XCTAssertNotEqual(unbackedRow.id, claudeWeeklyRow.id)
+        XCTAssertEqual(unbackedRow.id, unbackedChangedTextRow.id)
+    }
+
     func testOnlyRowsWithSeveralStepsCarryThem() throws {
         let rows = SpendFirst(SpendFirstFixture.rows).rows
         let burn = try XCTUnwrap(rows.first { $0.account.uuidString.hasSuffix("19") })

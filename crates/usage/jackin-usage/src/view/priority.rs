@@ -1670,16 +1670,21 @@ fn pool_steps(
     }
     let scope = name.to_ascii_lowercase();
     let unlocks_at = short_window_blocker(account, quota, view.now, all_resets);
-    let (collisions, buffers): (Vec<_>, Vec<_>) = pool_resets
+    let (pre_unlock_resets, post_unlock_resets): (Vec<_>, Vec<_>) = pool_resets
+        .into_iter()
+        .partition(|reset| unlocks_at.is_some_and(|unlocks| reset.expires_at <= unlocks));
+    let (collisions, buffers): (Vec<_>, Vec<_>) = post_unlock_resets
         .into_iter()
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
-    let (early_unmatched, late_unmatched): (Vec<_>, Vec<_>) =
+    let (mut early_unmatched, late_unmatched): (Vec<_>, Vec<_>) =
         unmatched_resets.iter().copied().partition(|reset| {
             reset.expires_at < quota.resets_at
                 && collisions
                     .first()
                     .is_none_or(|first| reset.expires_at < first.expires_at)
         });
+    early_unmatched.extend(pre_unlock_resets.iter());
+    early_unmatched.sort_by_key(|reset| reset.expires_at);
     let cutoff = collisions.first().map(|reset| reset.expires_at);
     let balance_split = balances.partition_point(|balance| {
         balance.expires_at < quota.resets_at && cutoff.is_none_or(|at| balance.expires_at <= at)

@@ -2208,3 +2208,101 @@ fn spend_plan_emits_wait_then_burn_phases_for_short_window_cooldown() -> super::
     assert!(p_buf.phases.iter().all(|phase| phase.kind == ScheduleActionKind::Wait || phase.starts_at >= sat(2 * HOUR)));
     Ok(())
 }
+
+#[test]
+fn spend_plan_separates_reset_credit_expiring_before_session_unlock() -> super::Result<()> {
+    let pre_unlock = s_account(
+        53,
+        "pre-unlock-reset",
+        vec![s_reset("weekly", sat(HOUR), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let post_unlock = s_account(
+        54,
+        "post-unlock-reset",
+        vec![s_reset("weekly", sat(3 * HOUR), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let plans = spend_plan(&s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![pre_unlock, post_unlock],
+    )]));
+
+    let pre = find_plan(&plans, "pre-unlock-reset")?;
+    assert!(
+        pre.phases
+            .iter()
+            .all(|phase| phase.ends_at.is_none_or(|end| phase.starts_at <= end)),
+        "{:?}",
+        pre.phases
+    );
+    assert!(
+        pre.current_action.starts_with("Redeem ") && !pre.current_action.contains("Wait until"),
+        "{}",
+        pre.current_action
+    );
+    let pre_redeem = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .ok_or("missing pre-unlock redeem phase")?;
+    assert_eq!(pre_redeem.starts_at, SCHEDULE_NOW);
+    assert_eq!(pre_redeem.ends_at, Some(sat(HOUR)));
+    let pre_wait = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Wait)
+        .ok_or("missing pre-unlock wait phase")?;
+    assert_eq!(pre_wait.starts_at, SCHEDULE_NOW);
+    assert_eq!(pre_wait.ends_at, Some(sat(2 * HOUR)));
+    let pre_burn = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Burn)
+        .ok_or("missing pre-unlock burn phase")?;
+    assert_eq!(pre_burn.starts_at, sat(2 * HOUR));
+    assert_eq!(pre_burn.ends_at, Some(sat(4 * DAY)));
+    assert_opt_close(pre_burn.target_pct_per_hour, Some(0.64));
+    assert!(
+        pre.phases
+            .iter()
+            .filter(|phase| phase.kind == ScheduleActionKind::Burn)
+            .all(|phase| phase.starts_at >= sat(2 * HOUR))
+    );
+
+    let post = find_plan(&plans, "post-unlock-reset")?;
+    assert!(
+        post.current_action.starts_with("Wait until"),
+        "{}",
+        post.current_action
+    );
+    let post_wait = post
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Wait)
+        .ok_or("missing post-unlock wait phase")?;
+    assert_eq!(post_wait.starts_at, SCHEDULE_NOW);
+    assert_eq!(post_wait.ends_at, Some(sat(2 * HOUR)));
+    let post_redeem = post
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .ok_or("missing post-unlock redeem phase")?;
+    assert_eq!(post_redeem.starts_at, sat(2 * HOUR));
+    assert_eq!(post_redeem.ends_at, Some(sat(3 * HOUR)));
+    Ok(())
+}

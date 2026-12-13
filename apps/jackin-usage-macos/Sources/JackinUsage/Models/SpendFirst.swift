@@ -27,16 +27,27 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
 
     private var stablePoolKey: String {
-        if let range = spendable.range(of: #"\s+(?:<\d+|\d+)%\s+used$"#, options: .regularExpression) {
-            return String(spendable[..<range.lowerBound])
+        if let pool = Self.poolName(from: spendable) {
+            return pool
         }
         if let range = spendable.range(of: #"^\d+\s+ready\s+"#, options: .regularExpression) {
-            return String(spendable[range.upperBound...])
+            let suffix = String(spendable[range.upperBound...])
+            if let pool = steps.lazy.compactMap({ Self.poolName(from: $0.spendable) }).first {
+                return "\(pool)|\(suffix)"
+            }
+            return suffix
         }
         if let idx = spendable.range(of: " · ")?.upperBound {
             return String(spendable[idx...])
         }
         return spendable
+    }
+
+    private static func poolName(from value: String) -> String? {
+        guard let range = value.range(of: #"\s+(?:<\d+|\d+)%\s+used$"#, options: .regularExpression) else {
+            return nil
+        }
+        return String(value[..<range.lowerBound])
     }
 
     var ownerName: String {
