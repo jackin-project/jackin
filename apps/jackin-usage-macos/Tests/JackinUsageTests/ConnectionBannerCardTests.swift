@@ -262,6 +262,81 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         errorWindow.close()
     }
 
+    func testFailedOnlyAccountWithNullUsageRendersFailureInsteadOfNothingFetchedYet() async throws {
+        useAccessibilityTree()
+        let overviewJSON = """
+        {
+          "schema": 3,
+          "generated_at": 1797041087,
+          "providers": [
+            { "id": "claude", "name": "Claude", "status": "connected", "account_count": 1 }
+          ],
+          "accounts": [
+            {
+              "account": {
+                "id": "10000001-0000-4000-8000-000000000001",
+                "provider": "claude",
+                "email": "failed-only@example.invalid",
+                "email_source": "provider",
+                "label": ""
+              },
+              "acquisition": "polled_api",
+              "freshness": "never_read",
+              "stale": true,
+              "fetched_at": null,
+              "expires_at": null,
+              "outcome": {
+                "state": "failed",
+                "kind": "auth_required",
+                "message": "Sign in expired",
+                "recovery": "reconnect"
+              },
+              "usage": null
+            }
+          ],
+          "spend_priority": []
+        }
+        """
+        let mapped = try ProcessUsageSource.decodeOverviewResult(
+            JackinProcessResult(status: 0, stdout: Data(overviewJSON.utf8), stderr: Data())
+        ).get()
+        XCTAssertFalse(mapped.hasUsage)
+        XCTAssertTrue(mapped.hasFailures)
+
+        for tab in [DashboardTab.priority, DashboardTab.allUsage] {
+            let source = StubUsageSource(
+                accountList: mapped.accounts,
+                descriptorsByAccount: { mapped.descriptors(for: $0) },
+                snapshotForAccount: { mapped.snapshot(for: $0) },
+                onBeginRefresh: { _, _ in
+                    UsageSourceRefresh(
+                        hasAccounts: !mapped.accounts.isEmpty,
+                        hasUsage: mapped.hasUsage,
+                        hasFailures: mapped.hasFailures,
+                        summary: mapped.summary,
+                        failure: nil
+                    )
+                },
+                onAccountHealth: { _ in mapped.healthByCardID }
+            )
+            let container = AppContainer(
+                source: source,
+                connection: StubConnection(),
+                defaults: isolatedDefaults()
+            )
+            container.popover.dashboardTab = tab
+            await container.readUsageNow()
+
+            XCTAssertEqual(container.connectionState, .ready, "Failed-only accounts must not trigger .noUsageYet")
+            let (window, host) = showDashboard(container)
+            try await waitUntil { self.accessibilityTexts(in: host).contains { $0.contains("Sign in expired") } }
+            let texts = accessibilityTexts(in: host)
+            XCTAssertFalse(texts.contains("Nothing fetched yet"))
+            XCTAssertTrue(texts.contains { $0.contains("failed-only@example.invalid") || $0.contains("Sign in expired") })
+            window.close()
+        }
+    }
+
     private func showDashboard(_ container: AppContainer) -> (NSWindow, NSView) {
         let view = DashboardContentView(
             reorderLift: .constant(nil),

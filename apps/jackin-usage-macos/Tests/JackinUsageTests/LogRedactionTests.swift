@@ -117,4 +117,29 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertFalse(redacted.contains(String(repeating: "k", count: 20)))
         }
     }
+
+    func testRedactLogMessageStripsOpaqueBearerHeadersCredentialsAndPrefixes() {
+        let cases: [(raw: String, forbidden: [String])] = [
+            ("Authorization: Bearer opaque-marker-xyz", ["opaque-marker-xyz"]),
+            ("failed with bearer opaque.token/123==", ["opaque.token/123=="]),
+            ("Proxy-Authorization: Basic dXNlcjpwYXNz", ["dXNlcjpwYXNz"]),
+            ("X-API-Key: opaque-api-key-999", ["opaque-api-key-999"]),
+            ("Cookie: session=opaque-cookie-abc; theme=dark", ["opaque-cookie-abc"]),
+            ("refresh failed: access_token=opaque_tok_123&refresh_token=opaque_ref_456", ["opaque_tok_123", "opaque_ref_456"]),
+            ("{\"access_token\": \"json_opaque_secret\", \"client_secret\": \"cs_secret_99\"}", ["json_opaque_secret", "cs_secret_99"]),
+            ("keys: xai-abcdef1234567890 ghp_abcdef1234567890", ["xai-abcdef1234567890", "ghp_abcdef1234567890"]),
+            ("curl -H 'Authorization: Bearer opaque-quoted-hdr'", ["opaque-quoted-hdr"]),
+            ("{\"access_token\": \"truncated_unclosed_secret", ["truncated_unclosed_secret"]),
+            ("failed with bearer mytoken", ["mytoken"]),
+        ]
+        for (raw, forbidden) in cases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            for secret in forbidden {
+                XCTAssertFalse(redacted.contains(secret), "Secret \(secret) survived in \(redacted)")
+            }
+            XCTAssertTrue(redacted.contains("[REDACTED]"), "Expected [REDACTED] in \(redacted)")
+        }
+        XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")
+        XCTAssertEqual(LogRedaction.redactLogMessage("Basic auth failed"), "Basic auth failed")
+    }
 }

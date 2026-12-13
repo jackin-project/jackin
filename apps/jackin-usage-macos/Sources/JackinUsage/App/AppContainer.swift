@@ -424,6 +424,15 @@ final class AppContainer {
         }
     }
 
+    var hasAccountProblems: Bool {
+        let currentNow = now()
+        return accounts.contains { account in
+            if dataStore.concealed.problem(for: account.cardID) != nil { return true }
+            guard let health = dataStore.concealed.health(for: account.cardID) else { return false }
+            return AccountAttention.make(health, now: currentNow)?.countsAsAttention == true
+        }
+    }
+
     private func updateConnectionState(from outcome: UsageSourceRefresh?) {
         if case .failure(let failure) = jackin.validated {
             connectionState = state(for: failure)
@@ -434,7 +443,7 @@ final class AppContainer {
                 connectionState = state(for: failure)
                 return
             }
-            connectionState = (outcome.hasAccounts && !outcome.hasUsage) ? .noUsageYet : .ready
+            connectionState = (outcome.hasAccounts && !outcome.hasUsage && !outcome.hasFailures && !hasAccountProblems) ? .noUsageYet : .ready
             return
         }
         if !accounts.isEmpty {
