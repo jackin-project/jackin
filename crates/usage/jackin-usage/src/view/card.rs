@@ -625,9 +625,9 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             ..
         } => {
             let mut parts = vec![if *rolled_over {
-                format!("{amount} left at fetch")
+                format!("{} left at fetch", text::number(*amount))
             } else {
-                format!("{amount} left")
+                format!("{} left", text::number(*amount))
             }];
             if resets_at.is_some() {
                 parts.push(reset_phrase(*resets_at, view, true));

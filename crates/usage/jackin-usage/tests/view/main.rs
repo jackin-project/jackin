@@ -7,6 +7,7 @@ mod details;
 mod exact;
 mod model;
 mod priority;
+mod quota_cjk;
 mod render;
 mod resets;
 mod rows;
