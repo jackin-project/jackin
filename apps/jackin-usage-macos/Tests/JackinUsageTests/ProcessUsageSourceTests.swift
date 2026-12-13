@@ -837,4 +837,54 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(third.version, "0.2.0")
         XCTAssertEqual(versionProbeCount.withLock { $0 }, 2)
     }
+
+    func testColdStartScopedRefreshHydratesFullOverviewWithoutDroppingOtherAccounts() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let executable = try writeExecutable("#!/bin/sh\nexit 0\n", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+
+        let claudeID = UUID(uuidString: "10000001-0000-4000-8000-000000000001")!
+        let codexID = UUID(uuidString: "20000001-0000-4000-8000-000000000001")!
+
+        let fullOverviewJSON = """
+        {"schema":3,"generated_at":1800000000,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":30,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}]}
+        """
+        let accountScopedJSON = """
+        {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[]}
+        """
+
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(fullOverviewJSON.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(accountScopedJSON.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+
+        _ = await source.beginRefresh(using: connection, mode: .account(claudeID))
+        let accounts = await source.accounts(using: connection)
+        XCTAssertEqual(accounts.map(\.id), [claudeID, codexID])
+        let snapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(snapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 45, limit: 100, format: .percent))
+        XCTAssertEqual(snapshots?["codex@\(codexID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 30, limit: 100, format: .percent))
+        let spend = await source.spendFirst(using: connection)
+        XCTAssertEqual(spend?.rows.count, 1)
+    }
 }

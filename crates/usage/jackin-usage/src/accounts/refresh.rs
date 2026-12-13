@@ -233,7 +233,12 @@ pub(super) fn write_failure(
         FailureKind::Authentication | FailureKind::Limitation => 3600,
         FailureKind::Network => 300,
         FailureKind::RateLimited => retry_after.map_or(default_wait, |seconds| {
-            i64::try_from(seconds).unwrap_or(3600).clamp(0, 3600)
+            let secs = i64::try_from(seconds).unwrap_or(3600);
+            if secs == 0 {
+                default_wait
+            } else {
+                secs.clamp(1, 3600)
+            }
         }),
         _ => default_wait,
     };

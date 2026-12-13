@@ -54,6 +54,7 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
     serve_profiles(&server);
     service().refresh(known, &cancel).await?;
     service().refresh(unknown, &cancel).await?;
+    clock.advance(Duration::from_secs(30));
     let token = SecretBytes::new(serde_json::to_vec(&(
         "direct",
         Option::<String>::None,
@@ -86,18 +87,36 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
         Route::status(429).reply_header("Retry-After", "400"),
     );
     let start = clock.now().0;
+    let held = |e: LoginError| match e {
+        LoginError::Provider(ProviderError::RateLimited {
+            retry_after_seconds,
+        }) => retry_after_seconds,
+        _ => None,
+    };
     assert!(matches!(
         service().refresh(&direct, &cancel).await,
-        Err(LoginError::Provider(ProviderError::RateLimited { .. }))
+        Err(LoginError::Provider(ProviderError::RateLimited {
+            retry_after_seconds: Some(400)
+        }))
     ));
-    assert!(matches!(
-        service().refresh(known, &cancel).await,
-        Err(LoginError::Wait(until)) if until == start + 400
-    ));
-    assert!(matches!(
-        service().refresh(unknown, &cancel).await,
-        Err(LoginError::Wait(until)) if until == start + 400
-    ));
+    assert_eq!(
+        held(
+            service()
+                .refresh(known, &cancel)
+                .await
+                .err()
+                .ok_or("shared window was bypassed")?
+        ),
+        Some(400)
+    );
+    service().refresh(unknown, &cancel).await?;
+    assert_eq!(
+        registry
+            .failure(known.id)?
+            .ok_or("missing mirror hold")?
+            .retry_at,
+        start + 400
+    );
     clock.advance(Duration::from_secs(400));
     server.replace(
         p,
@@ -105,14 +124,14 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
         usage,
         Route::status(429).reply_header("Retry-After", "3"),
     );
-    let second_hold = match service().refresh(&direct, &cancel).await {
-        Err(LoginError::Provider(ProviderError::RateLimited {
-            retry_after_seconds: Some(seconds),
-        })) => seconds,
-        other => {
-            return Err(format!("expected rate limit hold on second strike, got {other:?}").into());
-        }
-    };
+    let second_hold = held(
+        service()
+            .refresh(&direct, &cancel)
+            .await
+            .err()
+            .ok_or("second strike was discarded")?,
+    )
+    .ok_or("missing second hold")?;
     assert!((510..=690).contains(&second_hold), "got {second_hold}");
     clock.advance(Duration::from_secs(second_hold));
     server.replace(p, Method::Get, usage, Route::json(200, "{}"));
@@ -127,10 +146,14 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
         service().refresh(&direct, &cancel).await,
         Err(LoginError::Provider(ProviderError::RateLimited { .. }))
     ));
-    let third_hold = match service().refresh(known, &cancel).await {
-        Err(LoginError::Wait(until)) => until.saturating_sub(clock.now().0),
-        other => return Err(format!("expected host hold on known, got {other:?}").into()),
-    };
+    let third_hold = held(
+        service()
+            .refresh(known, &cancel)
+            .await
+            .err()
+            .ok_or("third strike was discarded")?,
+    )
+    .ok_or("missing third hold")?;
     assert!((255..=345).contains(&third_hold), "got {third_hold}");
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())

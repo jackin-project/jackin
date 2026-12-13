@@ -381,7 +381,17 @@ impl AccountRegistry {
         private::file(&self.directory.join(format!("renew-{id}.lock")))
     }
 
-    pub fn hub_sync_due(&self, now: i64) -> Result<bool, ConnectionError> {
+    pub fn hub_account_ids(&self) -> Result<std::collections::BTreeSet<Uuid>, ConnectionError> {
+        let mut stmt = self.db.prepare("SELECT id FROM mirrors")?;
+        let mut rows = stmt.query([])?;
+        let mut ids = std::collections::BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            ids.insert(uuid(row, 0)?);
+        }
+        Ok(ids)
+    }
+
+    pub fn claim_hub_sync(&self, now: i64) -> Result<bool, ConnectionError> {
         let mut file = private::file(&self.directory.join("hub-sync.stamp"))?;
         file.lock()?;
         let mut text = String::new();
@@ -390,6 +400,12 @@ impl AccountRegistry {
             Ok(last) => now >= last.saturating_add(3600),
             Err(_) => true,
         };
+        if due {
+            file.set_len(0)?;
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0))?;
+            std::io::Write::write_all(&mut file, now.to_string().as_bytes())?;
+            file.sync_all()?;
+        }
         Ok(due)
     }
 

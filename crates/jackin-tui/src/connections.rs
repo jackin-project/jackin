@@ -3,7 +3,7 @@
 
 mod board;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -141,7 +141,9 @@ impl JackinBackend {
         schedule
             .next
             .store(now.saturating_add(300), Ordering::Relaxed);
-        let check_hubs = now >= schedule.next_hub.load(Ordering::Relaxed);
+        let next_hub = schedule.next_hub.load(Ordering::Relaxed);
+        let check_hubs = now >= next_hub;
+        let force_hubs = next_hub == 0;
         if check_hubs {
             schedule
                 .next_hub
@@ -153,8 +155,15 @@ impl JackinBackend {
             let Ok(service) = backend.usage_service() else {
                 return;
             };
+            let hub_mode = if force_hubs {
+                HubSyncMode::Force
+            } else if check_hubs {
+                HubSyncMode::Claim
+            } else {
+                HubSyncMode::Skip
+            };
             let Ok(()) =
-                refresh_accounts(&service, check_hubs, false, None, &backend.inputs.cancel).await
+                refresh_accounts(&service, hub_mode, false, None, &backend.inputs.cancel).await
             else {
                 return;
             };
@@ -334,7 +343,11 @@ async fn board_update(
     if let jackin_console::usage_connections::BoardEdit::Refresh(provider) = &edit
         && let Err(error) = refresh_accounts(
             &service,
-            provider.is_none(),
+            if provider.is_none() {
+                HubSyncMode::Force
+            } else {
+                HubSyncMode::Skip
+            },
             true,
             provider.as_deref(),
             &cancel,
@@ -502,9 +515,16 @@ async fn open_sign_in(bridge: crate::bridge::Bridge, ticket: Ticket, url: Url) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HubSyncMode {
+    Skip,
+    Claim,
+    Force,
+}
+
 async fn refresh_accounts(
     service: &OwnedLogin,
-    check_hubs: bool,
+    hub_mode: HubSyncMode,
     manual: bool,
     provider: Option<&str>,
     cancel: &CancellationToken,
@@ -512,11 +532,20 @@ async fn refresh_accounts(
     let Some(db) = service.open_read_only_registry()? else {
         return Ok(());
     };
-    if check_hubs {
+    let should_sync = match hub_mode {
+        HubSyncMode::Skip => false,
+        HubSyncMode::Claim => db.claim_hub_sync(service.now().0).unwrap_or(true),
+        HubSyncMode::Force => true,
+    };
+    if should_sync {
         for hub in db.hubs()? {
             let _settled = service.sync_hub(hub.id, cancel).await;
         }
+        if hub_mode == HubSyncMode::Force {
+            let _marked = db.mark_hub_synced(service.now().0);
+        }
     }
+    let hub_accounts = db.hub_account_ids()?;
     let accounts = db
         .list()?
         .into_iter()
@@ -531,31 +560,35 @@ async fn refresh_accounts(
     let _outcomes = service
         .refresh_browser_accounts(&browser_accounts, trigger, cancel)
         .await;
-    poll_provider_accounts(service, accounts, manual, cancel).await;
+    poll_provider_accounts(service, accounts, &hub_accounts, manual, cancel).await;
     Ok(())
 }
 
 async fn poll_provider_accounts(
     service: &OwnedLogin,
     accounts: Vec<ConnectedAccount>,
+    hub_accounts: &BTreeSet<Uuid>,
     manual: bool,
     cancel: &CancellationToken,
 ) {
     let (mut claude, mut non_claude): (VecDeque<_>, VecDeque<_>) = accounts
         .into_iter()
         .partition(|account| account.provider == UsageProvider::Claude);
-    let mut tasks: JoinSet<(UsageProvider, bool)> = JoinSet::new();
+    let mut tasks: JoinSet<(Uuid, UsageProvider, bool)> = JoinSet::new();
     let mut claude_in_flight = false;
+    let mut claude_task_id: Option<tokio::task::Id> = None;
     let mut claude_step = 0_usize;
     let mut claude_cooldown: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
 
     loop {
-        if !claude.is_empty()
+        if claude
+            .iter()
+            .any(|account| !hub_accounts.contains(&account.id))
             && !claude_in_flight
             && claude_cooldown.is_none()
             && service.claude_host_hold().ok().flatten().is_some()
         {
-            claude.clear();
+            claude.retain(|account| hub_accounts.contains(&account.id));
         }
         while tasks.len() < 4 {
             let spawn_claude = !claude_in_flight && claude_cooldown.is_none() && !claude.is_empty();
@@ -568,14 +601,18 @@ async fn poll_provider_accounts(
             let Some(account) = account else {
                 break;
             };
+            let id = account.id;
             let provider = account.provider;
             let service = service.clone();
             let cancel = cancel.clone();
-            tasks.spawn(async move {
+            let handle = tasks.spawn(async move {
                 let outcome = service.refresh_outcome(&account, manual, &cancel).await;
                 let attempted = !matches!(outcome, Ok(Some(_)) | Err(LoginError::Wait(_)));
-                (provider, attempted)
+                (id, provider, attempted)
             });
+            if spawn_claude {
+                claude_task_id = Some(handle.id());
+            }
         }
         if tasks.is_empty() && claude_cooldown.is_none() {
             break;
@@ -587,20 +624,32 @@ async fn poll_provider_accounts(
                 break;
             }
             next = tasks.join_next(), if !tasks.is_empty() => {
-                if let Some(Ok((UsageProvider::Claude, attempted))) = next {
-                    claude_in_flight = false;
-                    if attempted && !claude.is_empty() {
-                        if service.claude_host_hold().ok().flatten().is_some() {
-                            claude.clear();
-                        } else {
-                            let delay = jackin_usage::claude_inter_account_delay(
-                                service.now().0,
-                                claude_step,
-                            );
-                            claude_step += 1;
-                            claude_cooldown = Some(Box::pin(service.sleep(delay)));
+                match next {
+                    Some(Ok((id, UsageProvider::Claude, attempted))) => {
+                        claude_in_flight = false;
+                        claude_task_id = None;
+                        if attempted && !claude.is_empty() {
+                            if !hub_accounts.contains(&id)
+                                && claude.iter().any(|account| !hub_accounts.contains(&account.id))
+                                && service.claude_host_hold().ok().flatten().is_some()
+                            {
+                                claude.retain(|account| hub_accounts.contains(&account.id));
+                            }
+                            if !claude.is_empty() {
+                                let delay = jackin_usage::claude_inter_account_delay(
+                                    service.now().0,
+                                    claude_step,
+                                );
+                                claude_step += 1;
+                                claude_cooldown = Some(Box::pin(service.sleep(delay)));
+                            }
                         }
                     }
+                    Some(Err(err)) if claude_task_id == Some(err.id()) => {
+                        claude_in_flight = false;
+                        claude_task_id = None;
+                    }
+                    _ => {}
                 }
             }
             () = async {
@@ -617,7 +666,14 @@ async fn poll_provider_accounts(
 pub async fn reload_usage_board(
     service: &OwnedLogin,
 ) -> Result<Vec<(Option<String>, String, String, Option<String>)>, ConnectionError> {
-    refresh_accounts(service, true, true, None, &CancellationToken::new()).await?;
+    refresh_accounts(
+        service,
+        HubSyncMode::Force,
+        true,
+        None,
+        &CancellationToken::new(),
+    )
+    .await?;
     Ok(read_usage_board(service, false)?
         .rows
         .iter()
@@ -928,9 +984,15 @@ mod tui_refresh {
             clock_port,
             Arc::clone(&vault),
         );
-        refresh_accounts(&service, true, true, None, &CancellationToken::new())
-            .await
-            .expect("tui refresh");
+        refresh_accounts(
+            &service,
+            HubSyncMode::Force,
+            true,
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("tui refresh");
         let registry = AccountRegistry::with_vault(&path, vault).expect("reopen");
         let (_row, _at, snapshot) = registry
             .snapshots()

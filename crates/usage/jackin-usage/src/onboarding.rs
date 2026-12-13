@@ -1181,6 +1181,7 @@ impl OwnedLogin {
             };
         }
         if account.provider == UsageProvider::Claude
+            && db.hub_link(id)?.is_none()
             && let Some(retry_at) = db.claude_host_hold(now)?
         {
             return if manual {

@@ -1688,6 +1688,101 @@ async fn claude_prepaid_caches_working_endpoints_and_negative_caches_404s_for_6h
 }
 
 #[tokio::test]
+async fn claude_multi_org_prepaid_negative_caches_only_404_org() -> Result<()> {
+    let p = Provider::Claude;
+    let multi_server = UsageServer::start().await?;
+    let multi_http = http(&multi_server, p)?;
+    let org_a = uuid::Uuid::from_u128(0xaaaa);
+    let org_b = uuid::Uuid::from_u128(0xbbbb);
+    multi_server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    multi_server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    multi_server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    multi_server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([
+            {"uuid": org_a.to_string(), "name": "Primary"},
+            {"uuid": org_b.to_string(), "name": "Missing"}
+        ])),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_a}/prepaid/credits"),
+        ok(json!({"amount":900,"currency":"USD"})),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_b}/prepaid/credits"),
+        Route::status(404),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{org_b}/prepaid/credits"),
+        Route::status(404),
+    );
+    let multi_first = read(
+        UsageProvider::Claude,
+        &multi_http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        multi_first["resources"]["prepaidCredits"]["available"],
+        900.0
+    );
+    assert!(multi_first.get("prepaidNegativeAt").is_none());
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_a}/prepaid/credits"),
+        ok(json!({"amount":1200,"currency":"USD"})),
+    );
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_b}/prepaid/credits"),
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{org_b}/prepaid/credits"),
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    let multi_second = read(
+        UsageProvider::Claude,
+        &multi_http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&multi_first),
+    )
+    .await?;
+    assert_eq!(
+        multi_second["resources"]["prepaidCredits"]["available"],
+        1200.0
+    );
+    assert!(
+        multi_server.mismatches().is_empty(),
+        "{:?}",
+        multi_server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn openrouter_caches_keys_and_activity_by_trigger() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Openrouter;

@@ -332,9 +332,6 @@ async fn quota_bodies(
     if replies.iter().any(is_auth_failure) {
         return Err(ReadError::Failed(ProviderError::Unauthorized.into()));
     }
-    if let Some(reply) = replies.iter().find(|reply| reply.status == 429) {
-        return Err(ReadError::Failed(rate_limited_error(reply).into()));
-    }
     Err(ReadError::Failed(
         ProviderError::Unsupported(UNAVAILABLE).into(),
     ))

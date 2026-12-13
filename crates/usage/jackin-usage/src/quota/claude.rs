@@ -141,7 +141,9 @@ async fn read_prepaid(
             "prepaidPrimary",
             "prepaidOrgUrl",
             "prepaidCreditVariant",
+            "prepaidCreditVariants",
             "prepaidNegativeAt",
+            "prepaidNegativeOrgs",
         ],
     );
     if let Some(prior) = ctx.prior["resources"].as_object() {
@@ -238,13 +240,28 @@ fn keep_prior_stamp(ctx: &Read<'_>, out: &mut Value) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrepaidOutcome {
+    Found,
+    NotFound,
+    NetworkFailed,
+    OtherError,
+}
+
 async fn fetch_prepaid(
     ctx: &Read<'_>,
     out: &mut Value,
     key: &str,
     org: uuid::Uuid,
+    primary: bool,
     label: &str,
-) -> Result<bool, ProviderError> {
+) -> Result<PrepaidOutcome, ProviderError> {
+    let org_key = org.to_string();
+    if let Some(neg_at) = out["prepaidNegativeOrgs"][&org_key].as_i64()
+        && ctx.now.saturating_sub(neg_at) < 21600
+    {
+        return Ok(PrepaidOutcome::NotFound);
+    }
     let platform_headers = [
         HEADERS[0],
         HEADERS[1],
@@ -262,7 +279,14 @@ async fn fetch_prepaid(
         ("platform", platform_url.as_str(), &platform_headers),
         ("api", api_url.as_str(), &HEADERS),
     ];
-    let cached_variant = out["prepaidCreditVariant"].as_str().map(str::to_owned);
+    let cached_variant = out["prepaidCreditVariants"][&org_key]
+        .as_str()
+        .or_else(|| {
+            primary
+                .then(|| out["prepaidCreditVariant"].as_str())
+                .flatten()
+        })
+        .map(str::to_owned);
     let mut ordered = Vec::with_capacity(candidates.len());
     if let Some(cached) = cached_variant.as_deref()
         && let Some(found) = candidates.iter().find(|(variant, _, _)| *variant == cached)
@@ -279,7 +303,16 @@ async fn fetch_prepaid(
     for (variant, url, headers) in ordered {
         match ctx.get(url, headers).await {
             Ok(body) => {
-                out["prepaidCreditVariant"] = json!(variant);
+                if !out["prepaidCreditVariants"].is_object() {
+                    out["prepaidCreditVariants"] = json!({});
+                }
+                out["prepaidCreditVariants"][&org_key] = json!(variant);
+                if primary {
+                    out["prepaidCreditVariant"] = json!(variant);
+                }
+                if let Some(neg) = out["prepaidNegativeOrgs"].as_object_mut() {
+                    neg.remove(&org_key);
+                }
                 if let Some(obj) = out.as_object_mut() {
                     obj.remove("prepaidNegativeAt");
                 }
@@ -288,7 +321,7 @@ async fn fetch_prepaid(
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
                 }
-                return Ok(false);
+                return Ok(PrepaidOutcome::Found);
             }
             Err(ProviderError::Network(_)) => {
                 all_404 = false;
@@ -296,16 +329,27 @@ async fn fetch_prepaid(
             }
             Err(ProviderError::Status(404)) => {}
             Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(PrepaidOutcome::OtherError),
         }
     }
     if !network_failed && all_404 {
-        if let Some(obj) = out.as_object_mut() {
+        if let Some(variants) = out["prepaidCreditVariants"].as_object_mut() {
+            variants.remove(&org_key);
+        }
+        if primary && let Some(obj) = out.as_object_mut() {
             obj.remove("prepaidCreditVariant");
         }
-        out["prepaidNegativeAt"] = json!(ctx.now);
+        if !out["prepaidNegativeOrgs"].is_object() {
+            out["prepaidNegativeOrgs"] = json!({});
+        }
+        out["prepaidNegativeOrgs"][&org_key] = json!(ctx.now);
+        return Ok(PrepaidOutcome::NotFound);
     }
-    Ok(network_failed)
+    Ok(if network_failed {
+        PrepaidOutcome::NetworkFailed
+    } else {
+        PrepaidOutcome::OtherError
+    })
 }
 
 async fn read_listed(
@@ -349,6 +393,8 @@ async fn read_listed(
         })
         .collect();
     let mut network_failed = false;
+    let mut any_found = false;
+    let mut all_not_found = !orgs.is_empty();
     for (index, (org, name)) in orgs.iter().enumerate() {
         let label = if index == 0 {
             "Prepaid credits".to_owned()
@@ -357,9 +403,27 @@ async fn read_listed(
         } else {
             format!("Prepaid · {name}")
         };
-        if fetch_prepaid(ctx, out, &keys[index], *org, &label).await? {
-            network_failed = true;
+        match fetch_prepaid(ctx, out, &keys[index], *org, index == 0, &label).await? {
+            PrepaidOutcome::Found => {
+                any_found = true;
+                all_not_found = false;
+            }
+            PrepaidOutcome::NotFound => {}
+            PrepaidOutcome::NetworkFailed => {
+                network_failed = true;
+                all_not_found = false;
+            }
+            PrepaidOutcome::OtherError => {
+                all_not_found = false;
+            }
         }
+    }
+    if any_found {
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove("prepaidNegativeAt");
+        }
+    } else if all_not_found {
+        out["prepaidNegativeAt"] = json!(ctx.now);
     }
     if network_failed {
         keep_prior_stamp(ctx, out);

@@ -136,10 +136,7 @@ interface SessionBearer extends CachedBearer {
 }
 
 class BillingFailure extends Error {
-  constructor(
-    readonly code: RefreshFailure,
-    readonly retryAfterSeconds?: number,
-  ) {
+  constructor(readonly code: RefreshFailure) {
     super(code);
   }
 }
@@ -1540,9 +1537,6 @@ async function refreshGoogle(identity: string, observedAtMs: number, signal: Abo
       .catch((error: unknown): ReplayResult => ({
         status: "error",
         code: failureCode(error),
-        ...(error instanceof BillingFailure && error.retryAfterSeconds !== undefined
-          ? { retryAfterSeconds: error.retryAfterSeconds }
-          : {}),
       }))));
   const responses = results.flatMap((entry) => entry.status === "observed" ? [entry.response] : []);
   if (responses.length) return { status: "captured", identity, observedAtMs, pageUrl: `${GOOGLE_ORIGIN}/billing/${identity}`, responses };
@@ -1665,12 +1659,7 @@ async function refreshTarget(current: Connection, requestId: string, target: Tar
     const capture = makeReplayCapture(target.provider, requestId, billing);
     return capture && post(current, capture) ? result(target, "captured") : result(target, "error", "capture_unavailable");
   } catch (error) {
-    return result(
-      target,
-      "error",
-      failureCode(error),
-      error instanceof BillingFailure ? error.retryAfterSeconds : undefined,
-    );
+    return result(target, "error", failureCode(error));
   }
 }
 

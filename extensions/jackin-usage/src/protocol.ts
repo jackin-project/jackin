@@ -145,12 +145,13 @@ export function parseRetryAfterSeconds(value: string | null, nowMs = Date.now())
   if (!trimmed) return undefined;
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isSafeInteger(seconds) ? seconds : undefined;
+    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
   }
   if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return undefined;
   const atMs = Date.parse(trimmed);
   if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) return undefined;
-  return Math.max(0, Math.floor((atMs - nowMs) / 1000));
+  const delta = Math.floor((atMs - nowMs) / 1000);
+  return delta > 0 ? delta : undefined;
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {

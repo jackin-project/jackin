@@ -219,13 +219,14 @@ fn hub_sync_stamp_tracks_hourly_cadence_and_recovers_from_corrupt_stamp() -> Res
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let db = AccountRegistry::with_vault(&path, MemoryVault::shared())?;
-    assert!(db.hub_sync_due(10_000)?);
-    db.mark_hub_synced(10_000)?;
-    assert!(!db.hub_sync_due(10_000)?);
-    assert!(!db.hub_sync_due(13_599)?);
-    assert!(db.hub_sync_due(13_600)?);
+    assert!(db.claim_hub_sync(10_000)?);
+    assert!(!db.claim_hub_sync(10_000)?);
+    assert!(!db.claim_hub_sync(13_599)?);
+    assert!(db.claim_hub_sync(13_600)?);
+    assert!(!db.claim_hub_sync(13_600)?);
     std::fs::write(temp.path().join("usage/hub-sync.stamp"), b"corrupt")?;
-    assert!(db.hub_sync_due(13_600)?);
+    assert!(db.claim_hub_sync(13_600)?);
+    assert!(!db.claim_hub_sync(13_600)?);
     Ok(())
 }
 
@@ -516,5 +517,108 @@ async fn write_failure_jitters_default_wait_and_preserves_explicit_retry_after()
         .expect_err("429 without Retry-After fails");
     let jittered_third = db.failure(id)?.ok_or("missing third failure")?;
     assert!((1020..=1380).contains(&(jittered_third.retry_at - t3)));
+
+    clock.advance(Duration::from_secs(1400));
+    server.replace(
+        Provider::Zai,
+        Method::Get,
+        "/api/monitor/usage/quota/limit",
+        Route::status(429).reply_header("Retry-After", "0"),
+    );
+    let t4 = clock.now().0;
+    service
+        .refresh(&account, &cancel)
+        .await
+        .expect_err("429 with Retry-After 0 must still back off");
+    let zero_floor = db.failure(id)?.ok_or("missing fourth failure")?;
+    assert!((2040..=2760).contains(&(zero_floor.retry_at - t4)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn hub_mirrored_claude_429_does_not_arm_local_host_hold() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = MemoryVault::shared();
+    let mut db = AccountRegistry::with_vault(&path, Arc::clone(&vault))?;
+    let server = UsageServer::start().await?;
+    let clock = Arc::new(FakeClock::new());
+    let service = OwnedLogin::new(
+        path,
+        server.endpoints(),
+        Arc::<FakeClock>::clone(&clock),
+        Arc::clone(&vault),
+    );
+    let cancel = CancellationToken::new();
+    let p = Provider::Claude;
+    server.serve(
+        p,
+        Method::Get,
+        "/v0/management/auth-files",
+        Route::json(
+            200,
+            r#"{"files":[{"provider":"claude","id":"hub-one","auth_index":"hub1"}]}"#,
+        ),
+    );
+    service
+        .connect_hub(
+            &server.provider_base(p),
+            &jackin_core::Secret::new("hub".into()),
+            None,
+            &cancel,
+        )
+        .await?;
+    let hub_account = db
+        .list()?
+        .into_iter()
+        .find(|a| a.label == "hub-one")
+        .ok_or("missing hub account")?;
+    let local_id = seed_claude_account(&mut db, 99, None)?;
+    let local_account = find_account(&db.list()?, local_id)?;
+    server.serve(
+        p,
+        Method::Post,
+        "/v0/management/api-call",
+        Route::json(200, r#"{"status_code":429,"header":{},"body":""}"#),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage",
+        Route::json(200, r#"{"five_hour":{"utilization":15}}"#),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        Route::json(200, r#"{"cedar_ember":{"eligible":false,"grants":[]}}"#),
+    );
+    server.serve(p, Method::Get, "/api/oauth/profile", Route::json(200, "{}"));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::json(200, "[]"),
+    );
+    server.serve(p, Method::Get, "/api/organizations", Route::json(200, "[]"));
+    server.serve(
+        p,
+        Method::Get,
+        &format!(
+            "/api/oauth/organizations/{}/prepaid/credits",
+            Uuid::from_u128(99)
+        ),
+        Route::status(404),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{}/prepaid/credits", Uuid::from_u128(99)),
+        Route::status(404),
+    );
+
+    assert!(service.refresh(&hub_account, &cancel).await.is_err());
+    assert!(service.claude_host_hold()?.is_none());
+    service.refresh(&local_account, &cancel).await?;
     Ok(())
 }

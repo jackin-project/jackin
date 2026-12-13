@@ -719,7 +719,13 @@ async fn refresh_selected(
     } else {
         Vec::new()
     };
-    let should_sync_hubs = !hubs.is_empty() && (manual || db.hub_sync_due(now).map_err(failure)?);
+    let should_sync_hubs = if hubs.is_empty() {
+        false
+    } else if manual {
+        true
+    } else {
+        db.claim_hub_sync(now).map_err(failure)?
+    };
     let mut run = RefreshRun {
         owned,
         db,
@@ -740,7 +746,9 @@ async fn refresh_selected(
     }
     if should_sync_hubs {
         run.sync_hubs(&hubs).await?;
-        db.mark_hub_synced(now).map_err(failure)?;
+        if manual {
+            db.mark_hub_synced(now).map_err(failure)?;
+        }
     }
     let accounts = matching_accounts()?;
     let total = accounts.len();
@@ -968,10 +976,16 @@ impl RefreshRun<'_> {
     fn drain_held_claude(
         &mut self,
         claude: &mut VecDeque<ConnectedAccount>,
+        hub_accounts: &BTreeSet<Uuid>,
         manual: bool,
         retry_at: i64,
     ) -> Result<(), CommandError> {
+        let mut retained = VecDeque::new();
         while let Some(account) = claude.pop_front() {
+            if hub_accounts.contains(&account.id) {
+                retained.push_back(account);
+                continue;
+            }
             let outcome = if manual {
                 Err(LoginError::Wait(retry_at))
             } else {
@@ -979,6 +993,7 @@ impl RefreshRun<'_> {
             };
             self.record_account(account.id, outcome, Duration::ZERO)?;
         }
+        *claude = retained;
         Ok(())
     }
 
@@ -987,6 +1002,7 @@ impl RefreshRun<'_> {
         accounts: Vec<ConnectedAccount>,
         manual: bool,
     ) -> Result<(), CommandError> {
+        let hub_accounts = self.db.hub_account_ids().map_err(failure)?;
         let (mut claude, mut non_claude): (VecDeque<_>, VecDeque<_>) = accounts
             .into_iter()
             .partition(|account| account.provider == UsageProvider::Claude);
@@ -997,12 +1013,14 @@ impl RefreshRun<'_> {
             None;
 
         loop {
-            if !claude.is_empty()
+            if claude
+                .iter()
+                .any(|account| !hub_accounts.contains(&account.id))
                 && !claude_in_flight
                 && claude_cooldown.is_none()
                 && let Some(retry_at) = self.owned.claude_host_hold().map_err(failure)?
             {
-                self.drain_held_claude(&mut claude, manual, retry_at)?;
+                self.drain_held_claude(&mut claude, &hub_accounts, manual, retry_at)?;
             }
             while tasks.len() < 4 {
                 let spawn_claude =
@@ -1075,9 +1093,15 @@ impl RefreshRun<'_> {
             if !attempted || claude.is_empty() {
                 continue;
             }
-            if let Some(retry_at) = self.owned.claude_host_hold().map_err(failure)? {
-                self.drain_held_claude(&mut claude, manual, retry_at)?;
-            } else {
+            if !hub_accounts.contains(&id)
+                && claude
+                    .iter()
+                    .any(|account| !hub_accounts.contains(&account.id))
+                && let Some(retry_at) = self.owned.claude_host_hold().map_err(failure)?
+            {
+                self.drain_held_claude(&mut claude, &hub_accounts, manual, retry_at)?;
+            }
+            if !claude.is_empty() {
                 let delay =
                     jackin_usage::claude_inter_account_delay(self.clock.now().0, claude_step);
                 claude_step += 1;

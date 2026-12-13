@@ -217,11 +217,20 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         let fallbackNames = lastSuccess?.connection == connection ? lastSuccess?.overview.providerNames ?? [:] : [:]
         nextFlightID += 1
         let flightID = nextFlightID
+        let hadMatchingBase = lastSuccess?.connection == connection
         let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
             let rawResult: Result<JackinMappedOverview, JackinConnectionFailure>
+            var coldBase: JackinMappedOverview?
             switch await locator.locate(using: connection) {
             case .success(let located):
                 rawResult = await invokeOverview(located: located, mode: mode, fallbackProviderNames: fallbackNames)
+                if !Task.isCancelled,
+                   mode.isScoped,
+                   !hadMatchingBase,
+                   case .success = rawResult,
+                   case .success(let full) = await invokeOverview(located: located, mode: .readCached, fallbackProviderNames: [:]) {
+                    coldBase = full
+                }
             case .failure(let failure):
                 rawResult = .failure(failure)
             }
@@ -230,6 +239,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 connection: connection,
                 mode: mode,
                 result: rawResult,
+                coldBase: coldBase,
                 wasCancelled: Task.isCancelled
             )
         }
@@ -242,21 +252,30 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         connection: ValidatedJackinConnection,
         mode: UsageRefreshMode,
         result: Result<JackinMappedOverview, JackinConnectionFailure>,
+        coldBase: JackinMappedOverview?,
         wasCancelled: Bool
     ) -> Result<JackinMappedOverview, JackinConnectionFailure> {
         let finalResult: Result<JackinMappedOverview, JackinConnectionFailure>
-        if !wasCancelled,
-           case .success(let mapped) = result,
-           mode.isScoped,
-           let previous = lastSuccess,
-           previous.connection == connection {
-            finalResult = .success(Self.mergeScopedOverview(mapped, into: previous.overview))
+        let shouldPersistPartial: Bool
+        if !wasCancelled, case .success(let mapped) = result, mode.isScoped {
+            if let previous = lastSuccess, previous.connection == connection {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: previous.overview))
+                shouldPersistPartial = true
+            } else if let coldBase {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: coldBase))
+                shouldPersistPartial = true
+            } else {
+                finalResult = result
+                shouldPersistPartial = false
+            }
         } else {
             finalResult = result
+            shouldPersistPartial = true
         }
         guard inFlight?.id == flightID else { return finalResult }
         inFlight = nil
         if wasCancelled { return finalResult }
+        guard shouldPersistPartial else { return finalResult }
         switch finalResult {
         case .success(let mapped):
             lastSuccess = (connection, mapped)

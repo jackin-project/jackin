@@ -440,9 +440,9 @@ test("parses Retry-After integer seconds and HTTP-date headers", () => {
   const nowMs = Date.parse("2026-12-13T12:00:00Z");
   expect(parseRetryAfterSeconds("120", nowMs)).toBe(120);
   expect(parseRetryAfterSeconds("  45 ", nowMs)).toBe(45);
-  expect(parseRetryAfterSeconds("0", nowMs)).toBe(0);
+  expect(parseRetryAfterSeconds("0", nowMs)).toBe(undefined);
   expect(parseRetryAfterSeconds("Sun, 13 Dec 2026 12:01:30 GMT", nowMs)).toBe(90);
-  expect(parseRetryAfterSeconds("Sun, 13 Dec 2026 11:59:00 GMT", nowMs)).toBe(0);
+  expect(parseRetryAfterSeconds("Sun, 13 Dec 2026 11:59:00 GMT", nowMs)).toBe(undefined);
   expect(parseRetryAfterSeconds("-5", nowMs)).toBe(undefined);
   expect(parseRetryAfterSeconds("12.5", nowMs)).toBe(undefined);
   expect(parseRetryAfterSeconds("not-a-date", nowMs)).toBe(undefined);

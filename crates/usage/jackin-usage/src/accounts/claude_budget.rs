@@ -173,7 +173,12 @@ impl ClaudeRequestBudget for Budget {
     fn before(&self) -> Result<(String, i64), ProviderError> {
         let db = self.db.lock().map_err(|_| STORE)?;
         let scope = self.scope(&db)?;
-        let (host_gen, host_until) = read_window(&db.db, HOST_SCOPE)?;
+        let is_hub = self.mirror.is_some();
+        let (host_gen, host_until) = if is_hub {
+            (0, 0)
+        } else {
+            read_window(&db.db, HOST_SCOPE)?
+        };
         let (acct_gen, acct_until) = if scope == HOST_SCOPE {
             (host_gen, host_until)
         } else {
@@ -186,7 +191,8 @@ impl ClaudeRequestBudget for Budget {
                 retry_after_seconds: Some(until.abs_diff(now)),
             });
         }
-        Ok((format!("{host_gen}:{scope}"), acct_gen))
+        let prefix = if is_hub { "hub" } else { "local" };
+        Ok((format!("{prefix}:{host_gen}:{scope}"), acct_gen))
     }
 
     fn after(
@@ -198,8 +204,10 @@ impl ClaudeRequestBudget for Budget {
         if !matches!(response, Ok(_) | Err(ProviderError::RateLimited { .. })) {
             return Ok(());
         }
-        let (host_gen, scope) = ticket.split_once(':').ok_or(STORE)?;
+        let (prefix, rest) = ticket.split_once(':').ok_or(STORE)?;
+        let (host_gen, scope) = rest.split_once(':').ok_or(STORE)?;
         let host_gen: i64 = host_gen.parse().map_err(|_| STORE)?;
+        let is_hub = prefix == "hub";
         let mut db = self.db.lock().map_err(|_| STORE)?;
         let tx = db
             .db
@@ -210,7 +218,11 @@ impl ClaudeRequestBudget for Budget {
         }) = response
         {
             let now = self.clock.now().0;
-            let host_until = arm_scope(&tx, HOST_SCOPE, now, *retry_after_seconds)?;
+            let host_until = if is_hub {
+                0
+            } else {
+                arm_scope(&tx, HOST_SCOPE, now, *retry_after_seconds)?
+            };
             let acct_until = if scope == HOST_SCOPE {
                 host_until
             } else {
@@ -221,7 +233,9 @@ impl ClaudeRequestBudget for Budget {
                 retry_after_seconds: Some(host_until.max(acct_until).abs_diff(now)),
             });
         }
-        reset_scope(&tx, HOST_SCOPE, host_gen)?;
+        if !is_hub {
+            reset_scope(&tx, HOST_SCOPE, host_gen)?;
+        }
         if scope != HOST_SCOPE {
             reset_scope(&tx, scope, acct_gen)?;
         }
