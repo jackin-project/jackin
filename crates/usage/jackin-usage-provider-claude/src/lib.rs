@@ -13,7 +13,7 @@ use serde_json::Value;
 pub const API_KEY_REASON: &str = "Anthropic API keys have no subscription quota";
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
-const API_KEY_PREFIX: &str = "sk-ant-api";
+const API_KEY_PREFIXES: &[&str] = &["sk-ant-api", "sk-ant-usr", "sk-ant-admin"];
 
 pub async fn fetch(
     http: &Http,
@@ -24,7 +24,10 @@ pub async fn fetch(
         Credential::Token(token) => token.to_owned(),
         Credential::Login(login) => login_token(login, now)?,
     };
-    if token.starts_with(API_KEY_PREFIX) {
+    if API_KEY_PREFIXES
+        .iter()
+        .any(|prefix| token.starts_with(prefix))
+    {
         return Err(ProviderError::Unsupported(API_KEY_REASON));
     }
     let body = http
