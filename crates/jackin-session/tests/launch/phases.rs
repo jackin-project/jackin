@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use jackin_core::{AttemptId, HookKind, Phase, SupervisorState, sandbox_layout};
-use jackin_openshell::{Gateway, PowerAction, Provisioning};
+use jackin_openshell::{Gateway, GatewayOp, PowerAction, Provisioning};
 use jackin_session::{LaunchError, LaunchStep};
 use tokio_util::sync::CancellationToken;
 
@@ -22,13 +23,12 @@ fn setup() -> jackin_core::SandboxPath {
 }
 
 #[tokio::test]
-async fn an_ended_suspended_or_deleting_sandbox_stops_the_launch_and_stays() -> TestResult {
+async fn an_ended_or_suspended_sandbox_stops_the_launch_and_stays() -> TestResult {
     guard(async {
         let rows = [
             (0_u8, Phase::Completed { exit_code: 0 }),
             (1, Phase::Error { exit_code: Some(3) }),
             (2, Phase::Suspended),
-            (3, Phase::Deleting),
         ];
         for (row, phase) in rows {
             let rig = launch_rig().await?;
@@ -44,7 +44,7 @@ async fn an_ended_suspended_or_deleting_sandbox_stops_the_launch_and_stays() -> 
             assert_eq!(failed.step, LaunchStep::Ready);
             assert_eq!(failed.sandbox, Some(handle.name()));
             match (&*failed.error, row) {
-                (LaunchError::MainProcessEnded { phase: found, .. }, 0 | 1 | 3) => {
+                (LaunchError::MainProcessEnded { phase: found, .. }, 0 | 1) => {
                     assert_eq!(*found, phase);
                 }
                 (LaunchError::SandboxSuspended { sandbox }, 2) => {
@@ -72,6 +72,86 @@ async fn a_settling_sandbox_is_waited_for_on_the_clock_until_ready() -> TestResu
         let slept: Duration = rig.world.clock.slept().iter().sum();
         assert!(!rig.world.clock.slept().is_empty());
         assert!(slept < Duration::from_secs(30), "{slept:?}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_retry_against_a_deleting_sandbox_waits_for_it_and_creates_a_new_one() -> TestResult {
+    guard(async {
+        let rig = launch_rig().await?;
+        ready(rig.launch_observed(1).await?)?;
+        let name = rig.sandbox_name(1)?;
+        rig.gateway().force_phase(&name, Phase::Deleting);
+        let creates = rig.gateway().calls(GatewayOp::Create);
+        let poll = Duration::from_millis(500);
+        let polls = rig
+            .world
+            .clock
+            .slept()
+            .iter()
+            .filter(|d| **d == poll)
+            .count();
+        let clock = Arc::clone(&rig.world.clock);
+        let gateway = Arc::clone(&rig.world.gateway);
+        let leftover = name.clone();
+        let peer = tokio::spawn(async move {
+            while clock.slept().iter().filter(|d| **d == poll).count() <= polls {
+                tokio::task::yield_now().await;
+            }
+            gateway.delete_sandbox(&leftover).await
+        });
+        let outcome = rig.launch_observed(1).await?;
+        peer.abort();
+        let target = ready(outcome)?;
+        assert!(
+            rig.gateway().calls(GatewayOp::Create) == creates + 1,
+            "the retry did not create a new sandbox"
+        );
+        assert!(
+            rig.world
+                .clock
+                .slept()
+                .iter()
+                .filter(|d| **d == poll)
+                .count()
+                > polls,
+            "the retry did not wait for the deleting sandbox"
+        );
+        assert_eq!(target.sandbox, name);
+        assert_eq!(rig.gateway().sandboxes().len(), 1);
+        let handle = rig.handle(1).await?;
+        assert_eq!(handle.phase(), Phase::Ready);
+        converged(&rig, &handle, 1)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_retry_against_a_deleting_sandbox_that_stays_deleting_times_out_on_the_clock()
+-> TestResult {
+    guard(async {
+        let rig = launch_rig().await?;
+        ready(rig.launch_observed(1).await?)?;
+        let handle = rig.handle(1).await?;
+        rig.gateway().force_phase(&handle.name(), Phase::Deleting);
+        let failed = failure(rig.launch_observed(1).await?)?;
+        assert_eq!(failed.step, LaunchStep::Ready);
+        assert_eq!(failed.sandbox, Some(handle.name()));
+        assert!(
+            matches!(
+                &*failed.error,
+                LaunchError::ReadyTimeout {
+                    phase: Phase::Deleting,
+                    ..
+                }
+            ),
+            "{:?}",
+            failed.error
+        );
+        assert_eq!(rig.gateway().sandboxes().len(), 1);
+        assert_eq!(handle.phase(), Phase::Deleting);
         Ok(())
     })
     .await
@@ -198,8 +278,9 @@ async fn a_transient_provisioning_failure_is_deleted_and_recreated_up_to_create_
         let handle = rig.handle(1).await?;
         assert_eq!(handle.phase(), Phase::Error { exit_code: None });
         let again = failure(rig.launch_observed(1).await?)?;
+        assert_eq!(again.step, LaunchStep::Sandbox);
         assert!(
-            matches!(&*again.error, LaunchError::MainProcessEnded { phase: Phase::Error { exit_code: None }, .. }),
+            matches!(&*again.error, LaunchError::ProvisioningFailed { sandbox, attempts: 1, message } if *sandbox == name && !message.as_str().is_empty()),
             "{:?}",
             again.error
         );
