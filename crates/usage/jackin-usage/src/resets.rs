@@ -11,6 +11,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
+use crate::connected::minimax as minimax_reader;
 use crate::connected::zai;
 use crate::quota::{claude, codex};
 
@@ -45,6 +46,12 @@ enum Target {
         record: i64,
         grant: String,
         window: String,
+    },
+    MiniMax {
+        region: jackin_usage_provider_minimax::Region,
+        id: String,
+        source_type: String,
+        out_biz_no: String,
     },
 }
 
@@ -167,6 +174,38 @@ impl ResetSelection {
                     .ok_or(ResetError::Ineligible)?
                     .into(),
             },
+            UsageProvider::MiniMax => {
+                let region = match row["region"].as_str() {
+                    Some("global") => jackin_usage_provider_minimax::Region::Global,
+                    Some("cn") => jackin_usage_provider_minimax::Region::China,
+                    _ => return Err(ResetError::Ineligible),
+                };
+                let id = row["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or(ResetError::Ineligible)?;
+                let source_type = row["sourceType"]
+                    .as_str()
+                    .filter(|s| {
+                        (1..=64).contains(&s.len())
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+                    .ok_or(ResetError::Ineligible)?;
+                let out_biz_no = row["outBizNo"]
+                    .as_str()
+                    .filter(|s| {
+                        (1..=160).contains(&s.len())
+                            && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+                    })
+                    .ok_or(ResetError::Ineligible)?;
+                Target::MiniMax {
+                    region,
+                    id: id.to_owned(),
+                    source_type: source_type.to_owned(),
+                    out_biz_no: out_biz_no.to_owned(),
+                }
+            }
             _ => return Err(ResetError::Ineligible),
         };
         let detail = if provider == UsageProvider::Claude {
@@ -248,6 +287,7 @@ impl ResetSelection {
             } => format!("codex/{credit}/{}", self.expiry),
             Target::ChatGpt { credit: None } => format!("codex/expiry/{}/", self.expiry),
             Target::Zai { record, window, .. } => format!("zai/{window}/{record}/{}", self.expiry),
+            Target::MiniMax { id, .. } => format!("minimax/{id}/{}", self.expiry),
         }
     }
 
@@ -280,6 +320,16 @@ impl ResetSelection {
             }
             Target::Zai { .. } => {
                 zai::inventory(&http.get(zai::INVENTORY, auth, &[]).await?, now.0)?
+            }
+            Target::MiniMax { region, .. } => {
+                let cards = jackin_usage_provider_minimax::fetch_reset_cards(
+                    http,
+                    region,
+                    access.expose(),
+                    now.0,
+                )
+                .await?;
+                minimax_reader::rows(&cards, region)
             }
         };
         let mut candidates = rows
@@ -375,6 +425,32 @@ impl ResetSelection {
                         "Z.AI refused the reset",
                     )))
                 }
+            }
+            Target::MiniMax {
+                region,
+                source_type,
+                out_biz_no,
+                ..
+            } => {
+                let body = http
+                    .post(
+                        jackin_usage_provider_minimax::use_reset_url(*region),
+                        auth,
+                        &[],
+                        &json!({"source_type":source_type,"out_biz_no":out_biz_no}),
+                    )
+                    .await?;
+                Ok(match body["outcome"].as_str() {
+                    Some("SUCCESS" | "REPLAYED") => ClaimOutcome::Spent,
+                    Some("EXPIRED" | "NOT_FOUND") => ClaimOutcome::NoCredit,
+                    Some("LOCK_BUSY") => ClaimOutcome::UnavailableNow { until: None },
+                    Some("RETRYABLE_FAIL") => {
+                        return Err(ResetError::Provider(ProviderError::Decode(
+                            "MiniMax asked to retry the reset",
+                        )));
+                    }
+                    _ => ClaimOutcome::Unconfirmed,
+                })
             }
         }
     }

@@ -150,10 +150,27 @@ impl Credential {
         Ok(Some(self.encode()?))
     }
 
-    pub(super) async fn snapshot(&self, http: &Http) -> Result<Value, LoginError> {
-        let mut snap =
-            crate::connected::minimax_snapshot(http, self.region, self.access.expose(), true)
-                .await?;
+    pub(super) fn into_access(self) -> Secret {
+        self.access
+    }
+
+    pub(super) async fn snapshot(
+        &self,
+        http: &Http,
+        now: Timestamp,
+        previous: Option<&Value>,
+        manual: bool,
+    ) -> Result<Value, LoginError> {
+        let mut snap = crate::connected::minimax::read(
+            http,
+            self.region,
+            self.access.expose(),
+            true,
+            now,
+            previous,
+            manual,
+        )
+        .await?;
         snap["authMethod"] = "device".into();
         Ok(snap)
     }
@@ -273,7 +290,7 @@ pub(super) async fn connect(
         email: None,
         label: String::new(),
         identity: CandidateIdentity::OAuth(None),
-        snapshot: Ok(credential.snapshot(http).await?),
+        snapshot: Ok(credential.snapshot(http, now, None, true).await?),
         material: credential.encode()?,
     })
 }

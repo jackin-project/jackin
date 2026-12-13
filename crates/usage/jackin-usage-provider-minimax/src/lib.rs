@@ -46,6 +46,11 @@ pub async fn fetch(
     {
         out.extend(model_windows(model, now)?);
     }
+    if let Credential::Login(_) = credential
+        && let Ok(cards) = fetch_reset_cards(http, Region::Global, &token, now).await
+    {
+        out.extend(reset_bucket(&cards));
+    }
     Ok(out)
 }
 
@@ -155,6 +160,8 @@ fn interval_reset(model: &Value, now: i64) -> Result<Option<i64>, ProviderError>
 
 mod balance;
 pub use balance::*;
+mod cards;
+pub use cards::*;
 mod plan;
 
 pub use plan::*;
