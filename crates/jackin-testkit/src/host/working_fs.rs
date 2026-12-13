@@ -54,6 +54,7 @@ pub struct WorkingFs {
     cancel: Mutex<Option<(FsFault, CancellationToken)>>,
     parked: Mutex<Option<Parked>>,
     reads: Mutex<std::collections::BTreeMap<String, usize>>,
+    rewrite: Mutex<Option<(HostPath, Vec<u8>)>>,
 }
 
 impl WorkingFs {
@@ -65,6 +66,7 @@ impl WorkingFs {
             cancel: Mutex::new(None),
             parked: Mutex::new(None),
             reads: Mutex::new(std::collections::BTreeMap::new()),
+            rewrite: Mutex::new(None),
         }
     }
 
@@ -112,6 +114,30 @@ impl WorkingFs {
             hold.arrived.store(true, Ordering::SeqCst);
             drop(hold.open.wait_for(|open| *open).await);
         }
+    }
+
+    pub fn rewrite_after_read(&self, path: HostPath, bytes: Vec<u8>) {
+        *self.rewrite.lock().unwrap_or_else(PoisonError::into_inner) = Some((path, bytes));
+    }
+
+    fn rewritten(&self, root: &HostPath, file: &RepoPath) -> Result<(), FsError> {
+        let armed = {
+            let mut slot = self.rewrite.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some((path, _)) if root.as_path().join(file.as_str()) == path.as_path() => {
+                    slot.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some((path, bytes)) = armed {
+            std::fs::write(path.as_path(), bytes).map_err(|error| FsError::Io {
+                kind: error.kind(),
+                message: error.to_string(),
+                path,
+            })?;
+        }
+        Ok(())
     }
 
     pub fn cancel_next(&self, fault: FsFault, token: &CancellationToken) {
@@ -280,6 +306,9 @@ impl FileSystem for WorkingFs {
         let _working = self.clock.working();
         let read = self.inner.read_regular(root, file, max_bytes).await;
         self.counted(root, file);
+        if matches!(read, Ok(Ok(_))) {
+            self.rewritten(root, file)?;
+        }
         read
     }
 

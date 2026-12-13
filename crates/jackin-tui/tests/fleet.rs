@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use jackin_console::app::Route;
 use jackin_console::domain::instance::InstanceStatus;
 use jackin_core::{Config, ConfigEdit, GatewayName, OpenShellWorkspace};
 use jackin_openshell::{Gateway, GatewayError, GatewayOp};
@@ -120,7 +121,15 @@ async fn slow_inspect_keeps_the_sandbox_listed() -> TestResult {
             .await?;
         assert_eq!(
             statuses(&mut console),
-            [InstanceStatus::RestoreAvailable, InstanceStatus::Running]
+            [InstanceStatus::Running, InstanceStatus::Running]
+        );
+        assert!(
+            rig.world
+                .gateway
+                .held()
+                .contains(&Trigger::Op(GatewayOp::Detail)),
+            "{:?}",
+            rig.world.gateway.held()
         );
         assert!(
             console.status_line().is_empty(),
@@ -130,6 +139,159 @@ async fn slow_inspect_keeps_the_sandbox_listed() -> TestResult {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn a_missed_supervisor_read_does_not_reclassify_the_sandbox() -> TestResult {
+    guard(async {
+        first_paint_keeps_a_dirty_runner_running().await?;
+        a_failed_reread_keeps_the_confirmed_running_status().await?;
+        a_budget_miss_keeps_the_confirmed_exit().await?;
+        a_missing_supervisor_file_stays_restorable().await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn opened(rig: &Rig) -> Result<ConsoleRig, Box<dyn std::error::Error>> {
+    rig.world.seed_all(&rig.config).await?;
+    let mut console = ConsoleRig::builder(&rig.world)
+        .deadline(DEADLINE)
+        .size(200, 40)
+        .build()
+        .await?;
+    show_roster(&mut console)?;
+    Ok(console)
+}
+
+fn show_roster(console: &mut ConsoleRig) -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..4 {
+        if console.console().app().route() != Route::Intro {
+            break;
+        }
+        console.tick(4);
+        console.keys("enter")?;
+    }
+    if console.console().app().route() != Route::Manager {
+        return Err(format!("roster is {:?}", console.console().app().route()).into());
+    }
+    console.keys("*")?;
+    Ok(())
+}
+
+fn shown(console: &mut ConsoleRig) -> Result<(InstanceStatus, usize), Box<dyn std::error::Error>> {
+    let world = &console.console().app().world;
+    let backend = Arc::clone(&world.backend);
+    let instance = world
+        .instances
+        .iter()
+        .find_map(|entry| entry.as_available())
+        .cloned()
+        .ok_or("available instance")?;
+    Ok((instance.status, backend.initial_panes(&instance).len()))
+}
+
+fn screen_has(
+    screen: &str,
+    present: &str,
+    absent: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !screen.contains(present) {
+        return Err(format!("{present:?} is not on:\n{screen}").into());
+    }
+    for word in absent {
+        if screen.contains(word) {
+            return Err(format!("{word:?} is on:\n{screen}").into());
+        }
+    }
+    Ok(())
+}
+
+async fn first_paint_keeps_a_dirty_runner_running() -> TestResult {
+    let rig = Rig::new().await?;
+    rig.launch(1).await?;
+    let handle = rig.handle(1).await?;
+    std::fs::write(handle.root().join("project/loose.txt"), b"edit")?;
+    rig.world.gateway.inject(Fault::FailNext {
+        op: GatewayOp::Detail,
+        error: refused(),
+    });
+    let mut console = opened(&rig).await?;
+    let (status, panes) = shown(&mut console)?;
+    assert_eq!(status, InstanceStatus::Running);
+    assert_eq!(panes, 1);
+    screen_has(
+        &console.screen(),
+        "running",
+        &["restore available", "preserved"],
+    )?;
+    Ok(())
+}
+
+async fn a_failed_reread_keeps_the_confirmed_running_status() -> TestResult {
+    let rig = Rig::new().await?;
+    rig.launch(1).await?;
+    let mut console = opened(&rig).await?;
+    assert_eq!(shown(&mut console)?.0, InstanceStatus::Running);
+    rig.handle(1).await?.exit_codex(0);
+    rig.world.gateway.inject(Fault::FailNext {
+        op: GatewayOp::Detail,
+        error: refused(),
+    });
+    refresh(&mut console).await?;
+    let (status, panes) = shown(&mut console)?;
+    assert_eq!(status, InstanceStatus::Running);
+    assert_eq!(panes, 1);
+    screen_has(
+        &console.screen(),
+        "running",
+        &["restore available", "preserved"],
+    )?;
+    Ok(())
+}
+
+async fn a_budget_miss_keeps_the_confirmed_exit() -> TestResult {
+    let rig = Rig::new().await?;
+    rig.launch(1).await?;
+    let handle = rig.handle(1).await?;
+    handle.exit_codex(0);
+    let mut console = opened(&rig).await?;
+    assert_eq!(shown(&mut console)?.0, InstanceStatus::CleanExited);
+    std::fs::write(handle.root().join(".jackin/run/state"), b"running 1\n")?;
+    rig.world.gateway.inject(Fault::HoldAt {
+        trigger: Trigger::Op(GatewayOp::Detail),
+    });
+    refresh(&mut console).await?;
+    let (status, panes) = shown(&mut console)?;
+    assert_eq!(status, InstanceStatus::CleanExited);
+    assert_eq!(panes, 0);
+    assert!(
+        rig.world
+            .gateway
+            .held()
+            .contains(&Trigger::Op(GatewayOp::Detail)),
+        "{:?}",
+        rig.world.gateway.held()
+    );
+    screen_has(
+        &console.screen(),
+        "exited clean",
+        &["restore available", "preserved"],
+    )?;
+    Ok(())
+}
+
+async fn a_missing_supervisor_file_stays_restorable() -> TestResult {
+    let rig = Rig::new().await?;
+    rig.launch(1).await?;
+    let handle = rig.handle(1).await?;
+    std::fs::remove_file(handle.root().join(".jackin/run/state"))?;
+    let mut console = opened(&rig).await?;
+    let (status, panes) = shown(&mut console)?;
+    assert_eq!(status, InstanceStatus::RestoreAvailable);
+    assert_eq!(panes, 0);
+    screen_has(&console.screen(), "restore available", &["preserved"])?;
+    Ok(())
 }
 
 #[tokio::test]

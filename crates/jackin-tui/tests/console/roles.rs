@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::Path;
+
 use jackin_console::backend::Effect;
-use jackin_core::{ConfigEdit, RoleManifest, RoleName, RoleSource, WorkspaceName};
+use jackin_core::{ConfigEdit, HostPath, RoleManifest, RoleName, RoleSource, WorkspaceName};
 use jackin_testkit::{RoleFixture, TestResult, guard};
 
 use super::support::Lab;
@@ -340,6 +342,34 @@ async fn check_passes_an_edit_that_points_at_a_good_file_when_the_saved_file_is_
 
 const REFRESH_WINDOW_SECS: u64 = 12;
 
+#[tokio::test]
+async fn a_check_that_sees_the_manifest_change_is_discarded_and_re_run() -> TestResult {
+    guard(async {
+        let mut lab = Lab::open().await?;
+        lab.console.keys("R")?;
+        lab.console.settle().await?;
+        let file = HostPath::resolve(Path::new("jackin.role.toml"), lab.rig.loaded.root())?;
+        let original = tokio::fs::read_to_string(file.as_path()).await?;
+        let changed = format!("{original}\n[env.SWAPPED]\ndefault = \"mid-check\"\n");
+        lab.rig
+            .world
+            .rewrite_fs_after_read(file.clone(), changed.into_bytes());
+        lab.console.keys("v")?;
+        lab.console.settle().await?;
+        let status = lab.console.status_line();
+        assert!(
+            status.contains("changed while it was checked"),
+            "the check of a manifest that changed under it reported {status}"
+        );
+        tokio::fs::write(file.as_path(), original).await?;
+        lab.console.keys("v")?;
+        lab.console.settle().await?;
+        assert_eq!(lab.console.status_line(), "Role sentinel: check passed");
+        Ok(())
+    })
+    .await
+}
+
 type Failure = Box<dyn std::error::Error>;
 
 async fn after_refresh(lab: &mut Lab) -> TestResult {
@@ -379,7 +409,7 @@ fn check_state_is_unchecked(lab: &mut Lab, name: &str) -> Result<bool, Failure> 
     ))
 }
 
-async fn edit_manifest(root: &jackin_core::HostPath, enabled: bool) -> TestResult {
+async fn edit_manifest(root: &HostPath, enabled: bool) -> TestResult {
     let file = root.as_path().join("jackin.role.toml");
     let text = tokio::fs::read_to_string(&file).await?;
     let (from, to) = if enabled {

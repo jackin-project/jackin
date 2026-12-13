@@ -94,6 +94,10 @@ impl World {
         self.working_fs.cancel_next(fault, token);
     }
 
+    pub fn rewrite_fs_after_read(&self, path: HostPath, bytes: Vec<u8>) {
+        self.working_fs.rewrite_after_read(path, bytes);
+    }
+
     pub fn desk(&self) -> AccountDesk {
         self.desk_over(self.config.clone())
     }
