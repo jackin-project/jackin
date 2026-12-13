@@ -391,6 +391,37 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "account_id": budget,
             "provider": "OpenAI API",
             "account": "no email · budget",
+            "route": "api_key",
+            "urgency": "other_client",
+            "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
+            "phases": [{
+                "kind": "spend_balance",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + HOUR,
+                "summary": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37"
+            }]
+        },
+        {
+            "rank": 1,
+            "account_id": usage,
+            "provider": "OpenAI API",
+            "account": "no email · work",
+            "route": "running_client",
+            "urgency": "urgent_now",
+            "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
+            "phases": [{
+                "kind": "burn",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + 3 * HOUR,
+                "target_pct_per_hour": 3.33,
+                "summary": "Burn weekly at ~3.3%/h until Wed 01:37"
+            }]
+        },
+        {
+            "rank": 2,
+            "account_id": budget,
+            "provider": "OpenAI API",
+            "account": "no email · budget",
             "route": "running_client",
             "urgency": "urgent_now",
             "current_action": "Redeem reset #1 before Wed 04:37",
@@ -410,37 +441,6 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
                     "summary": "Redeem reset #1 before Wed 04:37"
                 }
             ]
-        },
-        {
-            "rank": 2,
-            "account_id": usage,
-            "provider": "OpenAI API",
-            "account": "no email · work",
-            "route": "running_client",
-            "urgency": "urgent_now",
-            "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
-            "phases": [{
-                "kind": "burn",
-                "starts_at": USAGE_VIEW_NOW,
-                "ends_at": USAGE_VIEW_NOW + 3 * HOUR,
-                "target_pct_per_hour": 3.33,
-                "summary": "Burn weekly at ~3.3%/h until Wed 01:37"
-            }]
-        },
-        {
-            "rank": 3,
-            "account_id": budget,
-            "provider": "OpenAI API",
-            "account": "no email · budget",
-            "route": "api_key",
-            "urgency": "other_client",
-            "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
-            "phases": [{
-                "kind": "spend_balance",
-                "starts_at": USAGE_VIEW_NOW,
-                "ends_at": USAGE_VIEW_NOW + HOUR,
-                "summary": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37"
-            }]
         }
     ])
 }
@@ -458,32 +458,36 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let (budget, usage) = seed_spend_priority(&cli)?;
         let expected = json!([
             {
-                "rank": 1, "parallel_count": 1, "account_id": budget,
-                "route": "running_client", "urgency": "urgent_now",
-                "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
-                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "now",
-                "recommendation": "Claim reset today or lose it"
+                "rank": 1, "parallel_count": 2, "account_id": budget,
+                "route": "api_key", "urgency": "other_client",
+                "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
+                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
+                "recommendation": "Use or lose; drain today"
             },
             {
-                "rank": 2, "parallel_count": 1, "account_id": usage,
+                "rank": 1, "parallel_count": 2, "account_id": usage,
                 "route": "running_client", "urgency": "urgent_now",
                 "kind": "quota_window", "provider": "OpenAI API", "account": "no email · work",
                 "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "next",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
                 "recommendation": "Use or lose; prioritize now",
                 "required_pct_per_hour": 3.33,
                 "pace_ratio": 5.6
             },
             {
-                "rank": 3, "parallel_count": 1, "account_id": budget,
-                "route": "api_key", "urgency": "other_client",
-                "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
-                "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "now",
-                "recommendation": "Use or lose; drain today"
+                "rank": 2, "parallel_count": 1, "account_id": budget,
+                "route": "running_client", "urgency": "urgent_now",
+                "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
+                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next",
+                "recommendation": "Claim reset today or lose it"
             }
         ]);
+        let plain = cli.run(&["usage"]).await?;
+        plain.ok()?;
+        assert!(plain.stdout.contains("Spend first (3)"));
+        assert!(!plain.stdout.contains("Other clients"));
         let expected_plan = expected_seed_plan(budget, usage);
         let commands = [
             &["usage", "--json"][..],

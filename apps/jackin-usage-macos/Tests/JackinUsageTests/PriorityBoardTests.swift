@@ -349,38 +349,91 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(skeletons(), [[], [], []])
     }
 
-    private func spendRow(rank: Int, deadlineIn seconds: TimeInterval, account: String) -> SpendFirstRow {
+    private func spendRow(rank: Int, deadlineIn seconds: TimeInterval, account: String, spendable: String = "Weekly 10% used") -> SpendFirstRow {
         SpendFirstRow(
             rank: rank, parallelCount: 1, account: UUID(uuidString: "00000000-0000-4000-8000-0000000000\(account)")!,
-            providerName: "Claude", accountLabel: "user\(account)@example.com", spendable: "Weekly 10% used", deadline: "soon",
+            providerName: "Claude", accountLabel: "user\(account)@example.com", spendable: spendable, deadline: "soon",
             deadlineAt: now.addingTimeInterval(seconds), run: "now", recommendation: "\(rank). Burn"
         )
     }
 
-    func testSpendFirstIsOrderedByDeadlineThenRankThenAccountWhateverTheInputOrder() {
+    func testSpendFirstIsOrderedByRankThenDeadlineThenAccountThenSpendableWhateverTheInputOrder() {
         let ordered = SpendFirst(SpendFirstFixture.rows.reversed())
 
-        XCTAssertEqual(ordered.rows.map(\.deadlineAt), SpendFirstFixture.rows.map(\.deadlineAt).sorted())
+        XCTAssertEqual(ordered.rows.map(\.rank), SpendFirstFixture.rows.map(\.rank).sorted())
         XCTAssertEqual(
             ordered.rows.map { String($0.account.uuidString.suffix(2)) },
             ["19", "02", "04", "13", "01", "18", "11", "15", "07", "08", "10", "16", "09", "12", "21", "22", "24"],
-            "equal deadlines fall back to rank and then the account, never the input order"
+            "equal ranks fall back to deadline, account, and spendable, never the input order"
         )
         XCTAssertEqual(SpendFirst(SpendFirstFixture.rows).rows, ordered.rows)
     }
 
-    func testARowWithTheBetterRankButALaterDeadlineComesAfter() {
+    func testARowWithTheBetterRankAndALaterDeadlineComesFirst() {
         let rankOne = spendRow(rank: 1, deadlineIn: 7200, account: "31")
         let rankTwo = spendRow(rank: 2, deadlineIn: 3600, account: "32")
-        XCTAssertEqual(SpendFirst([rankOne, rankTwo]).rows.map(\.rank), [2, 1])
-        XCTAssertEqual(SpendFirst([rankTwo, rankOne]).rows.map(\.rank), [2, 1])
+        XCTAssertEqual(SpendFirst([rankOne, rankTwo]).rows.map(\.rank), [1, 2])
+        XCTAssertEqual(SpendFirst([rankTwo, rankOne]).rows.map(\.rank), [1, 2])
     }
 
-    func testEqualDeadlinesFallBackToRankThenAccount() {
+    func testEqualRanksFallBackToDeadlineThenAccountThenSpendableAndProduceDistinctIds() {
         let low = spendRow(rank: 3, deadlineIn: 3600, account: "33")
         let high = spendRow(rank: 2, deadlineIn: 3600, account: "35")
         let tie = spendRow(rank: 2, deadlineIn: 3600, account: "34")
         XCTAssertEqual(SpendFirst([low, high, tie]).rows.map { String($0.account.uuidString.suffix(2)) }, ["34", "35", "33"])
+
+        let poolB = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Weekly 20% used")
+        let poolBTick = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Weekly 21% used")
+        let poolA = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Claude Weekly 10% used")
+        let orderedPools = SpendFirst([poolB, poolA]).rows
+        XCTAssertEqual(orderedPools.map(\.spendable), ["Claude Weekly 10% used", "Weekly 20% used"])
+        XCTAssertNotEqual(poolA.id, poolB.id)
+        XCTAssertEqual(poolB.id, poolBTick.id)
+    }
+
+    func testResetFirstRowsForDistinctPoolsHaveDistinctAndStableIds() {
+        let account = UUID(uuidString: "00000000-0000-4000-8000-000000000037")!
+        let deadline = now.addingTimeInterval(3600)
+        func row(deadlineText: String = "soon", recommendation: String = "1. Burn", steps: [SpendFirstRow.Step]) -> SpendFirstRow {
+            SpendFirstRow(
+                rank: 2, parallelCount: 2, account: account, providerName: "Antigravity",
+                accountLabel: "user37@example.com", spendable: "1 ready full reset", deadline: deadlineText,
+                deadlineAt: deadline, run: "parallel (2)", recommendation: recommendation, steps: steps
+            )
+        }
+        let resetStep = SpendFirstRow.Step(
+            spendable: "1 ready full reset", deadline: "soon", deadlineAt: deadline, recommendation: "Redeem at cap"
+        )
+        let weeklyRow = row(steps: [
+            resetStep,
+            SpendFirstRow.Step(
+                spendable: "Weekly 100% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Wait"
+            ),
+        ])
+        let claudeWeeklyRow = row(steps: [
+            resetStep,
+            SpendFirstRow.Step(
+                spendable: "Claude Weekly 100% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Wait"
+            ),
+        ])
+        let weeklyTickedRow = row(
+            deadlineText: "in 59m",
+            recommendation: "2. Burn",
+            steps: [
+                resetStep,
+                SpendFirstRow.Step(
+                    spendable: "Weekly 21% used", deadline: "later", deadlineAt: now.addingTimeInterval(7200), recommendation: "Burn"
+                ),
+            ]
+        )
+        let unbackedRow = row(steps: [])
+        let unbackedChangedTextRow = row(deadlineText: "in 59m", recommendation: "2. Burn", steps: [])
+
+        XCTAssertNotEqual(weeklyRow.id, claudeWeeklyRow.id)
+        XCTAssertEqual(weeklyRow.id, weeklyTickedRow.id)
+        XCTAssertNotEqual(unbackedRow.id, weeklyRow.id)
+        XCTAssertNotEqual(unbackedRow.id, claudeWeeklyRow.id)
+        XCTAssertEqual(unbackedRow.id, unbackedChangedTextRow.id)
     }
 
     func testOnlyRowsWithSeveralStepsCarryThem() throws {

@@ -260,32 +260,32 @@ fn spend_plan_builds_owner_time_ordered_schedules_and_excludes_non_expiring() {
                 SpendRoute::RunningClient,
                 UrgencyTier::UrgentNow
             ),
+            (3, "alexey3", SpendRoute::ApiKey, UrgencyTier::OtherClient),
             (
                 4,
                 "no email",
                 SpendRoute::RunningClient,
                 UrgencyTier::UrgentNow
             ),
+            (5, "ali-org", SpendRoute::ApiKey, UrgencyTier::OtherClient),
             (
                 5,
-                "codex",
-                SpendRoute::RunningClient,
-                UrgencyTier::ActiveSoon
-            ),
-            (6, "buffer", SpendRoute::RunningClient, UrgencyTier::Low),
-            (7, "alexey3", SpendRoute::ApiKey, UrgencyTier::OtherClient),
-            (8, "ali-org", SpendRoute::ApiKey, UrgencyTier::OtherClient),
-            (
-                8,
                 "alexey-org",
                 SpendRoute::ApiKey,
                 UrgencyTier::OtherClient
+            ),
+            (6, "buffer", SpendRoute::RunningClient, UrgencyTier::Low),
+            (
+                7,
+                "codex",
+                SpendRoute::RunningClient,
+                UrgencyTier::ActiveSoon
             ),
         ]
     );
     assert!(plans.iter().all(|plan| plan.account != "credits-only"));
     assert_eq!(plans[1].account_id, Uuid::from_u128(2));
-    assert_eq!(plans[6].account_id, Uuid::from_u128(2));
+    assert_eq!(plans[3].account_id, Uuid::from_u128(2));
     assert_fleet_phases(&plans);
 }
 
@@ -346,7 +346,7 @@ fn assert_fleet_phases(plans: &[AccountSpendPlan]) {
 
 fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
     assert_eq!(
-        plans[4].current_action,
+        plans[8].current_action,
         "Wait until Fri 08:30 for weekly reset, then burn at ~1.0%/h & redeem reset #1 before Tue 08:30"
     );
     let expected_p4 = [
@@ -383,18 +383,18 @@ fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
             "Burn fresh weekly window",
         ),
     ];
-    assert_eq!(plans[4].phases.len(), expected_p4.len());
-    for (got, want) in plans[4].phases.iter().zip(&expected_p4) {
+    assert_eq!(plans[8].phases.len(), expected_p4.len());
+    for (got, want) in plans[8].phases.iter().zip(&expected_p4) {
         assert_phase(got, want);
     }
 
     assert_eq!(
-        plans[5].current_action,
+        plans[7].current_action,
         "Hold reset #1 until cap; redeem before 20 Dec"
     );
-    assert_eq!(plans[5].phases.len(), 1);
+    assert_eq!(plans[7].phases.len(), 1);
     assert_phase(
-        &plans[5].phases[0],
+        &plans[7].phases[0],
         &phase(
             ScheduleActionKind::RedeemReset,
             SCHEDULE_NOW,
@@ -406,12 +406,12 @@ fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
     );
 
     assert_eq!(
-        plans[6].current_action,
+        plans[3].current_action,
         "Route API key traffic to spend 50 USD · Prepaid before Today 20:30"
     );
-    assert_eq!(plans[6].phases.len(), 1);
+    assert_eq!(plans[3].phases.len(), 1);
     assert_phase(
-        &plans[6].phases[0],
+        &plans[3].phases[0],
         &phase(
             ScheduleActionKind::SpendBalance,
             SCHEDULE_NOW,
@@ -704,17 +704,38 @@ fn assert_multistep_stale_and_empty(plans: &[AccountSpendPlan]) -> super::Result
         p_kimi.phases.iter().map(|p| p.kind).collect::<Vec<_>>(),
         [ScheduleActionKind::SpendBalance, ScheduleActionKind::Burn]
     );
-    let p_ag = find_plan(plans, "ag-multi")?;
+    let ag_plans: Vec<_> = plans
+        .iter()
+        .filter(|plan| {
+            plan.account
+                .strip_prefix("no email · ")
+                .unwrap_or(&plan.account)
+                == "ag-multi"
+        })
+        .collect();
+    assert_eq!(ag_plans.len(), 2);
     assert_eq!(
-        p_ag.phases.iter().map(|p| p.kind).collect::<Vec<_>>(),
-        [ScheduleActionKind::Burn, ScheduleActionKind::Burn]
+        ag_plans[0]
+            .phases
+            .iter()
+            .map(|p| p.kind)
+            .collect::<Vec<_>>(),
+        [ScheduleActionKind::Burn]
     );
     assert!(
-        p_ag.phases[0].summary.contains("claude weekly"),
+        ag_plans[0].phases[0].summary.contains("claude weekly"),
         "{}",
-        p_ag.phases[0].summary
+        ag_plans[0].phases[0].summary
     );
-    assert!(p_ag.phases[1].summary.contains("weekly"));
+    assert_eq!(
+        ag_plans[1]
+            .phases
+            .iter()
+            .map(|p| p.kind)
+            .collect::<Vec<_>>(),
+        [ScheduleActionKind::Burn]
+    );
+    assert!(ag_plans[1].phases[0].summary.contains("weekly"));
 
     let p_gcp = find_plan(plans, "gcp-trial")?;
     assert_eq!(p_gcp.route, SpendRoute::Browser);
@@ -949,7 +970,17 @@ fn mixed_capped_and_active_view() -> UsageView {
 fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::Result<()> {
     let plans = spend_plan(&mixed_capped_and_active_view());
 
-    let p_ag = find_plan(&plans, "ag-mixed")?;
+    let ag_plans: Vec<_> = plans
+        .iter()
+        .filter(|plan| {
+            plan.account
+                .strip_prefix("no email · ")
+                .unwrap_or(&plan.account)
+                == "ag-mixed"
+        })
+        .collect();
+    assert_eq!(ag_plans.len(), 2);
+    let p_ag = ag_plans[0];
     assert_eq!(p_ag.urgency, UrgencyTier::UrgentNow);
     assert!(
         p_ag.current_action.starts_with("Burn claude weekly"),
@@ -957,11 +988,7 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
         p_ag.current_action
     );
     assert!(!p_ag.current_action.starts_with("Wait until"));
-    let ag_starts: Vec<_> = p_ag.phases.iter().map(|phase| phase.starts_at).collect();
-    assert_eq!(
-        ag_starts,
-        [SCHEDULE_NOW, SCHEDULE_NOW, sat(DAY), sat(DAY), sat(DAY),]
-    );
+    assert_eq!(p_ag.phases.len(), 1);
     assert_eq!(p_ag.phases[0].kind, ScheduleActionKind::Burn);
     assert_eq!(p_ag.phases[0].starts_at, SCHEDULE_NOW);
     assert_eq!(p_ag.phases[0].ends_at, Some(sat(2 * DAY)));
@@ -971,9 +998,17 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
         "{}",
         p_ag.phases[0].summary
     );
-    assert_eq!(p_ag.phases[1].kind, ScheduleActionKind::Wait);
-    assert_eq!(p_ag.phases[1].starts_at, SCHEDULE_NOW);
-    assert_eq!(p_ag.phases[1].ends_at, Some(sat(DAY)));
+    let p_ag_wait = ag_plans[1];
+    assert!(p_ag_wait.current_action.starts_with("Wait until"));
+    let ag_wait_starts: Vec<_> = p_ag_wait
+        .phases
+        .iter()
+        .map(|phase| phase.starts_at)
+        .collect();
+    assert_eq!(ag_wait_starts, [SCHEDULE_NOW, sat(DAY), sat(DAY), sat(DAY)]);
+    assert_eq!(p_ag_wait.phases[0].kind, ScheduleActionKind::Wait);
+    assert_eq!(p_ag_wait.phases[0].starts_at, SCHEDULE_NOW);
+    assert_eq!(p_ag_wait.phases[0].ends_at, Some(sat(DAY)));
 
     let p_booster = find_plan(&plans, "cg-capped-booster")?;
     assert!(
@@ -1219,7 +1254,16 @@ fn spend_plan_breaks_equal_wait_deadline_ties_by_urgency() -> super::Result<()> 
         vec![ag_gemini_urgent, ag_claude_urgent],
     )]));
 
-    let p_gemini = find_plan(&plans, "ag-gemini-urgent")?;
+    let p_gemini = plans
+        .iter()
+        .find(|plan| {
+            plan.account
+                .strip_prefix("no email · ")
+                .unwrap_or(&plan.account)
+                == "ag-gemini-urgent"
+                && plan.urgency == UrgencyTier::ActiveSoon
+        })
+        .ok_or("missing ag-gemini-urgent ActiveSoon plan")?;
     assert_eq!(p_gemini.urgency, UrgencyTier::ActiveSoon);
     assert!(
         p_gemini.current_action.contains("for weekly reset"),
@@ -1360,10 +1404,15 @@ fn spend_plan_preserves_distinct_reset_numbers_for_same_expiry_and_multipool() -
         ]
     );
 
-    let p_ag = find_plan(&plans, "ag-shared-bucket")?;
-    let mut ag_resets: Vec<Option<usize>> = p_ag
-        .phases
+    let mut ag_resets: Vec<Option<usize>> = plans
         .iter()
+        .filter(|plan| {
+            plan.account
+                .strip_prefix("no email · ")
+                .unwrap_or(&plan.account)
+                == "ag-shared-bucket"
+        })
+        .flat_map(|plan| &plan.phases)
         .filter(|phase| phase.kind == ScheduleActionKind::RedeemReset)
         .map(|phase| phase.reset_number)
         .collect();
@@ -2068,5 +2117,192 @@ fn spend_plan_bounds_aggregate_expanded_reset_phases() -> super::Result<()> {
             .all(|phase| phase.reset_number == Some(1))
     );
 
+    Ok(())
+}
+
+#[test]
+fn spend_plan_emits_wait_then_burn_phases_for_short_window_cooldown() -> super::Result<()> {
+    let cooling = s_account(
+        50,
+        "cooling-session",
+        Vec::new(),
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(26 * HOUR)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let plans = spend_plan(&s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![cooling],
+    )]));
+    let plan = find_plan(&plans, "cooling-session")?;
+    assert!(
+        plan.current_action.starts_with("Wait until")
+            && plan.current_action.contains("for session reset, then burn"),
+        "{}",
+        plan.current_action
+    );
+    assert_eq!(plan.phases.len(), 2);
+    assert_eq!(plan.phases[0].kind, ScheduleActionKind::Wait);
+    assert_eq!(plan.phases[0].starts_at, SCHEDULE_NOW);
+    assert_eq!(plan.phases[0].ends_at, Some(sat(2 * HOUR)));
+    assert_eq!(plan.phases[1].kind, ScheduleActionKind::Burn);
+    assert_eq!(plan.phases[1].starts_at, sat(2 * HOUR));
+    assert_eq!(plan.phases[1].ends_at, Some(sat(26 * HOUR)));
+    assert_opt_close(plan.phases[1].target_pct_per_hour, Some(2.5));
+
+    let cooling_colliding = s_account(
+        51,
+        "cooling-colliding",
+        vec![s_reset("weekly", sat(2 * DAY), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let cooling_buffered = s_account(
+        52,
+        "cooling-buffered",
+        vec![s_reset("weekly", sat(10 * DAY), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.20, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let extra_plans = spend_plan(&s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![cooling_colliding, cooling_buffered],
+    )]));
+    let p_col = find_plan(&extra_plans, "cooling-colliding")?;
+    assert!(
+        p_col.current_action.starts_with("Wait until"),
+        "{}",
+        p_col.current_action
+    );
+    assert_eq!(p_col.phases[0].kind, ScheduleActionKind::Wait);
+    assert_eq!(p_col.phases[0].ends_at, Some(sat(2 * HOUR)));
+    assert_eq!(p_col.phases[1].kind, ScheduleActionKind::Burn);
+    assert_eq!(p_col.phases[1].starts_at, sat(2 * HOUR));
+    assert_eq!(p_col.phases[1].ends_at, Some(sat(2 * DAY)));
+    assert!(p_col.phases.iter().all(|phase| phase.kind == ScheduleActionKind::Wait || phase.starts_at >= sat(2 * HOUR)));
+
+    let p_buf = find_plan(&extra_plans, "cooling-buffered")?;
+    assert!(
+        p_buf.current_action.starts_with("Wait until"),
+        "{}",
+        p_buf.current_action
+    );
+    assert_eq!(p_buf.phases[0].kind, ScheduleActionKind::Wait);
+    assert!(p_buf.phases.iter().all(|phase| phase.kind == ScheduleActionKind::Wait || phase.starts_at >= sat(2 * HOUR)));
+    Ok(())
+}
+
+#[test]
+fn spend_plan_separates_reset_credit_expiring_before_session_unlock() -> super::Result<()> {
+    let pre_unlock = s_account(
+        53,
+        "pre-unlock-reset",
+        vec![s_reset("weekly", sat(HOUR), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let post_unlock = s_account(
+        54,
+        "post-unlock-reset",
+        vec![s_reset("weekly", sat(3 * HOUR), 1)],
+        vec![
+            s_meter("Weekly", Role::Overall, 0.40, sat(4 * DAY)),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..s_meter("Session", Role::Overall, 1.0, sat(2 * HOUR))
+            },
+        ],
+    );
+    let plans = spend_plan(&s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![pre_unlock, post_unlock],
+    )]));
+
+    let pre = find_plan(&plans, "pre-unlock-reset")?;
+    assert!(
+        pre.phases
+            .iter()
+            .all(|phase| phase.ends_at.is_none_or(|end| phase.starts_at <= end)),
+        "{:?}",
+        pre.phases
+    );
+    assert!(
+        pre.current_action.starts_with("Redeem ") && !pre.current_action.contains("Wait until"),
+        "{}",
+        pre.current_action
+    );
+    let pre_redeem = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .ok_or("missing pre-unlock redeem phase")?;
+    assert_eq!(pre_redeem.starts_at, SCHEDULE_NOW);
+    assert_eq!(pre_redeem.ends_at, Some(sat(HOUR)));
+    let pre_wait = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Wait)
+        .ok_or("missing pre-unlock wait phase")?;
+    assert_eq!(pre_wait.starts_at, SCHEDULE_NOW);
+    assert_eq!(pre_wait.ends_at, Some(sat(2 * HOUR)));
+    let pre_burn = pre
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Burn)
+        .ok_or("missing pre-unlock burn phase")?;
+    assert_eq!(pre_burn.starts_at, sat(2 * HOUR));
+    assert_eq!(pre_burn.ends_at, Some(sat(4 * DAY)));
+    assert_opt_close(pre_burn.target_pct_per_hour, Some(0.64));
+    assert!(
+        pre.phases
+            .iter()
+            .filter(|phase| phase.kind == ScheduleActionKind::Burn)
+            .all(|phase| phase.starts_at >= sat(2 * HOUR))
+    );
+
+    let post = find_plan(&plans, "post-unlock-reset")?;
+    assert!(
+        post.current_action.starts_with("Wait until"),
+        "{}",
+        post.current_action
+    );
+    let post_wait = post
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Wait)
+        .ok_or("missing post-unlock wait phase")?;
+    assert_eq!(post_wait.starts_at, SCHEDULE_NOW);
+    assert_eq!(post_wait.ends_at, Some(sat(2 * HOUR)));
+    let post_redeem = post
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .ok_or("missing post-unlock redeem phase")?;
+    assert_eq!(post_redeem.starts_at, sat(2 * HOUR));
+    assert_eq!(post_redeem.ends_at, Some(sat(3 * HOUR)));
     Ok(())
 }

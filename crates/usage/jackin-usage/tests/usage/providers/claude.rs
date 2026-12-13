@@ -257,6 +257,63 @@ async fn an_api_key_is_unsupported_and_the_route_is_not_reached() -> TestResult 
 }
 
 #[tokio::test]
+async fn a_user_api_key_is_unsupported_and_the_route_is_not_reached() -> TestResult {
+    guard(async {
+        let mut harness = UsageHarness::new().await?;
+        harness.env("CLAUDE_TEST_KEY", "sk-ant-usr-SECRET_TOKEN_CLAUDE");
+        harness
+            .server
+            .serve(Provider::Claude, Method::Get, PATH, Route::json(200, LIVE));
+        let account = account("claude", Provider::Claude, env_source("CLAUDE_TEST_KEY"));
+        let usage = harness.one(&account, Refresh::Cached).await?;
+        assert_eq!(
+            unavailable(&usage.outcome),
+            &UnavailableReason::Unsupported {
+                detail: Some(REASON.to_owned())
+            }
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_admin_api_key_is_unsupported_and_the_route_is_not_reached() -> TestResult {
+    guard(async {
+        let mut harness = UsageHarness::new().await?;
+        harness.env("CLAUDE_TEST_KEY", "sk-ant-admin01-SECRET_TOKEN_CLAUDE");
+        harness
+            .server
+            .serve(Provider::Claude, Method::Get, PATH, Route::json(200, LIVE));
+        let account = account("claude", Provider::Claude, env_source("CLAUDE_TEST_KEY"));
+        let usage = harness.one(&account, Refresh::Cached).await?;
+        assert_eq!(
+            unavailable(&usage.outcome),
+            &UnavailableReason::Unsupported {
+                detail: Some(REASON.to_owned())
+            }
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_oauth_token_is_accepted_and_fetches_usage() -> TestResult {
+    guard(async {
+        let oauth_token = "sk-ant-oat01-SECRET_TOKEN_CLAUDE";
+        let mut harness = UsageHarness::new().await?;
+        harness.env("CLAUDE_TEST_KEY", oauth_token);
+        serve(&harness, oauth_token, LIVE);
+        let account = account("claude", Provider::Claude, env_source("CLAUDE_TEST_KEY"));
+        let usage = harness.one(&account, Refresh::Cached).await?;
+        assert_eq!(windows_of(&usage.outcome).len(), 3);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_credentials_file_gives_its_access_token_port_fidelity() -> TestResult {
     guard(async {
         let (harness, _) = started(LIVE).await?;

@@ -266,23 +266,23 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
     assert_eq!(
         found,
         [
-            (at(4 * HOUR), SpendKind::ResetCredit, "mixed"),
-            (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
             (at(HOUR), SpendKind::ExpiringBalance, "failed"),
+            (at(4 * HOUR), SpendKind::ResetCredit, "mixed"),
             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
+            (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
         ],
     );
-    assert_eq!(rows[0].route, SpendRoute::RunningClient);
-    assert_eq!(rows[0].urgency, UrgencyTier::UrgentNow);
-    assert_eq!(rows[0].spendable, "Weekly 50% used");
-    assert_eq!(rows[0].recommendation, "1. Burn weekly before Wed 02:37");
-    assert_eq!(rows[0].recommendation_tone, Tone::Crit);
-    assert_eq!(rows[1].spendable, "Ending soon 90% used");
+    assert_eq!(rows[0].route, SpendRoute::ApiKey);
+    assert_eq!(rows[0].urgency, UrgencyTier::OtherClient);
+    assert_eq!(rows[0].recommendation, "Use or lose; drain today (stale)");
+    assert_eq!(rows[1].route, SpendRoute::RunningClient);
+    assert_eq!(rows[1].urgency, UrgencyTier::UrgentNow);
+    assert_eq!(rows[1].spendable, "Weekly 50% used");
+    assert_eq!(rows[1].recommendation, "1. Burn weekly before Wed 02:37");
+    assert_eq!(rows[1].recommendation_tone, Tone::Crit);
     assert_eq!(rows[2].route, SpendRoute::ApiKey);
     assert_eq!(rows[2].urgency, UrgencyTier::OtherClient);
-    assert_eq!(rows[2].recommendation, "Use or lose; drain today (stale)");
-    assert_eq!(rows[3].route, SpendRoute::ApiKey);
-    assert_eq!(rows[3].urgency, UrgencyTier::OtherClient);
+    assert_eq!(rows[3].spendable, "Ending soon 90% used");
 }
 
 #[test]
@@ -361,13 +361,13 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
 
     let rows = spend_priority_rows(&view(vec![dup_a, dup_b, other]));
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].account_id, id_b);
-    assert_eq!(rows[1].account_id, id_c);
-    assert_eq!(rows[0].parallel_count, 1);
-    assert_eq!(rows[0].run, "now");
-    assert_eq!(rows[1].parallel_count, 1);
-    assert_eq!(rows[1].run, "now");
-    assert_eq!(rows[1].route, SpendRoute::ApiKey);
+    assert_eq!(rows[0].account_id, id_c);
+    assert_eq!(rows[1].account_id, id_b);
+    assert_eq!(rows[0].parallel_count, 2);
+    assert_eq!(rows[0].run, "parallel (2)");
+    assert_eq!(rows[1].parallel_count, 2);
+    assert_eq!(rows[1].run, "parallel (2)");
+    assert_eq!(rows[0].route, SpendRoute::ApiKey);
 
     let over_limit = account(
         14,
@@ -688,9 +688,9 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
         ("near leader", 2, 2, "parallel (2)"),
         ("near boundary", 2, 2, "parallel (2)"),
         ("after near", 3, 1, "next"),
-        ("day leader", 4, 2, "parallel (2)"),
-        ("day boundary", 4, 2, "parallel (2)"),
-        ("after day", 5, 1, "next"),
+        ("day leader", 4, 1, "next"),
+        ("day boundary", 5, 2, "parallel (2)"),
+        ("after day", 5, 2, "parallel (2)"),
     ];
     assert_eq!(
         schedule
@@ -719,7 +719,7 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
     assert_eq!(SPEND_PRIORITY_MIN_WIDTH, 100);
     let ctx = Ctx::new(100);
     let wide = spend_priority_lines(&view, &ctx);
-    assert_eq!(wide[0].0, [Span::strong("Other clients (1)")]);
+    assert_eq!(wide[0].0, [Span::strong("Spend first (1)")]);
     let table = &wide[1..];
     assert!(table.iter().all(|line| line.width() == table[0].width()));
     assert!(table[0].width() <= ctx.columns());
@@ -754,7 +754,7 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
     for width in [40, 80, 99] {
         let ctx = Ctx::new(width);
         let narrow = spend_priority_lines(&view, &ctx);
-        assert_eq!(narrow[0].0, [Span::strong("Other clients (1)")]);
+        assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
         assert!(
             narrow.iter().all(|line| line.width() <= ctx.columns()),
             "{narrow:?}"
@@ -799,10 +799,10 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
         let attention = shown.find("Needs attention").ok_or("attention header")?;
         let stale = shown.find("Stale ").ok_or("staleness notice")?;
         let priority = shown.find("Spend first (").ok_or("spend priority")?;
-        let other = shown.find("Other clients (").ok_or("other clients")?;
+        assert!(!shown.contains("Other clients ("), "{shown}");
         let balances = shown.find("Balances (").ok_or("balances header")?;
         assert!(
-            attention < stale && stale < priority && priority < other && other < balances,
+            attention < stale && stale < priority && priority < balances,
             "{shown}"
         );
     }
@@ -1636,9 +1636,9 @@ fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
     assert_eq!(
         rows.iter().map(account_name).collect::<Vec<_>>(),
         [
-            "quota inside",
             "reset inside",
             "balance inside",
+            "quota inside",
             "balance outside",
         ]
     );
@@ -1718,17 +1718,11 @@ fn spend_priority_evaluates_antigravity_gemini_and_claude_pools_independently() 
     v.groups[0].name = UsageProvider::Antigravity.display_name();
 
     let rows = spend_priority_rows(&v);
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].deadline_at, at(2 * DAY));
     assert_eq!(rows[0].spendable, "Claude Weekly 65% used");
-    assert_eq!(
-        rows[0]
-            .steps
-            .iter()
-            .map(|step| step.spendable.as_str())
-            .collect::<Vec<_>>(),
-        ["Claude Weekly 65% used", "Weekly 20% used"]
-    );
+    assert_eq!(rows[1].deadline_at, at(3 * DAY));
+    assert_eq!(rows[1].spendable, "Weekly 20% used");
 
     let wide = render::plain(&report(&v, &Ctx::new(140), Report::Usage));
     assert!(wide.contains("Claude Weekly"), "{wide}");
@@ -2099,16 +2093,17 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
         },
     ];
     let ag_rows = spend_priority_rows(&provider_view(UsageProvider::Antigravity, vec![ag_capped]));
-    assert_eq!(ag_rows.len(), 1);
+    assert_eq!(ag_rows.len(), 2);
     assert_eq!(ag_rows[0].urgency, UrgencyTier::UrgentNow);
+    assert_eq!(ag_rows[0].spendable, "1 ready 3p reset");
     assert_eq!(ag_rows[0].recommendation, "1. Claim & burn before expiry");
-    assert_eq!(ag_rows[0].steps[1].spendable, "Weekly 20% used");
-    assert_eq!(ag_rows[0].steps[2].spendable, "Claude Weekly 100% used");
+    assert_eq!(ag_rows[0].steps[1].spendable, "Claude Weekly 100% used");
     assert_eq!(
-        ag_rows[0].steps[2].recommendation,
-        "3. Burn claude weekly next"
+        ag_rows[0].steps[1].recommendation,
+        "2. Burn claude weekly next"
     );
     assert_close(ag_rows[0].required_pct_per_hour, 100.0 / 12.0);
+    assert_eq!(ag_rows[1].spendable, "Weekly 20% used");
 }
 
 fn scored_urgency_accounts() -> Vec<AccountQuota> {
@@ -2266,36 +2261,33 @@ fn spend_priority_scores_pace_urgency_and_sorts_by_total_order_across_tiers() {
     assert_eq!(
         ordered,
         [
-            "urgent_colliding",
-            "urgent_req",
-            "urgent_pace",
-            "urgent_36h",
-            "active_reset",
-            "active_beyond_4d",
-            "active_colliding",
-            "active_bal",
-            "low_over_80",
-            "low_same_day_as_active",
-            "low_quota",
-            "low_balance",
-            "low_reset",
             "other_api",
+            "urgent_colliding",
+            "urgent_36h",
+            "low_over_80",
+            "urgent_req",
+            "active_reset",
+            "active_colliding",
+            "urgent_pace",
+            "active_beyond_4d",
+            "active_bal",
+            "low_same_day_as_active",
+            "low_reset",
+            "low_balance",
+            "low_quota",
         ]
     );
-    assert_eq!(by_name("urgent_colliding").run, "now");
-    assert_eq!(by_name("urgent_req").run, "parallel (2)");
-    assert_eq!(by_name("urgent_pace").run, "parallel (2)");
-    assert_eq!(by_name("urgent_36h").run, "next");
-    assert_eq!(by_name("active_beyond_4d").run, "parallel (2)");
-    assert_eq!(by_name("active_colliding").run, "parallel (2)");
     assert_eq!(by_name("other_api").run, "now");
-    assert_ne!(by_name("urgent_36h").rank, by_name("active_reset").rank);
-    assert_ne!(by_name("active_bal").rank, by_name("low_over_80").rank);
-    assert_ne!(
-        by_name("active_bal").rank,
-        by_name("low_same_day_as_active").rank
-    );
-    assert_ne!(by_name("low_reset").rank, by_name("other_api").rank);
+    assert_eq!(by_name("urgent_colliding").run, "next");
+    assert_eq!(by_name("urgent_req").run, "parallel (2)");
+    assert_eq!(by_name("active_reset").run, "parallel (2)");
+    assert_eq!(by_name("active_bal").run, "parallel (2)");
+    assert_eq!(by_name("low_same_day_as_active").run, "parallel (2)");
+    assert_eq!(by_name("low_reset").run, "parallel (3)");
+    assert_eq!(by_name("low_balance").run, "parallel (3)");
+    assert_eq!(by_name("low_quota").run, "parallel (3)");
+    assert_ne!(by_name("urgent_36h").rank, by_name("low_over_80").rank);
+    assert_ne!(by_name("active_beyond_4d").rank, by_name("active_bal").rank);
 }
 
 #[test]
@@ -2333,7 +2325,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let rows = spend_priority_rows(&view);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].run, "now");
-    assert_eq!(rows[1].run, "now");
+    assert_eq!(rows[1].run, "next");
     assert_eq!(rows[0].rank, 1);
     assert_eq!(rows[1].rank, 2);
 
@@ -2352,20 +2344,18 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     assert!(encoded.get("required_pct_per_hour").is_none());
     assert!(encoded.get("pace_ratio").is_none());
 
-    let wide = render::plain(&spend_priority_lines(&view, &Ctx::new(120)));
-    assert!(wide.contains("Spend first (1)\n┌"), "{wide}");
-    assert!(wide.contains("\n\nOther clients (1)\n┌"), "{wide}");
+    let wide = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
+    assert!(wide.contains("Spend first (2)\n┌"), "{wide}");
+    assert!(!wide.contains("Other clients"), "{wide}");
     assert!(
         wide.contains("[Browser] Expiring soon; route browser"),
         "{wide}"
     );
 
     let narrow = render::plain(&spend_priority_lines(&view, &Ctx::new(80)));
-    assert!(narrow.contains("Spend first (1)\n  1  OpenAI"), "{narrow}");
-    assert!(
-        narrow.contains("\n\nOther clients (1)\n  2  Google Cloud"),
-        "{narrow}"
-    );
+    assert!(narrow.contains("Spend first (2)\n  1  OpenAI"), "{narrow}");
+    assert!(!narrow.contains("Other clients"), "{narrow}");
+    assert!(narrow.contains("  2  Google Cloud"), "{narrow}");
     assert!(
         narrow.contains("[Browser] Expiring soon; route browser"),
         "{narrow}"
@@ -2376,8 +2366,8 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
         ..view
     };
     let only_other_text = render::plain(&spend_priority_lines(&only_other, &Ctx::new(120)));
-    assert!(!only_other_text.contains("Spend first"));
-    assert!(only_other_text.starts_with("Other clients (1)\n┌"));
+    assert!(only_other_text.starts_with("Spend first (1)\n┌"));
+    assert!(!only_other_text.contains("Other clients"));
 }
 
 #[test]
@@ -2527,7 +2517,16 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
     assert_close(active.required_pct_per_hour, 80.0 / 48.0);
     assert_close(active.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
 
-    let capped = by_name("ag_capped_extra");
+    let capped_claude = rows
+        .iter()
+        .find(|r| account_name(r) == "ag_capped_extra" && r.spendable == "Claude Weekly 50% used")
+        .expect("missing claude pool row");
+    assert_eq!(capped_claude.steps.len(), 1);
+
+    let capped = rows
+        .iter()
+        .find(|r| account_name(r) == "ag_capped_extra" && r.spendable == "Weekly 100% used")
+        .expect("missing capped pool row");
     assert_eq!(capped.steps[0].spendable, "Weekly 100% used");
     assert_eq!(
         capped.steps[0].recommendation,
@@ -2538,11 +2537,10 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
         capped.steps[1].recommendation,
         "2. Redeem at cap before Sat 22:37, then burn"
     );
-    assert_eq!(capped.steps[2].spendable, "Claude Weekly 50% used");
-    assert_eq!(capped.steps[3].spendable, "1 ready gemini reset");
+    assert_eq!(capped.steps[2].spendable, "1 ready gemini reset");
     assert_eq!(
-        capped.steps[3].recommendation,
-        "4. Reset buffer; claim at cap"
+        capped.steps[2].recommendation,
+        "3. Reset buffer; claim at cap"
     );
 }
 
@@ -2602,57 +2600,52 @@ fn spend_priority_multi_pool_assigns_scoped_before_wildcard_resets() {
             shared_single_reset,
         ],
     ));
-    let by_name = |name: &str| {
-        rows.iter()
-            .find(|r| account_name(r) == name)
-            .expect("missing multi-pool row")
+    let by_name_all = |name: &str| -> Vec<&jackin_usage::view::SpendPriorityRow> {
+        rows.iter().filter(|r| account_name(r) == name).collect()
     };
 
-    let case_a = by_name("ag_both_capped_two_resets");
-    assert_eq!(case_a.urgency, UrgencyTier::ActiveSoon);
-    assert!(case_a.required_pct_per_hour.is_some());
-    assert!(case_a.pace_ratio.is_some());
-    assert_eq!(case_a.steps.len(), 4);
-    assert!(case_a.steps.iter().any(|s| {
-        s.spendable == "Weekly 100% used" && s.recommendation.ends_with("Wait for reset, then burn")
-    }));
-    assert!(case_a.steps.iter().any(|s| {
-        s.spendable == "Claude Weekly 100% used"
-            && s.recommendation.ends_with("Wait for reset, then burn")
-    }));
-    assert_eq!(
-        case_a
-            .steps
-            .iter()
-            .filter(|s| s.recommendation.contains("Redeem at cap before"))
-            .count(),
-        2
-    );
+    let case_a_rows = by_name_all("ag_both_capped_two_resets");
+    assert_eq!(case_a_rows.len(), 2);
+    for row in &case_a_rows {
+        assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
+        assert!(row.required_pct_per_hour.is_some());
+        assert!(row.pace_ratio.is_some());
+        assert_eq!(row.steps.len(), 2);
+        assert!(
+            row.steps[0]
+                .recommendation
+                .ends_with("Wait for reset, then burn")
+        );
+        assert!(row.steps[1].recommendation.contains("Redeem at cap before"));
+    }
 
-    let case_b = by_name("ag_active_two_pools");
-    assert_eq!(case_b.urgency, UrgencyTier::UrgentNow);
-    assert_eq!(case_b.steps[0].spendable, "Weekly 20% used");
+    let case_b_rows = by_name_all("ag_active_two_pools");
+    assert_eq!(case_b_rows.len(), 2);
+    assert_eq!(case_b_rows[0].urgency, UrgencyTier::UrgentNow);
+    assert_eq!(case_b_rows[0].steps[0].spendable, "Weekly 20% used");
     assert_eq!(
-        case_b.steps[0].recommendation,
+        case_b_rows[0].steps[0].recommendation,
         "1. Burn weekly before Thu 22:37"
     );
-    assert_eq!(case_b.steps[1].spendable, "1 ready gemini reset");
+    assert_eq!(case_b_rows[0].steps[1].spendable, "1 ready gemini reset");
     assert_eq!(
-        case_b.steps[1].recommendation,
+        case_b_rows[0].steps[1].recommendation,
         "2. Claim & burn before expiry"
     );
-    assert_eq!(case_b.steps[2].spendable, "Claude Weekly 20% used");
+    assert_eq!(case_b_rows[1].steps[0].spendable, "Claude Weekly 20% used");
     assert_eq!(
-        case_b.steps[2].recommendation,
-        "3. Burn claude weekly before Fri 22:37"
+        case_b_rows[1].steps[0].recommendation,
+        "1. Burn claude weekly before Fri 22:37"
     );
-    assert_eq!(case_b.steps[3].spendable, "1 ready full reset");
+    assert_eq!(case_b_rows[1].steps[1].spendable, "1 ready full reset");
     assert_eq!(
-        case_b.steps[3].recommendation,
-        "4. Claim & burn before expiry"
+        case_b_rows[1].steps[1].recommendation,
+        "2. Claim & burn before expiry"
     );
 
-    let case_neg = by_name("ag_shared_single_reset");
+    let case_neg_rows = by_name_all("ag_shared_single_reset");
+    assert_eq!(case_neg_rows.len(), 1);
+    let case_neg = case_neg_rows[0];
     assert_eq!(case_neg.urgency, UrgencyTier::ActiveSoon);
     assert_ne!(case_neg.urgency, UrgencyTier::UrgentNow);
     assert!(case_neg.required_pct_per_hour.is_some());
@@ -2725,17 +2718,27 @@ fn spend_priority_scores_all_independent_pools_on_multi_pool_account() {
         vec![low_only, active_only, mixed],
     ));
     let ordered: Vec<_> = rows.iter().map(account_name).collect();
-    assert_eq!(ordered, ["ag_mixed_pools", "ag_active_only", "ag_low_only"]);
+    assert_eq!(
+        ordered,
+        [
+            "ag_mixed_pools",
+            "ag_active_only",
+            "ag_low_only",
+            "ag_low_only",
+            "ag_mixed_pools",
+        ]
+    );
 
-    let mixed_row = &rows[0];
-    assert_eq!(mixed_row.urgency, UrgencyTier::UrgentNow);
-    assert_close(mixed_row.required_pct_per_hour, 80.0 / 48.0);
-    assert_close(mixed_row.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
-    assert_eq!(mixed_row.steps[0].spendable, "Weekly 100% used");
-    assert_eq!(mixed_row.steps[1].spendable, "Claude Weekly 20% used");
-    assert_eq!(mixed_row.steps[2].spendable, "1 ready gemini reset");
+    assert_eq!(rows[0].urgency, UrgencyTier::UrgentNow);
+    assert_close(rows[0].required_pct_per_hour, 80.0 / 48.0);
+    assert_close(rows[0].pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
+    assert_eq!(rows[0].spendable, "Claude Weekly 20% used");
 
     assert_eq!(rows[2].urgency, UrgencyTier::Low);
+    assert_eq!(rows[2].spendable, "Claude Weekly 85% used");
+
+    assert_eq!(rows[4].spendable, "Weekly 100% used");
+    assert_eq!(rows[4].steps[1].spendable, "1 ready gemini reset");
 }
 
 #[test]
@@ -2769,61 +2772,54 @@ fn spend_priority_distributes_same_expiry_wildcard_reset_bucket_across_capped_po
             two_capped(4, "ag_wildcard_one", vec![reset("full", at(3 * DAY), 1)]),
         ],
     ));
-    let by_name = |name: &str| {
-        rows.iter()
-            .find(|r| account_name(r) == name)
-            .expect("missing bucket row")
+    let by_name_all = |name: &str| -> Vec<&jackin_usage::view::SpendPriorityRow> {
+        rows.iter().filter(|r| account_name(r) == name).collect()
     };
 
-    let wild_two = by_name("ag_wildcard_two");
-    assert_eq!(wild_two.urgency, UrgencyTier::ActiveSoon);
-    assert!(wild_two.required_pct_per_hour.is_some());
-    assert!(wild_two.pace_ratio.is_some());
-    assert_eq!(wild_two.steps.len(), 4);
-    assert!(wild_two.steps.iter().any(|s| {
-        s.spendable == "Claude Weekly 100% used"
-            && s.recommendation.ends_with("Wait for reset, then burn")
-    }));
-    assert!(wild_two.steps.iter().any(|s| {
-        s.spendable == "Weekly 100% used" && s.recommendation.ends_with("Wait for reset, then burn")
-    }));
-    assert_eq!(
-        wild_two
-            .steps
-            .iter()
-            .filter(|s| {
-                s.spendable == "1 ready full reset"
-                    && s.recommendation
-                        .ends_with("Redeem at cap before Fri 22:37, then burn")
-            })
-            .count(),
-        2
-    );
+    let wild_two = by_name_all("ag_wildcard_two");
+    assert_eq!(wild_two.len(), 2);
+    for row in &wild_two {
+        assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
+        assert!(row.required_pct_per_hour.is_some());
+        assert!(row.pace_ratio.is_some());
+        assert_eq!(row.steps.len(), 2);
+        assert!(
+            row.steps[0]
+                .recommendation
+                .ends_with("Wait for reset, then burn")
+        );
+        assert_eq!(row.steps[1].spendable, "1 ready full reset");
+        assert!(
+            row.steps[1]
+                .recommendation
+                .ends_with("Redeem at cap before Fri 22:37, then burn")
+        );
+    }
 
-    let wild_three = by_name("ag_wildcard_three");
-    assert_eq!(wild_three.steps.len(), 4);
+    let wild_three = by_name_all("ag_wildcard_three");
+    assert_eq!(wild_three.len(), 2);
     assert!(
         wild_three
-            .steps
             .iter()
+            .flat_map(|r| &r.steps)
             .any(|s| s.spendable == "2 ready full resets")
     );
     assert!(
         wild_three
-            .steps
             .iter()
+            .flat_map(|r| &r.steps)
             .any(|s| s.spendable == "1 ready full reset")
     );
 
-    let spec_two = by_name("ag_specific_two");
-    assert_eq!(spec_two.steps.len(), 2);
-    assert_eq!(spec_two.steps[0].spendable, "Claude Weekly 100% used");
-    assert_eq!(spec_two.steps[1].spendable, "2 ready 3p resets");
+    let spec_two = by_name_all("ag_specific_two");
+    assert_eq!(spec_two.len(), 1);
+    assert_eq!(spec_two[0].steps[0].spendable, "Claude Weekly 100% used");
+    assert_eq!(spec_two[0].steps[1].spendable, "2 ready 3p resets");
 
-    let wild_one = by_name("ag_wildcard_one");
-    assert_eq!(wild_one.steps.len(), 2);
-    assert_eq!(wild_one.steps[0].spendable, "Claude Weekly 100% used");
-    assert_eq!(wild_one.steps[1].spendable, "1 ready full reset");
+    let wild_one = by_name_all("ag_wildcard_one");
+    assert_eq!(wild_one.len(), 1);
+    assert_eq!(wild_one[0].steps[0].spendable, "Claude Weekly 100% used");
+    assert_eq!(wild_one[0].steps[1].spendable, "1 ready full reset");
 }
 
 #[test]
@@ -2910,18 +2906,19 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
     ));
     let ag_cleared = ag_rows
         .iter()
-        .find(|r| account_name(r) == "ag_pool_cleared")
-        .expect("missing ag_pool_cleared");
+        .find(|r| account_name(r) == "ag_pool_cleared" && r.spendable == "1 ready gemini reset")
+        .expect("missing ag_pool_cleared reset row");
     assert_eq!(ag_cleared.urgency, UrgencyTier::UrgentNow);
-    assert_eq!(ag_cleared.steps[0].spendable, "1 ready gemini reset");
     assert_eq!(
         ag_cleared.steps[0].recommendation,
         "1. Claim & burn before expiry"
     );
     assert_eq!(ag_cleared.steps[1].spendable, "Weekly 20% used");
     assert_eq!(ag_cleared.steps[1].recommendation, "2. Burn weekly next");
-    assert_eq!(ag_cleared.steps[2].spendable, "Claude Weekly 30% used");
     assert_close(ag_cleared.required_pct_per_hour, 80.0 / 48.0);
+    assert!(ag_rows.iter().any(|r| {
+        account_name(r) == "ag_pool_cleared" && r.spendable == "Claude Weekly 30% used"
+    }));
 
     let ag_blocked = ag_rows
         .iter()
@@ -3030,40 +3027,44 @@ fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
             ag_account(2, "ag_unblocked_buffer", 0.50),
         ],
     ));
-    let by_name = |name: &str| {
-        rows.iter()
-            .find(|r| account_name(r) == name)
-            .expect("missing row")
-    };
-
-    let reserved = by_name("ag_reserved_clear");
-    assert!(reserved.steps.iter().any(|s| {
+    let reserved_weekly = rows
+        .iter()
+        .find(|r| account_name(r) == "ag_reserved_clear" && r.spendable == "1 ready full reset")
+        .expect("missing reserved row");
+    assert!(reserved_weekly.steps.iter().any(|s| {
         s.spendable == "1 ready full reset"
             && s.deadline_at == at(3 * DAY)
             && s.recommendation.ends_with("Claim & burn before expiry")
     }));
-    assert!(reserved.steps.iter().any(|s| {
+    assert!(reserved_weekly.steps.iter().any(|s| {
         s.spendable == "Weekly 20% used"
             && s.deadline_at == at(4 * DAY)
             && s.recommendation.ends_with("Burn weekly next")
     }));
     assert!(
-        !reserved
-            .steps
+        !rows
             .iter()
+            .filter(|r| account_name(r) == "ag_reserved_clear")
+            .flat_map(|r| &r.steps)
             .any(|s| s.recommendation.contains("Reset buffer; claim at cap"))
     );
 
-    let unblocked = by_name("ag_unblocked_buffer");
-    assert!(unblocked.steps.iter().any(|s| {
+    let unblocked_claude = rows
+        .iter()
+        .find(|r| {
+            account_name(r) == "ag_unblocked_buffer" && r.spendable == "Claude Weekly 20% used"
+        })
+        .expect("missing unblocked claude row");
+    assert!(unblocked_claude.steps.iter().any(|s| {
         s.spendable == "1 ready full reset"
             && s.deadline_at == at(3 * DAY)
             && s.recommendation.ends_with("Reset buffer; claim at cap")
     }));
     assert!(
-        !unblocked
-            .steps
+        !rows
             .iter()
+            .filter(|r| account_name(r) == "ag_unblocked_buffer")
+            .flat_map(|r| &r.steps)
             .any(|s| s.recommendation.ends_with("Burn weekly next"))
     );
 }
@@ -3237,4 +3238,301 @@ fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplic
         );
     }
     Ok(())
+}
+
+#[test]
+fn spend_priority_demotes_short_window_blocked_quotas_and_orders_by_unlock_time() {
+    let long_meter = |key: &str, name: &str, role: Role, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, role, used, Some(at(resets_at)))
+    };
+    let short_meter = |key: &str, name: &str, role: Role, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(5 * 3_600),
+        ..meter(name, role, used, Some(at(resets_at)))
+    };
+    let cooled = |id: u128,
+                  name: &str,
+                  notes: Vec<Note>,
+                  weekly_at: i64,
+                  session_used: f64,
+                  session_at: i64| {
+        account(
+            id,
+            name,
+            notes,
+            vec![
+                long_meter("weekly", "Weekly", Role::Overall, 0.20, weekly_at),
+                short_meter(
+                    "session",
+                    "Session",
+                    Role::Overall,
+                    session_used,
+                    session_at,
+                ),
+            ],
+        )
+    };
+
+    let mut rolled_session = short_meter("session", "Session", Role::Overall, 1.0, 2 * HOUR);
+    rolled_session.rolled_over = true;
+
+    let rows = spend_priority_rows(&view(vec![
+        account(
+            10,
+            "waiting_for_reset",
+            vec![reset("weekly", at(10 * DAY), 1)],
+            vec![long_meter("weekly", "Weekly", Role::Overall, 1.0, 6 * HOUR)],
+        ),
+        cooled(3, "cooling_dim_late", Vec::new(), 3 * DAY, 1.0, 4 * HOUR),
+        cooled(
+            4,
+            "cooling_non_matching",
+            vec![reset("weekly", at(10 * DAY), 1)],
+            4 * DAY,
+            1.0,
+            2 * HOUR,
+        ),
+        account(
+            9,
+            "other_scope_blocker",
+            Vec::new(),
+            vec![
+                long_meter("gemini-weekly", "Weekly", Role::Scoped, 0.20, 9 * DAY),
+                short_meter("3p-5h", "Claude Session", Role::Scoped, 1.0, 2 * HOUR),
+            ],
+        ),
+        cooled(1, "cooling_warn", Vec::new(), 10 * HOUR, 1.0, 3 * HOUR),
+        account(
+            8,
+            "rolled_session",
+            Vec::new(),
+            vec![
+                long_meter("weekly", "Weekly", Role::Overall, 0.20, 8 * DAY),
+                rolled_session,
+            ],
+        ),
+        cooled(7, "partial_session", Vec::new(), 7 * DAY, 0.99, 2 * HOUR),
+        cooled(
+            6,
+            "cleared_by_session",
+            vec![reset("session", at(10 * DAY), 1)],
+            6 * DAY,
+            1.0,
+            2 * HOUR,
+        ),
+        account(
+            5,
+            "actionable_later",
+            Vec::new(),
+            vec![long_meter("weekly", "Weekly", Role::Overall, 0.20, 5 * DAY)],
+        ),
+        cooled(2, "cooling_dim_early", Vec::new(), 3 * DAY, 1.0, 2 * HOUR),
+    ]));
+
+    let ordered: Vec<_> = rows.iter().map(account_name).collect();
+    assert_eq!(
+        ordered,
+        [
+            "actionable_later",
+            "cleared_by_session",
+            "partial_session",
+            "rolled_session",
+            "other_scope_blocker",
+            "cooling_warn",
+            "cooling_dim_early",
+            "cooling_dim_late",
+            "cooling_non_matching",
+            "waiting_for_reset",
+        ]
+    );
+
+    let by_name = |name: &str| {
+        rows.iter()
+            .find(|r| account_name(r) == name)
+            .expect("missing row")
+    };
+    let warn = by_name("cooling_warn");
+    assert!(
+        warn.recommendation
+            .starts_with("Session capped; unlocks in 3h 0m (")
+            && warn.recommendation.ends_with("), then burn weekly"),
+        "{}",
+        warn.recommendation
+    );
+    assert_eq!(warn.recommendation_tone, Tone::Warn);
+    assert_close(warn.required_pct_per_hour, 80.0 / 7.0);
+    assert_eq!(by_name("cooling_dim_early").recommendation_tone, Tone::Dim);
+    assert!(
+        by_name("cooling_non_matching")
+            .recommendation
+            .contains("Session capped; unlocks in 2h 0m")
+    );
+    assert!(
+        !by_name("cleared_by_session")
+            .recommendation
+            .contains("Session capped")
+    );
+    assert_ne!(
+        by_name("other_scope_blocker").rank,
+        by_name("cooling_warn").rank
+    );
+    assert_ne!(
+        by_name("cooling_non_matching").rank,
+        by_name("waiting_for_reset").rank
+    );
+}
+
+#[test]
+fn spend_priority_ranks_by_deadline_before_urgency_and_groups_within_two_hours_beyond_one_day() {
+    let earlier_low = account(
+        1,
+        "earlier_low",
+        Vec::new(),
+        vec![meter("Weekly", Role::Overall, 0.85, Some(at(40 * HOUR)))],
+    );
+    let later_urgent = account(
+        2,
+        "later_urgent",
+        Vec::new(),
+        vec![meter("Weekly", Role::Overall, 0.10, Some(at(3 * DAY)))],
+    );
+    let day2_a = account(
+        3,
+        "day2_a",
+        Vec::new(),
+        vec![meter("Weekly", Role::Overall, 0.30, Some(at(2 * DAY)))],
+    );
+    let day2_api = account(
+        4,
+        "day2_api",
+        vec![balance("Prepaid", 50.0, USD, Some(at(2 * DAY + 2 * HOUR)))],
+        Vec::new(),
+    );
+    let day2_outside = account(
+        5,
+        "day2_outside",
+        Vec::new(),
+        vec![meter(
+            "Weekly",
+            Role::Overall,
+            0.30,
+            Some(at(2 * DAY + 2 * HOUR + 1)),
+        )],
+    );
+    let cooling_same_deadline = account(
+        6,
+        "cooling_same_deadline",
+        Vec::new(),
+        vec![
+            meter("Weekly", Role::Overall, 0.30, Some(at(2 * DAY))),
+            Meter {
+                key: "session".to_owned(),
+                window_secs: Some(5 * 3_600),
+                ..meter("Session", Role::Overall, 1.0, Some(at(2 * HOUR)))
+            },
+        ],
+    );
+
+    let rows = spend_priority_rows(&view(vec![
+        later_urgent,
+        day2_outside,
+        cooling_same_deadline,
+        day2_api,
+        day2_a,
+        earlier_low,
+    ]));
+
+    let ordered: Vec<_> = rows.iter().map(account_name).collect();
+    assert_eq!(
+        ordered,
+        [
+            "earlier_low",
+            "day2_a",
+            "day2_api",
+            "day2_outside",
+            "later_urgent",
+            "cooling_same_deadline",
+        ]
+    );
+    assert_eq!(rows[0].urgency, UrgencyTier::Low);
+    assert_eq!(rows[4].urgency, UrgencyTier::UrgentNow);
+    assert_eq!(rows[1].rank, rows[2].rank);
+    assert_eq!(rows[1].run, "parallel (2)");
+    assert_eq!(rows[2].run, "parallel (2)");
+    assert_ne!(rows[2].rank, rows[3].rank);
+    assert_ne!(rows[1].rank, rows[5].rank);
+}
+
+#[test]
+fn spend_priority_multi_pool_attaches_balances_once_and_falls_back_when_all_pools_capped_without_resets()
+ {
+    let scoped_meter = |key: &str, name: &str, used: f64, resets_at: i64| Meter {
+        key: key.to_owned(),
+        window_secs: Some(7 * 86_400),
+        ..meter(name, Role::Scoped, used, Some(at(resets_at)))
+    };
+    let tree = |root: Meter| jackin_usage::view::MeterTree {
+        root,
+        children: Vec::new(),
+    };
+
+    let mut active_with_balance = account(
+        1,
+        "active_with_balance",
+        vec![balance_with_key(
+            "booster",
+            "Booster",
+            25.0,
+            USD,
+            Some(at(4 * DAY)),
+        )],
+        Vec::new(),
+    );
+    active_with_balance.meter_trees = vec![
+        tree(scoped_meter("gemini-weekly", "Weekly", 0.20, 2 * DAY)),
+        tree(scoped_meter("3p-weekly", "Claude Weekly", 0.30, 3 * DAY)),
+    ];
+
+    let mut capped_with_balance = account(
+        2,
+        "capped_with_balance",
+        vec![balance_with_key(
+            "booster",
+            "Booster",
+            25.0,
+            USD,
+            Some(at(6 * DAY)),
+        )],
+        Vec::new(),
+    );
+    capped_with_balance.meter_trees = vec![
+        tree(scoped_meter("gemini-weekly", "Weekly", 1.0, 2 * DAY)),
+        tree(scoped_meter("3p-weekly", "Claude Weekly", 1.0, 3 * DAY)),
+    ];
+
+    let rows = spend_priority_rows(&provider_view(
+        UsageProvider::Antigravity,
+        vec![active_with_balance, capped_with_balance],
+    ));
+    let active_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| account_name(r) == "active_with_balance")
+        .collect();
+    assert_eq!(active_rows.len(), 2);
+    let balance_step_count: usize = active_rows
+        .iter()
+        .flat_map(|r| &r.steps)
+        .filter(|s| s.kind == SpendKind::ExpiringBalance)
+        .count();
+    assert_eq!(balance_step_count, 1);
+
+    let fallback_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| account_name(r) == "capped_with_balance")
+        .collect();
+    assert_eq!(fallback_rows.len(), 1);
+    assert_eq!(fallback_rows[0].kind, SpendKind::ExpiringBalance);
+    assert_eq!(fallback_rows[0].deadline_at, at(6 * DAY));
 }

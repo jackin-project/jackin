@@ -274,9 +274,20 @@ fn emit_step_unit(
             name,
             resets_at,
             collision,
+            unlocks_at,
             ..
         } => emit_active_quota(
-            view, steps, consumed, index, route, name, *resets_at, *collision, budget, phases,
+            view,
+            steps,
+            consumed,
+            index,
+            route,
+            name,
+            *resets_at,
+            *collision,
+            *unlocks_at,
+            budget,
+            phases,
         ),
         StepPace::ResetCredit | StepPace::BufferReset { .. } | StepPace::CappedBranch1 { .. } => {
             let starts_at = match &step.pace {
@@ -588,6 +599,7 @@ fn emit_active_quota(
     name: &str,
     resets_at: Timestamp,
     collision: Option<Timestamp>,
+    unlocks_at: Option<Timestamp>,
     budget: &mut usize,
     phases: &mut Vec<SchedulePhase>,
 ) -> String {
@@ -599,16 +611,32 @@ fn emit_active_quota(
                 name: n,
                 resets_at: r,
                 collision: c,
+                unlocks_at: u,
                 ..
-            } if n == name && *r == resets_at && *c == collision
+            } if n == name && *r == resets_at && *c == collision && *u == unlocks_at
         )
     };
 
+    let burn_start = unlocks_at.map_or(view.now, |unlocks| unlocks.max(view.now));
+
     if step.kind == SpendKind::ResetCredit {
-        if let Some(j) = find_partner(steps, consumed, index + 1, |other| {
-            other.kind == SpendKind::QuotaWindow && same_pool(other)
-        }) {
+        if step.deadline_at > burn_start
+            && let Some(j) = find_partner(steps, consumed, index + 1, |other| {
+                other.kind == SpendKind::QuotaWindow && same_pool(other)
+            })
+        {
             consumed[j] = true;
+            if let Some(unlocks) = unlocks_at {
+                let wait_clock = deadline_date(view, unlocks);
+                phases.push(SchedulePhase {
+                    kind: ScheduleActionKind::Wait,
+                    starts_at: view.now,
+                    ends_at: Some(unlocks),
+                    target_pct_per_hour: None,
+                    reset_number: None,
+                    summary: format!("Wait until {wait_clock} for session reset"),
+                });
+            }
             let clear_at = step.deadline_at;
             let step_nums = take_reset_numbers(&step.reset_credits, budget);
             let mut resets: Vec<(Timestamp, usize)> =
@@ -617,7 +645,7 @@ fn emit_active_quota(
                 steps,
                 consumed,
                 index + 1,
-                same_pool,
+                |other| same_pool(other) && other.deadline_at > burn_start,
                 budget,
             ));
             let tail_start = usize::from(!step_nums.is_empty());
@@ -625,14 +653,28 @@ fn emit_active_quota(
                 resets[tail_start..].sort_by_key(|&(deadline, num)| (deadline, num));
             }
             let (date, rate_text, reset_tag, until) = emit_branch2_resets_and_burn(
-                view, route, name, view.now, resets_at, &resets, phases,
+                view, route, name, burn_start, resets_at, &resets, phases,
             );
-            if resets.is_empty() {
-                return format!("Burn {name} at {rate_text} until {until}");
+            let (cap_verb, verb, rest) = if resets.is_empty() {
+                (
+                    "Burn",
+                    "burn",
+                    format!("{name} at {rate_text} until {until}"),
+                )
+            } else {
+                (
+                    "Redeem",
+                    "redeem",
+                    format!(
+                        "{reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
+                    ),
+                )
+            };
+            if let Some(unlocks) = unlocks_at {
+                let wait_clock = deadline_date(view, unlocks);
+                return format!("Wait until {wait_clock} for session reset, then {verb} {rest}");
             }
-            return format!(
-                "Redeem {reset_tag} before {date}, then burn {name} at {rate_text} until {until}"
-            );
+            return format!("{cap_verb} {rest}");
         }
 
         return emit_reset_step_phases(
@@ -645,26 +687,61 @@ fn emit_active_quota(
         );
     }
 
+    if let Some(unlocks) = unlocks_at {
+        let wait_clock = deadline_date(view, unlocks);
+        phases.push(SchedulePhase {
+            kind: ScheduleActionKind::Wait,
+            starts_at: view.now,
+            ends_at: Some(unlocks),
+            target_pct_per_hour: None,
+            reset_number: None,
+            summary: format!("Wait until {wait_clock} for session reset"),
+        });
+    }
+
     let req = candidate_metrics(view, step, route).1;
     let rate_text = format_rate(req);
 
     if collision.is_some() {
-        let resets = collect_pool_resets(steps, consumed, index + 1, same_pool, budget);
+        let resets = collect_pool_resets(
+            steps,
+            consumed,
+            index + 1,
+            |other| same_pool(other) && other.deadline_at > burn_start,
+            budget,
+        );
         if !resets.is_empty() {
-            return emit_active_colliding(view, step, route, name, resets_at, req, &resets, phases);
+            let action = emit_active_colliding(
+                view, step, route, name, burn_start, resets_at, req, &resets, phases,
+            );
+            if let Some(unlocks) = unlocks_at {
+                let wait_clock = deadline_date(view, unlocks);
+                let lowered = action
+                    .strip_prefix("Burn ")
+                    .map_or_else(|| action.clone(), |rest| format!("burn {rest}"));
+                return format!("Wait until {wait_clock} for session reset, then {lowered}");
+            }
+            return action;
         }
     }
 
     let until = deadline_date(view, resets_at);
     phases.push(SchedulePhase {
         kind: ScheduleActionKind::Burn,
-        starts_at: view.now,
+        starts_at: burn_start,
         ends_at: Some(resets_at),
         target_pct_per_hour: req.map(round2),
         reset_number: None,
         summary: format!("Burn {name} at {rate_text} until {until}"),
     });
-    format!("Burn {name} now at {rate_text} until {until}")
+    if let Some(unlocks) = unlocks_at {
+        let wait_clock = deadline_date(view, unlocks);
+        format!(
+            "Wait until {wait_clock} for session reset, then burn {name} at {rate_text} until {until}"
+        )
+    } else {
+        format!("Burn {name} now at {rate_text} until {until}")
+    }
 }
 
 #[expect(
@@ -676,6 +753,7 @@ fn emit_active_colliding(
     step: &Step,
     route: SpendRoute,
     name: &str,
+    start: Timestamp,
     resets_at: Timestamp,
     req: Option<f64>,
     resets: &[(Timestamp, usize)],
@@ -685,7 +763,7 @@ fn emit_active_colliding(
     let (pre_resets, post_resets) = resets.split_at(split);
     let first = resets[0];
     let last_deadline = resets.last().map_or(resets_at, |&(d, _)| d);
-    let post_start = resets_at.max(view.now);
+    let post_start = resets_at.max(start);
     let effective = resets_at.min(first.0);
     let clock = deadline_date(view, effective);
     let reset_tag = reset_label(Some(first.1));
@@ -701,11 +779,11 @@ fn emit_active_colliding(
         for &(deadline, _) in pre_resets.iter().skip(1) {
             pre_burns.push((100.0, deadline));
         }
-        let rate_0 = suffix_burn_rate(route, view.now, &pre_burns, 0);
+        let rate_0 = suffix_burn_rate(route, start, &pre_burns, 0);
         let rate_0_text = format_rate(rate_0);
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
-            starts_at: view.now,
+            starts_at: start,
             ends_at: Some(first_deadline),
             target_pct_per_hour: rate_0.map(round2),
             reset_number: None,
@@ -713,19 +791,19 @@ fn emit_active_colliding(
         });
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::RedeemReset,
-            starts_at: view.now,
+            starts_at: start,
             ends_at: Some(first_deadline),
             target_pct_per_hour: None,
             reset_number: Some(first_num),
             summary: format!("Redeem {reset_tag} before {clock}"),
         });
         for (idx, &(deadline_k, num_k)) in pre_resets.iter().enumerate().skip(1) {
-            let chained_rate = suffix_burn_rate(route, view.now, &pre_burns, idx);
+            let chained_rate = suffix_burn_rate(route, start, &pre_burns, idx);
             emit_chained_burn_and_redeem(
                 view,
                 name,
                 num_k,
-                view.now,
+                start,
                 deadline_k,
                 chained_rate,
                 phases,
@@ -738,7 +816,7 @@ fn emit_active_colliding(
         };
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
-            starts_at: view.now,
+            starts_at: start,
             ends_at: Some(pre_fresh_end),
             target_pct_per_hour: None,
             reset_number: None,
@@ -749,7 +827,7 @@ fn emit_active_colliding(
         let rate_text = format_rate(req);
         phases.push(SchedulePhase {
             kind: ScheduleActionKind::Burn,
-            starts_at: view.now,
+            starts_at: start,
             ends_at: Some(resets_at),
             target_pct_per_hour: req.map(round2),
             reset_number: None,
