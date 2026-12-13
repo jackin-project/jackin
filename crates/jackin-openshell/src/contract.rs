@@ -111,6 +111,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_ATTEMPTS: usize = 240;
 const PROGRAM_TIMEOUT: Duration = Duration::from_secs(60);
 pub const SHELL_END_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DETACH_REACTION: Duration = crate::grpc::main_pty::DETACH_REACTION;
 const MISSING_IMAGE: &str = "jackin.invalid/contract-missing:0000000000000000";
 const BANNER: &str = "contract-banner";
 const CTRL_C: u8 = 0x03;

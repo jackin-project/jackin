@@ -50,6 +50,7 @@ pub(crate) struct Setup {
     pub(crate) ssh: ProcessReply,
     pub(crate) git: ProcessReply,
     pub(crate) listed: bool,
+    pub(crate) listing: Option<String>,
     pub(crate) access: Access,
     pub(crate) pinned: String,
     pub(crate) gateway_version: String,
@@ -64,6 +65,7 @@ impl Setup {
             ssh: ProcessReply::exited(0, b"", b"OpenSSH_9.9p1\n"),
             git: ProcessReply::exited(0, b"git version 2.50.1 (Apple Git-155)\n", b""),
             listed: true,
+            listing: None,
             access: Access::Connected,
             pinned: "0.1.7".to_owned(),
             gateway_version: "0.1.7".to_owned(),
@@ -131,7 +133,9 @@ pub(crate) async fn run(setup: Setup) -> Result<Run, Box<dyn Error>> {
         .gateway
         .set_serving(!matches!(setup.health, Health::NotServing));
     let name = world.gateway.name().to_string();
-    let list = if setup.listed {
+    let list = if let Some(listing) = &setup.listing {
+        listing.replace("{name}", &name)
+    } else if setup.listed {
         format!(
             "[{{\"name\":\"{name}\",\"endpoint\":\"https://127.0.0.1:8080\",\"auth\":\"mtls\"}}]"
         )

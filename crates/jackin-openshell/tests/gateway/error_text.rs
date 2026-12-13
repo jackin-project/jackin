@@ -327,6 +327,12 @@ fn text_supplied_by_the_gateway_is_shown_without_control_characters() {
             "/sandbox/x\\u{1b}[2J\\ny was replaced, but its directory could not be synced",
         ),
         (
+            GatewayError::CleanupUnconfirmed {
+                cause: Box::new(GatewayError::Protocol { message: hostile() }),
+            },
+            "protocol error: x\\u{1b}[2J\\ny; the SSH session token revocation was not confirmed",
+        ),
+        (
             GatewayError::Protocol { message: hostile() },
             "protocol error: x\\u{1b}[2J\\ny",
         ),
@@ -351,6 +357,22 @@ fn policy_and_registry_text_fields_are_shown_without_control_characters() {
         (
             DiscoveryError::ListUnparsable { message: hostile() }.to_string(),
             format!("gateway list output cannot be parsed: {shown}"),
+        ),
+        (
+            DiscoveryError::RejectedGatewayName {
+                name: hostile(),
+                reason: hostile(),
+            }
+            .to_string(),
+            format!("the gateway name {shown} is not valid: {shown}"),
+        ),
+        (
+            DiscoveryError::UnusableGateway {
+                name: name(GATEWAY),
+                reason: hostile(),
+            }
+            .to_string(),
+            format!("the gateway {GATEWAY} is registered but unusable: {shown}"),
         ),
         (
             PolicyError::Syntax { message: hostile() }.to_string(),

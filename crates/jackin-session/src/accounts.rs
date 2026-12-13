@@ -1419,10 +1419,10 @@ async fn sync_claude_login(
             CredentialError::KeychainUnavailable => AccountError::HostLoginStoreUnsupported {
                 account: account.name().clone(),
             },
-            cancelled @ CredentialError::Cancelled { .. } => AccountError::Credential(cancelled),
-            _ => AccountError::MissingCredential {
+            CredentialError::KeychainLoginMissing => AccountError::MissingCredential {
                 account: account.name().clone(),
             },
+            error => AccountError::Credential(error),
         })?;
     publish_login(
         gateway,
