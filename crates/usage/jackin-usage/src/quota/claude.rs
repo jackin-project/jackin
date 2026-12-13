@@ -95,8 +95,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .await
         {
             Ok(profile) => {
-                if resolved_org.is_none() {
-                    resolved_org = profile_org(&profile);
+                if let Some(org) = profile_org(&profile) {
+                    out["profileOrg"] = json!(org.to_string());
+                    if resolved_org.is_none() {
+                        resolved_org = Some(org);
+                    }
                 }
                 if let Some(name) =
                     plan(&profile["organization"]).and_then(|p| super::normalize_plan_name(&p))
@@ -113,10 +116,23 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 out["planReadAt"] = json!(ctx.now);
             }
             Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
-            Err(_) => out["planReadAt"] = json!(ctx.now),
+            Err(_) => {
+                ctx.restore(&mut out, &["plan", "profileOrg"]);
+                if resolved_org.is_none() {
+                    resolved_org = out["profileOrg"]
+                        .as_str()
+                        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+                }
+                out["planReadAt"] = json!(ctx.now);
+            }
         }
     } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
+        ctx.restore(&mut out, &["plan", "planReadAt", "profileOrg"]);
+        if resolved_org.is_none() {
+            resolved_org = out["profileOrg"]
+                .as_str()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok());
+        }
     }
     read_prepaid(ctx, &mut out, resolved_org).await?;
     if out["plan"]

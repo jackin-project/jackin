@@ -5,11 +5,11 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use jackin_testkit::seed_usage_profile;
-use jackin_usage::accounts::DATABASE_PATH;
+use jackin_usage::accounts::{DATABASE_PATH, UsageProvider};
 use jackin_usage_client::{
     AccountId, CancellationToken, ClientConfig, ClientError, Install, InstallSource, Label,
-    ProviderId, RefreshScope, SUPPORTED_SCHEMA, TerminalAction, check, locate, read_details,
-    read_overview, refresh, terminal_script,
+    Outcome, ProviderId, RefreshScope, SUPPORTED_SCHEMA, SkipReason, TerminalAction, check, locate,
+    read_details, read_overview, refresh, refresh_scheduled, terminal_script,
 };
 use uuid::Uuid;
 
@@ -274,4 +274,81 @@ async fn reads_refuse_a_relative_xdg_directory_instead_of_running_jackin_against
             .err(),
         Some(ClientError::InvalidConfig { .. })
     ));
+}
+
+#[tokio::test]
+async fn scheduled_refresh_honors_poll_cooldown_and_scope_filters_through_the_real_cli() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = config(root.path());
+    let database = root.path().join("config/jackin").join(DATABASE_PATH);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let seeded = seed_usage_profile(&database, i64::try_from(now.as_secs()).expect("secs"), true)
+        .expect("seed");
+    let claude_id = seeded
+        .iter()
+        .find(|account| account.provider == UsageProvider::Claude)
+        .expect("seeded claude account")
+        .id;
+    let claude_provider = ProviderId::parse("claude").expect("provider");
+    let install = installed(&config).await;
+    let cancel = CancellationToken::new();
+
+    let all = refresh_scheduled(&install, &config, &RefreshScope::All, &cancel)
+        .await
+        .expect("scheduled refresh all");
+    assert_eq!(all.accounts.len(), seeded.len());
+    let summary = all.summary.as_ref().expect("refresh summary");
+    assert_eq!(summary.refreshed, 0);
+    assert_eq!(summary.failed, 0);
+    assert_eq!(usize::try_from(summary.skipped).expect("u32"), seeded.len());
+
+    let by_provider = refresh_scheduled(
+        &install,
+        &config,
+        &RefreshScope::Provider(claude_provider.clone()),
+        &cancel,
+    )
+    .await
+    .expect("scheduled refresh provider");
+    assert!(!by_provider.accounts.is_empty());
+    assert!(by_provider.accounts.iter().all(|account| {
+        account.provider == claude_provider
+            && matches!(
+                account.outcome,
+                Outcome::Skipped {
+                    reason: SkipReason::WithinPollCooldown,
+                    ..
+                }
+            )
+    }));
+
+    let by_account = refresh_scheduled(
+        &install,
+        &config,
+        &RefreshScope::Account(AccountId::new(claude_id)),
+        &cancel,
+    )
+    .await
+    .expect("scheduled refresh account");
+    assert_eq!(by_account.accounts.len(), 1);
+    assert_eq!(by_account.accounts[0].id, AccountId::new(claude_id));
+    assert!(matches!(
+        by_account.accounts[0].outcome,
+        Outcome::Skipped {
+            reason: SkipReason::WithinPollCooldown,
+            ..
+        }
+    ));
+
+    let missing = refresh_scheduled(
+        &install,
+        &config,
+        &RefreshScope::Account(AccountId::new(ACCOUNT)),
+        &cancel,
+    )
+    .await
+    .expect_err("missing account rejected");
+    assert_eq!(rejected(missing), "no matching usage account");
 }

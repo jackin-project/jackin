@@ -557,6 +557,35 @@ async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none
         json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
     );
     assert_eq!(out["prepaidReadAt"], 0);
+    assert_eq!(out["profileOrg"], org);
+
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        Route::status(500).requires_header("x-must-not-be-called", "1"),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":420,"currency":"USD","tranches":[{"remaining_amount_minor_units":420,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]})),
+    );
+    let refreshed = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&out),
+    )
+    .await?;
+    assert_eq!(
+        refreshed["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":420.0,"expires_at":1830297600})
+    );
+    assert_eq!(refreshed["prepaidReadAt"], 7200);
+    assert_eq!(refreshed["profileOrg"], org);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
