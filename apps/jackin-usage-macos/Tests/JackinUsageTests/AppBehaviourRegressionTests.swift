@@ -296,6 +296,7 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             summary: JackinRefreshSummary?,
             noUsageYet: Bool,
             hasSucceeded: Bool,
+            hasRefreshed: Bool,
             forceRefreshCount: Int,
             latest: [String: ProviderSnapshot]
         )>
@@ -307,6 +308,7 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             summary: summary,
             noUsageYet: false,
             hasSucceeded: false,
+            hasRefreshed: false,
             forceRefreshCount: 0,
             latest: [String: ProviderSnapshot]()
         ))
@@ -333,7 +335,10 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
             },
             onBeginRefresh: { _, force in
                 state.withLock { s in
-                    if force { s.forceRefreshCount += 1 }
+                    if force {
+                        s.forceRefreshCount += 1
+                        s.hasRefreshed = true
+                    }
                     if let failure = s.failure {
                         return UsageSourceRefresh(
                             hasAccounts: s.hasSucceeded,
@@ -343,7 +348,7 @@ final class AppBehaviourRegressionTests: QuietWindowTestCase {
                         )
                     }
                     s.hasSucceeded = true
-                    let timestamp = fixedTimestamp ?? clock.now
+                    let timestamp = fixedTimestamp ?? (s.hasRefreshed ? clock.now : clock.now.addingTimeInterval(-361))
                     if s.noUsageYet {
                         s.latest = [account.cardID: ProviderSnapshot(provider: account.provider, plan: nil, lines: [], refreshedAt: timestamp)]
                         return UsageSourceRefresh(hasAccounts: true, hasUsage: false, summary: force ? s.summary : nil, failure: nil)
@@ -1061,5 +1066,178 @@ private final class ManualTimerClock: @unchecked Sendable {
             }
             cancelled?.resume(throwing: CancellationError())
         }
+    }
+}
+
+extension AppBehaviourRegressionTests {
+    func testBackgroundSchedulerInvokesScheduledRefreshAndManualRefreshNowUsesManual() async throws {
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let account = Account(kind: .claude, label: "Primary")
+        let descriptor = account.provider.percent("session", "Session")
+        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
+
+        let source = StubUsageSource(
+            accountList: [account],
+            descriptorsByAccount: { _ in [descriptor] },
+            snapshotForAccount: { _ in
+                .success(ProviderSnapshot(
+                    provider: account.provider,
+                    plan: "Ultra",
+                    lines: [.percent("Session", 25)],
+                    refreshedAt: clock.now
+                ))
+            },
+            onBeginRefreshMode: { _, mode in
+                modes.withLock { $0.append(mode) }
+                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
+            },
+            onLatestSnapshots: { _ in
+                let fetchedAt = modes.withLock { $0.contains(.scheduled) || $0.contains(.manual) }
+                    ? clock.now
+                    : clock.now.addingTimeInterval(-400)
+                return [
+                    account.cardID: ProviderSnapshot(
+                        provider: account.provider,
+                        plan: "Ultra",
+                        lines: [.percent("Session", 25)],
+                        refreshedAt: fetchedAt
+                    ),
+                ]
+            },
+            onAccountHealth: { _ in
+                [account.cardID: AccountHealth(providerID: account.cardID, outcome: .ok, acquisition: .polledApi)]
+            }
+        )
+
+        let container = AppContainer(
+            source: source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
+        XCTAssertEqual(modes.withLock { $0 }, [.readCached, .scheduled])
+
+        await container.refreshNow()
+        XCTAssertEqual(modes.withLock { $0 }, [.readCached, .scheduled, .manual])
+        XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(360))
+    }
+
+    func testLaunchWithFreshPolledApiSnapshotsDefersRefreshToOldestPlusIntervalAndIgnoresNonPolled() async throws {
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let polledNewer = Account(kind: .claude, label: "Newer")
+        let polledOlder = Account(kind: .codex, label: "Older")
+        let browserAccount = Account(kind: .grok, label: "Browser")
+        let pushAccount = Account(kind: .antigravity, label: "Push")
+        let allAccounts = [polledNewer, polledOlder, browserAccount, pushAccount]
+        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
+
+        let source = StubUsageSource(
+            accountList: allAccounts,
+            descriptorsByAccount: { [$0.provider.percent("session", "Session")] },
+            snapshotForAccount: { account in
+                .success(ProviderSnapshot(provider: account.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: clock.now))
+            },
+            onBeginRefreshMode: { _, mode in
+                modes.withLock { $0.append(mode) }
+                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
+            },
+            onLatestSnapshots: { _ in
+                [
+                    polledNewer.cardID: ProviderSnapshot(provider: polledNewer.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: baseNow.addingTimeInterval(-60)),
+                    polledOlder.cardID: ProviderSnapshot(provider: polledOlder.provider, plan: nil, lines: [.percent("Session", 20)], refreshedAt: baseNow.addingTimeInterval(-120)),
+                    browserAccount.cardID: ProviderSnapshot(provider: browserAccount.provider, plan: nil, lines: [.percent("Session", 30)], refreshedAt: baseNow.addingTimeInterval(-86_400)),
+                    pushAccount.cardID: ProviderSnapshot(provider: pushAccount.provider, plan: nil, lines: [.percent("Session", 40)], refreshedAt: baseNow.addingTimeInterval(-3_600)),
+                ]
+            },
+            onAccountHealth: { _ in
+                [
+                    polledNewer.cardID: AccountHealth(providerID: polledNewer.cardID, outcome: .ok, acquisition: .polledApi),
+                    polledOlder.cardID: AccountHealth(providerID: polledOlder.cardID, outcome: .ok, acquisition: .polledApi),
+                    browserAccount.cardID: AccountHealth(providerID: browserAccount.cardID, outcome: .ok, acquisition: .browserCapture),
+                    pushAccount.cardID: AccountHealth(providerID: pushAccount.cardID, outcome: .ok, acquisition: .pushStatusLine),
+                ]
+            }
+        )
+
+        let container = AppContainer(
+            source: source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.accounts.count == 4 && clock.waiterCount == 1 }
+
+        XCTAssertEqual(modes.withLock { $0 }, [.readCached])
+        XCTAssertNil(container.dataStore.lastRefreshAt)
+        XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(240))
+
+        clock.advance(by: 239)
+        await Task.yield()
+        XCTAssertFalse(modes.withLock { $0.contains(.scheduled) })
+
+        clock.advance(by: 1)
+        try await waitUntil { modes.withLock { $0.contains(.scheduled) } }
+    }
+
+    func testScopedAccountAndProviderRefreshesUseScopedModesAndResetRefreshCountdown() async throws {
+        let defaults = isolatedDefaults()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = ManualTimerClock(baseNow)
+        let claudeA = Account(kind: .claude, rawProviderSlug: "claude", label: "Claude A")
+        let codexA = Account(kind: .codex, rawProviderSlug: "codex", label: "Codex A")
+        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
+
+        let source = StubUsageSource(
+            accountList: [claudeA, codexA],
+            descriptorsByAccount: { [$0.provider.percent("session", "Session")] },
+            snapshotForAccount: { account in
+                .success(ProviderSnapshot(provider: account.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: clock.now))
+            },
+            onBeginRefreshMode: { _, mode in
+                modes.withLock { $0.append(mode) }
+                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
+            },
+            onLatestSnapshots: { _ in
+                [
+                    claudeA.cardID: ProviderSnapshot(provider: claudeA.provider, plan: nil, lines: [.percent("Session", 15)], refreshedAt: clock.now),
+                    codexA.cardID: ProviderSnapshot(provider: codexA.provider, plan: nil, lines: [.percent("Session", 25)], refreshedAt: clock.now),
+                ]
+            },
+            onAccountHealth: { _ in
+                [
+                    claudeA.cardID: AccountHealth(providerID: claudeA.cardID, outcome: .ok, acquisition: .polledApi),
+                    codexA.cardID: AccountHealth(providerID: codexA.cardID, outcome: .ok, acquisition: .polledApi),
+                ]
+            }
+        )
+
+        let container = AppContainer(
+            source: source,
+            connection: StubConnection(),
+            defaults: defaults,
+            now: { clock.now },
+            sleep: { duration in try await clock.sleep(for: duration) }
+        )
+        container.startRefreshing()
+        try await waitUntil { container.accounts.count == 2 && clock.waiterCount == 1 }
+
+        clock.advance(by: 30)
+        await container.refreshAccount(cardID: claudeA.cardID)
+        XCTAssertEqual(modes.withLock { $0.last }, .account(claudeA.id))
+        XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(390))
+
+        clock.advance(by: 10)
+        await container.refreshProvider(slug: "codex")
+        XCTAssertEqual(modes.withLock { $0.last }, .provider("codex"))
+        XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(400))
     }
 }

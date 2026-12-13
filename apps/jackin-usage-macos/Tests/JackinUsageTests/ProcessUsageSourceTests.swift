@@ -714,4 +714,127 @@ final class ProcessUsageSourceTests: XCTestCase {
         let readResult = await readTask.value
         XCTAssertNil(readResult?.failure)
     }
+
+    func testScheduledAndScopedRefreshesPassExactArgvAndPreserveOtherAccountsInLastSuccess() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let executable = try writeExecutable("#!/bin/sh\nexit 0\n", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+
+        let claudeID = UUID(uuidString: "10000001-0000-4000-8000-000000000001")!
+        let claudeSecondID = UUID(uuidString: "10000001-0000-4000-8000-000000000002")!
+        let codexID = UUID(uuidString: "20000001-0000-4000-8000-000000000001")!
+
+        let fullOverviewJSON = """
+        {"schema":3,"generated_at":1800000000,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":20,"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":30,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}]}
+        """
+        let accountScopedJSON = """
+        {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[]}
+        """
+        let providerScopedJSON = """
+        {"schema":3,"generated_at":1800000200,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":65,"limit":100}}}}],"spend_priority":[]}
+        """
+
+        let recordedArgs = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            recordedArgs.withLock { $0.append(arguments) }
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] || arguments == ["usage", "refresh", "--scheduled", "--json"] || arguments == ["usage", "refresh", "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(fullOverviewJSON.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(accountScopedJSON.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--provider", "claude", "--json"] {
+                return JackinProcessResult(status: 0, stdout: Data(providerScopedJSON.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+
+        _ = await source.beginRefresh(using: connection, mode: .readCached)
+        _ = await source.beginRefresh(using: connection, mode: .scheduled)
+        _ = await source.beginRefresh(using: connection, mode: .manual)
+        _ = await source.beginRefresh(using: connection, mode: .account(claudeID))
+
+        let afterAccountAccounts = await source.accounts(using: connection)
+        XCTAssertEqual(afterAccountAccounts.map(\.id), [claudeID, claudeSecondID, codexID])
+        XCTAssertEqual(afterAccountAccounts.map(\.rawProviderSlug), ["claude", "claude", "codex"])
+        let afterAccountSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(afterAccountSnapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 45, limit: 100, format: .percent))
+        XCTAssertEqual(afterAccountSnapshots?["claude@\(claudeSecondID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 20, limit: 100, format: .percent))
+        XCTAssertEqual(afterAccountSnapshots?["codex@\(codexID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 30, limit: 100, format: .percent))
+        let spendAfterAccount = await source.spendFirst(using: connection)
+        XCTAssertEqual(spendAfterAccount?.rows.count, 1)
+
+        _ = await source.beginRefresh(using: connection, mode: .provider("claude"))
+        let afterProviderSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(afterProviderSnapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 55, limit: 100, format: .percent))
+        XCTAssertEqual(afterProviderSnapshots?["claude@\(claudeSecondID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 65, limit: 100, format: .percent))
+        XCTAssertEqual(afterProviderSnapshots?["codex@\(codexID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 30, limit: 100, format: .percent))
+
+        let invocations = recordedArgs.withLock { $0.filter { $0 != ["--version"] } }
+        XCTAssertEqual(invocations, [
+            ["usage", "--json"],
+            ["usage", "refresh", "--scheduled", "--json"],
+            ["usage", "refresh", "--json"],
+            ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"],
+            ["usage", "refresh", "--provider", "claude", "--json"],
+        ])
+    }
+
+    func testLocatorCachesVersionProbeUntilBinaryAttributesChange() async throws {
+        let dir = try makeScriptDirectory()
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let executable = try writeExecutable("#!/bin/sh\necho 'jackin 0.1.0'\n", in: dir)
+        let connection = try ValidatedJackinConnection.validate(
+            JackinConnectionSettings(binaryPath: executable.path, configDirectory: configDir.path)
+        ).get()
+
+        let versionProbeCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let reportedVersion = OSAllocatedUnfairLock<String>(initialState: "jackin 0.1.0\n")
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                versionProbeCount.withLock { $0 += 1 }
+                return JackinProcessResult(status: 0, stdout: Data(reportedVersion.withLock { $0 }.utf8), stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
+        }
+        let locator = JackinLocator(
+            runner: runner,
+            systemDirectories: [],
+            defaultEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
+        )
+
+        let first = try await locator.locate(using: connection).get()
+        let second = try await locator.locate(using: connection).get()
+        XCTAssertEqual(first.version, "0.1.0")
+        XCTAssertEqual(second.version, "0.1.0")
+        XCTAssertEqual(versionProbeCount.withLock { $0 }, 1)
+
+        reportedVersion.withLock { $0 = "jackin 0.2.0\n" }
+        try Data("#!/bin/sh\necho 'jackin 0.2.0'\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let third = try await locator.locate(using: connection).get()
+        XCTAssertEqual(third.version, "0.2.0")
+        XCTAssertEqual(versionProbeCount.withLock { $0 }, 2)
+    }
 }

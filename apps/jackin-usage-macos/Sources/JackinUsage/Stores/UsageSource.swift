@@ -10,8 +10,47 @@ struct UsageSourceRefresh: Equatable, Sendable {
     let failure: JackinConnectionFailure?
 }
 
+enum UsageRefreshMode: Equatable, Sendable {
+    case readCached
+    case scheduled
+    case manual
+    case account(UUID)
+    case provider(String)
+
+    var isWriteRefresh: Bool {
+        self != .readCached
+    }
+
+    var isScoped: Bool {
+        switch self {
+        case .account, .provider: true
+        case .readCached, .scheduled, .manual: false
+        }
+    }
+
+    var arguments: [String] {
+        switch self {
+        case .readCached:
+            ["usage", "--json"]
+        case .scheduled:
+            ["usage", "refresh", "--scheduled", "--json"]
+        case .manual:
+            ["usage", "refresh", "--json"]
+        case .account(let id):
+            ["usage", "refresh", "--account", id.uuidString.lowercased(), "--json"]
+        case .provider(let slug):
+            ["usage", "refresh", "--provider", slug, "--json"]
+        }
+    }
+
+    var timeout: Duration {
+        isWriteRefresh ? .seconds(180) : .seconds(15)
+    }
+}
+
 protocol UsageSource: Sendable {
     func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh?
+    func beginRefresh(using connection: ValidatedJackinConnection, mode: UsageRefreshMode) async -> UsageSourceRefresh?
     func cancelRefresh() async
     func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]?
     func accounts(using connection: ValidatedJackinConnection) async -> [Account]
@@ -27,6 +66,9 @@ extension UsageSource {
         _ = connection
         _ = force
         return nil
+    }
+    func beginRefresh(using connection: ValidatedJackinConnection, mode: UsageRefreshMode) async -> UsageSourceRefresh? {
+        await beginRefresh(using: connection, force: mode.isWriteRefresh)
     }
     func cancelRefresh() async {}
     func latestSnapshots(using _: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? { nil }

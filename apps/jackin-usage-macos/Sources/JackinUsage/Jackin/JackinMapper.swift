@@ -105,6 +105,7 @@ enum JackinMapper {
             let account = Account(
                 id: id,
                 kind: kind,
+                rawProviderSlug: entry.account.provider,
                 label: accountDisplayLabel(entry.account),
                 customProviderName: customName
             )

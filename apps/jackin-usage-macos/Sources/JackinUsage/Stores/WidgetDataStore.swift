@@ -133,6 +133,12 @@ final class WidgetDataStore {
         }
     }
 
+    func clearFailures(for providerIDs: [String]) {
+        for id in providerIDs {
+            failures[id] = nil
+        }
+    }
+
     func refreshAll(force: Bool = false) async {
         await refreshPass(registry.providers.map(\.id), force: force)
     }
