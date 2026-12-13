@@ -342,8 +342,11 @@ async fn proactive_oauth_renewal_halts_on_429_without_falling_through_to_quota()
         Arc::<FakeClock>::clone(&clock),
         Arc::clone(&vault),
     );
-    let id = seed_claude_account(&mut db, 1, Some(now + 60))?;
-    let account = find_account(&db.list()?, id)?;
+    let id_one = seed_claude_account(&mut db, 1, Some(now + 60))?;
+    let id_two = seed_claude_account(&mut db, 2, Some(now + 60))?;
+    let accounts = db.list()?;
+    let account_one = find_account(&accounts, id_one)?;
+    let account_two = find_account(&accounts, id_two)?;
 
     static TOKEN_HITS: AtomicUsize = AtomicUsize::new(0);
     static QUOTA_HITS: AtomicUsize = AtomicUsize::new(0);
@@ -351,9 +354,17 @@ async fn proactive_oauth_renewal_halts_on_429_without_falling_through_to_quota()
         TOKEN_HITS.fetch_add(1, Ordering::SeqCst);
         json!({})
     }
+    fn count_token_ok(_: &[u8]) -> Value {
+        TOKEN_HITS.fetch_add(1, Ordering::SeqCst);
+        json!({
+            "access_token": "fresh-access",
+            "refresh_token": "fresh-refresh",
+            "expires_in": 3600
+        })
+    }
     fn count_quota(_: &[u8]) -> Value {
         QUOTA_HITS.fetch_add(1, Ordering::SeqCst);
-        json!({})
+        json!({"five_hour":{"utilization":12}})
     }
     TOKEN_HITS.store(0, Ordering::SeqCst);
     QUOTA_HITS.store(0, Ordering::SeqCst);
@@ -372,17 +383,62 @@ async fn proactive_oauth_renewal_halts_on_429_without_falling_through_to_quota()
         "/api/oauth/usage",
         Route::status(200).responding_with(count_quota),
     );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        Route::json(200, "{}"),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        Route::json(
+            200,
+            r#"{"account":{"uuid":"member-2"},"organization":{"uuid":"org-2"}}"#,
+        ),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
 
     let cancel = CancellationToken::new();
-    let result = service.refresh(&account, &cancel).await;
+    let result = service.refresh(&account_one, &cancel).await;
     assert!(result.is_err(), "expected 429 from renewal, got {result:?}");
     assert_eq!(TOKEN_HITS.load(Ordering::SeqCst), 1);
     assert_eq!(QUOTA_HITS.load(Ordering::SeqCst), 0);
     let failure = db
-        .failure(id)?
+        .failure(id_one)?
         .ok_or("expected recorded renewal 429 failure")?;
     assert_eq!(failure.kind, FailureKind::RateLimited);
     assert!(failure.retry_at >= now + 120);
+    let hold = service
+        .claude_host_hold()?
+        .ok_or("expected host hold after renewal 429")?;
+    assert!(hold >= now + 120);
+
+    let blocked = service.refresh(&account_two, &cancel).await;
+    assert!(
+        matches!(blocked, Err(LoginError::Wait(until)) if until == hold),
+        "expected host budget Wait({hold}) on second account token renewal, got {blocked:?}"
+    );
+    assert_eq!(TOKEN_HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(QUOTA_HITS.load(Ordering::SeqCst), 0);
+
+    clock.advance(Duration::from_secs(u64::try_from(hold - now + 1)?));
+    server.replace(
+        p,
+        Method::Post,
+        "/v1/oauth/token",
+        Route::status(200).responding_with(count_token_ok),
+    );
+    service.refresh(&account_two, &cancel).await?;
+    assert_eq!(TOKEN_HITS.load(Ordering::SeqCst), 2);
+    assert_eq!(QUOTA_HITS.load(Ordering::SeqCst), 1);
+    assert!(db.failure(id_two)?.is_none());
     Ok(())
 }
 

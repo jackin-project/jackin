@@ -314,6 +314,9 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         let snapshots = existing.snapshotsByCardID.merging(scoped.snapshotsByCardID) { _, new in new }
         let health = existing.healthByCardID.merging(scoped.healthByCardID) { _, new in new }
         let providerNames = existing.providerNames.merging(scoped.providerNames) { _, new in new }
+        let refreshedAccountIDs = Set(scoped.accounts.map(\.id))
+        let preservedSpendRows = existing.spendFirst.rows.filter { !refreshedAccountIDs.contains($0.account) }
+        let spendFirst = SpendFirst(preservedSpendRows + scoped.spendFirst.rows)
         let hasUsage = snapshots.values.contains { if case .success = $0 { return true }; return false }
         let hasFailures = health.values.contains { if case .failed = $0.outcome { return true }; return false }
         return JackinMappedOverview(
@@ -324,7 +327,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             descriptorsByCardID: descriptors,
             snapshotsByCardID: snapshots,
             healthByCardID: health,
-            spendFirst: existing.spendFirst,
+            spendFirst: spendFirst,
             summary: scoped.summary,
             providerNames: providerNames
         )
