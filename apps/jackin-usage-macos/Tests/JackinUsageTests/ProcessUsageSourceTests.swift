@@ -742,7 +742,7 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertNil(readResult?.failure)
     }
 
-    func testScheduledAndScopedRefreshesPassExactArgvAndPreserveOtherAccountsInLastSuccess() async throws {
+    func testScheduledManualAndScopedRefreshesUpdateSnapshotsAndRecomputeGlobalSpendPriority() async throws {
         let dir = try makeScriptDirectory()
         let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -755,30 +755,93 @@ final class ProcessUsageSourceTests: XCTestCase {
         let claudeSecondID = UUID(uuidString: "10000001-0000-4000-8000-000000000002")!
         let codexID = UUID(uuidString: "20000001-0000-4000-8000-000000000001")!
 
-        let fullOverviewJSON = """
-        {"schema":3,"generated_at":1800000000,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":20,"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":30,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"},{"rank":2,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"90%","deadline":"2h","deadline_at":1800007200,"run":"claude","recommendation":"Use Claude next"}]}
-        """
-        let accountScopedJSON = """
-        {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[{"rank":2,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"2h","deadline_at":1800007200,"run":"claude","recommendation":"Use Claude next"}]}
-        """
-        let providerScopedJSON = """
-        {"schema":3,"generated_at":1800000200,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":65,"limit":100}}}}],"spend_priority":[]}
-        """
+        struct OverviewState {
+            let claudeID: UUID
+            let claudeSecondID: UUID
+            let codexID: UUID
+            var claudeAUsed = 10
+            var claudeBUsed = 20
+            var codexUsed = 30
+            var spendJSON: [String]
 
-        let recordedArgs = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+            init(claudeID: UUID, claudeSecondID: UUID, codexID: UUID) {
+                self.claudeID = claudeID
+                self.claudeSecondID = claudeSecondID
+                self.codexID = codexID
+                self.spendJSON = [
+                    """
+                    {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}
+                    """,
+                    """
+                    {"rank":2,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"90%","deadline":"2h","deadline_at":1800007200,"run":"claude","recommendation":"Use Claude next"}
+                    """,
+                ]
+            }
+
+            func fullJSON(generatedAt: Int, refreshedCount: Int? = nil) -> String {
+                let summaryField = refreshedCount.map {
+                    #","summary":{"total":3,"refreshed":\#($0),"skipped":0,"failed":0,"hubs_failed":0}"#
+                } ?? ""
+                return """
+                {"schema":3,"generated_at":\(generatedAt),"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeAUsed),"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeBUsed),"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(codexUsed),"limit":100}}}}],"spend_priority":[\(spendJSON.joined(separator: ","))]\(summaryField)}
+                """
+            }
+        }
+        let state = OSAllocatedUnfairLock(initialState: OverviewState(claudeID: claudeID, claudeSecondID: claudeSecondID, codexID: codexID))
+
         let runner = JackinProcessRunner { _, arguments, _, _ in
-            recordedArgs.withLock { $0.append(arguments) }
             if arguments == ["--version"] {
                 return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
             }
-            if arguments == ["usage", "--json"] || arguments == ["usage", "refresh", "--scheduled", "--json"] || arguments == ["usage", "refresh", "--json"] {
-                return JackinProcessResult(status: 0, stdout: Data(fullOverviewJSON.utf8), stderr: Data())
+            if arguments == ["usage", "--json"] {
+                let body = state.withLock { $0.fullJSON(generatedAt: 1800000000) }
+                return JackinProcessResult(status: 0, stdout: Data(body.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--scheduled", "--json"] {
+                let body = state.withLock { s in
+                    s.claudeAUsed = 15
+                    return s.fullJSON(generatedAt: 1800000010, refreshedCount: 1)
+                }
+                return JackinProcessResult(status: 0, stdout: Data(body.utf8), stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--json"] {
+                let body = state.withLock { s in
+                    s.claudeAUsed = 25
+                    return s.fullJSON(generatedAt: 1800000020, refreshedCount: 2)
+                }
+                return JackinProcessResult(status: 0, stdout: Data(body.utf8), stderr: Data())
             }
             if arguments == ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"] {
-                return JackinProcessResult(status: 0, stdout: Data(accountScopedJSON.utf8), stderr: Data())
+                state.withLock { s in
+                    s.claudeAUsed = 45
+                    s.spendJSON = [
+                        """
+                        {"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","recommendation":"Use Claude first"}
+                        """,
+                        """
+                        {"rank":2,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex next"}
+                        """,
+                    ]
+                }
+                let scoped = """
+                {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","recommendation":"Use Claude first"}]}
+                """
+                return JackinProcessResult(status: 0, stdout: Data(scoped.utf8), stderr: Data())
             }
             if arguments == ["usage", "refresh", "--provider", "claude", "--json"] {
-                return JackinProcessResult(status: 0, stdout: Data(providerScopedJSON.utf8), stderr: Data())
+                state.withLock { s in
+                    s.claudeAUsed = 55
+                    s.claudeBUsed = 65
+                    s.spendJSON = [
+                        """
+                        {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}
+                        """,
+                    ]
+                }
+                let scoped = """
+                {"schema":3,"generated_at":1800000200,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":65,"limit":100}}}}],"spend_priority":[]}
+                """
+                return JackinProcessResult(status: 0, stdout: Data(scoped.utf8), stderr: Data())
             }
             return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
         }
@@ -790,10 +853,23 @@ final class ProcessUsageSourceTests: XCTestCase {
         )
 
         _ = await source.beginRefresh(using: connection, mode: .readCached)
-        _ = await source.beginRefresh(using: connection, mode: .scheduled)
-        _ = await source.beginRefresh(using: connection, mode: .manual)
-        _ = await source.beginRefresh(using: connection, mode: .account(claudeID))
+        let cachedSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(cachedSnapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 10, limit: 100, format: .percent))
 
+        let scheduledRefresh = await source.beginRefresh(using: connection, mode: .scheduled)
+        XCTAssertEqual(scheduledRefresh?.summary?.refreshed, 1)
+        let scheduledSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(scheduledSnapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 15, limit: 100, format: .percent))
+
+        let manualRefresh = await source.beginRefresh(using: connection, mode: .manual)
+        XCTAssertEqual(manualRefresh?.summary?.refreshed, 2)
+        let manualSnapshots = await source.latestSnapshots(using: connection)
+        XCTAssertEqual(manualSnapshots?["claude@\(claudeID.uuidString.lowercased())"]?.line(label: "Session"),
+                       .progress(label: "Session", used: 25, limit: 100, format: .percent))
+
+        _ = await source.beginRefresh(using: connection, mode: .account(claudeID))
         let afterAccountAccounts = await source.accounts(using: connection)
         XCTAssertEqual(afterAccountAccounts.map(\.id), [claudeID, claudeSecondID, codexID])
         XCTAssertEqual(afterAccountAccounts.map(\.rawProviderSlug), ["claude", "claude", "codex"])
@@ -805,9 +881,9 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertEqual(afterAccountSnapshots?["codex@\(codexID.uuidString.lowercased())"]?.line(label: "Session"),
                        .progress(label: "Session", used: 30, limit: 100, format: .percent))
         let spendAfterAccount = await source.spendFirst(using: connection)
-        XCTAssertEqual(spendAfterAccount?.rows.count, 2)
-        XCTAssertEqual(spendAfterAccount?.rows.first { $0.account == claudeID }?.spendable, "55%")
-        XCTAssertEqual(spendAfterAccount?.rows.first { $0.account == codexID }?.spendable, "70%")
+        XCTAssertEqual(spendAfterAccount?.rows.map(\.account), [claudeID, codexID])
+        XCTAssertEqual(spendAfterAccount?.rows.map(\.rank), [1, 2])
+        XCTAssertEqual(spendAfterAccount?.rows.map(\.spendable), ["55%", "70%"])
 
         _ = await source.beginRefresh(using: connection, mode: .provider("claude"))
         let afterProviderSnapshots = await source.latestSnapshots(using: connection)
@@ -819,15 +895,8 @@ final class ProcessUsageSourceTests: XCTestCase {
                        .progress(label: "Session", used: 30, limit: 100, format: .percent))
         let spendAfterProvider = await source.spendFirst(using: connection)
         XCTAssertEqual(spendAfterProvider?.rows.map(\.account), [codexID])
-
-        let invocations = recordedArgs.withLock { $0.filter { $0 != ["--version"] } }
-        XCTAssertEqual(invocations, [
-            ["usage", "--json"],
-            ["usage", "refresh", "--scheduled", "--json"],
-            ["usage", "refresh", "--json"],
-            ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"],
-            ["usage", "refresh", "--provider", "claude", "--json"],
-        ])
+        XCTAssertEqual(spendAfterProvider?.rows.map(\.rank), [1])
+        XCTAssertEqual(spendAfterProvider?.rows.map(\.spendable), ["70%"])
     }
 
     func testLocatorCachesVersionProbeUntilBinaryAttributesChange() async throws {

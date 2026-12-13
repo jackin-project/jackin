@@ -219,19 +219,17 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         let fallbackNames = lastSuccess?.connection == connection ? lastSuccess?.overview.providerNames ?? [:] : [:]
         nextFlightID += 1
         let flightID = nextFlightID
-        let hadMatchingBase = lastSuccess?.connection == connection
         let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
             let rawResult: Result<JackinMappedOverview, JackinConnectionFailure>
-            var coldBase: JackinMappedOverview?
+            var refreshedFull: JackinMappedOverview?
             switch await locator.locate(using: connection) {
             case .success(let located):
                 rawResult = await invokeOverview(located: located, mode: mode, fallbackProviderNames: fallbackNames)
                 if !Task.isCancelled,
                    mode.isScoped,
-                   !hadMatchingBase,
                    case .success = rawResult,
-                   case .success(let full) = await invokeOverview(located: located, mode: .readCached, fallbackProviderNames: [:]) {
-                    coldBase = full
+                   case .success(let full) = await invokeOverview(located: located, mode: .readCached, fallbackProviderNames: fallbackNames) {
+                    refreshedFull = full
                 }
             case .failure(let failure):
                 rawResult = .failure(failure)
@@ -241,7 +239,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
                 connection: connection,
                 mode: mode,
                 result: rawResult,
-                coldBase: coldBase,
+                refreshedFull: refreshedFull,
                 wasCancelled: Task.isCancelled
             )
         }
@@ -254,17 +252,17 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         connection: ValidatedJackinConnection,
         mode: UsageRefreshMode,
         result: Result<JackinMappedOverview, JackinConnectionFailure>,
-        coldBase: JackinMappedOverview?,
+        refreshedFull: JackinMappedOverview?,
         wasCancelled: Bool
     ) -> Result<JackinMappedOverview, JackinConnectionFailure> {
         let finalResult: Result<JackinMappedOverview, JackinConnectionFailure>
         let shouldPersistPartial: Bool
         if !wasCancelled, case .success(let mapped) = result, mode.isScoped {
-            if let previous = lastSuccess, previous.connection == connection {
-                finalResult = .success(Self.mergeScopedOverview(mapped, into: previous.overview))
+            if let refreshedFull {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: refreshedFull, spendFirst: refreshedFull.spendFirst))
                 shouldPersistPartial = true
-            } else if let coldBase {
-                finalResult = .success(Self.mergeScopedOverview(mapped, into: coldBase))
+            } else if let previous = lastSuccess, previous.connection == connection {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: previous.overview, spendFirst: previous.overview.spendFirst))
                 shouldPersistPartial = true
             } else {
                 finalResult = result
@@ -296,7 +294,8 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
 
     private static func mergeScopedOverview(
         _ scoped: JackinMappedOverview,
-        into existing: JackinMappedOverview
+        into existing: JackinMappedOverview,
+        spendFirst: SpendFirst
     ) -> JackinMappedOverview {
         var accounts = existing.accounts
         var indexByCardID: [String: Int] = [:]
@@ -314,9 +313,6 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         let snapshots = existing.snapshotsByCardID.merging(scoped.snapshotsByCardID) { _, new in new }
         let health = existing.healthByCardID.merging(scoped.healthByCardID) { _, new in new }
         let providerNames = existing.providerNames.merging(scoped.providerNames) { _, new in new }
-        let refreshedAccountIDs = Set(scoped.accounts.map(\.id))
-        let preservedSpendRows = existing.spendFirst.rows.filter { !refreshedAccountIDs.contains($0.account) }
-        let spendFirst = SpendFirst(preservedSpendRows + scoped.spendFirst.rows)
         let hasUsage = snapshots.values.contains { if case .success = $0 { return true }; return false }
         let hasFailures = health.values.contains { if case .failed = $0.outcome { return true }; return false }
         return JackinMappedOverview(
