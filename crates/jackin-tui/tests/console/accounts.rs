@@ -1191,7 +1191,9 @@ async fn begin_openrouter_key_prompt(
     );
     usage.request(
         ticket,
-        UsageAction::Submit(PlainKey::new("openrouter@example.com").expect("test email")),
+        UsageAction::Submit(
+            PlainKey::new("openrouter@example.com").map_err(|err| format!("{err:?}"))?,
+        ),
     );
     assert_eq!(
         next_usage_message(console).await?,
