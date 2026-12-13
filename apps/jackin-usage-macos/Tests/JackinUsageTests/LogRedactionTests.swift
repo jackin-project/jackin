@@ -1069,6 +1069,63 @@ final class LogRedactionTests: XCTestCase {
         let maxCapDot = LogRedaction.redactLogMessage(maxCapDotInput)
         XCTAssertTrue(maxCapDot.hasSuffix("[REDACTED].ex" + ScrubbedText.ellipsis))
         XCTAssertEqual(LogRedaction.redactLogMessage(maxCapDot), maxCapDot)
+        let prePathEntropyParts: [String] = ["aB3dE5fG", "7hJ9kL2m", "N4pQ6rS8", "tV0wX1yZ"]
+        let prePathTokenInput = prePathEntropyParts.joined() + " stored in /tmp/" + tokenKey
+        let prePathTokenExpected = "[REDACTED] stored in [PATH]"
+        XCTAssertEqual(LogRedaction.redactLogMessage(prePathTokenInput), prePathTokenExpected)
+        XCTAssertEqual(LogRedaction.redactLogMessage(prePathTokenExpected), prePathTokenExpected)
+        XCTAssertEqual(LogRedaction.boundedSummary(prePathTokenInput), prePathTokenExpected)
+        let secret1 = "secret" + "1"
+        let secret2 = "secret" + "2"
+        let bangSecretWord = "secret" + "!"
+        let bearerOpaqueEqBar = "bearer " + opaquePrefix + "1234567890abcdefghijk=='bar " + tokenKey + "=';" + secret2 + "'"
+        let nonWordPossessiveCases: [String] = [
+            tokenKey + "=" + bangSecretWord + "'s " + tokenKey + "=';" + secret2 + "'",
+            "bearer " + bangSecretWord + "'s " + tokenKey + "=';" + secret2 + "'",
+            "Authorization=" + bangSecretWord + "'s " + tokenKey + "=';" + secret2 + "'",
+            "Authorization=a-'b " + tokenKey + "=';" + secret2 + "'",
+            bearerOpaqueEqBar,
+        ]
+        for raw in nonWordPossessiveCases {
+            let p1 = LogRedaction.redactLogMessage(raw)
+            XCTAssertFalse(p1.contains(secret2), "Leaked secret2 in \(raw): \(p1)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(p1), p1)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), p1)
+        }
+        let adjacentClosedQuoteCases: [(String, String)] = [
+            (tokenKey + "=';" + secret1 + "'" + tokenKey + "=';" + secret2 + "'", tokenKey + "='[REDACTED]'" + tokenKey + "='[REDACTED]'"),
+            (tokenKey + "=\";" + secret1 + "\"" + tokenKey + "=\";" + secret2 + "\"", tokenKey + "=\"[REDACTED]\"" + tokenKey + "=\"[REDACTED]\""),
+            ("'foo'" + tokenKey + "=';" + secret2 + "'", "'foo'" + tokenKey + "='[REDACTED]'"),
+            ("\"foo\"" + tokenKey + "=\";" + secret2 + "\"", "\"foo\"" + tokenKey + "=\"[REDACTED]\""),
+            ("Authorization=\"" + secret1 + "\"" + tokenKey + "=\";" + secret2 + "\"", "Authorization=\"[REDACTED]\"" + tokenKey + "=\"[REDACTED]\""),
+            ("b'Authorization: Bearer " + secret1 + "', " + tokenKey + "=';" + secret2 + "'", "b'Authorization: [REDACTED]', " + tokenKey + "='[REDACTED]'"),
+            ("curl -H'Authorization: Bearer " + secret1 + "' " + tokenKey + "=';" + secret2 + "'", "curl -H'Authorization: [REDACTED]' " + tokenKey + "='[REDACTED]'"),
+        ]
+        for (raw, expected) in adjacentClosedQuoteCases {
+            let p1 = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(p1, expected, "Unexpected adjacent closed-quote result for \(raw)")
+            XCTAssertFalse(p1.contains(secret2))
+            XCTAssertEqual(LogRedaction.redactLogMessage(p1), p1)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), p1)
+        }
+        let emptyDoubleTrunc = LogRedaction.boundedSummary(String(repeating: "a", count: 229) + " Authorization=" + secretTail + " \"\"", maxScalars: 256)
+        let emptySingleTrunc = LogRedaction.boundedSummary(String(repeating: "a", count: 229) + " Authorization=" + secretTail + " ''", maxScalars: 256)
+        let emptyEscapedTrunc = LogRedaction.boundedSummary(String(repeating: "a", count: 228) + " Authorization=" + secretTail + " \\\"\\\"", maxScalars: 256)
+        let fuzzCap46 = LogRedaction.boundedSummary("DigestAuthorization=Authorization=Cookie: \"\"'", maxScalars: 46)
+        let fuzzCap38 = LogRedaction.boundedSummary("eyJabc.def.ghiSet-Cookie: Authorization=basic ''digest ", maxScalars: 38)
+        let quotedOuterEmptyEscaped = LogRedaction.boundedSummary("\"Set-Cookie: \" \"; Authorization=" + secretTail + " \\\"\\\"" + String(repeating: "a", count: 40), maxScalars: 44)
+        let emptyQuoteTruncCases: [(String, Int)] = [
+            (emptyDoubleTrunc, 256),
+            (emptySingleTrunc, 256),
+            (emptyEscapedTrunc, 256),
+            (fuzzCap46, 46),
+            (fuzzCap38, 38),
+            (quotedOuterEmptyEscaped, 44),
+        ]
+        for (summary, cap) in emptyQuoteTruncCases {
+            XCTAssertEqual(LogRedaction.boundedSummary(summary, maxScalars: cap), summary)
+            XCTAssertEqual(LogRedaction.redactLogMessage(summary), summary)
+        }
     }
 
     func testRepeatedPlaceholderDotScalesLinearly() {

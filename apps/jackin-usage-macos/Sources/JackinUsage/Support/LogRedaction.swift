@@ -114,26 +114,26 @@ enum LogRedaction {
         let withoutCredentials = ScrubbedText.masking(message, credentialRanges(in: message), with: redacted)
         let withoutJWTs = ScrubbedText.masking(withoutCredentials, jwtRanges(in: withoutCredentials), with: redacted)
         let withoutKeys = masking(apiKeys, in: withoutJWTs, with: redacted)
-        let emailRanges = logEmailRanges(in: FoldedText(withoutKeys))
+        let withoutPreEntropy = ScrubbedText.masking(withoutKeys, highEntropyNeighborRanges(in: withoutKeys), with: redacted)
+        let emailRanges = logEmailRanges(in: FoldedText(withoutPreEntropy))
         let withoutEmails = ScrubbedText.masking(
-            withoutKeys,
+            withoutPreEntropy,
             emailRanges,
             with: "[EMAIL]"
         )
         let withoutNormalized = masking(paths, in: masking(accounts, in: withoutEmails, with: redacted), with: "[PATH]")
+        if withoutNormalized == message {
+            return withoutNormalized
+        }
         var current = withoutNormalized
         for pass in 0..<64 {
-            let afterHighEntropy = ScrubbedText.masking(
-                current,
-                highEntropyNeighborRanges(in: current),
-                with: redacted
-            )
-            if pass == 0, afterHighEntropy == withoutCredentials {
-                return afterHighEntropy
-            }
-            if pass > 0, afterHighEntropy == current {
-                return current
-            }
+            let afterHighEntropy = (pass == 0 && withoutNormalized == withoutPreEntropy)
+                ? current
+                : ScrubbedText.masking(
+                    current,
+                    highEntropyNeighborRanges(in: current),
+                    with: redacted
+                )
             let afterCredentials = ScrubbedText.masking(
                 afterHighEntropy,
                 credentialRanges(in: afterHighEntropy),
@@ -193,19 +193,21 @@ enum LogRedaction {
     }
 
     private enum CredentialScan {
-        case redact(Range<Int>)
-        case skip(to: Int)
+        case redact(Range<Int>, adoptedSingleQuote: Bool = false)
+        case skip(to: Int, adoptedSingleQuote: Bool = false)
     }
 
     private static func credentialRanges(in scalars: [Unicode.Scalar]) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
         var openQuotes: [QuoteDelimiter] = []
         var lastMatchEnd = -1
+        var lastSkippedContractionIndex = -1
         var index = 0
         while index < scalars.count {
             let scalar = scalars[index]
             if scalar == "\r" || scalar == "\n" {
                 openQuotes.removeAll(keepingCapacity: true)
+                lastSkippedContractionIndex = -1
                 index += 1
                 continue
             }
@@ -215,6 +217,7 @@ enum LogRedaction {
                     at: index,
                     limit: scalars.count,
                     openQuotes: &openQuotes,
+                    lastSkippedContractionIndex: &lastSkippedContractionIndex,
                     afterMaskedSpan: index == lastMatchEnd
                 )
                 continue
@@ -223,15 +226,40 @@ enum LogRedaction {
                 index += 1
                 continue
             }
-            if let scan = matchHeaderOrKeyValue(in: scalars, at: index, openQuotes: openQuotes) {
+            if let scan = matchHeaderOrKeyValue(
+                in: scalars,
+                at: index,
+                openQuotes: openQuotes,
+                lastSkippedContractionIndex: lastSkippedContractionIndex
+            ) {
                 switch scan {
-                case .redact(let match):
+                case .redact(let match, let adoptedSingleQuote):
                     ranges.append(match)
-                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                    advanceOpenQuotes(
+                        &openQuotes,
+                        in: scalars,
+                        from: index,
+                        to: match.lowerBound,
+                        lastSkippedContractionIndex: &lastSkippedContractionIndex
+                    )
+                    if adoptedSingleQuote {
+                        openQuotes.append(QuoteDelimiter(quote: "'", depth: 0))
+                    }
+                    lastSkippedContractionIndex = -1
                     lastMatchEnd = match.upperBound
                     index = match.upperBound
-                case .skip(to: let nextIndex):
-                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: nextIndex)
+                case .skip(to: let nextIndex, let adoptedSingleQuote):
+                    advanceOpenQuotes(
+                        &openQuotes,
+                        in: scalars,
+                        from: index,
+                        to: nextIndex,
+                        lastSkippedContractionIndex: &lastSkippedContractionIndex
+                    )
+                    if adoptedSingleQuote {
+                        openQuotes.append(QuoteDelimiter(quote: "'", depth: 0))
+                    }
+                    lastSkippedContractionIndex = -1
                     index = nextIndex
                 }
                 continue
@@ -239,13 +267,27 @@ enum LogRedaction {
             if index == 0 || !isKeyChar(scalars[index - 1]),
                let scan = matchAuthScheme(in: scalars, at: index, openQuotes: openQuotes) {
                 switch scan {
-                case .redact(let match):
+                case .redact(let match, _):
                     ranges.append(match)
-                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                    advanceOpenQuotes(
+                        &openQuotes,
+                        in: scalars,
+                        from: index,
+                        to: match.lowerBound,
+                        lastSkippedContractionIndex: &lastSkippedContractionIndex
+                    )
+                    lastSkippedContractionIndex = -1
                     lastMatchEnd = match.upperBound
                     index = match.upperBound
-                case .skip(to: let nextIndex):
-                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: nextIndex)
+                case .skip(to: let nextIndex, _):
+                    advanceOpenQuotes(
+                        &openQuotes,
+                        in: scalars,
+                        from: index,
+                        to: nextIndex,
+                        lastSkippedContractionIndex: &lastSkippedContractionIndex
+                    )
+                    lastSkippedContractionIndex = -1
                     index = nextIndex
                 }
                 continue
@@ -258,7 +300,8 @@ enum LogRedaction {
     private static func matchHeaderOrKeyValue(
         in scalars: [Unicode.Scalar],
         at index: Int,
-        openQuotes: [QuoteDelimiter]
+        openQuotes: [QuoteDelimiter],
+        lastSkippedContractionIndex: Int
     ) -> CredentialScan? {
         let headerKey: [Unicode.Scalar]?
         let matchedKey: [Unicode.Scalar]?
@@ -298,11 +341,17 @@ enum LogRedaction {
         cursor = skipHorizontalWhitespace(in: scalars, from: cursor + 1)
         guard cursor < scalars.count else { return nil }
         var effectiveOpenQuotes = openQuotes
+        var adoptedSingleQuote = false
         if hasClosingKeyQuote, let closingKeyDelim {
             _ = popOpenQuote(closingKeyDelim.quote, depth: closingKeyDelim.depth, in: &effectiveOpenQuotes)
-        } else if let openingKeyDelim,
+        } else if headerKey != nil,
+                  let openingKeyDelim,
+                  openingKeyDelim.quote == "'",
+                  openingKeyDelim.depth == 0,
+                  lastSkippedContractionIndex == keyStart - 1,
                   !closesOpenQuote(openingKeyDelim.quote, depth: openingKeyDelim.depth, in: effectiveOpenQuotes) {
-            effectiveOpenQuotes.append(QuoteDelimiter(quote: openingKeyDelim.quote, depth: openingKeyDelim.depth))
+            effectiveOpenQuotes.append(QuoteDelimiter(quote: "'", depth: 0))
+            adoptedSingleQuote = true
         }
         let valueStart: Int
         let valueTrimmedStart: Int
@@ -372,6 +421,7 @@ enum LogRedaction {
             valueEnd = unquotedScanEnd(in: scalars, from: valueStart, stopPredicate: isUnquotedStop)
         }
         guard valueEnd > valueStart else { return nil }
+        let closesAdoptedQuote = adoptedSingleQuote && valueEnd < scalars.count && scalars[valueEnd] == "'"
         if isPlaceholderOnlyValue(
             in: scalars,
             range: valueTrimmedStart..<valueEnd,
@@ -379,9 +429,9 @@ enum LogRedaction {
         )
             || isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd)
             || isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) {
-            return .skip(to: valueEnd)
+            return .skip(to: valueEnd, adoptedSingleQuote: closesAdoptedQuote)
         }
-        return .redact(valueStart..<valueEnd)
+        return .redact(valueStart..<valueEnd, adoptedSingleQuote: closesAdoptedQuote)
     }
 
     private static func isHeaderContinuationStop(
@@ -528,7 +578,8 @@ enum LogRedaction {
     ) -> Bool {
         guard end > start,
               (scalars[end - 1] == " " || scalars[end - 1] == "\t" || scalars[end - 1] == "=" || scalars[end - 1] == ":"),
-              delimiterEnd < scalars.count else {
+              delimiterEnd < scalars.count,
+              !isTerminalEllipsisOnly(in: scalars, range: delimiterEnd..<scalars.count) else {
             return false
         }
         let next = scalars[delimiterEnd]
@@ -573,6 +624,7 @@ enum LogRedaction {
         at index: Int,
         limit: Int,
         openQuotes: inout [QuoteDelimiter],
+        lastSkippedContractionIndex: inout Int,
         afterMaskedSpan: Bool = false
     ) -> Int {
         if scalars[index] == "\\" {
@@ -589,22 +641,27 @@ enum LogRedaction {
                         openQuotes: &openQuotes
                     )
                 }
+                lastSkippedContractionIndex = -1
                 return index + bs + 1
             }
+            lastSkippedContractionIndex = -1
             return index + bs
         }
         if !afterMaskedSpan,
-           isWordContraction(in: scalars, at: index, minBefore: 0, limit: limit) {
+           isWordContraction(in: scalars, at: index, minBefore: 0, limit: limit),
+           !(closesOpenQuote("'", depth: 0, in: openQuotes) && startsCredentialKey(in: scalars, at: index + 1)) {
+            lastSkippedContractionIndex = index
             return index + 1
         }
         if scalars[index] == "'",
            index + 1 < limit,
            ScrubbedText.isWord(scalars[index + 1]),
            !closesOpenQuote("'", depth: 0, in: openQuotes),
-           ((afterMaskedSpan && index > 0 && ScrubbedText.isWord(scalars[index - 1]))
-               || endsWithPlaceholder(in: scalars, before: index)) {
+           (afterMaskedSpan || endsWithPlaceholder(in: scalars, before: index)) {
+            lastSkippedContractionIndex = index
             return index + 1
         }
+        lastSkippedContractionIndex = -1
         applyQuoteEvent(quote: scalars[index], depth: 0, openQuotes: &openQuotes)
         return index + 1
     }
@@ -622,20 +679,45 @@ enum LogRedaction {
             && ScrubbedText.isWord(scalars[index + 1])
     }
 
+    private static func startsCredentialKey(in scalars: [Unicode.Scalar], at start: Int) -> Bool {
+        var end = start
+        while end < scalars.count, isKeyChar(scalars[end]) {
+            end += 1
+        }
+        guard end > start else { return false }
+        let len = end - start
+        let matched = headerKeys.contains { $0.count == len && matchesASCIICaseInsensitive($0, in: scalars, at: start) }
+            || secretKeys.contains { $0.count == len && matchesASCIICaseInsensitive($0, in: scalars, at: start) }
+            || compoundSecretSuffixes.contains {
+                len > $0.count && matchesASCIICaseInsensitive($0, in: scalars, at: end - $0.count)
+            }
+        guard matched else { return false }
+        let sep = skipHorizontalWhitespace(in: scalars, from: end)
+        return sep < scalars.count && (scalars[sep] == ":" || scalars[sep] == "=")
+    }
+
     private static func advanceOpenQuotes(
         _ openQuotes: inout [QuoteDelimiter],
         in scalars: [Unicode.Scalar],
         from start: Int,
-        to end: Int
+        to end: Int,
+        lastSkippedContractionIndex: inout Int
     ) {
         var pos = start
         while pos < end {
             let current = scalars[pos]
             if current == "\r" || current == "\n" {
                 openQuotes.removeAll(keepingCapacity: true)
+                lastSkippedContractionIndex = -1
                 pos += 1
             } else if current == "\\" || current == "\"" || current == "'" {
-                pos = consumeQuoteDelimiterForStack(in: scalars, at: pos, limit: end, openQuotes: &openQuotes)
+                pos = consumeQuoteDelimiterForStack(
+                    in: scalars,
+                    at: pos,
+                    limit: end,
+                    openQuotes: &openQuotes,
+                    lastSkippedContractionIndex: &lastSkippedContractionIndex
+                )
             } else {
                 pos += 1
             }
@@ -888,7 +970,8 @@ enum LogRedaction {
                             end += info.textSlashes
                             break
                         }
-                        if activeOpenQuotes.contains(where: { $0.quote == next }) {
+                        if activeOpenQuotes.contains(where: { $0.quote == next }),
+                           !(stopAtStructDelimiter && isTerminalEllipsisOnly(in: scalars, range: (end + bs + 1)..<scalars.count)) {
                             end += bs + 1
                             continue
                         }
@@ -1398,6 +1481,7 @@ enum LogRedaction {
         var ranges: [Range<Int>] = []
         var openQuotes: [QuoteDelimiter] = []
         let tracksQuotes: Bool = if case .account = pattern.run { true } else { false }
+        var ignoredContraction = -1
         var index = 0
         while index < scalars.count {
             if tracksQuotes {
@@ -1408,7 +1492,13 @@ enum LogRedaction {
                     continue
                 }
                 if scalar == "\\" || scalar == "\"" || scalar == "'" {
-                    index = consumeQuoteDelimiterForStack(in: scalars, at: index, limit: scalars.count, openQuotes: &openQuotes)
+                    index = consumeQuoteDelimiterForStack(
+                        in: scalars,
+                        at: index,
+                        limit: scalars.count,
+                        openQuotes: &openQuotes,
+                        lastSkippedContractionIndex: &ignoredContraction
+                    )
                     continue
                 }
             }
@@ -1438,7 +1528,13 @@ enum LogRedaction {
                 if !skipsQuoted {
                     ranges.append(quoted.start..<quoted.end)
                 }
-                advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: quoted.start)
+                advanceOpenQuotes(
+                    &openQuotes,
+                    in: scalars,
+                    from: index,
+                    to: quoted.start,
+                    lastSkippedContractionIndex: &ignoredContraction
+                )
                 index = quoted.end
                 continue
             }
