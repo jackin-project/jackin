@@ -34,6 +34,38 @@ struct Pair {
     connector: Arc<ScriptedConnector>,
 }
 
+#[derive(Debug)]
+struct EntryRoutingConnector {
+    name: GatewayName,
+    original: jackin_core::GatewayEntry,
+    moved: jackin_core::GatewayEntry,
+    old_gateway: Arc<dyn Gateway>,
+    moved_gateway: Arc<dyn Gateway>,
+}
+
+#[async_trait::async_trait]
+impl jackin_session::GatewayConnector for EntryRoutingConnector {
+    async fn connect(
+        &self,
+        name: &GatewayName,
+        entry: &jackin_core::GatewayEntry,
+        _cancel: &CancellationToken,
+    ) -> Result<Arc<dyn Gateway>, jackin_session::ConnectError> {
+        if name == &self.name && entry == &self.original {
+            return Ok(Arc::clone(&self.old_gateway));
+        }
+        if name == &self.name && entry == &self.moved {
+            return Ok(Arc::clone(&self.moved_gateway));
+        }
+        Err(jackin_session::ConnectError::Gateway(
+            GatewayError::Unreachable {
+                endpoint: name.to_string(),
+                message: "the test connector has no matching gateway entry".to_owned(),
+            },
+        ))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Peer {
     Absent,
@@ -163,6 +195,27 @@ async fn health_row(lab: &mut Lab) -> Out<String> {
     Ok(row.to_owned())
 }
 
+async fn save_new_login(lab: &mut Lab) -> TestResult {
+    let base = lab.world().accounts.clone();
+    let mut registry = base.clone();
+    registry.accounts.push(Account::registered(
+        UNSAVED_ID,
+        "newlogin",
+        Provider::OpenAi,
+        CredentialSource::LocalFolder {
+            path: lab.rig.home.as_path().display().to_string(),
+            detected: DetectedKind::CodexAuthJson,
+        },
+    ));
+    lab.perform(Effect::SaveAccounts {
+        ticket: 1,
+        base: Box::new(base),
+        registry: Box::new(registry),
+    })
+    .await?;
+    Ok(())
+}
+
 fn provider_of(name: &str) -> Out<ProviderName> {
     Ok(ProviderName::for_account(
         &AccountName::parse(name)?,
@@ -222,24 +275,7 @@ async fn an_account_add_publishes_to_the_new_default_after_the_default_left_the_
             .edit(vec![ConfigEdit::RemoveGateway(pair.first.clone())])
             .await?;
         refresh(&mut pair.lab).await?;
-        let base = pair.lab.world().accounts.clone();
-        let mut registry = base.clone();
-        registry.accounts.push(Account::registered(
-            UNSAVED_ID,
-            "newlogin",
-            Provider::OpenAi,
-            CredentialSource::LocalFolder {
-                path: pair.lab.rig.home.as_path().display().to_string(),
-                detected: DetectedKind::CodexAuthJson,
-            },
-        ));
-        pair.lab
-            .perform(Effect::SaveAccounts {
-                ticket: 1,
-                base: Box::new(base),
-                registry: Box::new(registry),
-            })
-            .await?;
+        save_new_login(&mut pair.lab).await?;
         assert!(pair.second.providers().contains(&provider_of("newlogin")?));
         assert!(
             !pair
@@ -473,6 +509,68 @@ async fn a_gateway_whose_entry_changed_under_the_same_name_is_dialed_afresh() ->
         assert_eq!(pair.connector.calls(&name), 1);
         refresh(&mut pair.lab).await?;
         assert_eq!(pair.connector.calls(&name), 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_account_add_dials_a_default_whose_entry_changed_since_the_last_refresh() -> TestResult {
+    guard(async {
+        let mut pair = pair(Peer::Absent).await?;
+        let mut entry = pair
+            .lab
+            .config()
+            .await?
+            .gateway(&pair.first)
+            .cloned()
+            .ok_or("the first gateway has no entry")?;
+        let original = entry.clone();
+        entry.openshell_workspace = OpenShellWorkspace::parse("moved")?;
+        let moved = Arc::new(FakeGateway::new(
+            pair.first.clone(),
+            entry.openshell_workspace.clone(),
+        ));
+        moved.link_engine(Arc::clone(&pair.lab.rig.world.engine));
+        moved.link_clock(Arc::clone(&pair.lab.rig.world.clock));
+        moved.use_host_home(pair.lab.rig.world.home());
+        let old_gateway: Arc<dyn Gateway> = Arc::<FakeGateway>::clone(&pair.lab.rig.world.gateway);
+        let moved_gateway: Arc<dyn Gateway> = Arc::<FakeGateway>::clone(&moved);
+        let connector = Arc::new(EntryRoutingConnector {
+            name: pair.first.clone(),
+            original,
+            moved: entry.clone(),
+            old_gateway,
+            moved_gateway,
+        });
+        pair.lab.console = ConsoleRig::builder(&pair.lab.rig.world)
+            .connector(connector_over(&pair.lab.rig.world, connector))
+            .size(200, 44)
+            .build()
+            .await?;
+        pair.lab.console.skip_intro();
+        pair.lab
+            .edit(vec![
+                ConfigEdit::RemoveGateway(pair.first.clone()),
+                ConfigEdit::AddGateway {
+                    name: pair.first.clone(),
+                    entry,
+                },
+                ConfigEdit::SetDefaultGateway(Some(pair.first.clone())),
+            ])
+            .await?;
+        save_new_login(&mut pair.lab).await?;
+        assert!(
+            pair.lab
+                .config()
+                .await?
+                .account(&AccountName::parse("newlogin")?)
+                .is_some()
+        );
+        let provider = provider_of("newlogin")?;
+        let on_moved = moved.providers().contains(&provider);
+        let on_old = pair.lab.rig.world.gateway.providers().contains(&provider);
+        assert!(on_moved && !on_old, "moved={on_moved}, old={on_old}");
         Ok(())
     })
     .await
