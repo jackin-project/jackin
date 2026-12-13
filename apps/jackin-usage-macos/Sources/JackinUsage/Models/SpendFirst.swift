@@ -24,7 +24,20 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     var steps: [Step] = []
 
     var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
-    var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))" }
+    var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
+
+    private var stablePoolKey: String {
+        if let range = spendable.range(of: #"\s+(?:<\d+|\d+)%\s+used$"#, options: .regularExpression) {
+            return String(spendable[..<range.lowerBound])
+        }
+        if let range = spendable.range(of: #"^\d+\s+ready\s+"#, options: .regularExpression) {
+            return String(spendable[range.upperBound...])
+        }
+        if let idx = spendable.range(of: " · ")?.upperBound {
+            return String(spendable[idx...])
+        }
+        return spendable
+    }
 
     var ownerName: String {
         accountLabel.isEmpty ? providerName : "\(providerName) · \(accountLabel)"
@@ -43,7 +56,7 @@ struct SpendFirst: Equatable, Sendable {
 
     init(_ rows: [SpendFirstRow]) {
         self.rows = rows.sorted {
-            ($0.deadlineAt, $0.rank, $0.account.uuidString) < ($1.deadlineAt, $1.rank, $1.account.uuidString)
+            ($0.rank, $0.deadlineAt, $0.account.uuidString, $0.spendable) < ($1.rank, $1.deadlineAt, $1.account.uuidString, $1.spendable)
         }
     }
 
