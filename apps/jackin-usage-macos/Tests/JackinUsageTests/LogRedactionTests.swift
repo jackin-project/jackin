@@ -1126,6 +1126,68 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertEqual(LogRedaction.boundedSummary(summary, maxScalars: cap), summary)
             XCTAssertEqual(LogRedaction.redactLogMessage(summary), summary)
         }
+        let dotBearerCases: [(String, String)] = [
+            ("failed with bearer \".opaque123\"", "failed with bearer \"[REDACTED]\""),
+            ("failed bearer \"." + "mySecret" + "123\"", "failed bearer \"[REDACTED]\""),
+            ("failed with bearer \";opaque123\"", "failed with bearer \"[REDACTED]\""),
+            ("\"invalid bearer \".split(\" \")", "\"invalid bearer \".split(\" \")"),
+        ]
+        for (raw, expected) in dotBearerCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected dot-bearer result for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let adoptedInnerCases: [(String, String)] = [
+            ("curl -H'Authorization: \"" + secret1 + "\"' " + tokenKey + "=';" + secret2 + "'", "curl -H'Authorization: \"[REDACTED]\"' " + tokenKey + "='[REDACTED]'"),
+            ("b'Authorization: \"" + secret1 + "\"', " + tokenKey + "=';" + secret2 + "'", "b'Authorization: \"[REDACTED]\"', " + tokenKey + "='[REDACTED]'"),
+            ("curl -H'Authorization: \"\"' " + tokenKey + "=';" + secret2 + "'", "curl -H'Authorization: \"\"' " + tokenKey + "='[REDACTED]'"),
+            ("curl -H'Authorization: Bearer " + secret1 + " ' " + tokenKey + "=';" + secret2 + "'", "curl -H'Authorization: [REDACTED] ' " + tokenKey + "='[REDACTED]'"),
+        ]
+        for (raw, expected) in adoptedInnerCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected adopted inner-quote result for \(raw)")
+            XCTAssertFalse(redacted.contains(secret2))
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let twoSpaceAdopted = "curl -H'Authorization: Bearer " + secret1 + "  ' " + tokenKey + "=';" + secret2 + "'"
+        XCTAssertEqual(LogRedaction.redactLogMessage(twoSpaceAdopted), "curl -H'Authorization: [REDACTED]  ' " + tokenKey + "='[REDACTED]'")
+        XCTAssertEqual(LogRedaction.boundedSummary(twoSpaceAdopted), "curl -H'Authorization: [REDACTED] ' " + tokenKey + "='[REDACTED]'")
+        let bracketAccountCases: [(String, String)] = [
+            ("err a.'b@x.com [Authorization: \"a\"; 'unclosed] account=';" + secret2 + "'", "err [EMAIL] [Authorization: [REDACTED]] account='[REDACTED]'"),
+            ("err a.'b@x.com [Cookie: \"a\"; 'unclosed] account=';" + secret2 + "'", "err [EMAIL] [Cookie: [REDACTED]] account='[REDACTED]'"),
+        ]
+        for (raw, expected) in bracketAccountCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected bracket account result for \(raw)")
+            XCTAssertFalse(redacted.contains(secret2))
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let closedPrefixExtendedCases: [(String, String)] = [
+            ("'foo'oauth." + tokenKey + "=';" + secret2 + "'", "'foo'oauth." + tokenKey + "='[REDACTED]'"),
+            ("'foo'headers.authorization=';" + secret2 + "'", "'foo'headers.authorization='[REDACTED]'"),
+            ("'foo'auth.my_" + tokenKey + "=';" + secret2 + "'", "'foo'auth.my_" + tokenKey + "='[REDACTED]'"),
+            ("'foo'bearer ';" + secret2 + "'", "'foo'bearer '[REDACTED]'"),
+            ("'foo'account=';" + secret2 + "'", "'foo'account='[REDACTED]'"),
+        ]
+        for (raw, expected) in closedPrefixExtendedCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected extended closed-prefix result for \(raw)")
+            XCTAssertFalse(redacted.contains(secret2))
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let slashDotExtra256 = LogRedaction.boundedSummary(String(repeating: "a", count: 232) + " " + tokenKey + "=[REDACTED].extra\\\"foo", maxScalars: 256)
+        XCTAssertTrue(slashDotExtra256.hasSuffix("[REDACTED].extra\\" + ScrubbedText.ellipsis))
+        XCTAssertEqual(LogRedaction.boundedSummary(slashDotExtra256, maxScalars: 256), slashDotExtra256)
+        XCTAssertEqual(LogRedaction.redactLogMessage(slashDotExtra256), slashDotExtra256)
+        let slashDotExtra16k = LogRedaction.redactLogMessage(String(repeating: "a", count: 16_360) + " " + tokenKey + "=[REDACTED].extra\\\"foo")
+        XCTAssertEqual(LogRedaction.redactLogMessage(slashDotExtra16k), slashDotExtra16k)
+        let slashDotExtra45 = LogRedaction.boundedSummary(tokenKey + "=can't ''digest [REDACTED].extra\\\"digest account=, ", maxScalars: 45)
+        XCTAssertEqual(LogRedaction.boundedSummary(slashDotExtra45, maxScalars: 45), slashDotExtra45)
+        XCTAssertEqual(LogRedaction.redactLogMessage(slashDotExtra45), slashDotExtra45)
     }
 
     func testRepeatedPlaceholderDotScalesLinearly() {
