@@ -1038,8 +1038,9 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertTrue(chainPass1.hasSuffix(accessTokenKey + "='[REDACTED]'"))
         XCTAssertEqual(LogRedaction.redactLogMessage(chainPass1), chainPass1)
         XCTAssertEqual(LogRedaction.boundedSummary(deepChain), chainPass1)
+        let exhaustedStage2 = " " + myTokenKey + "='*" + String(repeating: "b", count: 31) + "' \" \" '" + opaquePrefix + "B1234567890abcdefghijk's " + zPad26
         let finalSecret = "final" + "Secret123"
-        let exhaustedChain = stage1 + String(repeating: stage2, count: 63) + " " + accessTokenKey + "=';" + finalSecret + "'"
+        let exhaustedChain = stage1 + String(repeating: exhaustedStage2, count: 63) + " " + accessTokenKey + "=';" + finalSecret + "'"
         XCTAssertEqual(LogRedaction.redactLogMessage(exhaustedChain), "[REDACTED]")
         XCTAssertEqual(LogRedaction.boundedSummary(exhaustedChain), "[REDACTED]")
         let nonterminalEllipsis = "received " + tokenKey + ScrubbedText.ellipsis + " " + opaqueVal
@@ -1052,9 +1053,18 @@ final class LogRedactionTests: XCTestCase {
         let deepEscapedAccount = "account=\\\\\\\\\\\\\\\"privateName\\\\\\\\\\\\\\\""
         XCTAssertEqual(LogRedaction.redactLogMessage(deepEscapedAccount), "account=\\\\\\\\\\\\\\\"[REDACTED]\\\\\\\\\\\\\\\"")
         XCTAssertEqual(LogRedaction.boundedSummary(deepEscapedAccount), "account=\\\\\\\\\\\\\\\"[REDACTED]\\\\\\\\\\\\\\\"")
-        let dottedKeywordSplit = "token.abcDEF1234567890." + "key" + "." + opaqueVal
+        let dottedKeywordSplit = "token." + ["abcDEF12", "34567890"].joined() + "." + "key" + "." + opaqueVal
         XCTAssertEqual(LogRedaction.redactLogMessage(dottedKeywordSplit), "token.[REDACTED]")
         XCTAssertEqual(LogRedaction.boundedSummary(dottedKeywordSplit), "token.[REDACTED]")
+        let dottedLongerHeadSplit = "token." + ["abcDEF12", "34567890", "123456789"].joined() + "." + "key" + "." + opaqueVal
+        XCTAssertEqual(LogRedaction.redactLogMessage(dottedLongerHeadSplit), "token.[REDACTED]")
+        XCTAssertEqual(LogRedaction.boundedSummary(dottedLongerHeadSplit), "token.[REDACTED]")
+        let neighborBeforeDottedSplit = "received " + tokenKey + " " + ["abcDEF12", "34567890"].joined() + "." + "key" + "." + opaqueVal
+        XCTAssertEqual(LogRedaction.redactLogMessage(neighborBeforeDottedSplit), "received " + tokenKey + " [REDACTED]")
+        XCTAssertEqual(LogRedaction.boundedSummary(neighborBeforeDottedSplit), "received " + tokenKey + " [REDACTED]")
+        let nonKeywordHeadDottedSplit = "foo.bar." + "key" + "." + opaqueVal
+        XCTAssertEqual(LogRedaction.redactLogMessage(nonKeywordHeadDottedSplit), "foo.bar.key.[REDACTED]")
+        XCTAssertEqual(LogRedaction.boundedSummary(nonKeywordHeadDottedSplit), "foo.bar.key.[REDACTED]")
         let skSample = "sk-" + "1234567890abcdef"
         let jwtSample = "eyJabc." + "def.ghi"
         let possessiveCases: [(String, String)] = [
@@ -1253,6 +1263,50 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage(accountAdjacentClosingQuote), accountAdjacentExpected)
         XCTAssertEqual(LogRedaction.redactLogMessage(accountAdjacentExpected), accountAdjacentExpected)
         XCTAssertEqual(LogRedaction.boundedSummary(accountAdjacentClosingQuote), accountAdjacentExpected)
+        let nestedSecret = "my" + "Secret" + "123"
+        let closedConflictedAuthEqCases: [(String, String)] = [
+            ("err 'alice@x.com Authorization=Bearer '" + nestedSecret + "'", "err '[EMAIL] Authorization=[REDACTED]"),
+            ("err 'alice@x.com Authorization=Bearer '." + nestedSecret + "'", "err '[EMAIL] Authorization=[REDACTED]"),
+            ("err 'alice@x.com Authorization=Bearer '" + nestedSecret + "' next='ok'", "err '[EMAIL] Authorization=[REDACTED]"),
+            ("err \"unbalanced, Authorization=Bearer \"" + nestedSecret + "\"\"", "err \"unbalanced, Authorization=[REDACTED]\""),
+            ("{\"log\":\"{\\\"cmd\\\":\\\"Authorization=Bearer \\\"" + nestedSecret + "\\\"\\\"}\"}", "{\"log\":\"{\\\"cmd\\\":\\\"Authorization=[REDACTED]\\\"}\"}"),
+        ]
+        for (raw, expected) in closedConflictedAuthEqCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertFalse(redacted.contains(nestedSecret), "Leaked secret in \(raw): \(redacted)")
+            XCTAssertEqual(redacted, expected, "Unexpected closed-conflicted auth= result for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let staleOpenQuotesContinuationCases: [(String, String)] = [
+            ("\"Authorization: \"Digest\", nonce=\"abc\", " + tokenKey + "=\";" + secret2 + "\"\"", "\"Authorization: [REDACTED]\""),
+            ("\"Cookie: \"a\"; " + tokenKey + "=\";" + secret2 + "\"\"", "\"Cookie: [REDACTED]\""),
+            ("\"Authorization: Digest realm=\"foo\", " + tokenKey + "=\";" + secret2 + "\"\"", "\"Authorization: [REDACTED]\""),
+            ("err \"Authorization: \"Bearer\", " + ["pass", "word"].joined() + "=\"!" + secret2 + "\"\"", "err \"Authorization: [REDACTED]\""),
+            ("err \"Authorization: Bearer \"foo\", " + ["pass", "word"].joined() + "=\"!" + secret2 + "\"\"", "err \"Authorization: [REDACTED]\""),
+            ("err \"Authorization: Bearer " + secret1 + " \"unclosed\", " + tokenKey + "=\";" + secret2 + "\"\"", "err \"Authorization: [REDACTED]\""),
+            ("\"nonce=\"abc\", " + tokenKey + "=\";" + secret2 + "\"\"", "\"nonce=\"abc\", " + tokenKey + "=\"[REDACTED]\"\""),
+            ("\"Proxy-Authorization=Basic 'mySec123' " + tokenKey + "=\";" + secret2 + "\"\"", "\"Proxy-Authorization=[REDACTED]\""),
+        ]
+        for (raw, expected) in staleOpenQuotesContinuationCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertFalse(redacted.contains(secret1), "Leaked secret1 in \(raw): \(redacted)")
+            XCTAssertFalse(redacted.contains(secret2), "Leaked secret2 in \(raw): \(redacted)")
+            XCTAssertEqual(redacted, expected, "Unexpected stale-open-quotes result for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let codeExpressionPreservedCases: [String] = [
+            "err \"unbalanced, " + tokenKey + "=\"; next=\"ok\"",
+            "\"invalid bearer \"+x+\"ok\"",
+            "[\"invalid bearer \",foo(\"ok\")]",
+            "foo(\"invalid bearer \")+bar(\"ok\")",
+            "err \"invalid bearer \";next=\"ok\"",
+        ]
+        for raw in codeExpressionPreservedCases {
+            XCTAssertEqual(LogRedaction.redactLogMessage(raw), raw, "Unexpected mutation of code expression: \(raw)")
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), raw)
+        }
     }
 
     func testRepeatedPlaceholderDotScalesLinearly() {
@@ -1281,11 +1335,14 @@ final class LogRedactionTests: XCTestCase {
         let summary = LogRedaction.boundedSummary(trailingDots)
         let repeatedTokenPrefixes = LogRedaction.redactLogMessage(String(repeating: "token.", count: 100_000))
         let repeatedBackslashes = LogRedaction.redactLogMessage("api_key=" + String(repeating: "\\", count: 80_000))
+        let repeatedDottedKey = String(repeating: "a.key.", count: 25_000) + ["aB3dE5fG", "7hJ9kL2m", "N4pQ6rS8", "tV0wX1yZ"].joined()
+        let redactedDottedKey = LogRedaction.redactLogMessage(repeatedDottedKey)
         let elapsed = start.duration(to: .now)
         XCTAssertTrue(cappedDots.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertEqual(cappedDots.unicodeScalars.count, AccountScrubber.maxLength + 1)
         XCTAssertTrue(repeatedTokenPrefixes.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertEqual(repeatedBackslashes, "api_key=[REDACTED]")
+        XCTAssertTrue(redactedDottedKey.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertLessThanOrEqual(summary.unicodeScalars.count, 257)
         XCTAssertLessThan(elapsed, .seconds(45))
     }
