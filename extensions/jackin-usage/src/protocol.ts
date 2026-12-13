@@ -66,6 +66,7 @@ export interface RefreshResult {
   account_id: string;
   status: "captured" | "not_signed_in" | "identity_mismatch" | "error";
   code?: RefreshFailure;
+  retry_after_seconds?: number;
 }
 
 export type ExtensionMessage =
@@ -136,6 +137,20 @@ const MAX_GRAPHQL_CONTEXT_NODES = 256;
 
 export function googleApiKey(value: unknown): string | null {
   return typeof value === "string" && /^AIza[\w-]{35}$/.test(value) ? value : null;
+}
+
+export function parseRetryAfterSeconds(value: string | null, nowMs = Date.now()): number | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return undefined;
+  const atMs = Date.parse(trimmed);
+  if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) return undefined;
+  return Math.max(0, Math.floor((atMs - nowMs) / 1000));
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
