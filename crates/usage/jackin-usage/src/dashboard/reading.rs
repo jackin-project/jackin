@@ -78,6 +78,7 @@ const LABELS: &[(&str, &str)] = &[
     ("freeRequests", "Free requests"),
     ("tokenPlan", "Token Plan"),
     ("booster", "Booster"),
+    ("boosterPack", "Booster pack"),
     ("today", "Today"),
     ("yesterday", "Yesterday"),
     ("last30", "Last 30 days"),
