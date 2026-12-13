@@ -1046,6 +1046,15 @@ final class LogRedactionTests: XCTestCase {
         let expectedEllipsis = "received " + tokenKey + ScrubbedText.ellipsis + " [REDACTED]"
         XCTAssertEqual(LogRedaction.redactLogMessage(nonterminalEllipsis), expectedEllipsis)
         XCTAssertEqual(LogRedaction.boundedSummary(nonterminalEllipsis), expectedEllipsis)
+        let punctBearer = "failed with bearer \"////++++\""
+        XCTAssertEqual(LogRedaction.redactLogMessage(punctBearer), "failed with bearer \"[REDACTED]\"")
+        XCTAssertEqual(LogRedaction.boundedSummary(punctBearer), "failed with bearer \"[REDACTED]\"")
+        let deepEscapedAccount = "account=\\\\\\\\\\\\\\\"privateName\\\\\\\\\\\\\\\""
+        XCTAssertEqual(LogRedaction.redactLogMessage(deepEscapedAccount), "account=\\\\\\\\\\\\\\\"[REDACTED]\\\\\\\\\\\\\\\"")
+        XCTAssertEqual(LogRedaction.boundedSummary(deepEscapedAccount), "account=\\\\\\\\\\\\\\\"[REDACTED]\\\\\\\\\\\\\\\"")
+        let dottedKeywordSplit = "token.abcDEF1234567890." + "key" + "." + opaqueVal
+        XCTAssertEqual(LogRedaction.redactLogMessage(dottedKeywordSplit), "token.[REDACTED]")
+        XCTAssertEqual(LogRedaction.boundedSummary(dottedKeywordSplit), "token.[REDACTED]")
         let skSample = "sk-" + "1234567890abcdef"
         let jwtSample = "eyJabc." + "def.ghi"
         let possessiveCases: [(String, String)] = [

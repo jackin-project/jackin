@@ -564,7 +564,7 @@ enum LogRedaction {
     private static func isPlausibleQuotedValue(in scalars: [Unicode.Scalar], range: Range<Int>) -> Bool {
         let trimmedStart = skipHorizontalWhitespace(in: scalars, from: range.lowerBound)
         guard trimmedStart < range.upperBound else { return false }
-        return scalars[trimmedStart..<range.upperBound].contains { $0.isASCII && ScrubbedText.isWord($0) }
+        return scalars[trimmedStart..<range.upperBound].contains { $0.isASCII && !isAuthTokenStop($0) }
     }
 
     private static func isUnclosedInnerQuoteStart(
@@ -869,6 +869,25 @@ enum LogRedaction {
            !isConflictedReopenSpanValid(in: scalars, start: opening.delimiterEnd, end: result.end, closed: result.closed) {
             return nil
         }
+        return (opening.delimiterEnd, result.end, result.closed)
+    }
+
+    private static func parseDeepEscapedQuotedValue(
+        in scalars: [Unicode.Scalar],
+        at cursor: Int,
+        outerOpenQuotes: [QuoteDelimiter] = []
+    ) -> (start: Int, end: Int, closed: Bool)? {
+        guard let opening = quoteDelimiterForward(in: scalars, at: cursor),
+              opening.depth > 2 else {
+            return nil
+        }
+        let result = quotedValueEnd(
+            in: scalars,
+            quote: opening.quote,
+            escapeDepth: opening.depth,
+            from: opening.delimiterEnd,
+            outerOpenQuotes: outerOpenQuotes
+        )
         return (opening.delimiterEnd, result.end, result.closed)
     }
 
@@ -1313,7 +1332,8 @@ enum LogRedaction {
                 while kwEnd > start, scalars[kwEnd - 1] == "." {
                     kwEnd -= 1
                 }
-                if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd) {
+                if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd),
+                   kwEnd - start >= 32 || !hasSecretKeywordBeforeSplit(in: scalars, from: start, to: kwEnd) {
                     let matchedStart = pos + 1
                     local.append(
                         EntropyCandidate(
@@ -1351,6 +1371,23 @@ enum LogRedaction {
             if matchesASCIICaseInsensitive(suffix, in: scalars, at: pos) {
                 return true
             }
+        }
+        return false
+    }
+
+    private static func hasSecretKeywordBeforeSplit(in scalars: [Unicode.Scalar], from start: Int, to upper: Int) -> Bool {
+        var pos = start
+        while pos < upper {
+            if scalars[pos] == ".", pos + 1 < upper, scalars[pos + 1] != "." {
+                var kwEnd = pos
+                while kwEnd > start, scalars[kwEnd - 1] == "." {
+                    kwEnd -= 1
+                }
+                if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd) {
+                    return true
+                }
+            }
+            pos += 1
         }
         return false
     }
@@ -1552,7 +1589,8 @@ enum LogRedaction {
             }
             let runStart = index + prefix.count
             if tracksQuotes,
-               let quoted = parseQuotedOrEscapedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes) {
+               let quoted = parseQuotedOrEscapedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes)
+                   ?? parseDeepEscapedQuotedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes) {
                 let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
                 let effectiveEnd = (!quoted.closed && quoted.end == scalars.count && quoted.end > quoted.start && scalars[quoted.end - 1] == ellipsisScalar)
                     ? quoted.end - 1
