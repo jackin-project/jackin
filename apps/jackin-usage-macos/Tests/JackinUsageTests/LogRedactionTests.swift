@@ -590,25 +590,37 @@ final class LogRedactionTests: XCTestCase {
         let emailThenBearerSchemeRedacted = LogRedaction.redactLogMessage(emailThenBearerSchemeHeader)
         XCTAssertFalse(emailThenBearerSchemeRedacted.contains("secret123"))
         XCTAssertEqual(LogRedaction.redactLogMessage(emailThenBearerSchemeRedacted), emailThenBearerSchemeRedacted)
-        for unclosedSample in [
-            "err 'alice@x.com " + ["Authorization:", "Bearer", "'secret123"].joined(separator: " "),
-            "err 'alice@x.com " + ["Authorization=Bearer", "'secret123"].joined(separator: " "),
-            "{\"cmd\":\"err 'alice@x.com " + ["Authorization:", "Bearer", "'secret123\",\"next\":\"ok\"}"].joined(separator: " "),
+        let unclosedAuthBearer = ["Authorization:", "Bearer", "'secret123"].joined(separator: " ")
+        let unclosedAuthEqBearer = ["Authorization=Bearer", "'secret123"].joined(separator: " ")
+        let unclosedJsonAuthBearer = ["Authorization:", "Bearer", "'secret123\",\"next\":\"ok\"}"].joined(separator: " ")
+        let unclosedEscapedBearerHeader = ["Authorization:", "Bearer", "\\\"secret123\""].joined(separator: " ")
+        let unclosedSamples: [String] = [
+            "err 'alice@x.com " + unclosedAuthBearer,
+            "err 'alice@x.com " + unclosedAuthEqBearer,
+            "{\"cmd\":\"err 'alice@x.com " + unclosedJsonAuthBearer,
             "err 'alice@x.com Cookie: session='secret123",
-            "\"/Users/alice/foo\\\" " + ["Authorization:", "Bearer", "\\\"secret123\""].joined(separator: " "),
-        ] {
+            "\"/Users/alice/foo\\\" " + unclosedEscapedBearerHeader,
+        ]
+        for unclosedSample in unclosedSamples {
             let redacted = LogRedaction.redactLogMessage(unclosedSample)
             XCTAssertFalse(redacted.contains("secret123"), "Expected unclosed secret123 redacted in \(redacted)")
             XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
         }
-        for reopenedSecretSample in [
-            "err 'alice@x.com " + ["tok", "en='.mySecret123'"].joined(),
-            "err 'alice@x.com " + ["tok", "en=' secret123'"].joined(),
-            "err 'alice@x.com " + ["Authorization:", "'.mySecret123'"].joined(separator: " "),
-            "err 'alice@x.com " + ["Authorization:", "Bearer", "'.mySecret123'"].joined(separator: " "),
-            "\"/Users/alice/foo\\\" " + ["tok", "en=\\\".secret123\\\"\""].joined(),
-            "\"/Users/alice/foo\\\" " + ["tok", "en=\\\" secret123\\\"\""].joined(),
-        ] {
+        let reopenedDotSecret = ["tok", "en='.mySecret123'"].joined()
+        let reopenedSpaceSecret = ["tok", "en=' secret123'"].joined()
+        let reopenedAuthDotSecret = ["Authorization:", "'.mySecret123'"].joined(separator: " ")
+        let reopenedAuthBearerDotSecret = ["Authorization:", "Bearer", "'.mySecret123'"].joined(separator: " ")
+        let reopenedEscapedDotSecret = ["tok", "en=\\\".secret123\\\"\""].joined()
+        let reopenedEscapedSpaceSecret = ["tok", "en=\\\" secret123\\\"\""].joined()
+        let reopenedSecretSamples: [String] = [
+            "err 'alice@x.com " + reopenedDotSecret,
+            "err 'alice@x.com " + reopenedSpaceSecret,
+            "err 'alice@x.com " + reopenedAuthDotSecret,
+            "err 'alice@x.com " + reopenedAuthBearerDotSecret,
+            "\"/Users/alice/foo\\\" " + reopenedEscapedDotSecret,
+            "\"/Users/alice/foo\\\" " + reopenedEscapedSpaceSecret,
+        ]
+        for reopenedSecretSample in reopenedSecretSamples {
             let r1 = LogRedaction.redactLogMessage(reopenedSecretSample)
             XCTAssertFalse(r1.contains("mySecret123"))
             XCTAssertFalse(r1.contains("secret123"))
@@ -658,12 +670,14 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage(emailThenColonRedacted), emailThenColonRedacted)
         let dotQuoteEmail = "err a.'b@x.com " + ["tok", "en=';secret123"].joined()
         let dotQuoteEmailRedacted = LogRedaction.redactLogMessage(dotQuoteEmail)
-        XCTAssertEqual(dotQuoteEmailRedacted, "err a.'[EMAIL] token=';secret123")
+        XCTAssertEqual(dotQuoteEmailRedacted, "err [EMAIL] token='[REDACTED]")
+        XCTAssertFalse(dotQuoteEmailRedacted.contains("secret123"))
         XCTAssertEqual(LogRedaction.redactLogMessage(dotQuoteEmailRedacted), dotQuoteEmailRedacted)
         XCTAssertEqual(LogRedaction.boundedSummary(dotQuoteEmail), dotQuoteEmailRedacted)
         let plusQuoteEmail = "err user+'tag@x.com " + ["tok", "en=';secret123"].joined()
         let plusQuoteEmailRedacted = LogRedaction.redactLogMessage(plusQuoteEmail)
-        XCTAssertEqual(plusQuoteEmailRedacted, "err user+'[EMAIL] token=';secret123")
+        XCTAssertEqual(plusQuoteEmailRedacted, "err [EMAIL] token='[REDACTED]")
+        XCTAssertFalse(plusQuoteEmailRedacted.contains("secret123"))
         XCTAssertEqual(LogRedaction.redactLogMessage(plusQuoteEmailRedacted), plusQuoteEmailRedacted)
         XCTAssertEqual(LogRedaction.boundedSummary(plusQuoteEmail), plusQuoteEmailRedacted)
         let obrienQuotedEmail = "err 'o'brien@x.com 'hello " + ["tok", "en=';secret123"].joined()
@@ -676,7 +690,8 @@ final class LogRedactionTests: XCTestCase {
         let mixedRedactedOnce = LogRedaction.redactLogMessage(mixedRedactedEmailApi)
         XCTAssertEqual(LogRedaction.redactLogMessage(mixedRedactedOnce), mixedRedactedOnce)
         let mixedSummaryOnce = LogRedaction.boundedSummary(mixedRedactedEmailApi)
-        XCTAssertEqual(mixedSummaryOnce, "[REDACTED]a.'[EMAIL][[REDACTED]\"token\": '-")
+        XCTAssertEqual(mixedSummaryOnce, "[REDACTED][EMAIL][[REDACTED]\"token\": '[REDACTED]")
+        XCTAssertFalse(mixedSummaryOnce.contains("-"))
         XCTAssertEqual(LogRedaction.boundedSummary(mixedSummaryOnce), mixedSummaryOnce)
         XCTAssertEqual(LogRedaction.redactLogMessage(mixedSummaryOnce), mixedSummaryOnce)
         let tokenSemicolon = ["tok", "en=';secret123"].joined()
@@ -684,6 +699,7 @@ final class LogRedactionTests: XCTestCase {
         let skUnderscorePrefix = ["sk-", "1234567890ab_"].joined()
         let bearerOpaqueEq = ["bearer;", "opaqueToken1234567890abcdefghijk=='bar", tokenSemicolon].joined(separator: " ")
         let skUserEmailPrefix = ["sk-", "1234567890abcdefuser"].joined()
+        let tokenSecretEq = ["tok", "en=secret123"].joined()
         let placeholderAdjacentQuotes: [String] = [
             "err 'alice@x.com'foo " + tokenSemicolon,
             "err '/Users/alice/foo'bar " + tokenSemicolon,
@@ -696,7 +712,7 @@ final class LogRedactionTests: XCTestCase {
             "err " + skUnderscorePrefix + "'bar " + tokenSemicolon,
             bearerOpaqueEq,
             "/Users/alice" + tokenSemicolon + "," + tokenSemicolon + "=,",
-            ["tok", "en=secret123"].joined() + skUserEmailPrefix + "+'tag@x.com:" + tokenSemicolon + "=",
+            tokenSecretEq + skUserEmailPrefix + "+'tag@x.com:" + tokenSemicolon + "=",
             "/Users/alice/\\' " + tokenSemicolon + jwtSample + "\\'",
             "bar" + skUnderscorePrefix + "\\\\\\':" + tokenSemicolon + ":",
         ]
@@ -714,9 +730,11 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage("o'brien\u{FF20}x.com"), "[EMAIL]")
         XCTAssertEqual(LogRedaction.redactLogMessage("o\u{200B}'brien@x.com"), "[EMAIL]")
         XCTAssertEqual(LogRedaction.redactLogMessage("o\u{0301}'brien@x.com"), "[EMAIL]")
-        let fullwidthQuoteEmail = "err a.\u{FF07}b@x.com " + ["tok", "en=';secret123"].joined()
+        XCTAssertEqual(LogRedaction.redactLogMessage("john+'tag@example.com"), "[EMAIL]")
+        let fullwidthQuoteEmail = "err a.\u{FF07}b@x.com " + tokenSemicolon
         let fullwidthQuoteRedacted = LogRedaction.redactLogMessage(fullwidthQuoteEmail)
-        XCTAssertEqual(fullwidthQuoteRedacted, "err a.\u{FF07}[EMAIL] token='[REDACTED]")
+        XCTAssertEqual(fullwidthQuoteRedacted, "err [EMAIL] token='[REDACTED]")
+        XCTAssertFalse(fullwidthQuoteRedacted.contains("secret123"))
         XCTAssertEqual(LogRedaction.redactLogMessage(fullwidthQuoteRedacted), fullwidthQuoteRedacted)
         XCTAssertEqual(LogRedaction.boundedSummary(fullwidthQuoteEmail), fullwidthQuoteRedacted)
         let invisibleContractionEmail = "err 'o\u{200B}'brien@x.com 'hello " + ["tok", "en=';secret123"].joined()
@@ -728,9 +746,15 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage("err a@x.com'b@y.com"), "err [EMAIL]'[EMAIL]")
         let consecutiveQuotedEmails = "err 'prefix 'alice@x.com'bob@y.com " + tokenSemicolon
         let consecutiveQuotedRedacted = LogRedaction.redactLogMessage(consecutiveQuotedEmails)
-        XCTAssertEqual(consecutiveQuotedRedacted, "err 'prefix '[EMAIL]'[EMAIL] token=';secret123")
+        XCTAssertEqual(consecutiveQuotedRedacted, "err 'prefix '[EMAIL]'[EMAIL] token='[REDACTED]")
+        XCTAssertFalse(consecutiveQuotedRedacted.contains("secret123"))
         XCTAssertEqual(LogRedaction.redactLogMessage(consecutiveQuotedRedacted), consecutiveQuotedRedacted)
         XCTAssertEqual(LogRedaction.boundedSummary(consecutiveQuotedEmails), consecutiveQuotedRedacted)
+        XCTAssertEqual(LogRedaction.redactLogMessage("basic o\u{200B}'brien\u{FF20}x.com:"), "basic [REDACTED]")
+        XCTAssertEqual(
+            LogRedaction.redactLogMessage(["digest", "o'brien@x.com_opaqueToken1234567890abcdefghijk=="].joined(separator: " ")),
+            "digest [REDACTED]"
+        )
         let consecutiveOddQuotedEmails = "err 'alice@x.com'bob@y.com " + tokenSemicolon
         let consecutiveOddRedacted = LogRedaction.redactLogMessage(consecutiveOddQuotedEmails)
         XCTAssertEqual(consecutiveOddRedacted, "err '[EMAIL]'[EMAIL] token='[REDACTED]")
@@ -767,13 +791,39 @@ final class LogRedactionTests: XCTestCase {
         let truncQuotedMultiAccount = LogRedaction.boundedSummary("account=\"[REDACTED][EMAIL]\"", maxScalars: 23)
         XCTAssertEqual(LogRedaction.boundedSummary(truncQuotedMultiAccount, maxScalars: 23), truncQuotedMultiAccount)
         XCTAssertEqual(LogRedaction.redactLogMessage(truncQuotedMultiAccount), truncQuotedMultiAccount)
+        let emptyQuotedSubvalueCookie = ["Cookie: preference=\"\";", ["sid", "private-session-value"].joined(separator: "=")].joined(separator: " ")
+        let emptyQuotedSubvalueDigest = ["Authorization: Digest realm=\"\",", "nonce=\"abc\",", ["res", "ponse=\"secret\""].joined()].joined(separator: " ")
+        let proseApostropheQuoted = "can't authenticate " + ["pass", "word=\"abc'def\""].joined()
+        let proseApostropheBang = "can't login: " + ["pass", "word='!abc123'"].joined()
+        let quotedProseApostrophe = "'I can't login' " + ["pass", "word='!abc123'"].joined()
+        let codexRegressionPairs: [(String, String)] = [
+            ("account=O'Brien", "account=[REDACTED]"),
+            ("'account=O'Brien'", "'account=[REDACTED]'"),
+            (emptyQuotedSubvalueCookie, "Cookie: [REDACTED]"),
+            (emptyQuotedSubvalueDigest, "Authorization: [REDACTED]"),
+            (proseApostropheQuoted, "can't authenticate password=\"[REDACTED]\""),
+            (proseApostropheBang, "can't login: password='[REDACTED]'"),
+            (quotedProseApostrophe, "'I can't login' password='[REDACTED]'"),
+        ]
+        for (raw, expected) in codexRegressionPairs {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected redaction for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let multilineAuthEmail = ["Authorization:\nalice@x.com", "secret_xyz"].joined(separator: " ")
+        let multilineAuthPath = ["Authorization:\n/Users/alice/foo", "secret_xyz"].joined(separator: " ")
+        let multilineAuthQuotedEmail = ["Authorization:\n\"alice@x.com\"", "secret_xyz"].joined(separator: " ")
+        let multilineAuthJwt = ["Authorization:\n" + jwtSample, "secret_xyz"].joined(separator: " ")
+        let multilineTokenQuoted = [["tok", "en=\"\nalice@x.com"].joined(), "secret_xyz\""].joined(separator: " ")
+        let multilineBearerQuoted = ["bearer\n\"alice@x.com", "secret_xyz\""].joined(separator: " ")
         let multilinePrefixPlaceholderCases: [(String, String)] = [
-            (["Authorization:\nalice@x.com", "secret_xyz"].joined(separator: " "), "Authorization: [REDACTED]"),
-            (["Authorization:\n/Users/alice/foo", "secret_xyz"].joined(separator: " "), "Authorization: [REDACTED]"),
-            (["Authorization:\n\"alice@x.com\"", "secret_xyz"].joined(separator: " "), "Authorization: [REDACTED]"),
-            (["Authorization:\n" + jwtSample, "secret_xyz"].joined(separator: " "), "Authorization: [REDACTED]"),
-            ([["tok", "en=\"\nalice@x.com"].joined(), "secret_xyz\""].joined(separator: " "), "token=\"[REDACTED]\""),
-            (["bearer\n\"alice@x.com", "secret_xyz\""].joined(separator: " "), "bearer \"[REDACTED]\""),
+            (multilineAuthEmail, "Authorization: [REDACTED]"),
+            (multilineAuthPath, "Authorization: [REDACTED]"),
+            (multilineAuthQuotedEmail, "Authorization: [REDACTED]"),
+            (multilineAuthJwt, "Authorization: [REDACTED]"),
+            (multilineTokenQuoted, "token=\"[REDACTED]\""),
+            (multilineBearerQuoted, "bearer \"[REDACTED]\""),
         ]
         for (raw, expected) in multilinePrefixPlaceholderCases {
             let summary = LogRedaction.boundedSummary(raw)
@@ -802,31 +852,39 @@ final class LogRedactionTests: XCTestCase {
         let maxPadding16kColon = String(repeating: "a", count: 16_374)
         let maxPadding16kBasic = String(repeating: "a", count: 16_370)
         let maxPadding16kDigest = String(repeating: "a", count: 16_369)
+        let bearerColons = ["bearer", "::,"].joined(separator: " ")
+        let basicShort = ["basic", "xxxxxxx,"].joined(separator: " ")
+        let digestMissing = ["digest", "missing,"].joined(separator: " ")
+        let basicQuotedShort = ["basic", "\"xxxxxxx\","].joined(separator: " ")
+        let digestEscaped = ["digest=Bearer\\\""].joined()
+        let basicTokenQuote = ["basic=token@\\'", "ok"].joined()
+        let dotDigestTab = ["'.digest", "oktoken\"]/Users/"].joined(separator: "\t")
         let truncSchemeSamples: [(String, Int)] = [
-            (schemePadding246 + " " + ["bearer", "::,"].joined(separator: " "), 256),
-            (schemePadding242 + " " + ["basic", "xxxxxxx,"].joined(separator: " "), 256),
-            (schemePadding241 + " " + ["digest", "missing,"].joined(separator: " "), 256),
-            (schemePadding241 + " " + ["basic", "\"xxxxxxx\","].joined(separator: " "), 256),
-            (["digest=Bearer\\\""].joined(), 16),
-            (["basic=token@\\'", "ok"].joined(), 15),
-            (["'.digest", "oktoken\"]/Users/"].joined(separator: "\t"), 17),
+            (schemePadding246 + " " + bearerColons, 256),
+            (schemePadding242 + " " + basicShort, 256),
+            (schemePadding241 + " " + digestMissing, 256),
+            (schemePadding241 + " " + basicQuotedShort, 256),
+            (digestEscaped, 16),
+            (basicTokenQuote, 15),
+            (dotDigestTab, 17),
         ]
         for (raw, cap) in truncSchemeSamples {
             let summary = LogRedaction.boundedSummary(raw, maxScalars: cap)
             XCTAssertEqual(LogRedaction.boundedSummary(summary, maxScalars: cap), summary, "Expected scheme summary idempotency at \(cap)")
             XCTAssertEqual(LogRedaction.redactLogMessage(summary), summary, "Expected scheme log idempotency at \(cap)")
         }
-        for longSchemeRaw in [
-            maxPadding16kColon + " " + ["bearer", "::,"].joined(separator: " "),
-            maxPadding16kBasic + " " + ["basic", "xxxxxxx,"].joined(separator: " "),
-            maxPadding16kDigest + " " + ["digest", "missing,"].joined(separator: " "),
-        ] {
+        let longSchemeSamples: [String] = [
+            maxPadding16kColon + " " + bearerColons,
+            maxPadding16kBasic + " " + basicShort,
+            maxPadding16kDigest + " " + digestMissing,
+        ]
+        for longSchemeRaw in longSchemeSamples {
             let first = LogRedaction.redactLogMessage(longSchemeRaw)
             XCTAssertEqual(LogRedaction.redactLogMessage(first), first)
         }
         XCTAssertEqual(LogRedaction.redactLogMessage("let x = \"token: \" - \"foo\""), "let x = \"token: \" - \"foo\"")
         XCTAssertEqual(LogRedaction.redactLogMessage("let x = \"token: \" / \"foo\""), "let x = \"token: \" / \"foo\"")
-        for emailBearerSample in [
+        let emailBearerSamples: [String] = [
             ["bearer", "\"ä@ö\""].joined(separator: " "),
             ["bearer", "\".alice@x.com\""].joined(separator: " "),
             ["bearer", "'ä@ö.рф'"].joined(separator: " "),
@@ -836,7 +894,8 @@ final class LogRedactionTests: XCTestCase {
             ["bearer", "[PATH]"].joined(separator: " "),
             "Authorization=[PATH]",
             "Authorization=foo [PATH]",
-        ] {
+        ]
+        for emailBearerSample in emailBearerSamples {
             let p1 = LogRedaction.redactLogMessage(emailBearerSample)
             XCTAssertEqual(LogRedaction.redactLogMessage(p1), p1, "Expected idempotency for \(emailBearerSample)")
             XCTAssertFalse(p1.contains("]]"), "Unexpected double bracket in \(p1)")

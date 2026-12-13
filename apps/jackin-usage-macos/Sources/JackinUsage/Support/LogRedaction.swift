@@ -120,15 +120,16 @@ enum LogRedaction {
             emailRanges,
             with: "[EMAIL]"
         )
-        let afterEmailCredentials = emailRanges.isEmpty
-            ? withoutEmails
-            : ScrubbedText.masking(withoutEmails, credentialRanges(in: withoutEmails), with: redacted)
-        let withoutNormalized = masking(paths, in: masking(accounts, in: afterEmailCredentials, with: redacted), with: "[PATH]")
-        return ScrubbedText.masking(
+        let withoutNormalized = masking(paths, in: masking(accounts, in: withoutEmails, with: redacted), with: "[PATH]")
+        let withoutHighEntropy = ScrubbedText.masking(
             withoutNormalized,
             highEntropyNeighborRanges(in: withoutNormalized),
             with: redacted
         )
+        if withoutHighEntropy != withoutCredentials {
+            return ScrubbedText.masking(withoutHighEntropy, credentialRanges(in: withoutHighEntropy), with: redacted)
+        }
+        return withoutHighEntropy
     }
 
     private static func isEmailLocal(_ scalar: Unicode.Scalar) -> Bool {
@@ -155,18 +156,8 @@ enum LogRedaction {
                 start -= 1
             }
             var trimmedStart = start
-            var pos = start
-            while pos < index {
-                if scalars[pos] == "'" {
-                    let isContraction = pos > floor
-                        && ScrubbedText.isWord(scalars[pos - 1])
-                        && pos + 1 < scalars.count
-                        && ScrubbedText.isWord(scalars[pos + 1])
-                    if !isContraction {
-                        trimmedStart = pos + 1
-                    }
-                }
-                pos += 1
+            while trimmedStart < index, scalars[trimmedStart] == "'" {
+                trimmedStart += 1
             }
             var end = index + 1
             while end < scalars.count, isEmailDomain(scalars[end]) {
@@ -189,6 +180,7 @@ enum LogRedaction {
     private static func credentialRanges(in scalars: [Unicode.Scalar]) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
         var openQuotes: [QuoteDelimiter] = []
+        var lastMatchEnd = -1
         var index = 0
         while index < scalars.count {
             let scalar = scalars[index]
@@ -198,7 +190,13 @@ enum LogRedaction {
                 continue
             }
             if scalar == "\\" || scalar == "\"" || scalar == "'" {
-                index = consumeQuoteDelimiterForStack(in: scalars, at: index, limit: scalars.count, openQuotes: &openQuotes)
+                index = consumeQuoteDelimiterForStack(
+                    in: scalars,
+                    at: index,
+                    limit: scalars.count,
+                    openQuotes: &openQuotes,
+                    afterMaskedSpan: index == lastMatchEnd
+                )
                 continue
             }
             if !scalar.isASCII {
@@ -208,6 +206,7 @@ enum LogRedaction {
             if let match = matchHeaderOrKeyValue(in: scalars, at: index, openQuotes: openQuotes) {
                 ranges.append(match)
                 advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                lastMatchEnd = match.upperBound
                 index = match.upperBound
                 continue
             }
@@ -215,6 +214,7 @@ enum LogRedaction {
                let match = matchAuthScheme(in: scalars, at: index, openQuotes: openQuotes) {
                 ranges.append(match)
                 advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                lastMatchEnd = match.upperBound
                 index = match.upperBound
                 continue
             }
@@ -525,7 +525,8 @@ enum LogRedaction {
         in scalars: [Unicode.Scalar],
         at index: Int,
         limit: Int,
-        openQuotes: inout [QuoteDelimiter]
+        openQuotes: inout [QuoteDelimiter],
+        afterMaskedSpan: Bool = false
     ) -> Int {
         if scalars[index] == "\\" {
             var bs = 0
@@ -544,6 +545,14 @@ enum LogRedaction {
                 return index + bs + 1
             }
             return index + bs
+        }
+        if !afterMaskedSpan,
+           scalars[index] == "'",
+           index > 0,
+           ScrubbedText.isWord(scalars[index - 1]),
+           index + 1 < limit,
+           ScrubbedText.isWord(scalars[index + 1]) {
+            return index + 1
         }
         applyQuoteEvent(quote: scalars[index], depth: 0, openQuotes: &openQuotes)
         return index + 1
@@ -786,7 +795,7 @@ enum LogRedaction {
                     if scan.closed {
                         let closeDelim = quoteDelimiterForward(in: scalars, at: scan.end)
                         let closeDepth = closeDelim?.depth ?? inner.depth
-                        if isNonEmpty,
+                        if (isNonEmpty || !stopAtStructDelimiter),
                            !closesOpenQuote(closeDelim?.quote ?? inner.quote, depth: closeDepth, in: resolved.quotes),
                            let afterClose = closeDelim?.delimiterEnd {
                             end = afterClose
@@ -1361,11 +1370,21 @@ enum LogRedaction {
             var end = leadingEnd
             var payloadCount = 0
             while end < scalars.count {
-                if case .account = pattern.run,
-                   scalars[end] == "[",
-                   let placeholderLength = matchingPlaceholderLength(in: scalars, at: end) {
-                    end += placeholderLength
-                    continue
+                if case .account = pattern.run {
+                    if scalars[end] == "[",
+                       let placeholderLength = matchingPlaceholderLength(in: scalars, at: end) {
+                        end += placeholderLength
+                        continue
+                    }
+                    if scalars[end] == "'",
+                       end > leadingEnd,
+                       ScrubbedText.isWord(scalars[end - 1]),
+                       end + 1 < scalars.count,
+                       ScrubbedText.isWord(scalars[end + 1]) {
+                        end += 1
+                        payloadCount += 1
+                        continue
+                    }
                 }
                 guard pattern.run.contains(scalars[end]) else { break }
                 end += 1
