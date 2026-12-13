@@ -811,6 +811,10 @@ fn serve_zai_support_routes(server: &jackin_testkit::UsageServer) {
             "/api/biz/customer-package-reset/list?targetType=PERSONAL",
             r#"{"data":{}}"#,
         ),
+        (
+            "/api/biz/boosterPack/usage/remaining",
+            r#"{"success":true,"data":{}}"#,
+        ),
     ] {
         server.serve(Provider::Zai, Method::Get, route, Route::json(200, body));
     }
