@@ -277,18 +277,52 @@ enum LogRedaction {
         let valueEnd: Int
         if let quoted = parseQuotedOrEscapedValue(in: scalars, at: cursor, outerOpenQuotes: effectiveOpenQuotes) {
             let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
-            guard !startsWithPlaceholderToken(in: scalars, at: trimmedStart) else { return nil }
             let effectiveEnd = (!quoted.closed && quoted.end == scalars.count && quoted.end > quoted.start && scalars[quoted.end - 1] == ellipsisScalar)
                 ? quoted.end - 1
                 : quoted.end
             guard trimmedStart < effectiveEnd else { return nil }
-            valueStart = quoted.start
-            valueTrimmedStart = trimmedStart
-            valueEnd = quoted.end
+            if headerKey != nil,
+               !hasClosingKeyQuote,
+               separator == ":",
+               quoted.closed,
+               let closeDelim = quoteDelimiterForward(in: scalars, at: quoted.end) {
+                let afterQuote = skipHorizontalWhitespace(in: scalars, from: closeDelim.delimiterEnd)
+                if afterQuote < scalars.count,
+                   !isHeaderContinuationStop(
+                       in: scalars,
+                       at: afterQuote,
+                       enclosingBracket: enclosingBracket,
+                       effectiveOpenQuotes: effectiveOpenQuotes
+                   ) {
+                    let tailEnd = unquotedHeaderValueEnd(
+                        in: scalars,
+                        from: afterQuote,
+                        enclosingBracket: enclosingBracket,
+                        effectiveOpenQuotes: effectiveOpenQuotes,
+                        stopAtStructDelimiter: false
+                    )
+                    if tailEnd > afterQuote {
+                        valueStart = cursor
+                        valueTrimmedStart = cursor
+                        valueEnd = tailEnd
+                    } else {
+                        valueStart = quoted.start
+                        valueTrimmedStart = trimmedStart
+                        valueEnd = quoted.end
+                    }
+                } else {
+                    valueStart = quoted.start
+                    valueTrimmedStart = trimmedStart
+                    valueEnd = quoted.end
+                }
+            } else {
+                valueStart = quoted.start
+                valueTrimmedStart = trimmedStart
+                valueEnd = quoted.end
+            }
         } else if headerKey != nil {
             valueStart = cursor
             valueTrimmedStart = valueStart
-            guard !startsWithPlaceholderToken(in: scalars, at: valueStart) else { return nil }
             valueEnd = unquotedHeaderValueEnd(
                 in: scalars,
                 from: valueStart,
@@ -299,15 +333,37 @@ enum LogRedaction {
         } else {
             valueStart = cursor
             valueTrimmedStart = valueStart
-            guard !startsWithPlaceholderToken(in: scalars, at: valueStart) else { return nil }
             valueEnd = unquotedScanEnd(in: scalars, from: valueStart, stopPredicate: isUnquotedStop)
         }
         guard valueEnd > valueStart,
+              !isPlaceholderOnlyValue(in: scalars, range: valueTrimmedStart..<valueEnd),
               !isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd),
               !isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) else {
             return nil
         }
         return valueStart..<valueEnd
+    }
+
+    private static func isHeaderContinuationStop(
+        in scalars: [Unicode.Scalar],
+        at index: Int,
+        enclosingBracket: Unicode.Scalar?,
+        effectiveOpenQuotes: [QuoteDelimiter]
+    ) -> Bool {
+        let current = scalars[index]
+        if current == "\r" || current == "\n" || current == "," || current == ";"
+            || current == ")" || current == "]" || current == "}" || current == "&"
+            || current == enclosingBracket
+            || isTerminalEllipsisOnly(in: scalars, range: index..<scalars.count) {
+            return true
+        }
+        if (current == "\"" || current == "'" || current == "\\"),
+           let delim = quoteDelimiterForward(in: scalars, at: index),
+           delim.depth <= 2,
+           closesOpenQuote(delim.quote, depth: delim.depth, in: effectiveOpenQuotes) {
+            return true
+        }
+        return false
     }
 
     private static func matchAuthScheme(
@@ -331,8 +387,7 @@ enum LogRedaction {
         let valueEnd: Int
         if let quoted = parseQuotedOrEscapedValue(in: scalars, at: cursor, outerOpenQuotes: openQuotes) {
             let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
-            guard !startsWithPlaceholderToken(in: scalars, at: trimmedStart),
-                  isPlausibleQuotedValue(in: scalars, range: quoted.start..<quoted.end) else {
+            guard isPlausibleQuotedValue(in: scalars, range: quoted.start..<quoted.end) else {
                 return nil
             }
             valueStart = quoted.start
@@ -341,31 +396,36 @@ enum LogRedaction {
         } else {
             valueStart = cursor
             valueTrimmedStart = valueStart
-            guard !startsWithPlaceholderToken(in: scalars, at: valueStart) else { return nil }
             valueEnd = unquotedScanEnd(in: scalars, from: valueStart, stopPredicate: isAuthTokenStop)
         }
         guard valueEnd > valueStart,
-              !(valueEnd - valueStart == 1 && (scalars[valueStart] == ":" || scalars[valueStart] == "=")),
+              !isPlaceholderOnlyValue(in: scalars, range: valueTrimmedStart..<valueEnd),
               !isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd),
               !isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) else {
             return nil
         }
+        let hasTerminalEllipsis = valueEnd == scalars.count
+            && valueEnd > valueTrimmedStart
+            && scalars[valueEnd - 1] == ellipsisScalar
+        var effectiveEnd = hasTerminalEllipsis ? valueEnd - 1 : valueEnd
+        if hasTerminalEllipsis {
+            while effectiveEnd > valueTrimmedStart, scalars[effectiveEnd - 1] == "\\" {
+                effectiveEnd -= 1
+            }
+        }
+        guard effectiveEnd > valueTrimmedStart,
+              !(effectiveEnd - valueTrimmedStart == 1 && (scalars[valueTrimmedStart] == ":" || scalars[valueTrimmedStart] == "=")) else {
+            return nil
+        }
         if scheme == authSchemes[0] {
-            if valueEnd == scalars.count, valueEnd > valueTrimmedStart, scalars[valueEnd - 1] == ellipsisScalar {
-                var prefixEnd = valueEnd - 1
-                while prefixEnd > valueTrimmedStart, scalars[prefixEnd - 1] == "\\" {
-                    prefixEnd -= 1
-                }
-                if prefixEnd > valueTrimmedStart {
-                    let lowerPrefix = asciiLowercasedString(in: scalars, range: valueTrimmedStart..<prefixEnd)
-                    guard !bearerProseWords.contains(where: { $0.hasPrefix(lowerPrefix) }) else { return nil }
-                }
+            let lower = asciiLowercasedString(in: scalars, range: valueTrimmedStart..<effectiveEnd)
+            if hasTerminalEllipsis {
+                guard !bearerProseWords.contains(where: { $0.hasPrefix(lower) }) else { return nil }
             } else {
-                let lower = asciiLowercasedString(in: scalars, range: valueTrimmedStart..<valueEnd)
                 guard !bearerProseWords.contains(lower) else { return nil }
             }
-        } else if valueEnd - valueStart < 8 {
-            let hasMarker = scalars[valueStart..<valueEnd].contains { scalar in
+        } else if effectiveEnd - valueStart < 8 {
+            let hasMarker = scalars[valueStart..<effectiveEnd].contains { scalar in
                 (scalar >= "0" && scalar <= "9") || scalar == "." || scalar == "/" || scalar == "+" || scalar == "="
                     || scalar == "-" || scalar == "_" || scalar == ":"
             }
@@ -860,8 +920,45 @@ enum LogRedaction {
         return true
     }
 
-    private static func startsWithPlaceholderToken(in scalars: [Unicode.Scalar], at index: Int) -> Bool {
-        matchingPlaceholderLength(in: scalars, at: index) != nil
+    private static func isPlaceholderOnlyValue(
+        in scalars: [Unicode.Scalar],
+        range: Range<Int>
+    ) -> Bool {
+        var pos = range.lowerBound
+        var sawPlaceholder = false
+        var startedWithRedacted = false
+        while pos < range.upperBound {
+            let current = scalars[pos]
+            if current == " " || current == "\t" {
+                pos += 1
+                continue
+            }
+            if let len = matchingPlaceholderLength(in: scalars, at: pos), pos + len <= range.upperBound {
+                if !sawPlaceholder, len == redactedLength, scalars[pos + 1] == "R" {
+                    startedWithRedacted = true
+                }
+                sawPlaceholder = true
+                pos += len
+                continue
+            }
+            break
+        }
+        guard sawPlaceholder else { return false }
+        if pos == range.upperBound
+            || isTerminalEllipsisOnly(in: scalars, range: pos..<range.upperBound)
+            || isTruncatedPlaceholder(in: scalars, range: pos..<range.upperBound) {
+            return true
+        }
+        if startedWithRedacted, pos == range.lowerBound + redactedLength {
+            let next = scalars[pos]
+            if next == "\"" || next == "'" || next == "\\" || next == "[" {
+                return true
+            }
+            if next == "." {
+                return !scalars[pos..<range.upperBound].contains(where: { $0.properties.isWhitespace })
+            }
+        }
+        return false
     }
 
     private static func matchingPlaceholderLength(in scalars: [Unicode.Scalar], at index: Int) -> Int? {
@@ -1209,13 +1306,52 @@ enum LogRedaction {
 
     private static func masking(_ pattern: Pattern, in scalars: [Unicode.Scalar], with mask: String) -> [Unicode.Scalar] {
         var ranges: [Range<Int>] = []
+        var openQuotes: [QuoteDelimiter] = []
+        let tracksQuotes: Bool = if case .account = pattern.run { true } else { false }
         var index = 0
         while index < scalars.count {
+            if tracksQuotes {
+                let scalar = scalars[index]
+                if scalar == "\r" || scalar == "\n" {
+                    openQuotes.removeAll(keepingCapacity: true)
+                    index += 1
+                    continue
+                }
+                if scalar == "\\" || scalar == "\"" || scalar == "'" {
+                    index = consumeQuoteDelimiterForStack(in: scalars, at: index, limit: scalars.count, openQuotes: &openQuotes)
+                    continue
+                }
+            }
             guard let prefix = pattern.prefixes.first(where: { hasPrefix($0, in: scalars, at: index) }) else {
                 index += 1
                 continue
             }
             let runStart = index + prefix.count
+            if tracksQuotes,
+               let quoted = parseQuotedOrEscapedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes) {
+                let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
+                let effectiveEnd = (!quoted.closed && quoted.end == scalars.count && quoted.end > quoted.start && scalars[quoted.end - 1] == ellipsisScalar)
+                    ? quoted.end - 1
+                    : quoted.end
+                guard trimmedStart < effectiveEnd else {
+                    index = runStart
+                    continue
+                }
+                var leadingEnd = trimmedStart
+                while let placeholderLength = matchingPlaceholderLength(in: scalars, at: leadingEnd),
+                      leadingEnd + placeholderLength <= quoted.end {
+                    leadingEnd += placeholderLength
+                }
+                let skipsQuoted = (leadingEnd > trimmedStart && (leadingEnd == quoted.end || isTerminalEllipsisOnly(in: scalars, range: leadingEnd..<quoted.end)))
+                    || isTerminalEllipsisOnly(in: scalars, range: leadingEnd..<quoted.end)
+                    || isTruncatedPlaceholder(in: scalars, range: leadingEnd..<quoted.end)
+                if !skipsQuoted {
+                    ranges.append(quoted.start..<quoted.end)
+                }
+                advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: quoted.start)
+                index = quoted.end
+                continue
+            }
             var leadingEnd = runStart
             if pattern.keepsPrefix {
                 while let placeholderLength = matchingPlaceholderLength(in: scalars, at: leadingEnd) {
