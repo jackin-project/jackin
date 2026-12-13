@@ -30,7 +30,8 @@ final class WidgetDataStore {
         didSet { latchBurningFast() }
     }
     private var inFlight: [String: Task<Result<ProviderSnapshot, RefreshFailure>, Never>] = [:]
-    var refreshingProviderIDs: Set<String> { Set(inFlight.keys) }
+    private var scopedInFlight: Set<String> = []
+    var refreshingProviderIDs: Set<String> { Set(inFlight.keys).union(scopedInFlight) }
     var lastRefreshAt: Date?
     var spendFirst = SpendFirst.empty
     var accountHealth: [String: AccountHealth] = [:] {
@@ -109,6 +110,7 @@ final class WidgetDataStore {
         let ids = Set(providersByID.keys)
         for (id, task) in inFlight where providersByID[id] !== previous[id] { task.cancel() }
         inFlight = inFlight.filter { providersByID[$0.key] === previous[$0.key] }
+        scopedInFlight.formIntersection(ids)
         let persisted = cache.load(for: registry.providers)
         let retained = snapshots.filter { ids.contains($0.key) }
         let removed = retained.count < snapshots.count
@@ -136,6 +138,14 @@ final class WidgetDataStore {
     func clearFailures(for providerIDs: [String]) {
         for id in providerIDs {
             failures[id] = nil
+        }
+    }
+
+    func setScopedRefreshing(_ providerIDs: Set<String>, active: Bool) {
+        if active {
+            scopedInFlight.formUnion(providerIDs)
+        } else {
+            scopedInFlight.subtract(providerIDs)
         }
     }
 

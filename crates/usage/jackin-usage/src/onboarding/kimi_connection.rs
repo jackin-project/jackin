@@ -90,13 +90,22 @@ impl Credential {
         &mut self,
         http: &Http,
         now: Timestamp,
-    ) -> Result<Option<SecretBytes>, LoginError> {
+    ) -> Result<Option<(SecretBytes, Option<kimi::Profile>)>, LoginError> {
         if self.expires_at > now.0.saturating_add(300) {
             return Ok(None);
         }
         let tokens = kimi::renew(http, self.region, &self.client, &self.refresh).await?;
+        let profile = match kimi::identify(http, self.region, tokens.access_token.expose()).await {
+            Ok(profile) => {
+                if self.subject != profile.user_id {
+                    return Err(crate::accounts::ConnectionError::DifferentIdentity.into());
+                }
+                Some(profile)
+            }
+            Err(_) => None,
+        };
         self.update(tokens, now)?;
-        Ok(Some(self.encode()?))
+        Ok(Some((self.encode()?, profile)))
     }
 
     pub(super) async fn snapshot_with_nickname(
@@ -105,7 +114,13 @@ impl Credential {
         now: Timestamp,
         previous: Option<&Value>,
         force_profile: bool,
+        prefetched_profile: Option<kimi::Profile>,
     ) -> Result<(Value, Option<String>), LoginError> {
+        if let Some(profile) = prefetched_profile {
+            let snap =
+                crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
+            return Ok(profile_snapshot(snap, now, &profile));
+        }
         let profile_due = force_profile
             || previous
                 .and_then(|p| p.get("planReadAt"))
@@ -116,22 +131,9 @@ impl Credential {
             if self.subject != profile.user_id {
                 return Err(crate::accounts::ConnectionError::DifferentIdentity.into());
             }
-            let mut snap =
+            let snap =
                 crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
-            snap["authMethod"] = "device".into();
-            snap["planReadAt"] = now.0.into();
-            if let Some(plan) = profile
-                .plan
-                .as_deref()
-                .and_then(crate::quota::normalize_plan_name)
-            {
-                snap["plan"] = plan.into();
-            }
-            let nickname = profile
-                .nickname
-                .map(|n| n.trim().to_owned())
-                .filter(|n| !n.is_empty());
-            return Ok((snap, nickname));
+            return Ok(profile_snapshot(snap, now, &profile));
         }
         let mut snap =
             crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
@@ -146,6 +148,29 @@ impl Credential {
         }
         Ok((snap, None))
     }
+}
+
+fn profile_snapshot(
+    mut snap: Value,
+    now: Timestamp,
+    profile: &kimi::Profile,
+) -> (Value, Option<String>) {
+    snap["authMethod"] = "device".into();
+    snap["planReadAt"] = now.0.into();
+    if let Some(plan) = profile
+        .plan
+        .as_deref()
+        .and_then(crate::quota::normalize_plan_name)
+    {
+        snap["plan"] = plan.into();
+    }
+    let nickname = profile
+        .nickname
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    (snap, nickname)
 }
 
 pub(super) async fn connect(

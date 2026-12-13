@@ -1322,13 +1322,21 @@ impl OwnedLogin {
             let now = self.clock.now();
             let previous = trigger.previous(db, id)?;
             let mut renewed = false;
-            if let Some(rotated) = credential.renew(&http, now).await? {
+            let mut prefetched_profile = None;
+            if let Some((rotated, profile)) = credential.renew(&http, now).await? {
                 *version = self.rotate(id, *version, rotated, lease).await?;
                 renewed = true;
+                prefetched_profile = profile;
             }
             let force_profile = renewed || account.label == account.provider.display_name();
             let (snap, nickname) = credential
-                .snapshot_with_nickname(&http, now, previous.as_ref(), force_profile)
+                .snapshot_with_nickname(
+                    &http,
+                    now,
+                    previous.as_ref(),
+                    force_profile,
+                    prefetched_profile,
+                )
                 .await?;
             discovered_nickname = nickname;
             snap

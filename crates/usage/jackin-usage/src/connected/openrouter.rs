@@ -97,7 +97,11 @@ pub(super) async fn read(
         if let Some(at) = previous
             .and_then(|v| v.get("keysReadAt"))
             .and_then(Value::as_i64)
-            .filter(|&at| at <= now && now < at.saturating_add(keys_ttl))
+            .filter(|&at| {
+                at <= now
+                    && now < at.saturating_add(keys_ttl)
+                    && OffsetDateTime::from_unix_timestamp(at).is_ok_and(|dt| dt.date() == today)
+            })
             && let Some(cached) = previous
                 .and_then(|v| v.get("period_spend"))
                 .filter(|v| v.is_object())

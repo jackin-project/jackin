@@ -263,3 +263,86 @@ async fn antigravity_daily_429_stops_before_production() -> Result<()> {
     assert!(s.mismatches().is_empty(), "{:?}", s.mismatches());
     Ok(())
 }
+
+#[tokio::test]
+async fn kimi_renew_rejects_mismatched_identity_before_persisting_rotation() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("private/accounts.sqlite3");
+    let clock = Arc::new(FakeClock::new());
+    let vault = Arc::new(Vault::default());
+    let s = UsageServer::start().await?;
+    let p = Provider::Kimi;
+
+    let initial_stored = serde_json::to_vec(&json!({
+        "region": "cn",
+        "client": "registered-client",
+        "subject": "one",
+        "access": "old-access",
+        "refresh": "old-refresh",
+        "expires_at": clock.now().0 + 60,
+    }))?;
+    let mut db = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    let email = Email::parse("kimi@example.com").ok_or("invalid email")?;
+    let id = db.add(
+        &CriticalWrite::begin(),
+        UsageProvider::Kimi,
+        Some((&email, EmailSource::Provider)),
+        "Work",
+        &CandidateIdentity::OAuth(Some("user-one".to_owned())),
+        &SecretBytes::new(initial_stored.clone()),
+    )?;
+    let (version_before, _) = db.credential(id)?;
+    let row = db.list()?.pop().ok_or("missing row")?;
+    drop(db);
+
+    s.serve(
+        p,
+        Method::Post,
+        "/api/oauth/token",
+        Route::json(
+            200,
+            r#"{"access_token":"other-access","refresh_token":"other-refresh","expires_in":7200}"#,
+        ),
+    );
+    s.serve(
+        p,
+        Method::Get,
+        "/coding/v1/me",
+        Route::json(
+            200,
+            r#"{"user_id":"two","nickname":"Other","user_level_name":"Pro"}"#,
+        ),
+    );
+    s.serve(
+        p,
+        Method::Get,
+        "/coding/v1/usages",
+        Route::status(500).requires_header("x-must-not-be-called", "1"),
+    );
+
+    let login = OwnedLogin::new(
+        path.clone(),
+        s.endpoints(),
+        Arc::<FakeClock>::clone(&clock),
+        Arc::<Vault>::clone(&vault),
+    );
+    let err = login
+        .refresh(&row, &CancellationToken::new())
+        .await
+        .err()
+        .ok_or("expected DifferentIdentity")?;
+    assert!(matches!(
+        err,
+        LoginError::Store(ConnectionError::DifferentIdentity)
+    ));
+    assert!(s.mismatches().is_empty(), "{:?}", s.mismatches());
+
+    let db = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    let (version_after, stored_after) = db.credential(id)?;
+    assert_eq!(version_after, version_before);
+    let stored_json: serde_json::Value = serde_json::from_slice(stored_after.expose())?;
+    assert_eq!(stored_json["subject"], "one");
+    assert_eq!(stored_json["access"], "old-access");
+    assert_eq!(stored_json["refresh"], "old-refresh");
+    Ok(())
+}

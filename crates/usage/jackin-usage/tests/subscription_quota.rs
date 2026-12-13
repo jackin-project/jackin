@@ -1868,6 +1868,76 @@ async fn openrouter_caches_keys_and_activity_by_trigger() -> Result<()> {
 }
 
 #[tokio::test]
+async fn openrouter_invalidates_cached_keys_across_utc_midnight() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Openrouter;
+    let before_midnight = time::macros::datetime!(2026-11-22 23:55 UTC).unix_timestamp();
+    let after_midnight = time::macros::datetime!(2026-11-23 00:05 UTC).unix_timestamp();
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/key",
+        ok(json!({"data":{"is_management_key":true,"is_free_tier":false}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/credits",
+        ok(json!({"data":{"total_credits":100,"total_usage":10}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":1.25,"usage_daily":0.5,"usage_weekly":1.0,"usage_monthly":1.25}]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-21","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let method = jackin_usage::connected::KeyConnection::OpenRouter;
+    let secret = Secret::new("fixture-access".to_owned());
+    let before = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(before_midnight),
+            None,
+            false,
+        )
+        .await?;
+    assert_eq!(before["keysReadAt"], before_midnight);
+    assert_eq!(before["period_spend"]["today"]["spend"], "0.5");
+
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":1.25,"usage_daily":0.1,"usage_weekly":1.0,"usage_monthly":1.25}]})),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-22","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let after = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(after_midnight),
+            Some(&before),
+            false,
+        )
+        .await?;
+    assert_eq!(after["keysReadAt"], after_midnight);
+    assert_eq!(after["period_spend"]["today"]["spend"], "0.1");
+    Ok(())
+}
+
+#[tokio::test]
 async fn codex_and_zai_honor_scheduled_and_manual_cache_ttls() -> Result<()> {
     let server = UsageServer::start().await?;
     let p_codex = Provider::Codex;

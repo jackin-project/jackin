@@ -1070,105 +1070,188 @@ private final class ManualTimerClock: @unchecked Sendable {
 }
 
 extension AppBehaviourRegressionTests {
+    private func makeProcessConnectionFixture(
+        defaults: UserDefaults
+    ) throws -> (sourceDirectory: URL, baseEnvironment: [String: String]) {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "jackin-app-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: configDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let executable = dir.appending(path: "jackin", directoryHint: .notDirectory)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        defaults.set(executable.path, forKey: JackinSettings.binaryPathKey)
+        defaults.set(configDir.path, forKey: JackinSettings.configDirectoryKey)
+
+        let env = [
+            "HOME": dir.path,
+            "PATH": dir.path,
+            "XDG_CONFIG_HOME": configDir.path,
+        ]
+        return (dir, env)
+    }
+
+    nonisolated private static func overviewPayload(
+        generatedAt: Int,
+        accounts: [(id: UUID, provider: String, label: String, acquisition: String, fetchedAt: Int, used: Double)]
+    ) -> Data {
+        let accountObjects: [[String: Any]] = accounts.map { account in
+            [
+                "account": [
+                    "id": account.id.uuidString.lowercased(),
+                    "provider": account.provider,
+                    "label": account.label,
+                ],
+                "acquisition": account.acquisition,
+                "freshness": "fresh",
+                "stale": false,
+                "fetched_at": account.fetchedAt,
+                "outcome": ["state": "ok"],
+                "usage": [
+                    "resources": [
+                        "session": [
+                            "kind": "consumption",
+                            "unit": "percent",
+                            "used": account.used,
+                            "limit": 100,
+                        ]
+                    ]
+                ],
+            ]
+        }
+        let payload: [String: Any] = [
+            "schema": 3,
+            "generated_at": generatedAt,
+            "providers": [],
+            "accounts": accountObjects,
+            "spend_priority": [],
+        ]
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+    }
+
     func testBackgroundSchedulerInvokesScheduledRefreshAndManualRefreshNowUsesManual() async throws {
         let defaults = isolatedDefaults()
+        let fixture = try makeProcessConnectionFixture(defaults: defaults)
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let account = Account(kind: .claude, label: "Primary")
-        let descriptor = account.provider.percent("session", "Session")
-        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
-
-        let source = StubUsageSource(
-            accountList: [account],
-            descriptorsByAccount: { _ in [descriptor] },
-            snapshotForAccount: { _ in
-                .success(ProviderSnapshot(
-                    provider: account.provider,
-                    plan: "Ultra",
-                    lines: [.percent("Session", 25)],
-                    refreshedAt: clock.now
-                ))
-            },
-            onBeginRefreshMode: { _, mode in
-                modes.withLock { $0.append(mode) }
-                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
-            },
-            onLatestSnapshots: { _ in
-                let fetchedAt = modes.withLock { $0.contains(.scheduled) || $0.contains(.manual) }
-                    ? clock.now
-                    : clock.now.addingTimeInterval(-400)
-                return [
-                    account.cardID: ProviderSnapshot(
-                        provider: account.provider,
-                        plan: "Ultra",
-                        lines: [.percent("Session", 25)],
-                        refreshedAt: fetchedAt
-                    ),
-                ]
-            },
-            onAccountHealth: { _ in
-                [account.cardID: AccountHealth(providerID: account.cardID, outcome: .ok, acquisition: .polledApi)]
-            }
+        let accountID = UUID(uuidString: "10000001-0000-4000-8000-000000000010")!
+        let cardID = "claude@\(accountID.uuidString.lowercased())"
+        let baseUnix = Int(baseNow.timeIntervalSince1970)
+        let cachedData = Self.overviewPayload(
+            generatedAt: baseUnix - 400,
+            accounts: [(accountID, "claude", "Primary", "polled_api", baseUnix - 400, 20)]
+        )
+        let scheduledData = Self.overviewPayload(
+            generatedAt: baseUnix,
+            accounts: [(accountID, "claude", "Primary", "polled_api", baseUnix, 35)]
+        )
+        let manualData = Self.overviewPayload(
+            generatedAt: baseUnix,
+            accounts: [(accountID, "claude", "Primary", "polled_api", baseUnix, 55)]
         )
 
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                return JackinProcessResult(status: 0, stdout: cachedData, stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--scheduled", "--json"] {
+                return JackinProcessResult(status: 0, stdout: scheduledData, stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--json"] {
+                return JackinProcessResult(status: 0, stdout: manualData, stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: fixture.baseEnvironment
+        )
         let container = AppContainer(
             source: source,
-            connection: StubConnection(),
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
         )
         container.startRefreshing()
-        try await waitUntil { container.dataStore.lastRefreshAt == baseNow && clock.waiterCount == 1 }
-        XCTAssertEqual(modes.withLock { $0 }, [.readCached, .scheduled])
+        try await waitUntil {
+            container.dataStore.lastRefreshAt == baseNow
+                && container.dataStore.snapshots[cardID]?.line(label: "Session")
+                    == .progress(label: "Session", used: 35, limit: 100, format: .percent)
+                && clock.waiterCount == 1
+        }
 
         await container.refreshNow()
-        XCTAssertEqual(modes.withLock { $0 }, [.readCached, .scheduled, .manual])
+        XCTAssertEqual(
+            container.dataStore.snapshots[cardID]?.line(label: "Session"),
+            .progress(label: "Session", used: 55, limit: 100, format: .percent)
+        )
         XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(360))
     }
 
     func testLaunchWithFreshPolledApiSnapshotsDefersRefreshToOldestPlusIntervalAndIgnoresNonPolled() async throws {
         let defaults = isolatedDefaults()
+        let fixture = try makeProcessConnectionFixture(defaults: defaults)
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let polledNewer = Account(kind: .claude, label: "Newer")
-        let polledOlder = Account(kind: .codex, label: "Older")
-        let browserAccount = Account(kind: .grok, label: "Browser")
-        let pushAccount = Account(kind: .antigravity, label: "Push")
-        let allAccounts = [polledNewer, polledOlder, browserAccount, pushAccount]
-        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
-
-        let source = StubUsageSource(
-            accountList: allAccounts,
-            descriptorsByAccount: { [$0.provider.percent("session", "Session")] },
-            snapshotForAccount: { account in
-                .success(ProviderSnapshot(provider: account.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: clock.now))
-            },
-            onBeginRefreshMode: { _, mode in
-                modes.withLock { $0.append(mode) }
-                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
-            },
-            onLatestSnapshots: { _ in
-                [
-                    polledNewer.cardID: ProviderSnapshot(provider: polledNewer.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: baseNow.addingTimeInterval(-60)),
-                    polledOlder.cardID: ProviderSnapshot(provider: polledOlder.provider, plan: nil, lines: [.percent("Session", 20)], refreshedAt: baseNow.addingTimeInterval(-120)),
-                    browserAccount.cardID: ProviderSnapshot(provider: browserAccount.provider, plan: nil, lines: [.percent("Session", 30)], refreshedAt: baseNow.addingTimeInterval(-86_400)),
-                    pushAccount.cardID: ProviderSnapshot(provider: pushAccount.provider, plan: nil, lines: [.percent("Session", 40)], refreshedAt: baseNow.addingTimeInterval(-3_600)),
-                ]
-            },
-            onAccountHealth: { _ in
-                [
-                    polledNewer.cardID: AccountHealth(providerID: polledNewer.cardID, outcome: .ok, acquisition: .polledApi),
-                    polledOlder.cardID: AccountHealth(providerID: polledOlder.cardID, outcome: .ok, acquisition: .polledApi),
-                    browserAccount.cardID: AccountHealth(providerID: browserAccount.cardID, outcome: .ok, acquisition: .browserCapture),
-                    pushAccount.cardID: AccountHealth(providerID: pushAccount.cardID, outcome: .ok, acquisition: .pushStatusLine),
-                ]
-            }
+        let polledNewerID = UUID(uuidString: "10000001-0000-4000-8000-000000000011")!
+        let polledOlderID = UUID(uuidString: "20000001-0000-4000-8000-000000000012")!
+        let browserID = UUID(uuidString: "30000001-0000-4000-8000-000000000013")!
+        let pushID = UUID(uuidString: "40000001-0000-4000-8000-000000000014")!
+        let polledOlderCardID = "codex@\(polledOlderID.uuidString.lowercased())"
+        let baseUnix = Int(baseNow.timeIntervalSince1970)
+        let cachedData = Self.overviewPayload(
+            generatedAt: baseUnix,
+            accounts: [
+                (polledNewerID, "claude", "Newer", "polled_api", baseUnix - 60, 10),
+                (polledOlderID, "codex", "Older", "polled_api", baseUnix - 120, 20),
+                (browserID, "grok", "Browser", "browser_capture", baseUnix - 86_400, 30),
+                (pushID, "antigravity", "Push", "push_status_line", baseUnix - 3_600, 40),
+            ]
+        )
+        let scheduledData = Self.overviewPayload(
+            generatedAt: baseUnix + 240,
+            accounts: [
+                (polledNewerID, "claude", "Newer", "polled_api", baseUnix + 240, 10),
+                (polledOlderID, "codex", "Older", "polled_api", baseUnix + 240, 25),
+                (browserID, "grok", "Browser", "browser_capture", baseUnix - 86_400, 30),
+                (pushID, "antigravity", "Push", "push_status_line", baseUnix - 3_600, 40),
+            ]
         )
 
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
+            }
+            if arguments == ["usage", "--json"] {
+                return JackinProcessResult(status: 0, stdout: cachedData, stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--scheduled", "--json"] {
+                return JackinProcessResult(status: 0, stdout: scheduledData, stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
+        }
+
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: fixture.baseEnvironment
+        )
         let container = AppContainer(
             source: source,
-            connection: StubConnection(),
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
@@ -1176,53 +1259,95 @@ extension AppBehaviourRegressionTests {
         container.startRefreshing()
         try await waitUntil { container.accounts.count == 4 && clock.waiterCount == 1 }
 
-        XCTAssertEqual(modes.withLock { $0 }, [.readCached])
         XCTAssertNil(container.dataStore.lastRefreshAt)
         XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(240))
+        XCTAssertEqual(
+            container.dataStore.snapshots[polledOlderCardID]?.line(label: "Session"),
+            .progress(label: "Session", used: 20, limit: 100, format: .percent)
+        )
 
         clock.advance(by: 239)
         await Task.yield()
-        XCTAssertFalse(modes.withLock { $0.contains(.scheduled) })
+        XCTAssertNil(container.dataStore.lastRefreshAt)
 
         clock.advance(by: 1)
-        try await waitUntil { modes.withLock { $0.contains(.scheduled) } }
+        try await waitUntil {
+            container.dataStore.snapshots[polledOlderCardID]?.line(label: "Session")
+                == .progress(label: "Session", used: 25, limit: 100, format: .percent)
+        }
     }
 
-    func testScopedAccountAndProviderRefreshesUseScopedModesAndResetRefreshCountdown() async throws {
+    func testScopedAccountAndProviderRefreshesExposeInFlightStateAndResetCountdown() async throws {
         let defaults = isolatedDefaults()
+        let fixture = try makeProcessConnectionFixture(defaults: defaults)
         let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = ManualTimerClock(baseNow)
-        let claudeA = Account(kind: .claude, rawProviderSlug: "claude", label: "Claude A")
-        let codexA = Account(kind: .codex, rawProviderSlug: "codex", label: "Codex A")
-        let modes = OSAllocatedUnfairLock<[UsageRefreshMode]>(initialState: [])
+        let claudeID = UUID(uuidString: "10000001-0000-4000-8000-000000000021")!
+        let codexID = UUID(uuidString: "20000001-0000-4000-8000-000000000022")!
+        let claudeCardID = "claude@\(claudeID.uuidString.lowercased())"
+        let codexCardID = "codex@\(codexID.uuidString.lowercased())"
+        let baseUnix = Int(baseNow.timeIntervalSince1970)
 
-        let source = StubUsageSource(
-            accountList: [claudeA, codexA],
-            descriptorsByAccount: { [$0.provider.percent("session", "Session")] },
-            snapshotForAccount: { account in
-                .success(ProviderSnapshot(provider: account.provider, plan: nil, lines: [.percent("Session", 10)], refreshedAt: clock.now))
-            },
-            onBeginRefreshMode: { _, mode in
-                modes.withLock { $0.append(mode) }
-                return UsageSourceRefresh(hasAccounts: true, hasUsage: true, summary: nil, failure: nil)
-            },
-            onLatestSnapshots: { _ in
-                [
-                    claudeA.cardID: ProviderSnapshot(provider: claudeA.provider, plan: nil, lines: [.percent("Session", 15)], refreshedAt: clock.now),
-                    codexA.cardID: ProviderSnapshot(provider: codexA.provider, plan: nil, lines: [.percent("Session", 25)], refreshedAt: clock.now),
-                ]
-            },
-            onAccountHealth: { _ in
-                [
-                    claudeA.cardID: AccountHealth(providerID: claudeA.cardID, outcome: .ok, acquisition: .polledApi),
-                    codexA.cardID: AccountHealth(providerID: codexA.cardID, outcome: .ok, acquisition: .polledApi),
-                ]
+        struct PauseState {
+            var started = false
+            var continuation: CheckedContinuation<Void, Never>?
+            var claudeUsed = 10.0
+            var codexUsed = 20.0
+        }
+        let pause = OSAllocatedUnfairLock(initialState: PauseState())
+
+        let runner = JackinProcessRunner { _, arguments, _, _ in
+            if arguments == ["--version"] {
+                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0\n".utf8), stderr: Data())
             }
-        )
+            if arguments == ["usage", "--json"] {
+                let (claudeUsed, codexUsed) = pause.withLock { ($0.claudeUsed, $0.codexUsed) }
+                let data = Self.overviewPayload(
+                    generatedAt: baseUnix - 60,
+                    accounts: [
+                        (claudeID, "claude", "Claude A", "polled_api", baseUnix - 60, claudeUsed),
+                        (codexID, "codex", "Codex A", "polled_api", baseUnix - 60, codexUsed),
+                    ]
+                )
+                return JackinProcessResult(status: 0, stdout: data, stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--account", claudeID.uuidString.lowercased(), "--json"] {
+                await withCheckedContinuation { continuation in
+                    pause.withLock { state in
+                        state.started = true
+                        state.continuation = continuation
+                    }
+                }
+                pause.withLock { $0.claudeUsed = 45 }
+                let data = Self.overviewPayload(
+                    generatedAt: baseUnix + 30,
+                    accounts: [
+                        (claudeID, "claude", "Claude A", "polled_api", baseUnix + 30, 45),
+                    ]
+                )
+                return JackinProcessResult(status: 0, stdout: data, stderr: Data())
+            }
+            if arguments == ["usage", "refresh", "--provider", "codex", "--json"] {
+                pause.withLock { $0.codexUsed = 65 }
+                let data = Self.overviewPayload(
+                    generatedAt: baseUnix + 40,
+                    accounts: [
+                        (codexID, "codex", "Codex A", "polled_api", baseUnix + 40, 65),
+                    ]
+                )
+                return JackinProcessResult(status: 0, stdout: data, stderr: Data())
+            }
+            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data("unexpected args".utf8))
+        }
 
+        let source = ProcessUsageSource(
+            runner: runner,
+            systemDirectories: [],
+            baseEnvironment: fixture.baseEnvironment
+        )
         let container = AppContainer(
             source: source,
-            connection: StubConnection(),
+            connection: source,
             defaults: defaults,
             now: { clock.now },
             sleep: { duration in try await clock.sleep(for: duration) }
@@ -1231,13 +1356,42 @@ extension AppBehaviourRegressionTests {
         try await waitUntil { container.accounts.count == 2 && clock.waiterCount == 1 }
 
         clock.advance(by: 30)
-        await container.refreshAccount(cardID: claudeA.cardID)
-        XCTAssertEqual(modes.withLock { $0.last }, .account(claudeA.id))
+        let accountTask = Task { await container.refreshAccount(cardID: claudeCardID) }
+        try await waitUntil { pause.withLock { $0.started } && container.isRefreshingNow }
+
+        XCTAssertTrue(container.isRefreshingNow)
+        XCTAssertEqual(container.dataStore.refreshingProviderIDs, [claudeCardID])
+
+        await container.refreshNow()
+
+        let resumeAccount = pause.withLock { state -> CheckedContinuation<Void, Never>? in
+            let continuation = state.continuation
+            state.continuation = nil
+            return continuation
+        }
+        resumeAccount?.resume()
+        await accountTask.value
+
+        XCTAssertFalse(container.isRefreshingNow)
+        XCTAssertTrue(container.dataStore.refreshingProviderIDs.isEmpty)
+        XCTAssertEqual(
+            container.dataStore.snapshots[claudeCardID]?.line(label: "Session"),
+            .progress(label: "Session", used: 45, limit: 100, format: .percent)
+        )
+        XCTAssertEqual(
+            container.dataStore.snapshots[codexCardID]?.line(label: "Session"),
+            .progress(label: "Session", used: 20, limit: 100, format: .percent)
+        )
         XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(390))
 
         clock.advance(by: 10)
         await container.refreshProvider(slug: "codex")
-        XCTAssertEqual(modes.withLock { $0.last }, .provider("codex"))
+        XCTAssertFalse(container.isRefreshingNow)
+        XCTAssertTrue(container.dataStore.refreshingProviderIDs.isEmpty)
+        XCTAssertEqual(
+            container.dataStore.snapshots[codexCardID]?.line(label: "Session"),
+            .progress(label: "Session", used: 65, limit: 100, format: .percent)
+        )
         XCTAssertEqual(container.scheduledRefreshAt, baseNow.addingTimeInterval(400))
     }
 }

@@ -134,25 +134,27 @@ final class AppContainer {
     func refreshAccount(cardID: String) async {
         guard let account = account(cardID: cardID),
               case .success(let validated) = jackin.validated else {
-            await dataStore.refresh(providerID: cardID, force: true)
-            if schedulerTask != nil {
-                startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
+            await runScopedRefresh(providerIDs: [cardID]) { [self] in
+                await dataStore.refresh(providerID: cardID, force: true)
             }
             return
         }
-        await runScopedRefresh(mode: .account(account.id), providerIDs: [cardID], validated: validated)
+        await runScopedRefresh(providerIDs: [cardID]) { [self] in
+            await performScopedRefresh(mode: .account(account.id), providerIDs: [cardID], validated: validated)
+        }
     }
 
     func refreshProvider(slug: String) async {
         let matchingIDs = accounts.filter { $0.rawProviderSlug == slug }.map(\.cardID)
         guard case .success(let validated) = jackin.validated else {
-            await dataStore.refresh(providerIDs: matchingIDs, force: true)
-            if schedulerTask != nil {
-                startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
+            await runScopedRefresh(providerIDs: matchingIDs) { [self] in
+                await dataStore.refresh(providerIDs: matchingIDs, force: true)
             }
             return
         }
-        await runScopedRefresh(mode: .provider(slug), providerIDs: matchingIDs, validated: validated)
+        await runScopedRefresh(providerIDs: matchingIDs) { [self] in
+            await performScopedRefresh(mode: .provider(slug), providerIDs: matchingIDs, validated: validated)
+        }
     }
 
     func readUsageNow() async {
@@ -429,6 +431,30 @@ final class AppContainer {
     }
 
     private func runScopedRefresh(
+        providerIDs: [String],
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        guard !isRefreshingNow else { return }
+        isRefreshingNow = true
+        let scopedIDs = Set(providerIDs)
+        dataStore.setScopedRefreshing(scopedIDs, active: true)
+        let task = Task { @MainActor in
+            await operation()
+        }
+        activeRefreshTask = task
+        await task.value
+        let wasCancelled = task.isCancelled
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+        dataStore.setScopedRefreshing(scopedIDs, active: false)
+        isRefreshingNow = false
+        if !wasCancelled, schedulerTask != nil {
+            startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
+        }
+    }
+
+    private func performScopedRefresh(
         mode: UsageRefreshMode,
         providerIDs: [String],
         validated: ValidatedJackinConnection
@@ -454,9 +480,6 @@ final class AppContainer {
             await evaluateNotifications()
         } else {
             await dataStore.refresh(providerIDs: providerIDs, force: true)
-        }
-        if schedulerTask != nil {
-            startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
         }
     }
 
