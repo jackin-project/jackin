@@ -153,12 +153,18 @@ enum LogRedaction {
         var cursor = index + matchedKey.count
         var keyStart = index
         if headerKey == nil {
-            while keyStart > 0, isKeyChar(scalars[keyStart - 1]) {
-                keyStart -= 1
+            while keyStart > 0 {
+                let prev = scalars[keyStart - 1]
+                if isKeyChar(prev) || (prev == "." && keyStart >= 2 && isKeyChar(scalars[keyStart - 2])) {
+                    keyStart -= 1
+                } else {
+                    break
+                }
             }
         }
         let enclosingQuote: Unicode.Scalar? =
             (keyStart > 0 && (scalars[keyStart - 1] == "\"" || scalars[keyStart - 1] == "'")) ? scalars[keyStart - 1] : nil
+        let enclosingBracket: Unicode.Scalar? = (keyStart > 0 && scalars[keyStart - 1] == "[") ? "]" : nil
         let isEscapedKeyQuote = keyStart >= 2 && enclosingQuote != nil && scalars[keyStart - 2] == "\\"
         let hasClosingKeyQuote: Bool
         if let enclosingQuote {
@@ -192,13 +198,26 @@ enum LogRedaction {
             var end = valueStart
             while end < scalars.count {
                 if scalars[end] == "\r" || scalars[end] == "\n" { break }
-                if end + 1 < scalars.count, scalars[end] == "\\", scalars[end + 1] == escapedQuote { break }
+                if scalars[end] == "\\" {
+                    var bs = 0
+                    while end + bs < scalars.count, scalars[end + bs] == "\\" {
+                        bs += 1
+                    }
+                    if end + bs < scalars.count, scalars[end + bs] == escapedQuote {
+                        if (bs - 1) % 4 == 0 { break }
+                        end += bs + 1
+                        continue
+                    }
+                    end += bs
+                    continue
+                }
                 if scalars[end] == escapedQuote { break }
                 end += 1
             }
             valueEnd = end
         } else if headerKey != nil {
             valueStart = cursor
+            guard !startsWithRedactedToken(in: scalars, at: valueStart) else { return nil }
             var end = valueStart
             var escaped = false
             while end < scalars.count {
@@ -214,7 +233,7 @@ enum LogRedaction {
                     end += 1
                     continue
                 }
-                if !hasClosingKeyQuote, current == enclosingQuote { break }
+                if !hasClosingKeyQuote, current == enclosingQuote || current == enclosingBracket { break }
                 if separator == "=" || hasClosingKeyQuote, isHeaderEqualsDelimiter(current) { break }
                 end += 1
             }
@@ -224,6 +243,7 @@ enum LogRedaction {
             valueEnd = end
         } else {
             valueStart = cursor
+            guard !startsWithRedactedToken(in: scalars, at: valueStart) else { return nil }
             var end = valueStart
             while end < scalars.count, !isUnquotedStop(scalars[end]) {
                 end += 1
@@ -255,6 +275,7 @@ enum LogRedaction {
             valueEnd = quotedValueEnd(in: scalars, quote: scalars[tokenStart], from: valueStart)
         } else {
             valueStart = tokenStart
+            guard !startsWithRedactedToken(in: scalars, at: valueStart) else { return nil }
             var end = valueStart
             while end < scalars.count, !isAuthTokenStop(scalars[end]) {
                 end += 1
@@ -332,6 +353,12 @@ enum LogRedaction {
             if asciiLower(scalars[index + offset].value) != lowerASCII[offset].value { return false }
         }
         return true
+    }
+
+    private static func startsWithRedactedToken(in scalars: [Unicode.Scalar], at index: Int) -> Bool {
+        let end = index + redactedScalars.count
+        guard end <= scalars.count, matchesExactRedacted(in: scalars, range: index..<end) else { return false }
+        return end == scalars.count || isAuthTokenStop(scalars[end]) || scalars[end] == "&"
     }
 
     private static func matchesExactRedacted(in scalars: [Unicode.Scalar], range: Range<Int>) -> Bool {

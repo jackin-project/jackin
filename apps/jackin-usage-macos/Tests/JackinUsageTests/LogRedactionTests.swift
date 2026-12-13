@@ -152,7 +152,11 @@ final class LogRedactionTests: XCTestCase {
         let equalsQuotedCompoundToken = "\"" + ["my", "token"].joined(separator: "_") + "\"=\"opaque-secret-123\""
         let jsonQuotedWebhookSecret = "{\"" + ["webhook", "secret"].joined(separator: "_") + "\": \"wh_opaque_123\"}"
         let jsonQuotedDbPassword = "{\"" + ["db", "password"].joined(separator: "_") + "\": \"pw_opaque_123\"}"
+        let jsonQuotedDottedToken = "{\"oauth.token\": \"opaque-secret-123\"}"
+        let jsonQuotedDottedCompound = "{\"" + ["auth.my", "token"].joined(separator: "_") + "\": \"opaque-secret-123\"}"
+        let jsonQuotedDottedPassword = "{\"db.password\": \"pw_opaque_123\"}"
         let escapedJsonKey = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque-secret-123\\\""
+        let doubleEscapedJsonValue = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque\\\\\\\"secret\\\""
         let bareKeyParam = "https://api.example.com/v1/models?key=" + opaque40
         let slashToken = "token/" + opaque40
         let dotToken = "token." + opaque40
@@ -195,7 +199,11 @@ final class LogRedactionTests: XCTestCase {
             (equalsQuotedCompoundToken, ["opaque-secret-123"]),
             (jsonQuotedWebhookSecret, ["wh_opaque_123"]),
             (jsonQuotedDbPassword, ["pw_opaque_123"]),
+            (jsonQuotedDottedToken, ["opaque-secret-123"]),
+            (jsonQuotedDottedCompound, ["opaque-secret-123"]),
+            (jsonQuotedDottedPassword, ["pw_opaque_123"]),
             (escapedJsonKey, ["opaque-secret-123"]),
+            (doubleEscapedJsonValue, ["opaque", "secret"]),
             (bareKeyParam, [opaque40]),
             (slashToken, [opaque40]),
             (dotToken, [opaque40]),
@@ -215,9 +223,17 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertTrue(redacted.contains("[REDACTED]"), "Expected [REDACTED] in \(redacted)")
         }
         XCTAssertEqual(LogRedaction.redactLogMessage(authEqualsQuery), "Authorization=[REDACTED]&status=401")
+        XCTAssertEqual(LogRedaction.redactLogMessage("[Authorization: Bearer secret-xyz-123]"), "[Authorization: [REDACTED]]")
         XCTAssertEqual(LogRedaction.redactLogMessage("key=weekly"), "key=weekly")
         XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")
         XCTAssertEqual(LogRedaction.redactLogMessage("Basic auth failed"), "Basic auth failed")
+        for sample in [refreshQuery, "HTTP 401 bearer opaque-123", jsonArrayUnquotedAuth, "[Authorization: Bearer secret-xyz-123]"] {
+            let firstPass = LogRedaction.redactLogMessage(sample)
+            let secondPass = LogRedaction.redactLogMessage(firstPass)
+            let thirdPass = LogRedaction.redactLogMessage(secondPass)
+            XCTAssertEqual(secondPass, firstPass)
+            XCTAssertEqual(thirdPass, firstPass)
+        }
         let lowEntropy = "key " + String(repeating: "z", count: 40)
         XCTAssertEqual(LogRedaction.redactLogMessage(lowEntropy), lowEntropy)
     }
